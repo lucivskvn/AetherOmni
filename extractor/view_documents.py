@@ -306,19 +306,12 @@ class DocumentDeleteView(LoginRequiredMixin, View):
             ip=get_client_ip(request),
         )
 
-        from django.conf import settings
-
-        if getattr(settings, "SURREALDB_OFFLINE", False):
+        try:
             from extractor.models import SourceDocument
 
             SourceDocument.objects.filter(uuid=doc_uuid).delete()
-        else:
-            try:
-                from extractor.models import SourceDocument
-
-                SourceDocument.objects.filter(uuid=doc_uuid).delete()
-            except Exception as sqlite_cleanup_err:
-                logger.debug("[Delete] SQLite cleanup for doc_uuid=%s skipped: %s", doc_uuid, sqlite_cleanup_err)
+        except Exception as sqlite_cleanup_err:
+            logger.debug("[Delete] SQLite cleanup for doc_uuid=%s skipped: %s", doc_uuid, sqlite_cleanup_err)
 
         broadcast_status_change(str(doc_uuid), "DELETED", owner_id=raw_doc.get("uploaded_by_id"))
 
