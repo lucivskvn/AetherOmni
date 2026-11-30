@@ -24,20 +24,24 @@ class SafeVectorField(models.Field):
         return "TEXT"
 
 
+class DocumentStatus(models.TextChoices):
+    """Canonical document lifecycle statuses (SurrealDB + ORM share these values)."""
+
+    PENDING = "PENDING", "Queued"
+    EXTRACTING = "EXTRACTING", "OCR & Layout Analysis"
+    REFINING = "REFINING", "Semantic Curation"
+    EMBEDDING = "EMBEDDING", "Vector Indexing"
+    COMPLETED = "COMPLETED", "Completed"
+    FAILED = "FAILED", "Failed"
+
+
 class SourceDocument(models.Model):
     """
     Primary document record stored in SQLite.
     Vector chunks, semantic cache, and user memories live in SurrealDB.
     """
 
-    STATUS_CHOICES = [
-        ("PENDING", "Queued"),
-        ("EXTRACTING", "OCR & Layout Analysis"),
-        ("REFINING", "Semantic Curation"),
-        ("EMBEDDING", "Vector Indexing"),
-        ("COMPLETED", "Completed"),
-        ("FAILED", "Failed"),
-    ]
+    STATUS_CHOICES = DocumentStatus.choices
 
     # Secure identifier for URL routing to prevent IDOR / enumeration attacks.
     # BUG-04: unique=True added to match SurrealDB's idx_documents_uuid UNIQUE.
@@ -54,7 +58,7 @@ class SourceDocument(models.Model):
     file_hash = models.CharField(max_length=64, db_index=True)  # SHA-256 content address
 
     # Metadata extracted or analyzed
-    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="PENDING")
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=DocumentStatus.PENDING)
     error_message = models.TextField(blank=True, default="")
     cloud_task_name = models.CharField(max_length=512, blank=True, default="")
     cancel_requested = models.BooleanField(default=False)
@@ -499,7 +503,7 @@ def invalidate_rag_cache_on_save(sender, instance, **kwargs):
     every actor's KV prefix on each COMPLETED save; per-document deletion keeps
     other tenants' cached answers warm.
     """
-    if instance.status != "COMPLETED":
+    if instance.status != DocumentStatus.COMPLETED:
         return
     from django.conf import settings
 
