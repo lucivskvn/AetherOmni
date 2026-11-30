@@ -248,6 +248,13 @@ def _get_surreal_docs(document_ids, user, actor_id: str | None = None):
     return docs_list
 
 
+def _get_export_docs(document_ids, user, actor_id: str | None = None):
+    """Backend-neutral document fetch for export pipelines (offline ORM vs SurrealDB)."""
+    if getattr(settings, "SURREALDB_OFFLINE", False):
+        return _get_offline_docs(document_ids, user)
+    return _get_surreal_docs(document_ids, user, actor_id=actor_id)
+
+
 def _doc_export_content_bytes(doc: Any) -> int:
     content = (
         getattr(doc, "refined_markdown", None)
@@ -277,10 +284,7 @@ def generate_curated_zip_bundle(
     Enforces user boundaries if `user` is provided and is not a staff/superuser.
     """
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
-        docs_list = _get_offline_docs(document_ids, user)
-    else:
-        docs_list = _get_surreal_docs(document_ids, user, actor_id=actor_id)
+    docs_list = _get_export_docs(document_ids, user, actor_id=actor_id)
 
     if not docs_list:
         raise ValueError(NO_COMPLETED_DOCS_MSG)
@@ -457,10 +461,7 @@ def generate_sft_dataset_pairs(
     from document chunks, respecting tenant isolation boundaries.
     """
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
-        docs_list = _get_offline_docs(document_ids, user)
-    else:
-        docs_list = _get_surreal_docs(document_ids, user, actor_id=actor_id)
+    docs_list = _get_export_docs(document_ids, user, actor_id=actor_id)
 
     if not docs_list:
         raise ValueError(NO_COMPLETED_DOCS_MSG)
@@ -686,12 +687,7 @@ def generate_curated_sqlite_bundle(
     Enforces user boundaries respecting tenant isolation.
     """
 
-    from django.conf import settings
-
-    if getattr(settings, "SURREALDB_OFFLINE", False):
-        docs_list = _get_offline_docs(document_ids, user)
-    else:
-        docs_list = _get_surreal_docs(document_ids, user, actor_id=actor_id)
+    docs_list = _get_export_docs(document_ids, user, actor_id=actor_id)
 
     if not docs_list:
         raise ValueError(NO_COMPLETED_DOCS_MSG)
@@ -763,12 +759,7 @@ def generate_curated_csv_bundle(
     """
     import io
 
-    from django.conf import settings
-
-    if getattr(settings, "SURREALDB_OFFLINE", False):
-        docs_list = _get_offline_docs(document_ids, user)
-    else:
-        docs_list = _get_surreal_docs(document_ids, user, actor_id=actor_id)
+    docs_list = _get_export_docs(document_ids, user, actor_id=actor_id)
 
     if not docs_list:
         raise ValueError(NO_COMPLETED_DOCS_MSG)
