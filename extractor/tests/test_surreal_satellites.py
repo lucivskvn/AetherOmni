@@ -193,3 +193,54 @@ class AnchorPayloadTests(SimpleTestCase):
 
     def test_build_anchor_payloads_empty(self):
         self.assertEqual(surreal_provenance._build_anchor_payloads("s", 1, []), [])
+
+
+class KvCacheWriteTests(SimpleTestCase):
+    """KV cache write/delete contract tests via the surreal_db facade."""
+
+    def test_kv_cache_add_returns_true_on_success(self):
+        with patch("extractor.surreal_db._run", return_value=[{"status": "OK"}]):
+            self.assertTrue(surreal_db.kv_cache_add("lock:key", {"owner": "w1"}, ttl_seconds=30))
+
+    def test_kv_cache_add_returns_false_on_unique_conflict(self):
+        err = [{"status": "ERR", "detail": "Database record already exists"}]
+        with patch("extractor.surreal_db._run", return_value=err):
+            self.assertFalse(surreal_db.kv_cache_add("lock:key", {"owner": "w2"}))
+
+    def test_kv_cache_add_raises_on_non_conflict_error(self):
+        err = [{"status": "ERR", "detail": "permission denied"}]
+        with (
+            patch("extractor.surreal_db._run", return_value=err),
+            self.assertRaises(RuntimeError),
+        ):
+            surreal_db.kv_cache_add("lock:key", {})
+
+    def test_kv_cache_add_propagates_transport_failure(self):
+        with (
+            patch("extractor.surreal_db._run", side_effect=RuntimeError("ws closed")),
+            self.assertRaises(RuntimeError),
+        ):
+            surreal_db.kv_cache_add("lock:key", {})
+
+    def test_kv_cache_delete_checks_errors(self):
+        with (
+            patch("extractor.surreal_db._run", return_value=[{"status": "OK"}]),
+            patch("extractor.surreal_db._check_surreal_error") as mock_check,
+        ):
+            surreal_db.kv_cache_delete("k")
+        mock_check.assert_called_once()
+
+    def test_kv_cache_get_parses_json_string_value(self):
+        rows = [{"cache_value": '{"answer": 42}'}]
+        with (
+            patch("extractor.surreal_db._run", return_value=[]),
+            patch("extractor.surreal_db._first_result", return_value=rows),
+        ):
+            self.assertEqual(surreal_db.kv_cache_get("k"), {"answer": 42})
+
+    def test_kv_cache_get_returns_none_on_miss(self):
+        with (
+            patch("extractor.surreal_db._run", return_value=[]),
+            patch("extractor.surreal_db._first_result", return_value=[]),
+        ):
+            self.assertIsNone(surreal_db.kv_cache_get("missing"))
