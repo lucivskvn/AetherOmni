@@ -235,9 +235,10 @@ def document_task_still_queued(task_name: str | None) -> bool:
 
     Used by the stale-task reaper to distinguish a PENDING document that is
     genuinely waiting in the queue from one whose delivery was lost. Returns
-    False when the task is gone, the name is missing, or the lookup itself
-    fails — an unverifiable task is conservatively treated as queued so a
-    transient API error cannot trigger a duplicate replacement enqueue.
+    False when the task is gone or the name is missing; returns True when the
+    task exists or the lookup itself fails — an unverifiable task is
+    conservatively treated as queued so a transient API error cannot trigger
+    a duplicate replacement enqueue.
     """
     if not task_name or settings.DEBUG or getattr(settings, "SURREALDB_OFFLINE", False):
         return False
