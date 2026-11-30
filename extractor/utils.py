@@ -15,6 +15,17 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Compatibility facade for cross-cutting helpers plus audit logging.
+
+Owned here: ``format_datetime``, route/header/knative constants,
+``AuditEvent``/``log_audit_event``/``broadcast_status_change``, and URL
+validation. Domain symbols are re-exported from their canonical satellite
+modules (``currency``, ``file_ingest``, ``file_markup``, ``export_generators``,
+``request_utils``, ``llm_gateway``, ``rag``) so ``extractor.utils.X`` and
+``mock.patch("extractor.utils.X")`` keep working for legacy call sites.
+New code should import from the satellite module directly — this module is
+not a second public API.
+"""
 
 from __future__ import annotations
 
@@ -52,23 +63,25 @@ KEY_CSRF_TRUSTED_ORIGINS = "csrf_trusted_origins"
 KNATIVE_MIN_SCALE = "autoscaling.knative.dev/minScale"
 KNATIVE_MAX_SCALE = "autoscaling.knative.dev/maxScale"
 
-# ── Re-exports from file satellites ───────────────────────────────────────────
+# ── Re-exports from file satellites (canonical modules, not the file_utils
+# facade, to avoid a facade-of-facades hop) ────────────────────────────────────
 from extractor.currency import format_localized_cost, get_locale_currency_details
-from extractor.file_utils import (
-    calculate_file_sha256,
-    clean_html_content,
+from extractor.export_generators import (
     generate_curated_csv_bundle,
     generate_curated_sqlite_bundle,
     generate_curated_zip_bundle,
     generate_sft_dataset_pairs,
     generate_sft_jsonl_bundle,
+)
+from extractor.file_ingest import (
+    calculate_file_sha256,
     process_csv_local,
     process_excel_local,
     process_json_local,
     process_pdf_local,
     process_txt_local,
-    render_markdown_to_html,
 )
+from extractor.file_markup import clean_html_content, render_markdown_to_html
 
 # ── Re-exports from llm_gateway.py ────────────────────────────────────────────
 from extractor.llm_gateway import (
