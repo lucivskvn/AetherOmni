@@ -8,9 +8,10 @@ generation all share one boundary instead of reaching into each other.
 from __future__ import annotations
 
 import re
-from typing import Any
 
 from django.utils.text import slugify
+
+from extractor.document_record import ChunkRecord
 
 
 def _ingest_paragraph_into_chunks(
@@ -103,7 +104,7 @@ def _chunk_long_paragraph(paragraph: str, max_chunk_size: int, chunks: list[str]
 
 def build_chunk_payload(
     chunk_index: int, chunk_text: str, emb: list[float] | None, doc_language: str
-) -> tuple[dict[str, Any], int, str]:
+) -> tuple[ChunkRecord, int, str]:
     """Parse chunk markers and construct the SurrealDB chunk payload."""
     page_match = re.search(r"## Page (\d+)", chunk_text, re.IGNORECASE)
     current_page = int(page_match.group(1)) if page_match else 1
@@ -111,7 +112,7 @@ def build_chunk_payload(
     current_chapter = chap_match.group(1).strip() if chap_match else ""
     anchor_slug = f"page-{current_page}" if not current_chapter else f"p{current_page}-{slugify(current_chapter[:30])}"
 
-    payload = {
+    payload: ChunkRecord = {
         "chunk_index": chunk_index,
         "content": chunk_text,
         "token_count": len(chunk_text.split()),

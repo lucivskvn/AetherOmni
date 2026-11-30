@@ -30,6 +30,7 @@ from typing import Any
 
 from django.utils.text import slugify
 
+from extractor.document_record import ChunkRecord
 from extractor.file_markup import _build_yaml_frontmatter, _get_doc_field_str
 from extractor.surreal_offline_store import is_offline
 
@@ -336,7 +337,7 @@ def generate_curated_zip_bundle(
 
 
 def _build_sft_pair(
-    doc_info: tuple[str, str, str, str, str, str, str, str], chunk_item: dict[str, Any]
+    doc_info: tuple[str, str, str, str, str, str, str, str], chunk_item: ChunkRecord
 ) -> dict[str, Any] | None:
     doc_uuid, title, author, language, publisher, publication_year, doi, license_type = doc_info
     chunk_content = str(chunk_item.get("content") or "")
@@ -381,7 +382,7 @@ def _build_sft_pair(
     }
 
 
-def _offline_doc_chunks(doc: Any) -> list[dict[str, Any]]:
+def _offline_doc_chunks(doc: Any) -> list[ChunkRecord]:
     """Re-chunk an offline document's markdown into export payloads (unbounded)."""
     from extractor.document_chunking import build_chunk_payload, chunk_document_semantically
 
@@ -396,7 +397,7 @@ def _offline_doc_chunks(doc: Any) -> list[dict[str, Any]]:
     return [build_chunk_payload(idx, raw_text, None, lang)[0] for idx, raw_text in enumerate(raw_chunks)]
 
 
-def _get_doc_chunks(doc: Any, doc_uuid: str, limit: int) -> list[dict[str, Any]]:
+def _get_doc_chunks(doc: Any, doc_uuid: str, limit: int) -> list[ChunkRecord]:
 
     from extractor import surreal_db
 

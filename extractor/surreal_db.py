@@ -29,7 +29,7 @@ from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from surrealdb import AsyncSurreal
 
-from extractor.document_record import DocumentRecord
+from extractor.document_record import DocumentRecord, SystemSettingsRecord
 from extractor.surreal_offline_store import (  # noqa: F401
     is_offline,
     offline_chunks as _offline_chunks,
@@ -102,7 +102,7 @@ def _model_to_dict(doc) -> DocumentRecord:
     )
 
 
-def _settings_to_dict(settings_obj) -> dict[str, Any]:
+def _settings_to_dict(settings_obj) -> SystemSettingsRecord:
     if not settings_obj:
         return {}
     return {

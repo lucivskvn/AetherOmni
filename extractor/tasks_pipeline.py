@@ -20,7 +20,7 @@ from django.utils import timezone
 
 from extractor import surreal_db
 from extractor.document_chunking import build_chunk_payload, chunk_document_semantically
-from extractor.document_record import DocumentRecord
+from extractor.document_record import ChunkRecord, DocumentRecord
 from extractor.llm_gateway import check_budget_and_api_limit, run_stage2_editorial_refinement
 from extractor.models import DocumentStatus
 from extractor.rag import generate_surreal_embeddings
@@ -335,7 +335,7 @@ def _complete_stage3_empty_chunks(doc: DocumentRecord, doc_uuid: str, retention_
 
 
 def _complete_stage3_chunks(
-    doc: DocumentRecord, doc_uuid: str, chunks: list[str], chunk_payloads: list[dict], retention_days: int
+    doc: DocumentRecord, doc_uuid: str, chunks: list[str], chunk_payloads: list[ChunkRecord], retention_days: int
 ) -> DocumentRecord | None:
     """Handle stage 3 completion when semantic chunks are successfully generated."""
     surreal_db.recreate_chunks(doc_uuid, chunk_payloads)

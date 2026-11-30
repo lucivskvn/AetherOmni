@@ -17,7 +17,7 @@ from decimal import Decimal
 from typing import Any, cast
 
 from extractor import surreal_offline_store
-from extractor.document_record import DocumentRecord
+from extractor.document_record import ChunkRecord, DocumentRecord, SystemSettingsRecord
 from extractor.surreal_offline_store import is_offline
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, PENDING_OPERATION
 
@@ -973,7 +973,7 @@ _SYSTEM_SETTINGS_CACHE_KEY = "surreal:system_settings"
 _SYSTEM_SETTINGS_CACHE_TTL = 30
 
 
-def get_system_settings() -> dict[str, Any]:
+def get_system_settings() -> SystemSettingsRecord:
     """Get the global system settings record. Creates default if missing."""
 
     from extractor import surreal_db
@@ -993,7 +993,7 @@ def get_system_settings() -> dict[str, Any]:
     if cached is not None:
         # Return a copy: callers may mutate the dict (e.g. settings migration
         # flows), and the cached object must stay pristine for other readers.
-        return dict(cached)
+        return cast(SystemSettingsRecord, dict(cached))
 
     sql = "SELECT * FROM system_settings:1;"
     rows = surreal_db._first_result(surreal_db._run(sql))
@@ -1024,7 +1024,7 @@ ALLOWED_SETTINGS_KEYS = frozenset(
 )
 
 
-def save_system_settings(data: dict) -> dict[str, Any]:
+def save_system_settings(data: dict) -> SystemSettingsRecord:
     """Upsert system settings record in SurrealDB."""
 
     from extractor import surreal_db
@@ -1256,7 +1256,7 @@ def _compensating_delete_chunks(doc_uuid: str) -> None:
         )
 
 
-def recreate_chunks(doc_uuid: str, chunk_payloads: list[dict]) -> None:
+def recreate_chunks(doc_uuid: str, chunk_payloads: list[ChunkRecord]) -> None:
     """
     Replace all chunks for a document.
 
@@ -1275,24 +1275,25 @@ def recreate_chunks(doc_uuid: str, chunk_payloads: list[dict]) -> None:
     from extractor import surreal_db
 
     doc_uuid = str(doc_uuid)
+    payloads: list[dict[str, Any]] = [dict(c) for c in chunk_payloads]
 
     if is_offline():
-        surreal_offline_store.offline_chunks[doc_uuid] = chunk_payloads
+        surreal_offline_store.offline_chunks[doc_uuid] = payloads
         # Execute mock run if patched in tests
-        surreal_db._run("INSERT INTO chunks $payloads;", {"payloads": chunk_payloads})
+        surreal_db._run("INSERT INTO chunks $payloads;", {"payloads": payloads})
         return
 
-    for chunk in chunk_payloads:
+    for chunk in payloads:
         chunk["doc_uuid"] = doc_uuid
 
     # First, atomically delete all existing chunks for this document
     fenced_out = not _write_chunks_guarded(doc_uuid)
 
-    if not chunk_payloads:
+    if not payloads:
         return
 
     try:
-        fenced_out = _insert_chunk_batches(doc_uuid, chunk_payloads) or fenced_out
+        fenced_out = _insert_chunk_batches(doc_uuid, payloads) or fenced_out
     except Exception:
         # Batches commit independently (payload-size limit prevents a single
         # transaction), so a mid-loop failure would otherwise leave a partial
@@ -1382,7 +1383,7 @@ def count_documents_chunks(doc_uuids: list[str]) -> dict[str, int]:
     return dict.fromkeys(doc_uuids, 0)
 
 
-def get_document_chunks(doc_uuid: str, limit: int = 100, start: int = 0) -> list[dict[str, Any]]:
+def get_document_chunks(doc_uuid: str, limit: int = 100, start: int = 0) -> list[ChunkRecord]:
     """Retrieve chunks for a document ordered by chunk_index."""
     from extractor import surreal_db
 
@@ -1396,7 +1397,9 @@ def get_document_chunks(doc_uuid: str, limit: int = 100, start: int = 0) -> list
         if isinstance(result, list) and result:
             return result
         chunks = surreal_offline_store.offline_chunks.get(doc_uuid, [])
-        return sorted(chunks, key=lambda x: int(x.get("chunk_index", 0)))[start : start + limit]
+        return cast(list[ChunkRecord], sorted(chunks, key=lambda x: int(x.get("chunk_index", 0))))[
+            start : start + limit
+        ]
 
     sql = "SELECT * FROM chunks WHERE doc_uuid = $doc_uuid ORDER BY chunk_index ASC LIMIT $limit START $start;"
     result = surreal_db._first_result(surreal_db._run(sql, {"doc_uuid": doc_uuid, "limit": limit, "start": start}))
@@ -1405,7 +1408,7 @@ def get_document_chunks(doc_uuid: str, limit: int = 100, start: int = 0) -> list
     return []
 
 
-def get_document_all_chunks(doc_uuid: str) -> list[dict[str, Any]]:
+def get_document_all_chunks(doc_uuid: str) -> list[ChunkRecord]:
     """Retrieve every chunk for a document in one query.
 
     Unlike surreal_db.get_document_chunks this applies no LIMIT, so callers needing a
@@ -1423,7 +1426,7 @@ def get_document_all_chunks(doc_uuid: str) -> list[dict[str, Any]]:
         if isinstance(result, list) and result:
             return result
         chunks = surreal_offline_store.offline_chunks.get(doc_uuid, [])
-        return sorted(chunks, key=lambda x: int(x.get("chunk_index", 0)))
+        return cast(list[ChunkRecord], sorted(chunks, key=lambda x: int(x.get("chunk_index", 0))))
 
     sql = "SELECT * FROM chunks WHERE doc_uuid = $doc_uuid ORDER BY chunk_index ASC;"
     result = surreal_db._first_result(surreal_db._run(sql, {"doc_uuid": doc_uuid}))
@@ -1451,13 +1454,13 @@ def clone_chunks(source_uuid: str, target_uuid: str) -> None:
     # Single atomic read: paginated windows can straddle a concurrent
     # re-embed's delete+insert cycle and mix two chunk generations into the
     # dedup target (AUD-356 follow-up).
-    source_chunks = surreal_db.get_document_all_chunks(source_uuid)
-    if not source_chunks:
+    stored_chunks = surreal_db.get_document_all_chunks(source_uuid)
+    if not stored_chunks:
         return
 
-    new_payloads = []
-    for c in source_chunks:
-        payload = {
+    new_payloads: list[ChunkRecord] = []
+    for c in stored_chunks:
+        payload: ChunkRecord = {
             "doc_uuid": target_uuid,
             "chunk_index": c.get("chunk_index", 0),
             "content": c.get("content", ""),

@@ -48,3 +48,26 @@ class DocumentRecord(TypedDict, total=False):
     expires_at: Any
     created_at: Any
     updated_at: Any
+
+
+class ChunkRecord(TypedDict, total=False):
+    """A ``chunks`` table row as stored by the document-store facade."""
+
+    doc_uuid: str
+    chunk_index: int
+    content: str
+    token_count: int
+    language: str
+    page_number: int | None
+    chapter_title: str | None
+    anchor_id: str | None
+    embedding: list[float] | None
+    created_at: Any
+
+
+class SystemSettingsRecord(TypedDict, total=False):
+    """The ``system_settings`` singleton row (monthly_budget_usd, selected_model, currency)."""
+
+    monthly_budget_usd: float
+    selected_model: str
+    currency: str
