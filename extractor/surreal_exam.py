@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -26,6 +27,19 @@ from django.conf import settings
 # ── KORDA Lane 2: Quiz Studio & FSRS Attempt Persistence ─────────────────────
 
 FIELD_FSRS_DIFFICULTY = "fsrs_difficulty"
+
+
+@dataclass(frozen=True)
+class ExamAttempt:
+    """Payload for record_attempt: one graded exam-item response in a session."""
+
+    attempt_id: str
+    session_id: str
+    item_id: str
+    owner_id: str
+    is_correct: bool
+    rating: int = 3
+    response_ms: int = 0
 
 
 def _normalize_exam_item_payload(item: dict[str, Any]) -> dict[str, Any]:
@@ -196,19 +210,17 @@ def _apply_offline_fsrs(
     item["fsrs_due_at"] = datetime.now(UTC) + timedelta(days=interval_days)
 
 
-def record_attempt(
-    *,
-    attempt_id: str,
-    session_id: str,
-    item_id: str,
-    owner_id: str,
-    is_correct: bool,
-    rating: int = 3,
-    response_ms: int = 0,
-) -> bool:
+def record_attempt(attempt: ExamAttempt) -> bool:
     from extractor import surreal_db
 
     """Record an exam attempt idempotently; SurrealDB evt_attempt_fsrs_update updates FSRS automatically."""
+    attempt_id = attempt.attempt_id
+    session_id = attempt.session_id
+    item_id = attempt.item_id
+    owner_id = attempt.owner_id
+    is_correct = attempt.is_correct
+    rating = attempt.rating
+    response_ms = attempt.response_ms
     safe_rating = max(1, min(int(rating), 4))
     safe_ms = max(0, int(response_ms))
     if getattr(settings, "SURREALDB_OFFLINE", False):

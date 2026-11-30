@@ -512,14 +512,16 @@ def _digitalize_gcs_object(payload: dict, bucket_name: str, object_name: str) ->
     version = surreal_db.get_next_source_version(meta["owner_id"], meta["doc_slug"])
 
     saved_source = surreal_db.upsert_source(
-        source_id=meta["source_id"],
-        doc_slug=meta["doc_slug"],
-        owner_id=meta["owner_id"],
-        title=meta["title"],
-        mime_type=meta["mime_type"],
-        gcs_uri=meta["gcs_uri"],
-        sha256=meta["sha256"],
-        version=version,
+        surreal_db.SourceUpsert(
+            source_id=meta["source_id"],
+            doc_slug=meta["doc_slug"],
+            owner_id=meta["owner_id"],
+            title=meta["title"],
+            mime_type=meta["mime_type"],
+            gcs_uri=meta["gcs_uri"],
+            sha256=meta["sha256"],
+            version=version,
+        )
     )
     # upsert_source may converge a retry onto the existing version; anchors
     # must be written under the version actually persisted (AUD-264/285).

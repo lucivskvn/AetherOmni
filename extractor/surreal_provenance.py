@@ -12,11 +12,42 @@ semantics.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any
 
 from django.conf import settings
 
 _ANCHOR_ID_SAFE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,200}$")
+
+
+@dataclass(frozen=True)
+class SourceUpsert:
+    """Payload for upsert_source: fields of the canonical owner-scoped source node."""
+
+    source_id: str
+    doc_slug: str
+    owner_id: str
+    title: str
+    mime_type: str
+    gcs_uri: str
+    sha256: str
+    version: int = 1
+    custom_time: str | None = None
+
+
+@dataclass(frozen=True)
+class CrystalGrounding:
+    """Payload for create_crystal_with_provenance: crystal fields plus anchor grounding."""
+
+    crystal_id: str
+    owner_id: str
+    doc_slug: str
+    title: str
+    summary: str
+    anchor_ids: list[str]
+    status: str = "verified"
+    tags: list[str] | None = None
+
 
 # ── KORDA Lane 1: Provenance Graph & Hybrid Anchor Retrieval ─────────────────
 
@@ -42,21 +73,19 @@ def get_next_source_version(owner_id: str, doc_slug: str) -> int:
     return 1
 
 
-def upsert_source(
-    *,
-    source_id: str,
-    doc_slug: str,
-    owner_id: str,
-    title: str,
-    mime_type: str,
-    gcs_uri: str,
-    sha256: str,
-    version: int = 1,
-    custom_time: str | None = None,
-) -> dict[str, Any]:
+def upsert_source(source: SourceUpsert) -> dict[str, Any]:
     from extractor import surreal_db
 
     """Create or update a canonical owner-scoped source node in SurrealDB."""
+    source_id = source.source_id
+    doc_slug = source.doc_slug
+    owner_id = source.owner_id
+    title = source.title
+    mime_type = source.mime_type
+    gcs_uri = source.gcs_uri
+    sha256 = source.sha256
+    version = source.version
+    custom_time = source.custom_time
     if getattr(settings, "SURREALDB_OFFLINE", False):
         existing = surreal_db._test_korda_sources.get(source_id)
         if existing and existing.get("owner_id") != str(owner_id):
@@ -357,20 +386,18 @@ def tombstone_source(source_id: str, owner_id: str) -> bool:
     return bool(rows)
 
 
-def create_crystal_with_provenance(
-    *,
-    crystal_id: str,
-    owner_id: str,
-    doc_slug: str,
-    title: str,
-    summary: str,
-    anchor_ids: list[str],
-    status: str = "verified",
-    tags: list[str] | None = None,
-) -> dict[str, Any]:
+def create_crystal_with_provenance(crystal: CrystalGrounding) -> dict[str, Any]:
     from extractor import surreal_db
 
     """Create a crystal record and RELATE grounded_in edges to owner-verified supporting anchors."""
+    crystal_id = crystal.crystal_id
+    owner_id = crystal.owner_id
+    doc_slug = crystal.doc_slug
+    title = crystal.title
+    summary = crystal.summary
+    anchor_ids = crystal.anchor_ids
+    status = crystal.status
+    tags = crystal.tags
     dedup_aids = list(dict.fromkeys(str(a) for a in (anchor_ids or []) if a))
     safe_status = status if status in {"draft", "verified", "archived"} else "draft"
     if getattr(settings, "SURREALDB_OFFLINE", False):

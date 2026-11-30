@@ -2142,6 +2142,7 @@ from extractor.surreal_cache import (  # noqa: F401
 )
 from extractor.surreal_exam import (  # noqa: F401
     FIELD_FSRS_DIFFICULTY,
+    ExamAttempt,
     _apply_offline_fsrs,
     _normalize_exam_item_payload,
     _offline_get_anchors_by_ids,
@@ -2169,6 +2170,8 @@ from extractor.surreal_memory import (  # noqa: F401
     search_user_memories,
 )
 from extractor.surreal_provenance import (  # noqa: F401
+    CrystalGrounding,
+    SourceUpsert,
     _build_anchor_payloads,
     _offline_search_anchors,
     _persist_offline_anchors,

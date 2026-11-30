@@ -130,13 +130,15 @@ class QuizGenerateAPIView(LoginRequiredMixin, View):
             if not crystals:
                 return JsonResponse({"error": "No verified crystals available for quiz generation."}, status=400)
             items = quiz_studio.generate_and_persist_quiz(
-                owner_id=actor_id,
-                crystals=crystals,
-                difficulty=str(body.get("difficulty") or "Medium"),
-                count=count,
-                formats=[str(f) for f in raw_formats[:4]],
-                focus_prompt=str(body.get("focus_prompt") or "")[:500],
-                blueprint_weights=weights if isinstance(weights, dict) else None,
+                quiz_studio.QuizGenerationRequest(
+                    owner_id=actor_id,
+                    crystals=crystals,
+                    difficulty=str(body.get("difficulty") or "Medium"),
+                    count=count,
+                    formats=[str(f) for f in raw_formats[:4]],
+                    focus_prompt=str(body.get("focus_prompt") or "")[:500],
+                    blueprint_weights=weights if isinstance(weights, dict) else None,
+                )
             )
         except (ValueError, RuntimeError, llm_gateway.APIError) as exc:
             logger.warning("[QuizGenerate] Generation unavailable for actor=%s: %s", actor_id, exc)
@@ -300,14 +302,16 @@ class CrystalSynthesizeAPIView(LoginRequiredMixin, View):
 
         try:
             crystal = surreal_db.create_crystal_with_provenance(
-                crystal_id=uuid.uuid4().hex[:16],
-                owner_id=actor_id,
-                doc_slug=parsed["doc_slug"],
-                title=parsed["title"],
-                summary=parsed["summary"],
-                anchor_ids=parsed["anchor_ids"],
-                status="verified",
-                tags=parsed["tags"],
+                surreal_db.CrystalGrounding(
+                    crystal_id=uuid.uuid4().hex[:16],
+                    owner_id=actor_id,
+                    doc_slug=parsed["doc_slug"],
+                    title=parsed["title"],
+                    summary=parsed["summary"],
+                    anchor_ids=parsed["anchor_ids"],
+                    status="verified",
+                    tags=parsed["tags"],
+                )
             )
         except Exception as exc:
             logger.exception("[CrystalSynthesize] Failed for actor=%s: %s", actor_id, exc)

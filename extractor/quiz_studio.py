@@ -8,6 +8,7 @@ import math
 import random
 import re
 import uuid
+from dataclasses import dataclass
 from typing import Any
 
 from django.conf import settings
@@ -18,6 +19,21 @@ logger = logging.getLogger(__name__)
 
 SUPPORTED_FORMATS = ("MCQ", "Multi-Select", "Short Answer", "Fill-in-the-Blank")
 SUPPORTED_DIFFICULTIES = ("Easy", "Medium", "Hard")
+
+
+@dataclass(frozen=True)
+class QuizGenerationRequest:
+    """Payload for generate_and_persist_quiz: grounding crystals plus generation knobs."""
+
+    owner_id: str
+    crystals: list[dict[str, Any]]
+    difficulty: str = "Medium"
+    count: int = 5
+    formats: list[str] | None = None
+    focus_prompt: str = ""
+    blueprint_weights: dict[str, float] | None = None
+
+
 KEY_DISTRACTOR_RATIONALES = "distractor_rationales"
 
 
@@ -105,17 +121,15 @@ def _record_quiz_generation_spend(model_name: str, response: Any) -> None:
         logger.warning("[QuizStudio] Failed to record generation spend: %s", exc)
 
 
-def generate_and_persist_quiz(
-    *,
-    owner_id: str,
-    crystals: list[dict[str, Any]],
-    difficulty: str = "Medium",
-    count: int = 5,
-    formats: list[str] | None = None,
-    focus_prompt: str = "",
-    blueprint_weights: dict[str, float] | None = None,
-) -> list[dict[str, Any]]:
+def generate_and_persist_quiz(request: QuizGenerationRequest) -> list[dict[str, Any]]:
     """Generate persistent quiz items grounded in crystals + anchors (two-tier Gemini routing)."""
+    owner_id = request.owner_id
+    crystals = request.crystals
+    difficulty = request.difficulty
+    count = request.count
+    formats = request.formats
+    focus_prompt = request.focus_prompt
+    blueprint_weights = request.blueprint_weights
     if not crystals:
         return []
 
@@ -304,12 +318,14 @@ def _grade_single_item(
         item_rating = 3 if is_correct else 1
     attempt_id = f"{owner_id}:{session_id}:{item_id}" if session_id else uuid.uuid4().hex[:16]
     surreal_db.record_attempt(
-        attempt_id=attempt_id,
-        session_id=session_id,
-        item_id=item_id,
-        owner_id=owner_id,
-        is_correct=is_correct,
-        rating=item_rating,
+        surreal_db.ExamAttempt(
+            attempt_id=attempt_id,
+            session_id=session_id,
+            item_id=item_id,
+            owner_id=owner_id,
+            is_correct=is_correct,
+            rating=item_rating,
+        )
     )
     evidence = [_build_evidence_card(anchor_map[aid]) for aid in (item.get("anchor_ids") or []) if aid in anchor_map]
     return is_correct, {

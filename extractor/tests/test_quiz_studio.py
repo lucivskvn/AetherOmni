@@ -44,12 +44,14 @@ class QuizStudioTests(SimpleTestCase):
             patch("extractor.surreal_db.save_exam_items", return_value=1) as mock_save,
         ):
             items = quiz_studio.generate_and_persist_quiz(
-                owner_id="u1",
-                crystals=fake_crystals,
-                difficulty="Hard",
-                count=1,
-                formats=["MCQ"],
-                focus_prompt="Focus on serverless cost",
+                quiz_studio.QuizGenerationRequest(
+                    owner_id="u1",
+                    crystals=fake_crystals,
+                    difficulty="Hard",
+                    count=1,
+                    formats=["MCQ"],
+                    focus_prompt="Focus on serverless cost",
+                )
             )
 
         self.assertEqual(len(items), 1)

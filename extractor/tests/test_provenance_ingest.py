@@ -272,13 +272,15 @@ class ProvenanceIngestTests(TestCase):
         user = SimpleNamespace(is_authenticated=True, id=42, username="u42")
         with override_settings(SURREALDB_OFFLINE=True):
             surreal_db.upsert_source(
-                source_id="42:guide",
-                doc_slug="guide",
-                owner_id="42",
-                title="Guide",
-                mime_type="application/pdf",
-                gcs_uri="gs://b/raw/latest/42/guide/g.pdf",
-                sha256="abc",
+                surreal_db.SourceUpsert(
+                    source_id="42:guide",
+                    doc_slug="guide",
+                    owner_id="42",
+                    title="Guide",
+                    mime_type="application/pdf",
+                    gcs_uri="gs://b/raw/latest/42/guide/g.pdf",
+                    sha256="abc",
+                )
             )
             surreal_db.create_anchors_with_provenance(
                 source_id="42:guide",

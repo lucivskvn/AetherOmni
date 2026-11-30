@@ -157,23 +157,27 @@ class SurrealLiveContractTests(SimpleTestCase):
     def test_upsert_source_rejects_cross_owner_write(self) -> None:
         source_id = f"src-{uuid.uuid4().hex[:8]}"
         sdb.upsert_source(
-            source_id=source_id,
-            doc_slug="doc-1",
-            owner_id=self.owner_a,
-            title="Doc",
-            mime_type="application/pdf",
-            gcs_uri="gs://bucket/doc.pdf",
-            sha256="abc123",
+            sdb.SourceUpsert(
+                source_id=source_id,
+                doc_slug="doc-1",
+                owner_id=self.owner_a,
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://bucket/doc.pdf",
+                sha256="abc123",
+            )
         )
         with self.assertRaises(RuntimeError):
             sdb.upsert_source(
-                source_id=source_id,
-                doc_slug="doc-1",
-                owner_id=self.owner_b,
-                title="Hijack",
-                mime_type="application/pdf",
-                gcs_uri="gs://bucket/evil.pdf",
-                sha256="def456",
+                sdb.SourceUpsert(
+                    source_id=source_id,
+                    doc_slug="doc-1",
+                    owner_id=self.owner_b,
+                    title="Hijack",
+                    mime_type="application/pdf",
+                    gcs_uri="gs://bucket/evil.pdf",
+                    sha256="def456",
+                )
             )
 
     def test_tombstone_source_owner_fencing(self) -> None:
@@ -197,26 +201,30 @@ class SurrealLiveContractTests(SimpleTestCase):
 
         # Verified status with no owned anchors must degrade to draft.
         draft_crystal = sdb.create_crystal_with_provenance(
-            crystal_id=f"cry-{uuid.uuid4().hex[:8]}",
-            owner_id=self.owner_a,
-            doc_slug="doc-1",
-            title="Unanchored",
-            summary="No anchors",
-            anchor_ids=[],
-            status="verified",
+            sdb.CrystalGrounding(
+                crystal_id=f"cry-{uuid.uuid4().hex[:8]}",
+                owner_id=self.owner_a,
+                doc_slug="doc-1",
+                title="Unanchored",
+                summary="No anchors",
+                anchor_ids=[],
+                status="verified",
+            )
         )
         self.assertEqual(draft_crystal["status"], "draft")
 
         # Owned + foreign anchors: only the owned one may be linked.
         crystal_id = f"cry-{uuid.uuid4().hex[:8]}"
         crystal = sdb.create_crystal_with_provenance(
-            crystal_id=crystal_id,
-            owner_id=self.owner_a,
-            doc_slug="doc-1",
-            title="Anchored",
-            summary="Has anchors",
-            anchor_ids=[owned_anchor, foreign_anchor],
-            status="verified",
+            sdb.CrystalGrounding(
+                crystal_id=crystal_id,
+                owner_id=self.owner_a,
+                doc_slug="doc-1",
+                title="Anchored",
+                summary="Has anchors",
+                anchor_ids=[owned_anchor, foreign_anchor],
+                status="verified",
+            )
         )
         self.assertEqual(crystal["status"], "verified")
         edges = sdb._first_result(
