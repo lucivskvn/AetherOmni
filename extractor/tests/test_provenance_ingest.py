@@ -392,10 +392,15 @@ class ProvenanceIngestTests(TestCase):
             ),
         ):
             r1 = task_handlers._digitalize_gcs_object(payload, "test-bucket", "raw/latest/u99/spec/doc.pdf")
+            # A retry of the identical object (same gcs_uri + sha256) converges
+            # on the existing version; new content is required to bump it.
             r2 = task_handlers._digitalize_gcs_object(payload, "test-bucket", "raw/latest/u99/spec/doc.pdf")
+            payload_v3 = {**payload, "metadata": {"sha256": "sha-v3"}}
+            r3 = task_handlers._digitalize_gcs_object(payload_v3, "test-bucket", "raw/latest/u99/spec/doc.pdf")
         self.assertEqual(r1["version"], 1)
-        self.assertEqual(r2["version"], 2)
-        self.assertEqual(mock_spend.call_count, 2)
+        self.assertEqual(r2["version"], 1)
+        self.assertEqual(r3["version"], 2)
+        self.assertEqual(mock_spend.call_count, 3)
 
     @override_settings(DEBUG=True, GS_BUCKET_NAME="korda-media")
     def test_eventarc_budget_exceeded_is_acknowledged_not_retried(self):

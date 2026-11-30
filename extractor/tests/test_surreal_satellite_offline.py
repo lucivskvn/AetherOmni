@@ -1,0 +1,204 @@
+"""Offline-mode contract tests for the surreal_* satellite write paths.
+
+These exercise the SURREALDB_OFFLINE branches that back local development
+and the test suite: owner fencing, idempotent dedup, version supersession,
+and anchor enrichment — the behaviors production SurrealQL transactions
+mirror but offline dict stores must reproduce exactly.
+"""
+
+from __future__ import annotations
+
+from django.test import SimpleTestCase, override_settings
+
+from extractor import surreal_db
+
+
+class OfflineSatelliteStoreTests(SimpleTestCase):
+    def setUp(self):
+        for store in (
+            surreal_db._test_korda_sources,
+            surreal_db._test_korda_anchors,
+            surreal_db._test_korda_crystals,
+            surreal_db._test_korda_exam_items,
+        ):
+            store.clear()
+        surreal_db._test_korda_attempts.clear()
+
+    def tearDown(self):
+        self.setUp()
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_upsert_source_offline_owner_fencing_and_version(self):
+        first = surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://b/raw/latest/u1/doc/a.pdf",
+                sha256="aaa",
+            )
+        )
+        self.assertEqual(first["version"], 1)
+        self.assertEqual(first["gcs_status"], "active")
+
+        # Same content re-ingest converges on the existing version.
+        retry = surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                title="Doc v2",
+                mime_type="application/pdf",
+                gcs_uri="gs://b/raw/latest/u1/doc/a.pdf",
+                sha256="aaa",
+                version=5,
+            )
+        )
+        self.assertEqual(retry["version"], 1)
+
+        # A different owner cannot hijack the record.
+        with self.assertRaises(PermissionError):
+            surreal_db.upsert_source(
+                surreal_db.SourceUpsert(
+                    source_id="u1:doc",
+                    doc_slug="doc",
+                    owner_id="u2",
+                    title="Hijack",
+                    mime_type="application/pdf",
+                    gcs_uri="gs://b/evil.pdf",
+                    sha256="bbb",
+                )
+            )
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_tombstone_source_offline_owner_fencing(self):
+        surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://b/raw/latest/u1/doc/a.pdf",
+                sha256="aaa",
+            )
+        )
+        self.assertIsNone(surreal_db.tombstone_source("u1:doc", "u2"))
+        tombstoned = surreal_db.tombstone_source("u1:doc", "u1")
+        self.assertIsNotNone(tombstoned)
+        self.assertEqual(tombstoned["gcs_status"], "purged")
+        self.assertEqual(tombstoned["gcs_uri"], "")
+        # sha256 is preserved for dedup forensics.
+        self.assertEqual(tombstoned["sha256"], "aaa")
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_crystal_grounding_offline_verified_requires_owned_anchor(self):
+        surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://b/x.pdf",
+                sha256="aaa",
+            )
+        )
+        surreal_db.create_anchors_with_provenance(
+            source_id="u1:doc",
+            doc_slug="doc",
+            owner_id="u1",
+            version=1,
+            anchors=[{"anchor_id": "anc-1", "quote": "verbatim", "page_num": 1}],
+        )
+        # Foreign owner's anchor must not ground a verified crystal.
+        foreign = surreal_db.CrystalGrounding(
+            crystal_id="c1",
+            owner_id="u1",
+            doc_slug="doc",
+            title="T",
+            summary="S",
+            anchor_ids=["u1:doc:anc-1", "anc-missing"],
+            status="verified",
+        )
+        crystal = surreal_db.create_crystal_with_provenance(foreign)
+        self.assertEqual(crystal["status"], "verified")
+        self.assertEqual(crystal["anchor_ids"], ["u1:doc:anc-1"])
+
+        unanchored = surreal_db.create_crystal_with_provenance(
+            surreal_db.CrystalGrounding(
+                crystal_id="c2",
+                owner_id="u1",
+                doc_slug="doc",
+                title="T2",
+                summary="S2",
+                anchor_ids=[],
+                status="verified",
+            )
+        )
+        self.assertEqual(unanchored["status"], "draft")
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_record_attempt_offline_dedup_and_rating_update(self):
+        surreal_db.save_exam_items(
+            "u1",
+            [
+                {
+                    "item_id": "item-1",
+                    "topic": "T",
+                    "difficulty": "Easy",
+                    "item_format": "MCQ",
+                    "stem": "Q?",
+                    "choices": ["A", "B"],
+                    "correct_answer": "A",
+                }
+            ],
+        )
+        attempt = surreal_db.ExamAttempt(
+            attempt_id="att-1",
+            session_id="sess-1",
+            item_id="item-1",
+            owner_id="u1",
+            is_correct=True,
+            rating=4,
+        )
+        self.assertTrue(surreal_db.record_attempt(attempt))
+        # Idempotent: same session+item+owner is a no-op.
+        self.assertFalse(surreal_db.record_attempt(attempt))
+        self.assertEqual(len(surreal_db._test_korda_attempts), 1)
+
+        updated = surreal_db.update_attempt_rating(session_id="sess-1", item_id="item-1", owner_id="u1", rating=2)
+        self.assertIsNotNone(updated)
+        self.assertEqual(updated["rating"], 2)
+        self.assertIsNone(
+            surreal_db.update_attempt_rating(session_id="sess-1", item_id="item-1", owner_id="u2", rating=1)
+        )
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_get_anchors_by_ids_offline_enriches_from_source(self):
+        surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                title="Source Title",
+                mime_type="application/pdf",
+                gcs_uri="gs://b/x.pdf",
+                sha256="aaa",
+            )
+        )
+        surreal_db.create_anchors_with_provenance(
+            source_id="u1:doc",
+            doc_slug="doc",
+            owner_id="u1",
+            version=1,
+            anchors=[{"anchor_id": "anc-1", "quote": "q", "page_num": 2}],
+        )
+        anchors = surreal_db.get_anchors_by_ids(["u1:doc:anc-1"], "u1")
+        self.assertIn("u1:doc:anc-1", anchors)
+        self.assertEqual(anchors["u1:doc:anc-1"]["source_title"], "Source Title")
+        self.assertEqual(anchors["u1:doc:anc-1"]["gcs_uri"], "gs://b/x.pdf")
+        # Owner fencing: another tenant sees nothing.
+        self.assertEqual(surreal_db.get_anchors_by_ids(["u1:doc:anc-1"], "u2"), {})

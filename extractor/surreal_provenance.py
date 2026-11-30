@@ -90,6 +90,10 @@ def upsert_source(source: SourceUpsert) -> dict[str, Any]:
         existing = surreal_db._test_korda_sources.get(source_id)
         if existing and existing.get("owner_id") != str(owner_id):
             raise PermissionError("Source record belongs to a different owner.")
+        # Mirror the SurrealQL $same_content rule: an idempotent re-ingest of
+        # the same object (same gcs_uri + sha256) keeps the existing version
+        # instead of minting a new anchor-less version (AUD-264/AUD-285).
+        same_content = existing and existing.get("gcs_uri") == gcs_uri and existing.get("sha256") == sha256
         rec = {
             "source_id": source_id,
             "doc_slug": doc_slug,
@@ -99,7 +103,13 @@ def upsert_source(source: SourceUpsert) -> dict[str, Any]:
             "gcs_uri": gcs_uri,
             "gcs_status": "active",
             "sha256": sha256,
-            "version": max(int(version), int(existing.get("version") or 1)) if existing else int(version),
+            "version": (
+                int(existing.get("version") or 1)
+                if same_content
+                else max(int(version), int(existing.get("version") or 1))
+                if existing
+                else int(version)
+            ),
             "status": "active",
             "custom_time": custom_time,
         }
