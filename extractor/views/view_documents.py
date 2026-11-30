@@ -13,6 +13,7 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.cache import never_cache
 
+import extractor.views.view_common as view_common
 from extractor import surreal_db
 from extractor.currency import format_localized_cost, get_locale_currency_details
 from extractor.llm_gateway import APPLICATION_JSON
@@ -27,7 +28,6 @@ from extractor.task_state import (
     REEMBED_DOCUMENT_TASK,
 )
 from extractor.utils import HEADER_X_REQUESTED_WITH, VALUE_XML_HTTP_REQUEST, broadcast_status_change
-from extractor.views import view_common
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 

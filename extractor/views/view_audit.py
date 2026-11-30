@@ -12,10 +12,10 @@ from django.db.models import Q
 from django.shortcuts import render
 from django.views import View
 
+import extractor.views.view_common as view_common
 from extractor import surreal_db
 from extractor.models import AuditAction, AuditLog
 from extractor.surreal_offline_store import is_offline
-from extractor.views import view_common
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 

@@ -11,6 +11,7 @@ from django.shortcuts import redirect
 from django.utils import timezone
 from django.views import View
 
+import extractor.views.view_common as view_common
 from extractor import surreal_db
 from extractor.document_record import DocumentRecord
 from extractor.file_ingest import calculate_file_sha256
@@ -19,7 +20,6 @@ from extractor.models import AuditAction, DocumentStatus
 from extractor.request_utils import get_client_ip
 from extractor.task_state import IN_FLIGHT_STATUSES, PENDING_OPERATION, PROCESS_DOCUMENT_TASK
 from extractor.utils import broadcast_status_change
-from extractor.views import view_common
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 

@@ -16,10 +16,10 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_http_methods
 
+import extractor.views.view_common as view_common
 from extractor.captcha import verify_turnstile_token
 from extractor.llm_gateway import APPLICATION_JSON
 from extractor.request_utils import get_client_ip
-from extractor.views import view_common
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 

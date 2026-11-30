@@ -244,7 +244,7 @@ def _defer_digitalization(payload: dict, bucket_name: str, object_name: str) -> 
             {"bucket": bucket_name, "name": object_name, "event": payload},
             countdown=DEFERRED_DIGITALIZATION_COUNTDOWN,
         )
-    except Exception as exc:
+    except Exception:
         # The defer is the only durable retry path for a budget-deferred raw/
         # object; swallowing the enqueue failure would ack the Eventarc
         # delivery and strand the object. Propagate so the delivery retries.

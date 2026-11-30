@@ -247,7 +247,7 @@ def get_service_config(service_name):
             body = he.read().decode("utf-8") if he.fp else ""
             logger.exception("GCP REST API describe HTTPError %d: %s for %s", he.code, body, safe_service)
             raise he
-        except Exception as e:
+        except Exception:
             logger.exception("GCP REST API describe failed for %s.", safe_service)
             raise
     else:
@@ -353,7 +353,7 @@ def update_service_scale(service_name, min_scale, max_scale):
             body = he.read().decode("utf-8") if he.fp else ""
             logger.exception("GCP REST API update HTTPError %d: %s for %s", he.code, body, safe_service)
             raise he
-        except Exception as e:
+        except Exception:
             logger.exception("GCP REST API update failed for %s.", safe_service)
             raise
     else:
@@ -377,7 +377,7 @@ def update_service_scale(service_name, min_scale, max_scale):
             ]
             output = subprocess.check_output(cmd, stderr=subprocess.STDOUT, env=_get_subprocess_env(), timeout=30)  # nosec B603
             return {"status": "success", "output": output.decode("utf-8")}
-        except Exception as e:
+        except Exception:
             logger.exception("Local gcloud update failed for %s.", safe_service)
             raise
 

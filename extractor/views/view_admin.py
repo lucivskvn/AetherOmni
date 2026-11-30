@@ -11,10 +11,10 @@ from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 from django.shortcuts import redirect
 from django.views import View
 
+import extractor.views.view_common as view_common
 from extractor import surreal_db
 from extractor.models import AuditAction
 from extractor.utils import KEY_CSRF_TRUSTED_ORIGINS
-from extractor.views import view_common
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
