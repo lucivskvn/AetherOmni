@@ -2,6 +2,7 @@ import re
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import yaml
 from django.test import TestCase
 
 from extractor import deployment
@@ -284,17 +285,43 @@ class ProductionDeploymentContractTestCase(TestCase):
         repo_root = Path(__file__).resolve().parents[2]
         return (repo_root.joinpath(*parts)).read_text(encoding="utf-8")
 
+    @classmethod
+    def _repo_yaml(cls, *parts: str):
+        return yaml.safe_load(cls._repo_file(*parts))
+
+    @staticmethod
+    def _count_in_yaml(node, needle: str) -> int:
+        """Count substring occurrences across every scalar in a parsed YAML tree."""
+        if isinstance(node, str):
+            return node.count(needle)
+        if isinstance(node, dict):
+            return sum(ProductionDeploymentContractTestCase._count_in_yaml(v, needle) for v in node.values())
+        if isinstance(node, list):
+            return sum(ProductionDeploymentContractTestCase._count_in_yaml(v, needle) for v in node)
+        return 0
+
+    @staticmethod
+    def _knative_spec(manifest) -> tuple[object, dict]:
+        """Return (timeoutSeconds, {env name: value}) from a Knative Service manifest."""
+        spec = manifest["spec"]["template"]["spec"]
+        container = spec["containers"][0]
+        env = {entry["name"]: entry.get("value") for entry in container.get("env", [])}
+        return spec.get("timeoutSeconds"), env
+
     def test_cloud_build_uses_the_pulumi_managed_bucket_and_runtime_account(self):
-        cloudbuild = self._repo_file("infra", "gcp", "cloudbuild.yaml")
         pulumi_program = self._repo_file("infra", "pulumi", "__main__.py")
 
         self.assertIn('name=f"{project}-media-korda"', pulumi_program)
         self.assertIn('name="GS_BUCKET_NAME", value=media_bucket.name', pulumi_program)
-        self.assertEqual(cloudbuild.count("GS_BUCKET_NAME=${PROJECT_ID}-media-korda"), 2)
+        cloudbuild_doc = self._repo_yaml("infra", "gcp", "cloudbuild.yaml")
+        self.assertEqual(self._count_in_yaml(cloudbuild_doc, "GS_BUCKET_NAME=${PROJECT_ID}-media-korda"), 2)
         self.assertEqual(
-            cloudbuild.count('RUNTIME_SERVICE_ACCOUNT="korda-runtime@${PROJECT_ID}.iam.gserviceaccount.com"'), 2
+            self._count_in_yaml(
+                cloudbuild_doc, 'RUNTIME_SERVICE_ACCOUNT="korda-runtime@${PROJECT_ID}.iam.gserviceaccount.com"'
+            ),
+            2,
         )
-        self.assertEqual(cloudbuild.count('--service-account="$${RUNTIME_SERVICE_ACCOUNT}"'), 2)
+        self.assertEqual(self._count_in_yaml(cloudbuild_doc, '--service-account="$${RUNTIME_SERVICE_ACCOUNT}"'), 2)
 
     def test_cloud_build_blocks_deployment_without_bucket_runtime_iam_contract(self):
         cloudbuild = self._repo_file("infra", "gcp", "cloudbuild.yaml")
@@ -311,18 +338,21 @@ class ProductionDeploymentContractTestCase(TestCase):
         """Web keeps the 900s ceiling; the worker must cover the 1740s Cloud
         Tasks dispatch deadline set in cloud_tasks.py, so it runs at 1800s."""
         pulumi_program = self._repo_file("infra", "pulumi", "__main__.py")
-        cloudbuild = self._repo_file("infra", "gcp", "cloudbuild.yaml")
-        service_manifest = self._repo_file("infra", "gcp", "service.yaml")
-        worker_manifest = self._repo_file("infra", "gcp", "service-worker.yaml")
+        cloudbuild_doc = self._repo_yaml("infra", "gcp", "cloudbuild.yaml")
+        service_manifest = self._repo_yaml("infra", "gcp", "service.yaml")
+        worker_manifest = self._repo_yaml("infra", "gcp", "service-worker.yaml")
 
         self.assertEqual(pulumi_program.count('name="GUNICORN_TIMEOUT", value="900"'), 1)
         self.assertEqual(pulumi_program.count('name="GUNICORN_TIMEOUT", value="1800"'), 1)
         self.assertIn('timeout="1800s"', pulumi_program)
-        self.assertEqual(cloudbuild.count("GUNICORN_TIMEOUT=900"), 1)
-        self.assertEqual(cloudbuild.count("GUNICORN_TIMEOUT=1800"), 1)
-        self.assertIn('- name: GUNICORN_TIMEOUT\n          value: "900"', service_manifest)
-        self.assertIn('- name: GUNICORN_TIMEOUT\n          value: "1800"', worker_manifest)
-        self.assertIn("timeoutSeconds: 1800", worker_manifest)
+        self.assertEqual(self._count_in_yaml(cloudbuild_doc, "GUNICORN_TIMEOUT=900"), 1)
+        self.assertEqual(self._count_in_yaml(cloudbuild_doc, "GUNICORN_TIMEOUT=1800"), 1)
+
+        _web_timeout, web_env = self._knative_spec(service_manifest)
+        worker_timeout, worker_env = self._knative_spec(worker_manifest)
+        self.assertEqual(web_env.get("GUNICORN_TIMEOUT"), "900")
+        self.assertEqual(worker_env.get("GUNICORN_TIMEOUT"), "1800")
+        self.assertEqual(worker_timeout, 1800)
 
     def test_pulumi_grants_deployer_preflight_reader_role(self):
         """The Cloud Build trigger identity must be able to run verify_gcp_prerequisites.py.
