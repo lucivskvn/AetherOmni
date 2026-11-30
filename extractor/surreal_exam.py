@@ -24,6 +24,8 @@ from typing import Any
 
 from django.conf import settings
 
+from extractor import surreal_offline_store
+
 # ── KORDA Lane 2: Quiz Studio & FSRS Attempt Persistence ─────────────────────
 
 FIELD_FSRS_DIFFICULTY = "fsrs_difficulty"
@@ -71,8 +73,8 @@ def save_exam_items(owner_id: str, items: list[dict[str, Any]], *, crystal_ids: 
 
     if getattr(settings, "SURREALDB_OFFLINE", False):
         for entry in normalized:
-            existing = surreal_db._test_korda_exam_items.get(str(entry["item_id"])) or {}
-            surreal_db._test_korda_exam_items[str(entry["item_id"])] = {
+            existing = surreal_offline_store.offline_korda_exam_items.get(str(entry["item_id"])) or {}
+            surreal_offline_store.offline_korda_exam_items[str(entry["item_id"])] = {
                 **existing,
                 **entry,
                 "owner_id": str(owner_id),
@@ -135,7 +137,7 @@ def list_exam_items(
         now_dt = datetime.now(UTC)
         all_rows = [
             it
-            for it in surreal_db._test_korda_exam_items.values()
+            for it in surreal_offline_store.offline_korda_exam_items.values()
             if it.get("owner_id") == str(owner_id)
             and (not difficulty or difficulty not in {"Easy", "Medium", "Hard"} or it.get("difficulty") == difficulty)
         ]
@@ -179,7 +181,7 @@ def get_exam_items_by_ids(owner_id: str, item_ids: list[str]) -> list[dict[str, 
     if getattr(settings, "SURREALDB_OFFLINE", False):
         return [
             it
-            for it in surreal_db._test_korda_exam_items.values()
+            for it in surreal_offline_store.offline_korda_exam_items.values()
             if it.get("owner_id") == str(owner_id) and str(it.get("item_id")) in wanted
         ]
     sql = "SELECT * FROM exam_item WHERE owner_id = $owner_id AND item_id INSIDE $item_ids;"
@@ -226,13 +228,13 @@ def record_attempt(attempt: ExamAttempt) -> bool:
     if getattr(settings, "SURREALDB_OFFLINE", False):
         if session_id and any(
             a.get("session_id") == session_id and a.get("item_id") == item_id and a.get("owner_id") == str(owner_id)
-            for a in surreal_db._test_korda_attempts
+            for a in surreal_offline_store.offline_korda_attempts
         ):
             return False
-        item = surreal_db._test_korda_exam_items.get(str(item_id))
+        item = surreal_offline_store.offline_korda_exam_items.get(str(item_id))
         pre_stab = float(item.get("fsrs_stability") or 1.0) if item else 1.0
         pre_diff = float(item.get(FIELD_FSRS_DIFFICULTY) or 5.0) if item else 5.0
-        surreal_db._test_korda_attempts.append(
+        surreal_offline_store.offline_korda_attempts.append(
             {
                 "attempt_id": attempt_id,
                 "session_id": session_id,
@@ -297,14 +299,14 @@ def update_attempt_rating(*, session_id: str, item_id: str, owner_id: str, ratin
 
     safe_rating = max(1, min(int(rating), 4))
     if getattr(settings, "SURREALDB_OFFLINE", False):
-        for att in surreal_db._test_korda_attempts:
+        for att in surreal_offline_store.offline_korda_attempts:
             if (
                 att.get("session_id") == session_id
                 and att.get("item_id") == item_id
                 and att.get("owner_id") == str(owner_id)
             ):
                 att["rating"] = safe_rating
-                item = surreal_db._test_korda_exam_items.get(str(item_id))
+                item = surreal_offline_store.offline_korda_exam_items.get(str(item_id))
                 if item and item.get("owner_id") == str(owner_id):
                     _apply_offline_fsrs(
                         item,
@@ -335,15 +337,14 @@ def update_attempt_rating(*, session_id: str, item_id: str, owner_id: str, ratin
 
 
 def _offline_get_anchors_by_ids(anchor_ids: list[str], owner_id: str) -> dict[str, dict[str, Any]]:
-    from extractor import surreal_db
 
     anchors_map: dict[str, dict[str, Any]] = {}
     for aid in anchor_ids:
-        anc = surreal_db._test_korda_anchors.get(str(aid))
+        anc = surreal_offline_store.offline_korda_anchors.get(str(aid))
         if not anc or anc.get("owner_id") != str(owner_id):
             continue
         enriched = dict(anc)
-        src = surreal_db._test_korda_sources.get(str(anc.get("source_id") or ""))
+        src = surreal_offline_store.offline_korda_sources.get(str(anc.get("source_id") or ""))
         if src:
             enriched.setdefault("gcs_uri", src.get("gcs_uri", ""))
             enriched.setdefault("gcs_status", src.get("gcs_status", "active"))

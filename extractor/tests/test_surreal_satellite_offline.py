@@ -10,19 +10,19 @@ from __future__ import annotations
 
 from django.test import SimpleTestCase, override_settings
 
-from extractor import surreal_db
+from extractor import surreal_db, surreal_offline_store
 
 
 class OfflineSatelliteStoreTests(SimpleTestCase):
     def setUp(self):
         for store in (
-            surreal_db._test_korda_sources,
-            surreal_db._test_korda_anchors,
-            surreal_db._test_korda_crystals,
-            surreal_db._test_korda_exam_items,
+            surreal_offline_store.offline_korda_sources,
+            surreal_offline_store.offline_korda_anchors,
+            surreal_offline_store.offline_korda_crystals,
+            surreal_offline_store.offline_korda_exam_items,
         ):
             store.clear()
-        surreal_db._test_korda_attempts.clear()
+        surreal_offline_store.offline_korda_attempts.clear()
 
     def tearDown(self):
         self.setUp()
@@ -167,7 +167,7 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
         self.assertTrue(surreal_db.record_attempt(attempt))
         # Idempotent: same session+item+owner is a no-op.
         self.assertFalse(surreal_db.record_attempt(attempt))
-        self.assertEqual(len(surreal_db._test_korda_attempts), 1)
+        self.assertEqual(len(surreal_offline_store.offline_korda_attempts), 1)
 
         updated = surreal_db.update_attempt_rating(session_id="sess-1", item_id="item-1", owner_id="u1", rating=2)
         self.assertIsNotNone(updated)

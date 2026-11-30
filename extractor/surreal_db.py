@@ -29,6 +29,14 @@ from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from surrealdb import AsyncSurreal
 
+from extractor.surreal_offline_store import (  # noqa: F401
+    offline_korda_attempts as _offline_attempts,
+    offline_chunks as _offline_chunks,
+    offline_korda_anchors as _offline_korda_anchors,
+    offline_korda_crystals as _offline_korda_crystals,
+    offline_korda_exam_items as _offline_korda_exam_items,
+    offline_korda_sources as _offline_korda_sources,
+)
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME
 
 logger = logging.getLogger(__name__)
@@ -37,14 +45,8 @@ document_task_name: ContextVar[str] = ContextVar("document_task_name", default="
 # ── Singleton connection pool ──────────────────────────────────────────────────
 # A single httpx.Client is shared across all threads (safe per httpx docs).
 # It maintains an internal connection pool, reusing TCP sockets on Keep-Alive.
-
-
-_test_chunks: dict[str, list[dict]] = {}
-_test_korda_sources: dict[str, dict[str, Any]] = {}
-_test_korda_anchors: dict[str, dict[str, Any]] = {}
-_test_korda_crystals: dict[str, dict[str, Any]] = {}
-_test_korda_exam_items: dict[str, dict[str, Any]] = {}
-_test_korda_attempts: list[dict[str, Any]] = []
+# Offline-mode backing stores are re-exported above under _offline_* names
+# for compatibility; the canonical owner is extractor.surreal_offline_store.
 
 
 def _parse_datetime_field(value: Any) -> datetime | Any:

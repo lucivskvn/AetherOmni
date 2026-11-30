@@ -15,6 +15,7 @@ import re
 from datetime import datetime
 from typing import Any
 
+from extractor import surreal_offline_store
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, PENDING_OPERATION
 
 logger = logging.getLogger(__name__)
@@ -1010,10 +1011,9 @@ def save_system_settings(data: dict) -> dict:
 
 
 def _delete_offline_document(doc_uuid: str) -> None:
-    from extractor import surreal_db
     from extractor.models import SourceDocument
 
-    surreal_db._test_chunks.pop(str(doc_uuid), None)
+    surreal_offline_store.offline_chunks.pop(str(doc_uuid), None)
     try:
         import uuid
 
@@ -1023,9 +1023,9 @@ def _delete_offline_document(doc_uuid: str) -> None:
         except ValueError:
             doc = SourceDocument.objects.get(id=int(doc_uuid))
         if doc and hasattr(doc, "uuid"):
-            surreal_db._test_chunks.pop(str(doc.uuid), None)
+            surreal_offline_store.offline_chunks.pop(str(doc.uuid), None)
         if doc and hasattr(doc, "id"):
-            surreal_db._test_chunks.pop(str(doc.id), None)
+            surreal_offline_store.offline_chunks.pop(str(doc.id), None)
         doc.delete()
     except SourceDocument.DoesNotExist, ValueError:
         pass
@@ -1214,7 +1214,7 @@ def recreate_chunks(doc_uuid: str, chunk_payloads: list[dict]) -> None:
     from django.conf import settings
 
     if getattr(settings, "SURREALDB_OFFLINE", False):
-        surreal_db._test_chunks[doc_uuid] = chunk_payloads
+        surreal_offline_store.offline_chunks[doc_uuid] = chunk_payloads
         # Execute mock run if patched in tests
         surreal_db._run("INSERT INTO chunks $payloads;", {"payloads": chunk_payloads})
         return
@@ -1256,7 +1256,7 @@ def delete_chunks(doc_uuid: str) -> None:
     from django.conf import settings
 
     if getattr(settings, "SURREALDB_OFFLINE", False):
-        surreal_db._test_chunks.pop(doc_uuid, None)
+        surreal_offline_store.offline_chunks.pop(doc_uuid, None)
         surreal_db._run("DELETE FROM chunks WHERE doc_uuid = $doc_uuid;", {"doc_uuid": doc_uuid})
         return
 
@@ -1278,7 +1278,7 @@ def count_document_chunks(doc_uuid: str) -> int:
         results = surreal_db._first_result(surreal_db._run(sql, {"doc_uuid": doc_uuid}))
         if results:
             return results[0].get("n", 0)
-        return len(surreal_db._test_chunks.get(doc_uuid, []))
+        return len(surreal_offline_store.offline_chunks.get(doc_uuid, []))
 
     sql = "SELECT count() AS n FROM chunks WHERE doc_uuid = $doc_uuid GROUP ALL;"
     results = surreal_db._first_result(surreal_db._run(sql, {"doc_uuid": doc_uuid}))
@@ -1311,7 +1311,7 @@ def count_documents_chunks(doc_uuids: list[str]) -> dict[str, int]:
         results = surreal_db._first_result(surreal_db._run(sql, {"doc_uuids": doc_uuids}))
         if results:
             return _parse_chunk_counts(results, doc_uuids)
-        return {u: len(surreal_db._test_chunks.get(u, [])) for u in doc_uuids}
+        return {u: len(surreal_offline_store.offline_chunks.get(u, [])) for u in doc_uuids}
 
     if not doc_uuids:
         return {}
@@ -1336,7 +1336,7 @@ def get_document_chunks(doc_uuid: str, limit: int = 100, start: int = 0) -> list
         result = surreal_db._first_result(surreal_db._run(sql, {"doc_uuid": doc_uuid, "limit": limit, "start": start}))
         if isinstance(result, list) and result:
             return result
-        chunks = surreal_db._test_chunks.get(doc_uuid, [])
+        chunks = surreal_offline_store.offline_chunks.get(doc_uuid, [])
         return sorted(chunks, key=lambda x: int(x.get("chunk_index", 0)))[start : start + limit]
 
     sql = "SELECT * FROM chunks WHERE doc_uuid = $doc_uuid ORDER BY chunk_index ASC LIMIT $limit START $start;"
@@ -1364,7 +1364,7 @@ def get_document_all_chunks(doc_uuid: str) -> list[dict[str, Any]]:
         result = surreal_db._first_result(surreal_db._run(sql, {"doc_uuid": doc_uuid}))
         if isinstance(result, list) and result:
             return result
-        chunks = surreal_db._test_chunks.get(doc_uuid, [])
+        chunks = surreal_offline_store.offline_chunks.get(doc_uuid, [])
         return sorted(chunks, key=lambda x: int(x.get("chunk_index", 0)))
 
     sql = "SELECT * FROM chunks WHERE doc_uuid = $doc_uuid ORDER BY chunk_index ASC;"
@@ -1388,8 +1388,8 @@ def clone_chunks(source_uuid: str, target_uuid: str) -> None:
     from django.conf import settings
 
     if getattr(settings, "SURREALDB_OFFLINE", False):
-        source_chunks = surreal_db._test_chunks.get(source_uuid, [])
-        surreal_db._test_chunks[target_uuid] = [{**c, "doc_uuid": target_uuid} for c in source_chunks]
+        source_chunks = surreal_offline_store.offline_chunks.get(source_uuid, [])
+        surreal_offline_store.offline_chunks[target_uuid] = [{**c, "doc_uuid": target_uuid} for c in source_chunks]
         return
 
     # Single atomic read: paginated windows can straddle a concurrent
@@ -1490,14 +1490,13 @@ def _rank_bm25_rows(rows: list[dict], terms: list[str], limit: int) -> list[dict
 def _bm25_offline_chunks(
     query_text: str, terms: list[str], limit: int, allowed_doc_uuids: list[str] | None
 ) -> list[dict]:
-    from extractor import surreal_db
 
     chunks = []
     if allowed_doc_uuids is not None:
         for uuid_str in allowed_doc_uuids:
-            chunks.extend(surreal_db._test_chunks.get(uuid_str, []))
+            chunks.extend(surreal_offline_store.offline_chunks.get(uuid_str, []))
     else:
-        for c_list in surreal_db._test_chunks.values():
+        for c_list in surreal_offline_store.offline_chunks.values():
             chunks.extend(c_list)
     lowered = [t.lower() for t in terms]
     if terms:

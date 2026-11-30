@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
 
-from extractor import quiz_studio
+from extractor import quiz_studio, surreal_offline_store
 
 
 class QuizStudioTests(SimpleTestCase):
@@ -207,9 +207,8 @@ class QuizStudioTests(SimpleTestCase):
 
         # Ad-hoc client crystals are rejected (AUD-434); seed a verified,
         # anchor-grounded crystal so generation reaches the mocked LLM call.
-        from extractor import surreal_db
 
-        surreal_db._test_korda_crystals["c-verified-1"] = {
+        surreal_offline_store.offline_korda_crystals["c-verified-1"] = {
             "crystal_id": "c-verified-1",
             "owner_id": "1",
             "doc_slug": "",
@@ -241,7 +240,7 @@ class QuizStudioTests(SimpleTestCase):
 
         from extractor import surreal_db, view_common, views
 
-        surreal_db._test_korda_exam_items.clear()
+        surreal_offline_store.offline_korda_exam_items.clear()
         rf = RequestFactory()
         user = SimpleNamespace(is_authenticated=True, id=7, username="u7")
         with override_settings(SURREALDB_OFFLINE=True):
@@ -283,8 +282,8 @@ class QuizStudioTests(SimpleTestCase):
 
         from extractor import surreal_db, view_common, views
 
-        surreal_db._test_korda_exam_items.clear()
-        surreal_db._test_korda_attempts.clear()
+        surreal_offline_store.offline_korda_exam_items.clear()
+        surreal_offline_store.offline_korda_attempts.clear()
         rf = RequestFactory()
         user = SimpleNamespace(is_authenticated=True, id=8, username="u8")
         with override_settings(SURREALDB_OFFLINE=True):
@@ -325,7 +324,7 @@ class QuizStudioTests(SimpleTestCase):
                 # Resubmitting the same session_id + item_id updates idempotently instead of duplicating.
                 r2 = views.QuizSubmitAPIView.as_view()(req1)
                 self.assertEqual(r2.status_code, 200)
-                self.assertEqual(len(surreal_db._test_korda_attempts), 1)
+                self.assertEqual(len(surreal_offline_store.offline_korda_attempts), 1)
 
                 # Rate endpoint updates FSRS rating cleanly.
                 rate_req = rf.post(
@@ -337,5 +336,7 @@ class QuizStudioTests(SimpleTestCase):
                 rate_resp = views.QuizRateAPIView.as_view()(rate_req)
                 self.assertEqual(rate_resp.status_code, 200)
                 self.assertEqual(json.loads(rate_resp.content)["rating"], 4)
-                self.assertEqual(surreal_db._test_korda_exam_items["item-8"]["fsrs_reps"], 1)
-                self.assertAlmostEqual(surreal_db._test_korda_exam_items["item-8"]["fsrs_stability"], 2.6, places=2)
+                self.assertEqual(surreal_offline_store.offline_korda_exam_items["item-8"]["fsrs_reps"], 1)
+                self.assertAlmostEqual(
+                    surreal_offline_store.offline_korda_exam_items["item-8"]["fsrs_stability"], 2.6, places=2
+                )

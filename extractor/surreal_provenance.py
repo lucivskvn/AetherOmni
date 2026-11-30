@@ -17,6 +17,8 @@ from typing import Any
 
 from django.conf import settings
 
+from extractor import surreal_offline_store
+
 _ANCHOR_ID_SAFE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,200}$")
 
 
@@ -59,7 +61,7 @@ def get_next_source_version(owner_id: str, doc_slug: str) -> int:
     if getattr(settings, "SURREALDB_OFFLINE", False):
         versions = [
             int(src.get("version") or 1)
-            for src in surreal_db._test_korda_sources.values()
+            for src in surreal_offline_store.offline_korda_sources.values()
             if src.get("owner_id") == str(owner_id) and src.get("doc_slug") == doc_slug
         ]
         return (max(versions) + 1) if versions else 1
@@ -87,7 +89,7 @@ def upsert_source(source: SourceUpsert) -> dict[str, Any]:
     version = source.version
     custom_time = source.custom_time
     if getattr(settings, "SURREALDB_OFFLINE", False):
-        existing = surreal_db._test_korda_sources.get(source_id)
+        existing = surreal_offline_store.offline_korda_sources.get(source_id)
         if existing and existing.get("owner_id") != str(owner_id):
             raise PermissionError("Source record belongs to a different owner.")
         # Mirror the SurrealQL $same_content rule: an idempotent re-ingest of
@@ -113,7 +115,7 @@ def upsert_source(source: SourceUpsert) -> dict[str, Any]:
             "status": "active",
             "custom_time": custom_time,
         }
-        surreal_db._test_korda_sources[source_id] = rec
+        surreal_offline_store.offline_korda_sources[source_id] = rec
         return rec
 
     sql = """
@@ -200,10 +202,9 @@ def _build_anchor_payloads(source_id: str, ver: int, anchors: list[dict[str, Any
 def _persist_offline_anchors(
     source_id: str, doc_slug: str, owner_id: str, ver: int, payload_anchors: list[dict[str, Any]]
 ) -> int:
-    from extractor import surreal_db
 
     if ver > 1:
-        for existing_anc in surreal_db._test_korda_anchors.values():
+        for existing_anc in surreal_offline_store.offline_korda_anchors.values():
             if (
                 existing_anc.get("owner_id") == str(owner_id)
                 and existing_anc.get("doc_slug") == doc_slug
@@ -212,7 +213,7 @@ def _persist_offline_anchors(
             ):
                 existing_anc["status"] = "superseded"
     for item in payload_anchors:
-        surreal_db._test_korda_anchors[item["anchor_id"]] = {
+        surreal_offline_store.offline_korda_anchors[item["anchor_id"]] = {
             **item,
             "source_id": source_id,
             "doc_slug": doc_slug,
@@ -292,11 +293,10 @@ def create_anchors_with_provenance(
 
 
 def _offline_search_anchors(query_text: str, owner_id: str, limit: int) -> list[dict[str, Any]]:
-    from extractor import surreal_db
 
     terms = [t for t in query_text.lower().split() if t]
     matches: list[dict[str, Any]] = []
-    for anc in surreal_db._test_korda_anchors.values():
+    for anc in surreal_offline_store.offline_korda_anchors.values():
         if anc.get("owner_id") != str(owner_id) or anc.get("status") != "active":
             continue
         quote_lower = str(anc.get("quote") or "").lower()
@@ -385,7 +385,7 @@ def tombstone_source(source_id: str, owner_id: str) -> dict[str, Any] | None:
     from extractor import surreal_db
 
     if getattr(settings, "SURREALDB_OFFLINE", False):
-        src = surreal_db._test_korda_sources.get(source_id)
+        src = surreal_offline_store.offline_korda_sources.get(source_id)
         if src and src.get("owner_id") == str(owner_id):
             src["gcs_status"] = "purged"
             src["gcs_uri"] = ""
@@ -419,8 +419,8 @@ def create_crystal_with_provenance(crystal: CrystalGrounding) -> dict[str, Any]:
         owned_aids = [
             aid
             for aid in dedup_aids
-            if surreal_db._test_korda_anchors.get(aid, {}).get("owner_id") == str(owner_id)
-            and surreal_db._test_korda_anchors.get(aid, {}).get("status", "active") == "active"
+            if surreal_offline_store.offline_korda_anchors.get(aid, {}).get("owner_id") == str(owner_id)
+            and surreal_offline_store.offline_korda_anchors.get(aid, {}).get("status", "active") == "active"
         ]
         effective_status = safe_status if (safe_status != "verified" or owned_aids) else "draft"
         rec = {
@@ -433,7 +433,7 @@ def create_crystal_with_provenance(crystal: CrystalGrounding) -> dict[str, Any]:
             "tags": list(tags or []),
             "anchor_ids": owned_aids,
         }
-        surreal_db._test_korda_crystals[crystal_id] = rec
+        surreal_offline_store.offline_korda_crystals[crystal_id] = rec
         return rec
     sql = """
     BEGIN TRANSACTION;
@@ -497,7 +497,7 @@ def list_crystals_for_user(
     if getattr(settings, "SURREALDB_OFFLINE", False):
         rows = [
             c
-            for c in surreal_db._test_korda_crystals.values()
+            for c in surreal_offline_store.offline_korda_crystals.values()
             if c.get("owner_id") == str(owner_id)
             and c.get("status") == status
             and (not doc_slug or c.get("doc_slug") == doc_slug)
@@ -533,7 +533,7 @@ def list_active_gcs_sources(limit: int = 100) -> list[dict[str, Any]]:
                 "doc_slug": src.get("doc_slug"),
                 "gcs_uri": src.get("gcs_uri", ""),
             }
-            for src in surreal_db._test_korda_sources.values()
+            for src in surreal_offline_store.offline_korda_sources.values()
             if src.get("gcs_status", "active") == "active" and src.get("gcs_uri")
         ][:k_limit]
     sql = (

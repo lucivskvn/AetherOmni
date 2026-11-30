@@ -4,7 +4,13 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase, override_settings
 
-from extractor import surreal_audit, surreal_db, surreal_exam, surreal_provenance, surreal_rate_limit
+from extractor import (
+    surreal_audit,
+    surreal_exam,
+    surreal_offline_store,
+    surreal_provenance,
+    surreal_rate_limit,
+)
 
 
 class RateLimitResultParsingTests(SimpleTestCase):
@@ -121,10 +127,10 @@ class ExamItemPayloadTests(SimpleTestCase):
 
 class OfflineExamStoreTests(SimpleTestCase):
     def setUp(self):
-        surreal_db._test_korda_exam_items.clear()
+        surreal_offline_store.offline_korda_exam_items.clear()
 
     def tearDown(self):
-        surreal_db._test_korda_exam_items.clear()
+        surreal_offline_store.offline_korda_exam_items.clear()
 
     @override_settings(SURREALDB_OFFLINE=True)
     def test_save_exam_items_offline_merges_existing(self):
@@ -132,10 +138,10 @@ class OfflineExamStoreTests(SimpleTestCase):
             {"item_id": "i-1", "stem": "first", "difficulty": "Easy"},
             {"item_id": "i-2", "stem": "second", "difficulty": "Hard"},
         ]
-        surreal_db._test_korda_exam_items["i-1"] = {"owner_id": "u1", "fsrs_stability": 2.5}
+        surreal_offline_store.offline_korda_exam_items["i-1"] = {"owner_id": "u1", "fsrs_stability": 2.5}
         saved = surreal_exam.save_exam_items("u1", items, crystal_ids=["c-1"])
         self.assertEqual(saved, 2)
-        row = surreal_db._test_korda_exam_items["i-1"]
+        row = surreal_offline_store.offline_korda_exam_items["i-1"]
         self.assertEqual(row["stem"], "first")
         self.assertEqual(row["fsrs_stability"], 2.5)
         self.assertEqual(row["owner_id"], "u1")
@@ -164,7 +170,9 @@ class OfflineExamStoreTests(SimpleTestCase):
 
         items = [{"item_id": "i-future", "difficulty": "Easy", "stem": "future"}]
         surreal_exam.save_exam_items("u1", items)
-        surreal_db._test_korda_exam_items["i-future"]["fsrs_due_at"] = datetime.now(UTC) + timedelta(days=1)
+        surreal_offline_store.offline_korda_exam_items["i-future"]["fsrs_due_at"] = datetime.now(UTC) + timedelta(
+            days=1
+        )
         rows = surreal_exam.list_exam_items("u1", due_only=True)
         # due_only prioritizes due rows but falls back to all rows when none are due
         self.assertEqual([r["item_id"] for r in rows], ["i-future"])
@@ -178,8 +186,10 @@ class OfflineExamStoreTests(SimpleTestCase):
             {"item_id": "i-future", "difficulty": "Easy", "stem": "future"},
         ]
         surreal_exam.save_exam_items("u1", items)
-        surreal_db._test_korda_exam_items["i-due"]["fsrs_due_at"] = datetime.now(UTC) - timedelta(days=1)
-        surreal_db._test_korda_exam_items["i-future"]["fsrs_due_at"] = datetime.now(UTC) + timedelta(days=1)
+        surreal_offline_store.offline_korda_exam_items["i-due"]["fsrs_due_at"] = datetime.now(UTC) - timedelta(days=1)
+        surreal_offline_store.offline_korda_exam_items["i-future"]["fsrs_due_at"] = datetime.now(UTC) + timedelta(
+            days=1
+        )
         rows = surreal_exam.list_exam_items("u1", due_only=True)
         self.assertEqual([r["item_id"] for r in rows], ["i-due"])
 

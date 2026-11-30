@@ -16,6 +16,8 @@ from typing import Any
 
 from django.conf import settings
 
+from extractor import surreal_offline_store
+
 logger = logging.getLogger(__name__)
 
 # ── RAG cache helpers ─────────────────────────────────────────────────────────
@@ -189,12 +191,7 @@ def purge_all() -> None:
         from extractor.models import SourceDocument
 
         SourceDocument.objects.all().delete()
-        surreal_db._test_chunks.clear()
-        surreal_db._test_korda_sources.clear()
-        surreal_db._test_korda_anchors.clear()
-        surreal_db._test_korda_crystals.clear()
-        surreal_db._test_korda_exam_items.clear()
-        surreal_db._test_korda_attempts.clear()
+        surreal_offline_store.clear_all()
         return
 
     documents = surreal_db.list_documents()

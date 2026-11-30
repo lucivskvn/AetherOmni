@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, patch
 
 from django.test import RequestFactory, TestCase, override_settings
 
-from extractor import compiler, llm_gateway, rag, task_handlers
+from extractor import compiler, llm_gateway, rag, surreal_offline_store, task_handlers
 
 
 class ProvenanceIngestTests(TestCase):
@@ -257,9 +257,9 @@ class ProvenanceIngestTests(TestCase):
 
         from extractor import surreal_db, view_common, views
 
-        surreal_db._test_korda_sources.clear()
-        surreal_db._test_korda_anchors.clear()
-        surreal_db._test_korda_crystals.clear()
+        surreal_offline_store.offline_korda_sources.clear()
+        surreal_offline_store.offline_korda_anchors.clear()
+        surreal_offline_store.offline_korda_crystals.clear()
 
         rf = RequestFactory()
         user = SimpleNamespace(is_authenticated=True, id=42, username="u42")
@@ -369,10 +369,10 @@ class ProvenanceIngestTests(TestCase):
     def test_eventarc_digitalize_increments_version_and_records_spend(self):
         from django.test import override_settings
 
-        from extractor import surreal_db, task_handlers
+        from extractor import task_handlers
 
-        surreal_db._test_korda_sources.clear()
-        surreal_db._test_korda_anchors.clear()
+        surreal_offline_store.offline_korda_sources.clear()
+        surreal_offline_store.offline_korda_anchors.clear()
         payload = {
             "bucket": "test-bucket",
             "name": "raw/latest/u99/spec/doc.pdf",
