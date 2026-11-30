@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 import traceback
-from datetime import UTC, timedelta
+from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
