@@ -23,12 +23,13 @@ import sys
 import threading
 from contextvars import ContextVar
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from surrealdb import AsyncSurreal
 
+from extractor.document_record import DocumentRecord
 from extractor.surreal_offline_store import (  # noqa: F401
     is_offline,
     offline_chunks as _offline_chunks,
@@ -64,38 +65,41 @@ def _parse_datetime_field(value: Any) -> datetime | str | int | float | None:
     return value
 
 
-def _model_to_dict(doc) -> dict[str, Any]:
+def _model_to_dict(doc) -> DocumentRecord:
     if not doc:
         return {}
-    return {
-        "id": doc.id,
-        "doc_uuid": str(doc.uuid),
-        "file": doc.file.name if doc.file else "",
-        "original_filename": doc.original_filename,
-        "file_hash": doc.file_hash,
-        "status": doc.status,
-        "error_message": doc.error_message,
-        CLOUD_TASK_NAME: doc.cloud_task_name,
-        CANCEL_REQUESTED: doc.cancel_requested,
-        "uploaded_by_id": str(doc.uploaded_by.id) if doc.uploaded_by else None,
-        "language": doc.language,
-        "author": doc.author,
-        "title": doc.title,
-        "document_type": doc.document_type,
-        "page_count": doc.page_count,
-        "raw_markdown": doc.raw_markdown,
-        "refined_markdown": doc.refined_markdown,
-        "yaml_metadata": doc.yaml_metadata,
-        "qa_dataset": doc.qa_dataset,
-        "cost_usd": float(doc.cost_usd),
-        "semantic_signature": doc.semantic_signature,
-        "retry_count": doc.retry_count,
-        # Pass datetime objects directly — SurrealDB 2.x requires Python datetime for
-        # datetime-typed schema fields; ISO-8601 strings fail coercion on INSERT.
-        "created_at": doc.created_at if doc.created_at else None,
-        "updated_at": doc.updated_at if doc.updated_at else None,
-        "expires_at": doc.expires_at if doc.expires_at else None,
-    }
+    return cast(
+        DocumentRecord,
+        {
+            "id": doc.id,
+            "doc_uuid": str(doc.uuid),
+            "file": doc.file.name if doc.file else "",
+            "original_filename": doc.original_filename,
+            "file_hash": doc.file_hash,
+            "status": doc.status,
+            "error_message": doc.error_message,
+            CLOUD_TASK_NAME: doc.cloud_task_name,
+            CANCEL_REQUESTED: doc.cancel_requested,
+            "uploaded_by_id": str(doc.uploaded_by.id) if doc.uploaded_by else None,
+            "language": doc.language,
+            "author": doc.author,
+            "title": doc.title,
+            "document_type": doc.document_type,
+            "page_count": doc.page_count,
+            "raw_markdown": doc.raw_markdown,
+            "refined_markdown": doc.refined_markdown,
+            "yaml_metadata": doc.yaml_metadata,
+            "qa_dataset": doc.qa_dataset,
+            "cost_usd": float(doc.cost_usd),
+            "semantic_signature": doc.semantic_signature,
+            "retry_count": doc.retry_count,
+            # Pass datetime objects directly — SurrealDB 2.x requires Python datetime for
+            # datetime-typed schema fields; ISO-8601 strings fail coercion on INSERT.
+            "created_at": doc.created_at if doc.created_at else None,
+            "updated_at": doc.updated_at if doc.updated_at else None,
+            "expires_at": doc.expires_at if doc.expires_at else None,
+        },
+    )
 
 
 def _settings_to_dict(settings_obj) -> dict[str, Any]:

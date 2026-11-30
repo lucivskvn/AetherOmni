@@ -20,6 +20,7 @@ from django.utils import timezone
 
 from extractor import surreal_db
 from extractor.document_chunking import build_chunk_payload, chunk_document_semantically
+from extractor.document_record import DocumentRecord
 from extractor.llm_gateway import check_budget_and_api_limit, run_stage2_editorial_refinement
 from extractor.models import DocumentStatus
 from extractor.rag import generate_surreal_embeddings
@@ -200,7 +201,7 @@ def _execute_stage2_chunks_refinement(
     )
 
 
-def _run_stage2(raw_markdown: str, doc_uuid: str) -> dict[str, Any]:
+def _run_stage2(raw_markdown: str, doc_uuid: str) -> DocumentRecord:
     """Stage 2: Editorial reasoning refinement."""
     doc = surreal_db.get_document(doc_uuid)
     if not doc:
@@ -263,7 +264,7 @@ def _run_stage2(raw_markdown: str, doc_uuid: str) -> dict[str, Any]:
 
 
 def _persist_stage2_results(
-    doc: dict,
+    doc: DocumentRecord,
     doc_uuid: str,
     parsed_meta: dict,
     refined_markdown: str,
@@ -272,7 +273,7 @@ def _persist_stage2_results(
     stage2_cost: float,
     stage2_input_tokens: int,
     stage2_output_tokens: int,
-) -> dict[str, Any]:
+) -> DocumentRecord:
     """Save stage 2 refined content, token usage, and metadata to SurrealDB."""
     doc_ref = surreal_db.get_document(doc_uuid)
     if not doc_ref or not _check_pipeline_active(doc_uuid):
@@ -314,7 +315,7 @@ def _persist_stage2_results(
     return updated
 
 
-def _complete_stage3_empty_chunks(doc: dict, doc_uuid: str, retention_days: int) -> dict[str, Any] | None:
+def _complete_stage3_empty_chunks(doc: DocumentRecord, doc_uuid: str, retention_days: int) -> DocumentRecord | None:
     """Handle stage 3 completion when no semantic chunks are generated."""
     if not _check_pipeline_active(doc_uuid):
         logger.warning("[Stage 3] Pipeline no longer active for %s; aborting empty-chunks completion.", doc_uuid)
@@ -335,8 +336,8 @@ def _complete_stage3_empty_chunks(doc: dict, doc_uuid: str, retention_days: int)
 
 
 def _complete_stage3_chunks(
-    doc: dict, doc_uuid: str, chunks: list[str], chunk_payloads: list[dict], retention_days: int
-) -> dict[str, Any] | None:
+    doc: DocumentRecord, doc_uuid: str, chunks: list[str], chunk_payloads: list[dict], retention_days: int
+) -> DocumentRecord | None:
     """Handle stage 3 completion when semantic chunks are successfully generated."""
     surreal_db.recreate_chunks(doc_uuid, chunk_payloads)
 
@@ -353,7 +354,7 @@ def _complete_stage3_chunks(
     )
 
 
-def _run_stage3(text_for_chunks: str, doc_uuid: str) -> dict[str, Any] | None:
+def _run_stage3(text_for_chunks: str, doc_uuid: str) -> DocumentRecord | None:
     """
     Stage 3: Semantic chunking and SurrealDB HNSW vector embedding.
     """

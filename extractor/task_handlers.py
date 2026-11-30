@@ -27,6 +27,7 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
+from extractor.document_record import DocumentRecord
 from extractor.eventarc_gcs import EventarcGCSRawView, digitalize_gcs_object_task  # noqa: F401
 from extractor.task_state import (
     CANCEL_REQUESTED,
@@ -94,7 +95,7 @@ def _document_task_identity(task_name: str, payload: dict) -> str:
     return ""
 
 
-def _claim_timestamp(doc: dict):
+def _claim_timestamp(doc: DocumentRecord):
     """Return the document's claim timestamp as an aware datetime, or None."""
     updated_at = doc.get("updated_at")
     if isinstance(updated_at, str):
@@ -106,7 +107,7 @@ def _claim_timestamp(doc: dict):
     return updated_at
 
 
-def _has_active_document_claim(doc: dict, claimed_before=None) -> bool:
+def _has_active_document_claim(doc: DocumentRecord, claimed_before=None) -> bool:
     """Return whether a non-terminal document claim has been refreshed recently.
 
     When ``claimed_before`` is given, a claim refreshed *after* that instant

@@ -15,19 +15,20 @@ import os
 import tempfile
 import traceback
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 from django.conf import settings
 from django.utils import timezone
 
 from extractor.surreal_offline_store import is_offline
-from extractor.task_state import IN_FLIGHT_STATUSES, PENDING_OPERATION
+from extractor.task_state import IN_FLIGHT_STATUSES, PENDING_OPERATION, TaskPayload
 
 logger = logging.getLogger(__name__)
 
 from extractor import surreal_db
 from extractor.document_chunking import build_chunk_payload, chunk_document_semantically
 from extractor.document_projection import resolve_user_by_id
+from extractor.document_record import DocumentRecord
 from extractor.file_ingest import (
     convert_csv_local_to_markdown,
     convert_excel_local_to_markdown,
@@ -143,7 +144,7 @@ def _budget_gate(doc_uuid: str, stage: str) -> bool:
     return True
 
 
-def _prepare_document_for_processing(doc_uuid: str) -> dict[str, Any] | None:
+def _prepare_document_for_processing(doc_uuid: str) -> DocumentRecord | None:
     """
     Lock document row and transition status to EXTRACTING.
     Returns None if document is already finalised, doesn't exist, or budget is exceeded.
@@ -190,10 +191,10 @@ def _get_working_path(doc_or_id: Any, download: bool = True) -> str:
     return _get_working_path_surreal(doc_or_id, download)
 
 
-def _as_doc_dict(doc: Any) -> dict[str, Any]:
+def _as_doc_dict(doc: Any) -> DocumentRecord:
     """Normalize a pipeline stage return value (model instance or dict) to a dict."""
     if isinstance(doc, dict):
-        return doc
+        return cast(DocumentRecord, doc)
     from extractor.surreal_db import _model_to_dict
 
     return _model_to_dict(doc)
@@ -265,7 +266,7 @@ def _get_working_path_surreal(doc_or_id: Any, download: bool) -> str:
 
     from extractor.gcs import get_gcs_bucket
 
-    doc: dict[Any, Any] | None
+    doc: DocumentRecord | dict[Any, Any] | None
     if isinstance(doc_or_id, dict):
         doc = doc_or_id
         doc_id = doc.get("doc_uuid") or str(doc.get("id", ""))
@@ -508,7 +509,7 @@ def _run_stage1(working_path: str, document_id: str | int) -> Any:
     return doc
 
 
-def _run_pipeline_stages(initial_doc: dict, working_path: str, doc_uuid: str) -> bool:
+def _run_pipeline_stages(initial_doc: DocumentRecord, working_path: str, doc_uuid: str) -> bool:
     initial_doc = _as_doc_dict(initial_doc)
 
     logger.info("[Worker] Running pipeline stages for document: %s", initial_doc.get("original_filename"))
@@ -554,9 +555,10 @@ def _run_pipeline_stages(initial_doc: dict, working_path: str, doc_uuid: str) ->
     # Stage 3
     try:
         text_for_chunks = doc.get("refined_markdown") or doc.get("raw_markdown", "")
-        doc = _run_stage3(text_for_chunks, doc_uuid)
-        if doc is None:
+        stage3_doc = _run_stage3(text_for_chunks, doc_uuid)
+        if stage3_doc is None:
             return False
+        doc = stage3_doc
         doc = _as_doc_dict(doc)
 
         logger.info("[Worker] Pipeline completed successfully for UUID %s!", doc_uuid)
@@ -583,7 +585,7 @@ def _run_pipeline_stages(initial_doc: dict, working_path: str, doc_uuid: str) ->
         return False
 
 
-def process_document_task(payload: dict) -> None:
+def process_document_task(payload: TaskPayload) -> None:
     """
     Main pipeline handler: OCR → Refinement → Embedding.
     Receives a Cloud Tasks payload dict with document_uuid or document_id.
@@ -626,7 +628,7 @@ def process_document_task(payload: dict) -> None:
             raise
 
 
-def _claim_for_reembedding(doc_uuid: str) -> dict[str, Any] | None:
+def _claim_for_reembedding(doc_uuid: str) -> DocumentRecord | None:
     claimed = surreal_db.claim_document_for_reembedding(doc_uuid)
     if not claimed:
         logger.warning("[Worker] reembed_edited_document_task: failed to claim doc %s. Aborting.", doc_uuid)
@@ -640,7 +642,7 @@ class _ChunkWriteFailedError(Exception):
     """recreate_chunks raised; the previous chunk set may be partially replaced."""
 
 
-def _recreate_and_embed_chunks(doc_uuid: str, doc: dict, chunks: list[str], existing_pages: int) -> int:
+def _recreate_and_embed_chunks(doc_uuid: str, doc: DocumentRecord, chunks: list[str], existing_pages: int) -> int:
     if not chunks:
         # Same cancellation fence as the non-empty path: legacy deliveries may
         # carry no cloud_task_name, so the delete must not run unfenced.

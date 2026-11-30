@@ -11,6 +11,7 @@ from django.utils import timezone
 from django.views import View
 
 from extractor import surreal_db
+from extractor.document_record import DocumentRecord
 from extractor.file_ingest import calculate_file_sha256
 from extractor.llm_gateway import VIDEO_FILE_EXTENSIONS
 from extractor.models import AuditAction, DocumentStatus
@@ -79,7 +80,7 @@ def _validate_upload_file(orig_name: str, size: int) -> dict[str, str] | None:
     return None
 
 
-def _find_existing_doc_by_hash(file_hash: str, user_id: str | None = None) -> dict[str, Any] | None:
+def _find_existing_doc_by_hash(file_hash: str, user_id: str | None = None) -> DocumentRecord | None:
     """Return only a same-tenant duplicate; private documents are never globally shared."""
     if not user_id:
         return None

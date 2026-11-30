@@ -14,9 +14,10 @@ import logging
 import re
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 from extractor import surreal_offline_store
+from extractor.document_record import DocumentRecord
 from extractor.surreal_offline_store import is_offline
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, PENDING_OPERATION
 
@@ -75,7 +76,7 @@ def _validate_field_name(field_name: str) -> None:
         raise ValueError(f"Invalid field name: {field_name}")
 
 
-def create_document(data: dict) -> dict[str, Any]:
+def create_document(data: dict) -> DocumentRecord:
     """Create a new document metadata record in SurrealDB."""
 
     from extractor import surreal_db
@@ -227,7 +228,7 @@ def _offline_update_values(data, user_model):
     return values
 
 
-def _update_document_worker_offline(source_document, lookup, data, user_model, expected_task):
+def _update_document_worker_offline(source_document, lookup, data, user_model, expected_task) -> DocumentRecord:
     from extractor import surreal_db
 
     values = _offline_update_values(data, user_model)
@@ -248,7 +249,7 @@ def _update_document_worker_offline(source_document, lookup, data, user_model, e
     return _retry_sqlite_lock(conditional_update)
 
 
-def _update_document_offline(doc_uuid, data):
+def _update_document_offline(doc_uuid, data) -> DocumentRecord:
     from django.contrib.auth import get_user_model
     from django.db import transaction
 
@@ -276,7 +277,7 @@ def _update_document_offline(doc_uuid, data):
         return surreal_db._model_to_dict(doc)
 
 
-def _update_document_surreal(doc_uuid, data):
+def _update_document_surreal(doc_uuid, data) -> DocumentRecord:
     from extractor import surreal_db
 
     # doc_uuid is the record identity used by the WHERE clause and $doc_uuid
@@ -311,7 +312,7 @@ def _update_document_surreal(doc_uuid, data):
     return rows[0] if rows else {}
 
 
-def update_document(doc_uuid: str, data: dict) -> dict[str, Any]:
+def update_document(doc_uuid: str, data: dict) -> DocumentRecord:
     """Update fields on a document record in SurrealDB."""
     doc_uuid = str(doc_uuid)
 
@@ -352,7 +353,7 @@ def touch_document(doc_uuid: str, expected_task: str = "") -> bool:
     return bool(surreal_db._first_result(surreal_db._run(sql, params)))
 
 
-def _conditional_update_document_offline(doc_uuid, data, allowed_statuses):
+def _conditional_update_document_offline(doc_uuid, data, allowed_statuses) -> DocumentRecord | None:
     """Atomic compare-and-swap update guarded by the document's current status."""
     from django.utils import timezone
 
@@ -385,7 +386,7 @@ def _conditional_update_document_offline(doc_uuid, data, allowed_statuses):
         return None
 
 
-def _conditional_update_document_surreal(doc_uuid, data, allowed_statuses):
+def _conditional_update_document_surreal(doc_uuid, data, allowed_statuses) -> DocumentRecord | None:
     """SurrealDB counterpart: UPDATE ... WHERE status still in the allowed set."""
     from extractor import surreal_db
 
@@ -416,7 +417,7 @@ def _conditional_update_document_surreal(doc_uuid, data, allowed_statuses):
     return rows[0] if rows else None
 
 
-def update_document_if_status(doc_uuid: str, data: dict, *, allowed_statuses: list[str]) -> dict[str, Any] | None:
+def update_document_if_status(doc_uuid: str, data: dict, *, allowed_statuses: list[str]) -> DocumentRecord | None:
     """Conditionally update a document only while its status remains in allowed_statuses.
 
     Compare-and-swap guard for the stale-task reaper: a worker that completes or
@@ -433,7 +434,9 @@ def update_document_if_status(doc_uuid: str, data: dict, *, allowed_statuses: li
     return _conditional_update_document_surreal(doc_uuid, data, allowed_statuses)
 
 
-def _cas_update_document_offline(doc_uuid, data, allowed_statuses, allowed_pending_operations=None):
+def _cas_update_document_offline(
+    doc_uuid, data, allowed_statuses, allowed_pending_operations=None
+) -> DocumentRecord | None:
     """Offline counterpart of ``_cas_update_document_surreal``: single-statement
     UPDATE guarded by status so the check-and-write cannot interleave."""
     from django.contrib.auth import get_user_model
@@ -471,7 +474,9 @@ def _cas_update_document_offline(doc_uuid, data, allowed_statuses, allowed_pendi
         return None
 
 
-def _cas_update_document_surreal(doc_uuid, data, allowed_statuses, allowed_pending_operations=None):
+def _cas_update_document_surreal(
+    doc_uuid, data, allowed_statuses, allowed_pending_operations=None
+) -> DocumentRecord | None:
     """Full-payload CAS: same field handling as ``_update_document_surreal`` but
     the WHERE clause additionally requires status IN allowed_statuses. Worker
     task-name fencing is preserved when the ContextVar is set."""
@@ -520,7 +525,7 @@ def update_document_cas(
     *,
     allowed_statuses: list[str],
     allowed_pending_operations: list[str] | None = None,
-) -> dict[str, Any] | None:
+) -> DocumentRecord | None:
     """Update a document only while its status remains in ``allowed_statuses``.
 
     General-purpose compare-and-swap for view-layer read-check-write flows:
@@ -535,7 +540,7 @@ def update_document_cas(
     return _cas_update_document_surreal(doc_uuid, data, allowed_statuses, allowed_pending_operations)
 
 
-def claim_document_for_processing(doc_uuid: str) -> dict[str, Any] | None:
+def claim_document_for_processing(doc_uuid: str) -> DocumentRecord | None:
     """Atomically claim a pending document for a single processing attempt."""
     from extractor import surreal_db
 
@@ -588,7 +593,7 @@ def claim_document_for_processing(doc_uuid: str) -> dict[str, Any] | None:
     return rows[0] if rows else None
 
 
-def claim_document_for_reembedding(doc_uuid: str) -> dict[str, Any] | None:
+def claim_document_for_reembedding(doc_uuid: str) -> DocumentRecord | None:
     """Claim edited content before changing status or deleting its existing chunks."""
 
     from extractor import surreal_db
@@ -626,7 +631,7 @@ def claim_document_for_reembedding(doc_uuid: str) -> dict[str, Any] | None:
     return rows[0] if rows else None
 
 
-def get_document(doc_uuid: str) -> dict[str, Any] | None:
+def get_document(doc_uuid: str) -> DocumentRecord | None:
     """Retrieve a single document record by UUID."""
     from extractor import surreal_db
 
@@ -677,7 +682,7 @@ def _split_offline_document_ids(clean_uuids: list[str]) -> tuple[list[int], list
     return int_ids, uuid_strs
 
 
-def get_documents(doc_uuids: list[str]) -> list[dict]:
+def get_documents(doc_uuids: list[str]) -> list[DocumentRecord]:
     """Retrieve multiple document records by a list of UUIDs."""
     from extractor import surreal_db
 
@@ -715,7 +720,7 @@ def get_documents(doc_uuids: list[str]) -> list[dict]:
     return surreal_db._first_result(results)
 
 
-def list_documents(user_id: str | None = None, limit: int | None = None) -> list[dict]:
+def list_documents(user_id: str | None = None, limit: int | None = None) -> list[DocumentRecord]:
     """Retrieve documents from SurrealDB (user-specific + public)."""
 
     from extractor import surreal_db
@@ -888,7 +893,7 @@ def get_user_total_spend(user_id: str | None = None, since: datetime | None = No
     return Decimal(0)
 
 
-def get_document_by_hash(file_hash: str, user_id: str | None = None) -> dict[str, Any] | None:
+def get_document_by_hash(file_hash: str, user_id: str | None = None) -> DocumentRecord | None:
     """Find document by file_hash (optionally for a specific user)."""
 
     from extractor import surreal_db
@@ -1087,8 +1092,7 @@ def delete_document(doc_uuid: str) -> None:
             # Patch missing created_at with current time so flush can proceed
             from django.utils import timezone as tz
 
-            doc = dict(doc)
-            doc["created_at"] = tz.now()
+            doc = cast(DocumentRecord, {**doc, "created_at": tz.now()})
             logger.warning(
                 "[Delete] doc_uuid=%s has cost_usd=%.6f but no created_at; "
                 "using current timestamp for MonthlySpendLog flush.",

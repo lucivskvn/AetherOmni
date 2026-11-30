@@ -18,10 +18,12 @@ import json
 import logging
 import threading
 import uuid
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, cast
 
 from django.conf import settings
 
+from extractor.document_record import DocumentRecord
 from extractor.surreal_offline_store import is_offline
 from extractor.task_state import (
     CANCEL_REQUESTED,
@@ -278,7 +280,7 @@ def _persist_document_task(task_name: str, payload: dict) -> None:
         raise RuntimeError("Could not persist the task identity; dispatch was not attempted.")
 
 
-def cancel_document_task(doc_uuid: str, document: dict) -> None:
+def cancel_document_task(doc_uuid: str, document: Mapping[str, Any]) -> None:
     """Persist cancellation before deleting queued work; retain identity on failure."""
     from google.api_core.exceptions import NotFound
 
@@ -295,9 +297,10 @@ def cancel_document_task(doc_uuid: str, document: dict) -> None:
         allowed_statuses=IN_FLIGHT_STATUSES,
     )
     if updated is None:
-        updated = surreal_db.get_document(doc_uuid) or document
-        if not updated:
+        fetched = surreal_db.get_document(doc_uuid)
+        if fetched is None and not document:
             raise RuntimeError("Cancellation could not be saved. Please retry.")
+        updated = fetched if fetched is not None else cast(DocumentRecord, dict(document))
     task_name = updated.get(CLOUD_TASK_NAME) or document.get(CLOUD_TASK_NAME)
     if not task_name or settings.DEBUG:
         return

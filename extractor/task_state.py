@@ -2,6 +2,23 @@
 
 from __future__ import annotations
 
+from typing import TypedDict
+
+
+class TaskPayload(TypedDict, total=False):
+    """Cloud Tasks delivery payload (JSON wire shape).
+
+    ``total=False`` because handlers receive heterogeneous payloads; only
+    the keys below are part of the shared vocabulary.
+    """
+
+    document_uuid: str
+    document_id: str
+    cloud_task_name: str
+    user_id: str
+    text: str
+
+
 CLOUD_TASK_NAME = "cloud_task_name"
 CANCEL_REQUESTED = "cancel_requested"
 PENDING_OPERATION = "pending_operation"
