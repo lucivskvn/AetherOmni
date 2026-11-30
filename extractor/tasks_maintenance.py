@@ -3,9 +3,12 @@ KORDA Scheduled & Background Maintenance Tasks
 
 Expired-document cleanup, stale-task reaping, and user-memory
 distillation split out of ``tasks.py`` (the ingestion pipeline module).
-All shared infrastructure is resolved through function-level imports,
-matching the satellite convention; the shared ``_resolve_user_by_id``
-helper is reached through ``extractor.tasks`` at call time.
+Cycle-prone shared infrastructure (``surreal_db``, models, task-state
+constants, ``utils``) is imported at top level because this satellite sits
+below ``tasks.py`` in the import graph; only ``extractor.tasks`` itself is
+resolved through a function-level import at call time to reach
+``tasks._resolve_user_by_id`` without a module cycle. ``tasks.py``
+re-exports this module's task entry points for the task registry.
 """
 
 from __future__ import annotations

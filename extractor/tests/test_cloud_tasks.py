@@ -28,10 +28,14 @@ class CloudTasksTestCase(TestCase):
             with patch("extractor.task_handlers.get_task_registry", return_value={"process_document": mock_target}):
                 cloud_tasks.enqueue("process_document", {"document_id": document.id})
 
-                # Wait for local thread pool execution to complete (we join or sleep a brief moment)
+                # Wait for local thread pool execution to complete (bounded poll,
+                # not a fixed sleep, so slow CI runners cannot flake the assert)
                 import time
 
-                time.sleep(0.5)
+                deadline = time.monotonic() + 5
+                while not mock_target.called and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(mock_target.called, "local fallback thread did not dispatch the task")
 
                 payload = mock_target.call_args.args[0]
                 self.assertEqual(payload["document_id"], document.id)

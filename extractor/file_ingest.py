@@ -306,7 +306,15 @@ def process_json_local(file_path: str) -> str:
             with open(file_path, encoding="latin-1") as f:
                 data = json.load(f)
         except Exception:
-            return "*Empty or Malformed JSON Document*"
+            # A genuinely empty document keeps the placeholder contract; corrupt
+            # JSON fails the task like the CSV decoder does.
+            try:
+                with open(file_path, "rb") as raw:
+                    if not raw.read().strip():
+                        return "*Empty JSON Document*"
+            except OSError:
+                pass
+            raise ValueError("JSON document could not be decoded.") from None
 
     result = _format_json_data(data)
     if len(result.encode("utf-8")) > _LOCAL_MAX_MARKDOWN_BYTES:
