@@ -13,13 +13,13 @@ from __future__ import annotations
 from django.utils.safestring import mark_safe
 
 from extractor.document_projection import (  # noqa: F401
-    _build_synthetic_surreal_doc,
-    _build_users_map,
-    _doc_owner_id,
-    _extract_clean_doc_uuid,
-    _get_offline_surreal_doc,
-    _parse_user_query_ids,
-    _wrap_surreal_doc,
+    build_synthetic_surreal_doc,
+    build_users_map,
+    doc_owner_id,
+    extract_clean_doc_uuid,
+    get_offline_surreal_doc,
+    parse_user_query_ids,
+    wrap_surreal_doc,
 )
 from extractor.file_markup import render_markdown_to_html
 

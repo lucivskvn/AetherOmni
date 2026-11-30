@@ -1,7 +1,7 @@
 """Generic SurrealDB document projection helpers.
 
-Leaf module owning document→object projection (_build_users_map,
-_build_synthetic_surreal_doc, _wrap_surreal_doc) and identity/uuid helpers so
+Leaf module owning document→object projection (build_users_map,
+build_synthetic_surreal_doc, wrap_surreal_doc) and identity/uuid helpers so
 export, task, and view layers share one boundary instead of reaching into
 view_* modules. view_doc_projection re-exports these names for compatibility.
 """
@@ -22,7 +22,7 @@ from extractor.views.view_json import parse_datetime
 logger = logging.getLogger("extractor.views")
 
 
-def _extract_clean_doc_uuid(doc_or_id: Any) -> str:
+def extract_clean_doc_uuid(doc_or_id: Any) -> str:
     """Safely extract clean UUID string from dict, model, RecordID, or prefixed string."""
     if not doc_or_id:
         return ""
@@ -41,7 +41,7 @@ def _extract_clean_doc_uuid(doc_or_id: Any) -> str:
     return raw.strip()
 
 
-def _parse_user_query_ids(needed_ids: set[str], pk_field: Any) -> list[Any]:
+def parse_user_query_ids(needed_ids: set[str], pk_field: Any) -> list[Any]:
     """Parse candidate user string IDs into valid primary key lookup types."""
     query_ids = []
     has_to_python = hasattr(pk_field, "to_python")
@@ -56,7 +56,7 @@ def _parse_user_query_ids(needed_ids: set[str], pk_field: Any) -> list[Any]:
     return query_ids
 
 
-def _build_users_map(user_ids=None, fallback_user=None) -> dict[str, Any]:
+def build_users_map(user_ids=None, fallback_user=None) -> dict[str, Any]:
     """
     Build a mapping of {str(user_id): user_obj} targeting only requested user_ids
     instead of bulk-loading all users in the database.
@@ -72,14 +72,14 @@ def _build_users_map(user_ids=None, fallback_user=None) -> dict[str, Any]:
             users_map[str(actor_id)] = fallback_user
 
     if user_ids is None:
-        raise ValueError("_build_users_map requires an explicit user_ids collection")
+        raise ValueError("build_users_map requires an explicit user_ids collection")
 
     needed_ids = {str(uid) for uid in user_ids if uid and str(uid) not in users_map}
     if not needed_ids:
         return users_map
 
     try:
-        query_ids = _parse_user_query_ids(needed_ids, user_model._meta.pk)
+        query_ids = parse_user_query_ids(needed_ids, user_model._meta.pk)
         if query_ids:
             for pk_val, user_obj in user_model.objects.in_bulk(query_ids).items():
                 users_map[str(pk_val)] = user_obj
@@ -89,7 +89,7 @@ def _build_users_map(user_ids=None, fallback_user=None) -> dict[str, Any]:
     return users_map
 
 
-def _get_offline_surreal_doc(doc_uuid: str | None):
+def get_offline_surreal_doc(doc_uuid: str | None):
     from extractor.models import SourceDocument
 
     try:
@@ -99,7 +99,7 @@ def _get_offline_surreal_doc(doc_uuid: str | None):
         return None
 
 
-def _build_synthetic_surreal_doc(d: dict, users_map: dict | None = None) -> SimpleNamespace:
+def build_synthetic_surreal_doc(d: dict, users_map: dict | None = None) -> SimpleNamespace:
     from extractor.models import SourceDocument
 
     doc_obj = SimpleNamespace()
@@ -168,20 +168,20 @@ def resolve_user_by_id(uploaded_by_id: Any) -> Any | None:
     return None
 
 
-def _doc_owner_id(doc: Any) -> str | None:
+def doc_owner_id(doc: Any) -> str | None:
     """Return the uploaded_by_id owner key from a raw dict or wrapped document."""
     if isinstance(doc, dict):
         return doc.get("uploaded_by_id")
     return getattr(doc, "uploaded_by_id", None)
 
 
-def _wrap_surreal_doc(d, users_map=None):
+def wrap_surreal_doc(d, users_map=None):
     if not d:
         return None
 
     if is_offline():
-        offline_doc = _get_offline_surreal_doc(d.get("doc_uuid") or d.get("id"))
+        offline_doc = get_offline_surreal_doc(d.get("doc_uuid") or d.get("id"))
         if offline_doc is not None:
             return offline_doc
 
-    return _build_synthetic_surreal_doc(d, users_map)
+    return build_synthetic_surreal_doc(d, users_map)

@@ -317,7 +317,7 @@ def _fetch_supabase_user_info(supabase_url: str, supabase_key: str, access_token
 class SupabaseSessionExchangeView(View):
     """
     Exchanges a client-side Supabase access_token for an authenticated Django session.
-    Validates the token against Supabase /auth/v1/user, synchronizes the user via _sync_supabase_user,
+    Validates the token against Supabase /auth/v1/user, synchronizes the user via sync_supabase_user,
     and establishes the Django session with request.session["supabase_user_id"].
     """
 
@@ -331,7 +331,7 @@ class SupabaseSessionExchangeView(View):
 
         from django.contrib.auth import login
 
-        from extractor.auth import _sync_supabase_user
+        from extractor.auth import sync_supabase_user
 
         if self._rate_limited(request):
             return JsonResponse({"error": "Too many authentication attempts. Please wait and try again."}, status=429)
@@ -359,9 +359,9 @@ class SupabaseSessionExchangeView(View):
                 if not email_confirmed:
                     return JsonResponse({"error": "Email address not verified."}, status=403)
 
-            user = _sync_supabase_user(request, {"user": user_info}, user_info.get("email"))
+            user = sync_supabase_user(request, {"user": user_info}, user_info.get("email"))
             if user is None:
-                # Deactivated Django account — _sync_supabase_user rejects it.
+                # Deactivated Django account — sync_supabase_user rejects it.
                 return JsonResponse({"error": "Authentication failed."}, status=401)
             user.backend = "extractor.auth.SupabaseAuthBackend"
             login(request, user)

@@ -12,7 +12,7 @@ import logging
 
 from extractor import surreal_db
 from extractor.surreal_offline_store import is_offline
-from extractor.views.view_doc_projection import _build_users_map, _wrap_surreal_doc
+from extractor.views.view_doc_projection import build_users_map, wrap_surreal_doc
 
 logger = logging.getLogger(__package__)
 
@@ -66,8 +66,8 @@ def _get_authorized_wrapped_doc(request, doc_uuid, allow_unowned: bool = False):
         return None, None, False, {}
 
     uid = raw_doc.get("uploaded_by_id")
-    users_map = _build_users_map([uid], fallback_user=request.user)
-    doc = _wrap_surreal_doc(raw_doc, users_map)
+    users_map = build_users_map([uid], fallback_user=request.user)
+    doc = wrap_surreal_doc(raw_doc, users_map)
 
     # "Unowned" must key off the recorded owner id, not the resolved User:
     # uploaded_by is None whenever the owner key cannot be mapped to a Django

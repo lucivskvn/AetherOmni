@@ -196,7 +196,7 @@ class DocumentSaveView(LoginRequiredMixin, View):
                     "Document state changed while saving (it may be processing now). Please retry.",
                 )
             return redirect(view_common.ROUTE_DOCUMENT_DETAIL, doc_uuid=doc_uuid)
-        doc_wrapped = view_common._wrap_surreal_doc(doc_ref, users_map)
+        doc_wrapped = view_common.wrap_surreal_doc(doc_ref, users_map)
         _finalize_document_save(request, doc_uuid, doc_wrapped)
         return redirect(view_common.ROUTE_DOCUMENT_DETAIL, doc_uuid=doc_uuid)
 
@@ -211,7 +211,7 @@ def _finalize_document_save(request, doc_uuid, doc_wrapped) -> None:
 
     # Re-embed after edit to keep SurrealDB HNSW memory in sync with editor changes
     cloud_tasks.enqueue_document_task(REEMBED_DOCUMENT_TASK, doc_wrapped, doc_uuid)
-    broadcast_status_change(str(doc_uuid), DocumentStatus.PENDING, owner_id=view_common._doc_owner_id(doc_wrapped))
+    broadcast_status_change(str(doc_uuid), DocumentStatus.PENDING, owner_id=view_common.doc_owner_id(doc_wrapped))
 
     # Audit only after the re-embed enqueue succeeds; otherwise the audit
     # row would claim "re-indexing queued" for a save whose enqueue failed.
@@ -260,7 +260,7 @@ class DocumentDeleteView(LoginRequiredMixin, View):
         from extractor.cloud_tasks import cancel_document_task
 
         cancel_document_task(doc_uuid, surreal_db.get_document(doc_uuid) or {})
-        broadcast_status_change(str(doc_uuid), DocumentStatus.FAILED, owner_id=view_common._doc_owner_id(doc))
+        broadcast_status_change(str(doc_uuid), DocumentStatus.FAILED, owner_id=view_common.doc_owner_id(doc))
 
     def post(self, request, doc_uuid):
         is_ajax = (
@@ -438,7 +438,7 @@ def _enqueue_restarted_document(doc: dict, doc_uuid: str, cloud_tasks: Any, *, r
 
 
 def _restart_single_document(doc, request, cloud_tasks):
-    doc_uuid = view_common._extract_clean_doc_uuid(doc)
+    doc_uuid = view_common.extract_clean_doc_uuid(doc)
     if not doc_uuid or not view_common._is_doc_owner_or_staff(doc, request):
         return False
 
@@ -503,7 +503,7 @@ def _handle_bulk_restart(request, document_ids):
 
         docs = [_model_to_dict(d) for d in _get_offline_docs_for_delete(request, document_ids)]
     else:
-        clean_ids = [view_common._extract_clean_doc_uuid(i) for i in document_ids if i]
+        clean_ids = [view_common.extract_clean_doc_uuid(i) for i in document_ids if i]
         docs = surreal_db.get_documents(clean_ids)
 
     for doc in docs:
@@ -516,7 +516,7 @@ def _handle_bulk_restart(request, document_ids):
             failed_count += 1
             logger.exception(
                 "[Bulk Restart] Failed to restart document %s",
-                view_common._extract_clean_doc_uuid(doc),
+                view_common.extract_clean_doc_uuid(doc),
             )
     if restarted_count:
         messages.success(request, f"Successfully queued {restarted_count} tasks for reprocessing.")
@@ -542,7 +542,7 @@ def _abort_inflight_processing(doc, doc_uuid, surreal_db) -> None:
 
             raw_surreal_doc = surreal_db.get_document(doc_uuid) if hasattr(surreal_db, "get_document") else {}
             cancel_document_task(doc_uuid, raw_surreal_doc or {})
-            broadcast_status_change(str(doc_uuid), DocumentStatus.FAILED, owner_id=view_common._doc_owner_id(doc))
+            broadcast_status_change(str(doc_uuid), DocumentStatus.FAILED, owner_id=view_common.doc_owner_id(doc))
         except Exception as abort_err:
             logger.debug("[Bulk Delete] Could not cancel in-flight doc %s: %s", doc_uuid, abort_err)
 
@@ -554,7 +554,7 @@ def _delete_db_record(doc, doc_uuid, surreal_db) -> None:
 def _delete_single_document(doc, hash_ref_counts, request, default_storage, surreal_db):
     file_hash = getattr(doc, "file_hash", None)
     orig_name = getattr(doc, "original_filename", "Unknown")
-    doc_uuid = view_common._extract_clean_doc_uuid(doc)
+    doc_uuid = view_common.extract_clean_doc_uuid(doc)
 
     total_refs = hash_ref_counts.get(file_hash, 0)
     shared_references = max(0, total_refs - 1)
@@ -574,7 +574,7 @@ def _delete_single_document(doc, hash_ref_counts, request, default_storage, surr
     )
 
     if doc_uuid:
-        broadcast_status_change(str(doc_uuid), "DELETED", owner_id=view_common._doc_owner_id(doc))
+        broadcast_status_change(str(doc_uuid), "DELETED", owner_id=view_common.doc_owner_id(doc))
 
 
 def _get_offline_docs_for_delete(request, document_ids):
@@ -591,7 +591,7 @@ def _get_offline_docs_for_delete(request, document_ids):
             continue
         except ValueError, TypeError:
             pass
-        clean_str = view_common._extract_clean_doc_uuid(item)
+        clean_str = view_common.extract_clean_doc_uuid(item)
         if not clean_str:
             continue
         # Invalid UUID strings make the ORM raise ValidationError for the
@@ -608,16 +608,16 @@ def _get_offline_docs_for_delete(request, document_ids):
 
 
 def _get_surreal_docs_for_delete(request, document_ids, users_map=None):
-    clean_ids = [view_common._extract_clean_doc_uuid(i) for i in document_ids if i]
+    clean_ids = [view_common.extract_clean_doc_uuid(i) for i in document_ids if i]
     raw_docs = surreal_db.get_documents(clean_ids)
     if users_map is None:
         user_ids = {d.get("uploaded_by_id") for d in raw_docs if d and d.get("uploaded_by_id")}
-        users_map = view_common._build_users_map(user_ids, fallback_user=request.user)
+        users_map = view_common.build_users_map(user_ids, fallback_user=request.user)
     docs = []
     for raw_doc in raw_docs:
         if not view_common._is_doc_owner_or_staff(raw_doc, request):
             continue
-        docs.append(view_common._wrap_surreal_doc(raw_doc, users_map))
+        docs.append(view_common.wrap_surreal_doc(raw_doc, users_map))
     return docs
 
 
@@ -654,7 +654,7 @@ def _handle_bulk_delete(request, document_ids):
         except Exception as exc:
             failed_count += 1
             logger.exception(
-                "[Bulk Delete] Failed to delete document %s: %s", view_common._extract_clean_doc_uuid(doc), exc
+                "[Bulk Delete] Failed to delete document %s: %s", view_common.extract_clean_doc_uuid(doc), exc
             )
 
     if failed_count:
@@ -777,8 +777,8 @@ class DocumentRetryView(LoginRequiredMixin, View):
             return redirect("dashboard")
 
         uid = raw_doc.get("uploaded_by_id")
-        users_map = view_common._build_users_map([uid], fallback_user=request.user)
-        doc = view_common._wrap_surreal_doc(raw_doc, users_map)
+        users_map = view_common.build_users_map([uid], fallback_user=request.user)
+        doc = view_common.wrap_surreal_doc(raw_doc, users_map)
 
         err_msg, status_code = self._handle_retry_permissions_and_limits(request, doc)
         if err_msg:
@@ -824,10 +824,10 @@ class DocumentRetryView(LoginRequiredMixin, View):
                 return JsonResponse({"error": err_msg}, status=409)
             messages.error(request, err_msg)
             return redirect("dashboard")
-        doc_wrapped = view_common._wrap_surreal_doc(doc_ref, users_map)
+        doc_wrapped = view_common.wrap_surreal_doc(doc_ref, users_map)
 
         self._requeue_document_task(doc_wrapped, doc_uuid, request, reembed_only=pending_reembed)
-        broadcast_status_change(str(doc_uuid), DocumentStatus.PENDING, owner_id=view_common._doc_owner_id(doc_ref))
+        broadcast_status_change(str(doc_uuid), DocumentStatus.PENDING, owner_id=view_common.doc_owner_id(doc_ref))
 
         if is_ajax:
             return JsonResponse({"status": "success", "message": "Curation pipeline re-enqueued."})

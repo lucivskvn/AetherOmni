@@ -88,7 +88,7 @@ class SupabaseAuthBackendSecurityTests(TestCase):
 
     def test_emailless_supabase_identity_fails_closed(self):
         """Account sync must reject identities with no usable email instead of crashing on None."""
-        from extractor.auth import _sync_supabase_user
+        from extractor.auth import sync_supabase_user
 
         with self.assertRaises(ValueError):
-            _sync_supabase_user(None, {"user": {"id": "phone-user", "email": None}}, None)
+            sync_supabase_user(None, {"user": {"id": "phone-user", "email": None}}, None)

@@ -218,7 +218,7 @@ def _get_offline_docs(document_ids, user):
 
 
 def _surreal_doc_to_export(raw_doc, user, actor_id: str | None, users_map):
-    from extractor.document_projection import _wrap_surreal_doc
+    from extractor.document_projection import wrap_surreal_doc
     from extractor.models import DocumentStatus
 
     if not raw_doc or raw_doc.get("status") != DocumentStatus.COMPLETED:
@@ -231,17 +231,17 @@ def _surreal_doc_to_export(raw_doc, user, actor_id: str | None, users_map):
         if not uploaded_by_id or uploaded_by_id != owner_id:
             return None
 
-    return _wrap_surreal_doc(raw_doc, users_map)
+    return wrap_surreal_doc(raw_doc, users_map)
 
 
 def _get_surreal_docs(document_ids, user, actor_id: str | None = None):
     from extractor import surreal_db
-    from extractor.document_projection import _build_users_map
+    from extractor.document_projection import build_users_map
 
     docs_list = []
     raw_docs = surreal_db.get_documents(document_ids)
     user_ids = {d.get("uploaded_by_id") for d in raw_docs if d and d.get("uploaded_by_id")}
-    users_map = _build_users_map(user_ids, fallback_user=user)
+    users_map = build_users_map(user_ids, fallback_user=user)
 
     for raw_doc in raw_docs:
         doc = _surreal_doc_to_export(raw_doc, user, actor_id, users_map)

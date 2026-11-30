@@ -13,15 +13,15 @@ from extractor.utils import KNATIVE_MIN_SCALE, validate_url_scheme
 
 logger = logging.getLogger(__name__)
 
-_GCP_TOKEN_RE = re.compile(r"^[a-z0-9][-a-z0-9_]{0,62}$")
+GCP_TOKEN_RE = re.compile(r"^[a-z0-9][-a-z0-9_]{0,62}$")
 
 
-def _sanitize_gcp_token(val: str | None, default: str = "") -> str:
+def sanitize_gcp_token(val: str | None, default: str = "") -> str:
     """Sanitize GCP project, region, or service identifier to safe alphanumeric tokens."""
     if not val:
         return default
     token = str(val).strip().lower()
-    if _GCP_TOKEN_RE.match(token):
+    if GCP_TOKEN_RE.match(token):
         return token
     # Strip any non-allowed characters, then any leading -/_ so the token is a
     # valid GCP identifier start (AUD-386).
@@ -225,12 +225,12 @@ def get_service_config(service_name):
     Fetches the active Knative service JSON configuration.
     Uses Google REST API in production or falls back to 'gcloud' CLI locally.
     """
-    safe_service = _sanitize_gcp_token(service_name, "korda-web")
+    safe_service = sanitize_gcp_token(service_name, "korda-web")
     details = get_gcp_project_details()
-    project_id = _sanitize_gcp_token(details.get("project_id"))
+    project_id = sanitize_gcp_token(details.get("project_id"))
     raw_namespace = details.get("project_number") or details.get("project_id")
-    project_namespace = _sanitize_gcp_token(raw_namespace)
-    region = _sanitize_gcp_token(details.get("region"), "asia-southeast1")
+    project_namespace = sanitize_gcp_token(raw_namespace)
+    region = sanitize_gcp_token(details.get("region"), "asia-southeast1")
 
     if not project_id:
         raise ValueError("GCP Project ID is not configured.")
@@ -310,12 +310,12 @@ def update_service_scale(service_name, min_scale, max_scale):
     Updates the scaling settings of a Cloud Run service (min and max scale).
     Uses GCP REST PUT API in production or falls back to local gcloud updates.
     """
-    safe_service = _sanitize_gcp_token(service_name, "korda-web")
+    safe_service = sanitize_gcp_token(service_name, "korda-web")
     details = get_gcp_project_details()
-    project_id = _sanitize_gcp_token(details.get("project_id"))
+    project_id = sanitize_gcp_token(details.get("project_id"))
     raw_namespace = details.get("project_number") or details.get("project_id")
-    project_namespace = _sanitize_gcp_token(raw_namespace)
-    region = _sanitize_gcp_token(details.get("region"), "asia-southeast1")
+    project_namespace = sanitize_gcp_token(raw_namespace)
+    region = sanitize_gcp_token(details.get("region"), "asia-southeast1")
 
     # 1. Fetch current service config first (required for Knative PUT updates)
     service_json = get_service_config(safe_service)
@@ -416,9 +416,9 @@ def _parse_text_payload(entry):
 
 
 def _fallback_local_run_logs(service_name, region, project_id, limit):
-    safe_service = _sanitize_gcp_token(service_name, "korda-web")
-    safe_region = _sanitize_gcp_token(region, "asia-southeast1")
-    safe_project = _sanitize_gcp_token(project_id)
+    safe_service = sanitize_gcp_token(service_name, "korda-web")
+    safe_region = sanitize_gcp_token(region, "asia-southeast1")
+    safe_project = sanitize_gcp_token(project_id)
     try:
         cmd = [
             "gcloud",
@@ -446,8 +446,8 @@ def _fallback_local_run_logs(service_name, region, project_id, limit):
 
 
 def _get_service_logs_gcp(service_name, project_id, region, limit, token):
-    safe_service = _sanitize_gcp_token(service_name, "korda-web")
-    safe_project = _sanitize_gcp_token(project_id)
+    safe_service = sanitize_gcp_token(service_name, "korda-web")
+    safe_project = sanitize_gcp_token(project_id)
     url = "https://logging.googleapis.com/v2/entries:list"
     body = {
         "resourceNames": [f"projects/{safe_project}"],
@@ -484,9 +484,9 @@ def _get_service_logs_gcp(service_name, project_id, region, limit, token):
 
 
 def _get_service_logs_local(service_name, project_id, region, limit):
-    safe_service = _sanitize_gcp_token(service_name, "korda-web")
-    safe_project = _sanitize_gcp_token(project_id)
-    safe_region = _sanitize_gcp_token(region, "asia-southeast1")
+    safe_service = sanitize_gcp_token(service_name, "korda-web")
+    safe_project = sanitize_gcp_token(project_id)
+    safe_region = sanitize_gcp_token(region, "asia-southeast1")
     try:
         cmd = [
             "gcloud",

@@ -221,12 +221,12 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
             messages.warning(request, "Preflight alert: SurrealDB is currently offline or unreachable.")
 
         # Resolve which service to scale on GCP. Reject names that sanitize
-        # to empty: _sanitize_gcp_token would otherwise fall back to the web
+        # to empty: sanitize_gcp_token would otherwise fall back to the web
         # service default and scale the wrong Cloud Run service.
         target_service = settings.WORKER_SERVICE_NAME
-        from extractor.deployment import _GCP_TOKEN_RE, _sanitize_gcp_token
+        from extractor.deployment import GCP_TOKEN_RE, sanitize_gcp_token
 
-        if not target_service or not _GCP_TOKEN_RE.match(_sanitize_gcp_token(target_service, "")):
+        if not target_service or not GCP_TOKEN_RE.match(sanitize_gcp_token(target_service, "")):
             messages.error(
                 request, "WORKER_SERVICE_NAME is not a valid Cloud Run service name; scaling was not changed."
             )

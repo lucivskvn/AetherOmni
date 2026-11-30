@@ -130,8 +130,8 @@ def _get_dashboard_stats(request, document_limit: int | None = None):
 
     # Parse and wrap documents with scoped users_map
     user_ids = {d.get("uploaded_by_id") for d in raw_docs if d and d.get("uploaded_by_id")}
-    users_map = view_common._build_users_map(user_ids, fallback_user=user)
-    docs = [view_common._wrap_surreal_doc(d, users_map) for d in raw_docs]
+    users_map = view_common.build_users_map(user_ids, fallback_user=user)
+    docs = [view_common.wrap_surreal_doc(d, users_map) for d in raw_docs]
 
     # Unbounded aggregates: the display snapshot may be capped, but spend,
     # tokens, status counts, and pages must reflect every scoped document so

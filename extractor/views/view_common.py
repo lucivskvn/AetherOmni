@@ -19,14 +19,14 @@ from extractor.views.view_authz import (  # noqa: F401
     get_request_actor_id,
 )
 from extractor.views.view_doc_projection import (  # noqa: F401
-    _build_synthetic_surreal_doc,
-    _build_users_map,
-    _doc_owner_id,
-    _extract_clean_doc_uuid,
-    _get_offline_surreal_doc,
-    _parse_user_query_ids,
     _render_sanitized_markdown,
-    _wrap_surreal_doc,
+    build_synthetic_surreal_doc,
+    build_users_map,
+    doc_owner_id,
+    extract_clean_doc_uuid,
+    get_offline_surreal_doc,
+    parse_user_query_ids,
+    wrap_surreal_doc,
 )
 from extractor.views.view_guards import (  # noqa: F401
     _enforce_distributed_rate_limit,

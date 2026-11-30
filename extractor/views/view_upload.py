@@ -138,7 +138,7 @@ def _clone_deduplicated_doc(request, existing_doc, orig_name: str, file_hash: st
     doc = surreal_db.create_document(data)
 
     try:
-        source_doc_uuid = view_common._extract_clean_doc_uuid(existing_doc)
+        source_doc_uuid = view_common.extract_clean_doc_uuid(existing_doc)
         if source_doc_uuid:
             surreal_db.clone_chunks(source_doc_uuid, new_uuid)
     except Exception as clone_err:
@@ -178,7 +178,7 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
             "error": f"Maximum retry limit of 3 exceeded for file '{orig_name}'.",
         }
 
-    doc_uuid = view_common._extract_clean_doc_uuid(existing_doc)
+    doc_uuid = view_common.extract_clean_doc_uuid(existing_doc)
     actor_id = view_common.get_request_actor_id(request)
     # CAS on FAILED: a concurrent retry/reaper/cancel between the dedup read and
     # this write must not be clobbered back to PENDING. Spend fields are left

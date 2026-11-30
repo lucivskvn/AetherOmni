@@ -1105,7 +1105,7 @@ class StableSupabaseIdentityTestCase(TestCase):
             _parse_surreal_audit_details({"metadata": '{"details": "Serialized event"}'}), "Serialized event"
         )
 
-    @patch("extractor.views.view_common._build_users_map")
+    @patch("extractor.views.view_common.build_users_map")
     @patch("extractor.surreal_db._run")
     @patch("extractor.surreal_db._first_result")
     @patch("extractor.surreal_db.get_document")
@@ -1661,10 +1661,10 @@ class SecurityAuthTestCase(TestCase):
             self.assertFalse(user.is_staff)
 
     def test_static_example_email_is_not_an_admin_grant(self):
-        from extractor.auth import _sync_supabase_user
+        from extractor.auth import sync_supabase_user
 
         with self.settings(ADMIN_EMAIL=""):
-            user = _sync_supabase_user(None, {"user": {"email": "admin@example.com"}}, "admin@example.com")
+            user = sync_supabase_user(None, {"user": {"email": "admin@example.com"}}, "admin@example.com")
 
         self.assertFalse(user.is_superuser)
         self.assertFalse(user.is_staff)
@@ -1736,12 +1736,12 @@ class SecurityAuthTestCase(TestCase):
             self.assertFalse(user.is_staff)
 
     def test_comma_separated_admin_emails(self):
-        from extractor.auth import _sync_supabase_user
+        from extractor.auth import sync_supabase_user
 
         with self.settings(ADMIN_EMAIL="admin1@example.com, admin2@example.com"):
-            user1 = _sync_supabase_user(None, {"user": {"email": "admin1@example.com"}}, "admin1@example.com")
-            user2 = _sync_supabase_user(None, {"user": {"email": "ADMIN2@EXAMPLE.COM"}}, "ADMIN2@EXAMPLE.COM")
-            user3 = _sync_supabase_user(None, {"user": {"email": "other@example.com"}}, "other@example.com")
+            user1 = sync_supabase_user(None, {"user": {"email": "admin1@example.com"}}, "admin1@example.com")
+            user2 = sync_supabase_user(None, {"user": {"email": "ADMIN2@EXAMPLE.COM"}}, "ADMIN2@EXAMPLE.COM")
+            user3 = sync_supabase_user(None, {"user": {"email": "other@example.com"}}, "other@example.com")
 
         self.assertTrue(user1.is_superuser)
         self.assertTrue(user1.is_staff)
@@ -2589,10 +2589,10 @@ class ViewsExceptionPathsTestCase(TestCase):
         mock_purge.assert_not_called()
 
     def test_wrap_surreal_doc_provides_get_status_display(self):
-        """Verify _wrap_surreal_doc attaches get_status_display matching Django choices."""
+        """Verify wrap_surreal_doc attaches get_status_display matching Django choices."""
         from django.test import override_settings
 
-        from extractor.views import _wrap_surreal_doc
+        from extractor.views import wrap_surreal_doc
 
         doc_dict = {
             "doc_uuid": "mock-uuid-status-123",
@@ -2600,14 +2600,14 @@ class ViewsExceptionPathsTestCase(TestCase):
             "title": "Test Title",
         }
         with override_settings(SURREALDB_OFFLINE=False):
-            wrapped = _wrap_surreal_doc(doc_dict)
+            wrapped = wrap_surreal_doc(doc_dict)
             self.assertIsNotNone(wrapped)
             self.assertTrue(callable(getattr(wrapped, "get_status_display", None)))
             self.assertEqual(wrapped.get_status_display(), "Queued")
 
             # Test fallback for arbitrary status
             doc_dict["status"] = "CUSTOM_STAGE"
-            wrapped_custom = _wrap_surreal_doc(doc_dict)
+            wrapped_custom = wrap_surreal_doc(doc_dict)
             self.assertEqual(wrapped_custom.get_status_display(), "Custom_Stage")
 
     def test_document_status_api_status_display(self):

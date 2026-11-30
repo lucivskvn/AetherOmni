@@ -117,7 +117,7 @@ def _attach_supabase_session(request: HttpRequest | None, user_info: dict) -> No
             logger.debug("[Auth] Failed to set supabase_user_id on session: %s", sess_err)
 
 
-def _sync_supabase_user(
+def sync_supabase_user(
     request: HttpRequest | None,
     resp_data: dict,
     username: str | None,
@@ -248,7 +248,7 @@ class SupabaseAuthBackend(ModelBackend):
         resp_data = _request_supabase_token(request, supabase_url, supabase_key, body)
         if resp_data is None:
             return None
-        return _sync_supabase_user(request, resp_data, target_email)
+        return sync_supabase_user(request, resp_data, target_email)
 
 
 def _supabase_captcha_allows(request: HttpRequest | None, captcha_token: str) -> bool:

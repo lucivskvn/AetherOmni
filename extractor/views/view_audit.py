@@ -111,7 +111,7 @@ def _get_surreal_audit_document(raw_log, users_map, docs_map=None):
     else:
         raw_document = surreal_db.get_document(document_id)
     if raw_document:
-        return view_common._wrap_surreal_doc(raw_document, users_map)
+        return view_common.wrap_surreal_doc(raw_document, users_map)
     # If the document was deleted or purged, provide a fallback object so Target File displays gracefully
     fallback = SimpleNamespace()
     fallback.uuid = document_id
@@ -222,7 +222,7 @@ def _get_surreal_audit_logs(request, is_staff_or_superuser, action_filter, user_
     raw_logs = surreal_db._first_result(surreal_db._run(sql, params))
 
     user_ids = {rl.get("user_id") for rl in raw_logs if rl.get("user_id")}
-    users_map = view_common._build_users_map(user_ids, fallback_user=request.user)
+    users_map = view_common.build_users_map(user_ids, fallback_user=request.user)
     actor_id = view_common.get_request_actor_id(request)
     if actor_id:
         users_map[actor_id] = request.user
