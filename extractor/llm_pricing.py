@@ -86,12 +86,12 @@ _pricing_fetch_failed_at = 0.0
 
 
 def fetch_realtime_model_pricing() -> dict[str, dict[str, Decimal]] | None:
-    from extractor import llm_gateway
-
     """
     Fetches real-time model pricing from OpenRouter API and caches it for 24 hours.
     Returns a dictionary mapping lowercased model IDs/names to prompt/completion Decimal rates per token.
     """
+    from extractor import llm_gateway
+
     global _pricing_fetch_failed_at
     from django.core.cache import cache
 
@@ -134,12 +134,12 @@ def fetch_realtime_model_pricing() -> dict[str, dict[str, Decimal]] | None:
 
 
 def resolve_realtime_pricing(model_name: str) -> tuple[Decimal, Decimal] | None:
-    from extractor import llm_gateway
-
     """
     Looks up prompt and completion rates per token for the given model_name
     using the cached real-time pricing data.
     """
+    from extractor import llm_gateway
+
     try:
         pricing_map = llm_gateway.fetch_realtime_model_pricing()
         if not pricing_map:
@@ -218,9 +218,9 @@ def _estimate_embedding_tokens(contents: Any) -> int:
 
 
 def calculate_embedding_cost(model_name: str, input_tokens: int) -> Decimal:
+    """Cost for embedding calls: realtime pricing first, static per-1M fallback."""
     from extractor import llm_gateway
 
-    """Cost for embedding calls: realtime pricing first, static per-1M fallback."""
     input_tokens = max(0, int(input_tokens))
     rt_pricing = llm_gateway.resolve_realtime_pricing(model_name)
     if rt_pricing:
@@ -230,9 +230,9 @@ def calculate_embedding_cost(model_name: str, input_tokens: int) -> Decimal:
 
 
 def _record_embedding_spend(model_name: str, contents: Any) -> None:
+    """Ledger estimated embedding spend; never breaks the caller."""
     from extractor import llm_gateway
 
-    """Ledger estimated embedding spend; never breaks the caller."""
     try:
         est_tokens = llm_gateway._estimate_embedding_tokens(contents)
         if est_tokens <= 0:
@@ -276,12 +276,12 @@ def calculate_gemini_cost(model_name: str, input_tokens: int, output_tokens: int
 
 
 def calculate_openrouter_cost(model_name: str, input_tokens: int, output_tokens: int) -> Decimal:
-    from extractor import llm_gateway
-
     """
     Precise cost calculator for OpenRouter models. Returns $0.00 for :free models.
     Uses real-time rates resolved dynamically, falling back to static tiers if offline.
     """
+    from extractor import llm_gateway
+
     model_name = model_name.lower().strip()
     input_tokens = max(0, int(input_tokens))
     output_tokens = max(0, int(output_tokens))

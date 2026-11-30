@@ -278,7 +278,7 @@ async def _perform_ns_detection(db, db_name: str, fallback_ns: str) -> str:
     if not namespaces:
         return fallback_ns
     probed_ns = await _probe_namespaces(db, namespaces, db_name)
-    return probed_ns or (namespaces[0] if namespaces else fallback_ns)
+    return probed_ns or namespaces[0]
 
 
 async def _detect_active_namespace(url: str, auth: dict, db_name: str) -> str:
@@ -328,8 +328,6 @@ async def _detect_active_namespace(url: str, auth: dict, db_name: str) -> str:
                 )
                 _detected_ns = fallback_ns
                 return _detected_ns
-    _detected_ns = fallback_ns
-    return _detected_ns
 
 
 def _get_surreal_ns_db() -> tuple[str, str]:

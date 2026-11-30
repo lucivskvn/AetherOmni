@@ -19,9 +19,9 @@ logger = logging.getLogger(__name__)
 
 
 def _record_document_spend(doc_uuid: str, spend_month: datetime, cost: float, in_tok: int, out_tok: int) -> bool:
+    """Atomically record one deleted document's spend, tolerating retry attempts."""
     from extractor import surreal_db
 
-    """Atomically record one deleted document's spend, tolerating retry attempts."""
     sql = (
         "BEGIN TRANSACTION; "
         "LET $existing = (SELECT id FROM document_spend_reconciliations "
@@ -59,9 +59,9 @@ def _record_document_spend(doc_uuid: str, spend_month: datetime, cost: float, in
 
 
 def monthly_spend_ledger_add(year: int, month: int, cost_usd: float, input_tokens: int, output_tokens: int) -> bool:
+    """Append one NON-DOCUMENT spend event to the monthly ledger (atomic INSERT, no read-modify-write)."""
     from extractor import surreal_db
 
-    """Append one NON-DOCUMENT spend event to the monthly ledger (atomic INSERT, no read-modify-write)."""
     sql = (
         "CREATE monthly_spend_ledger CONTENT {"
         "year: $year, month: $month, cost_usd: $cost_usd, "
@@ -85,9 +85,9 @@ def monthly_spend_ledger_add(year: int, month: int, cost_usd: float, input_token
 
 
 def monthly_spend_ledger_total(year: int, month: int) -> dict[str, float] | None:
+    """Return summed NON-DOCUMENT ledger totals for a calendar month, or None on failure."""
     from extractor import surreal_db
 
-    """Return summed NON-DOCUMENT ledger totals for a calendar month, or None on failure."""
     sql = (
         "SELECT math::sum(cost_usd) AS cost_usd, math::sum(input_tokens) AS input_tokens, "
         "math::sum(output_tokens) AS output_tokens FROM monthly_spend_ledger "
@@ -188,9 +188,9 @@ def _flush_document_cost(doc) -> bool:
 def log_audit(
     action: str, user_id: str, doc_uuid: str | None = None, metadata: dict | None = None, ip_address: str = ""
 ) -> None:
+    """Write an audit log entry to SurrealDB."""
     from extractor import surreal_db
 
-    """Write an audit log entry to SurrealDB."""
     if getattr(settings, "SURREALDB_OFFLINE", False):
         # Offline audit persistence is handled by log_audit_event's Django ORM
         # leg; writing here would only produce swallowed failures (AUD-371).

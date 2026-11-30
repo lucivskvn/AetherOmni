@@ -35,13 +35,13 @@ def _memory_expires_at() -> datetime:
 
 
 def add_user_memory(user_id: str, memory_text: str, embedding: list[float]) -> None:
-    from extractor import surreal_db
-
     """Persist a new user memory vector with a bounded retention window."""
     # Deterministic record id makes the write idempotent: concurrent or retried
     # calls UPSERT the same row instead of passing a check-then-insert dedupe
     # race and accumulating duplicates (AUD-370).
     import hashlib
+
+    from extractor import surreal_db
 
     mem_key = hashlib.sha256(f"{user_id}\x00{memory_text}".encode()).hexdigest()
     sql = (
@@ -65,9 +65,9 @@ def add_user_memory(user_id: str, memory_text: str, embedding: list[float]) -> N
 
 
 def search_user_memories(user_id: str, query_embedding: list[float], limit: int = 5) -> list[dict]:
+    """Find the closest unexpired user memories using the HNSW index via the KNN operator."""
     from extractor import surreal_db
 
-    """Find the closest unexpired user memories using the HNSW index via the KNN operator."""
     knn_k = min(max(int(limit), 1) * 3, 50)
     # knn_k is a bounded integer derived from limit; never user-controlled text.
     sql = (
@@ -93,9 +93,9 @@ def search_user_memories(user_id: str, query_embedding: list[float], limit: int 
 
 
 def count_user_memories(user_id: str) -> int:
+    """Count unexpired user memories in SurrealDB."""
     from extractor import surreal_db
 
-    """Count unexpired user memories in SurrealDB."""
     sql = (
         "SELECT count() AS n FROM user_memories "
         "WHERE user_id = $user_id AND expires_at != NONE AND expires_at > time::now() GROUP ALL;"
@@ -107,17 +107,17 @@ def count_user_memories(user_id: str) -> int:
 
 
 def clear_user_memories(user_id: str) -> None:
+    """Clear all memories for a user in SurrealDB."""
     from extractor import surreal_db
 
-    """Clear all memories for a user in SurrealDB."""
     sql = "DELETE FROM user_memories WHERE user_id = $user_id;"
     surreal_db._run(sql, {"user_id": user_id})
 
 
 def purge_expired_user_memories() -> int:
+    """Delete expired user memories, including legacy rows with no expires_at."""
     from extractor import surreal_db
 
-    """Delete expired user memories, including legacy rows with no expires_at."""
     count_sql = "SELECT count() AS n FROM user_memories WHERE expires_at IS NONE OR expires_at < time::now() GROUP ALL;"
     count_rows = surreal_db._first_result(surreal_db._run(count_sql))
     count = count_rows[0].get("n", 0) if count_rows else 0

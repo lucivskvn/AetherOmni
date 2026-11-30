@@ -70,9 +70,9 @@ def _abort_inflight_expired_doc(doc: dict, doc_uuid: str, surreal_db) -> None:
 
 
 def _cleanup_single_expired_doc(doc: dict, hash_counts: dict, surreal_db) -> bool:
+    """Purge one expired document and retain its record if storage deletion fails."""
     from extractor import tasks
 
-    """Purge one expired document and retain its record if storage deletion fails."""
     file_hash = doc.get("file_hash")
     doc_uuid = doc.get("doc_uuid")
     file_rel_path = doc.get("file", "")
@@ -372,9 +372,9 @@ def _reap_auto_retry(doc: dict, doc_uuid: str, task_name: str, retry_count: int,
 
 
 def _reap_mark_failed(doc: dict, doc_uuid: str, current_status: str) -> bool:
+    """Mark a stale doc FAILED after max retries and emit audit + broadcast."""
     from extractor import tasks
 
-    """Mark a stale doc FAILED after max retries and emit audit + broadcast."""
     failed = surreal_db.update_document_if_status(
         doc_uuid,
         {
@@ -485,12 +485,12 @@ def _record_memory_distill_spend(model_used: str, response: Any) -> None:
 
 
 def store_user_memory_task(payload: dict) -> None:
-    from extractor import tasks
-
     """
     Cloud Tasks receiver: Distill a user preference statement, generate its embedding,
     and index it in SurrealDB.
     """
+    from extractor import tasks
+
     user_id = payload.get("user_id")
     raw_text = str(payload.get("text") or "").strip()[:1000]
     if not user_id or not raw_text:

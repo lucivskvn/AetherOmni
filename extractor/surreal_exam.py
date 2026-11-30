@@ -58,9 +58,9 @@ def _normalize_exam_item_payload(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def save_exam_items(owner_id: str, items: list[dict[str, Any]], crystal_ids: list[str] | None = None) -> int:
+    """Persist generated exam_item records and RELATE tests->crystal edges in a single transaction."""
     from extractor import surreal_db
 
-    """Persist generated exam_item records and RELATE tests->crystal edges in a single transaction."""
     if not items:
         return 0
 
@@ -127,9 +127,9 @@ def list_exam_items(
     due_only: bool = True,
     limit: int = 50,
 ) -> list[dict[str, Any]]:
+    """Fetch persistent exam items for an owner (zero LLM cost on retakes), prioritizing FSRS due items."""
     from extractor import surreal_db
 
-    """Fetch persistent exam items for an owner (zero LLM cost on retakes), prioritizing FSRS due items."""
     k_limit = max(1, min(int(limit), 200))
     if getattr(settings, "SURREALDB_OFFLINE", False):
         now_dt = datetime.now(UTC)
@@ -170,9 +170,9 @@ def list_exam_items(
 
 
 def get_exam_items_by_ids(owner_id: str, item_ids: list[str]) -> list[dict[str, Any]]:
+    """Fetch specific owner-scoped exam items by ID for session-accurate grading."""
     from extractor import surreal_db
 
-    """Fetch specific owner-scoped exam items by ID for session-accurate grading."""
     if not item_ids:
         return []
     wanted = {str(i) for i in item_ids}
@@ -211,9 +211,9 @@ def _apply_offline_fsrs(
 
 
 def record_attempt(attempt: ExamAttempt) -> bool:
+    """Record an exam attempt idempotently; SurrealDB evt_attempt_fsrs_update updates FSRS automatically."""
     from extractor import surreal_db
 
-    """Record an exam attempt idempotently; SurrealDB evt_attempt_fsrs_update updates FSRS automatically."""
     attempt_id = attempt.attempt_id
     session_id = attempt.session_id
     item_id = attempt.item_id
@@ -288,13 +288,13 @@ def record_attempt(attempt: ExamAttempt) -> bool:
 
 
 def update_attempt_rating(*, session_id: str, item_id: str, owner_id: str, rating: int) -> dict[str, Any] | None:
-    from extractor import surreal_db
-
     """Update an existing session attempt's FSRS self-rating (1=Again..4=Easy).
 
     Returns the updated attempt row, or None when no attempt matches
     (missing record or owner mismatch).
     """
+    from extractor import surreal_db
+
     safe_rating = max(1, min(int(rating), 4))
     if getattr(settings, "SURREALDB_OFFLINE", False):
         for att in surreal_db._test_korda_attempts:
@@ -354,9 +354,9 @@ def _offline_get_anchors_by_ids(anchor_ids: list[str], owner_id: str) -> dict[st
 
 
 def get_anchors_by_ids(anchor_ids: list[str], owner_id: str) -> dict[str, dict[str, Any]]:
+    """Fetch anchor evidence records enriched with parent source GCS/Tombstone metadata."""
     from extractor import surreal_db
 
-    """Fetch anchor evidence records enriched with parent source GCS/Tombstone metadata."""
     if not anchor_ids:
         return {}
     if getattr(settings, "SURREALDB_OFFLINE", False):

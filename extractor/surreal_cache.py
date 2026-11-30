@@ -29,10 +29,10 @@ def upsert_rag_cache(
     sources: list[str],
     ttl_seconds: int = 604800,
 ) -> None:
-    from extractor import surreal_db
-
     """Insert a new semantic cache entry with a default 7-day TTL."""
     from datetime import timedelta
+
+    from extractor import surreal_db
 
     expires_at_val: datetime = datetime.now(UTC) + timedelta(seconds=ttl_seconds)
     sql = (
@@ -61,9 +61,9 @@ def upsert_rag_cache(
 def search_rag_cache_hnsw(
     user_id: str, query_embedding: list[float], threshold: float = 0.15, limit: int = 1
 ) -> list[dict]:
+    """Search for a semantically similar cached answer for this user."""
     from extractor import surreal_db
 
-    """Search for a semantically similar cached answer for this user."""
     knn_k = min(max(int(limit), 1) * 4, 50)
     # knn_k is a bounded integer derived from limit; never user-controlled text.
     knn_predicate = f"query_embedding <|{knn_k},40|> $query_embedding"
@@ -103,15 +103,13 @@ def purge_expired_rag_cache() -> int:
 
 
 def purge_all_rag_cache() -> None:
+    """Delete all entries from rag_cache table."""
     from extractor import surreal_db
 
-    """Delete all entries from rag_cache table."""
     surreal_db._run("DELETE FROM rag_cache;")
 
 
 def _purge_expired_table(table: str, *, reap_null_expires_at: bool = False) -> int:
-    from extractor import surreal_db
-
     """Delete expired rows from a table.
 
     NULL expires_at normally means "permanent" (kv_cache_set writes it for
@@ -123,6 +121,8 @@ def _purge_expired_table(table: str, *, reap_null_expires_at: bool = False) -> i
     Count and delete run in one transaction so the reported count matches the
     deleted set's snapshot (AUD-375).
     """
+    from extractor import surreal_db
+
     predicate = "expires_at < time::now()"
     if reap_null_expires_at:
         predicate += " OR expires_at IS NONE"
@@ -157,21 +157,19 @@ def _find_purge_count(node: Any) -> int | None:
 
 
 def delete_rag_cache_for_document(doc_uuid: str) -> None:
-    from extractor import surreal_db
-
     """Delete semantic-cache rows whose sources include the given document.
 
     Used when document content changes (edit/reprocess) so stale grounded
     answers are not served for up to the 7-day TTL.
     """
+    from extractor import surreal_db
+
     if getattr(settings, "SURREALDB_OFFLINE", False):
         return
     surreal_db._run("DELETE FROM rag_cache WHERE $doc_uuid INSIDE sources;", {"doc_uuid": str(doc_uuid)})
 
 
 def purge_all() -> None:
-    from extractor import surreal_db
-
     """Delete all user-derived knowledge records, retaining financial and audit data.
 
     Covers the full derived corpus — documents, chunks, rag_cache, sources,
@@ -181,6 +179,8 @@ def purge_all() -> None:
     document_spend_reconciliations, audit_logs, system_settings, and kv_cache
     (which carries spend/settings state required for budget accounting).
     """
+    from extractor import surreal_db
+
     if getattr(settings, "SURREALDB_OFFLINE", False):
         from extractor.models import SourceDocument
 
@@ -221,9 +221,9 @@ def _valid_embedding_dim(embedding: Any) -> bool:
 
 
 def find_chunk_embedding(text: str) -> list[float] | None:
+    """Finds an existing embedding for the exact text block from any previously ingested document."""
     from extractor import surreal_db
 
-    """Finds an existing embedding for the exact text block from any previously ingested document."""
     # embedding != NONE: a chunk row without an embedding must not shadow a
     # reusable one for identical content (AUD-372).
     sql = "SELECT embedding FROM chunks WHERE content = $text AND embedding != NONE LIMIT 1;"
@@ -235,12 +235,12 @@ def find_chunk_embedding(text: str) -> list[float] | None:
 
 
 def find_chunk_embeddings_batch(texts: list[str]) -> dict[str, list[float]]:
-    from extractor import surreal_db
-
     """
     Finds existing embeddings for a batch of text blocks in a single SurrealDB query.
     Returns a mapping of {content: embedding}.
     """
+    from extractor import surreal_db
+
     if not texts:
         return {}
     unique_texts = [t for t in set(texts) if t][:500]

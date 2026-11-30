@@ -53,9 +53,9 @@ class CrystalGrounding:
 
 
 def get_next_source_version(owner_id: str, doc_slug: str) -> int:
+    """Return the next monotonic integer version for an owner's doc_slug."""
     from extractor import surreal_db
 
-    """Return the next monotonic integer version for an owner's doc_slug."""
     if getattr(settings, "SURREALDB_OFFLINE", False):
         versions = [
             int(src.get("version") or 1)
@@ -74,9 +74,9 @@ def get_next_source_version(owner_id: str, doc_slug: str) -> int:
 
 
 def upsert_source(source: SourceUpsert) -> dict[str, Any]:
+    """Create or update a canonical owner-scoped source node in SurrealDB."""
     from extractor import surreal_db
 
-    """Create or update a canonical owner-scoped source node in SurrealDB."""
     source_id = source.source_id
     doc_slug = source.doc_slug
     owner_id = source.owner_id
@@ -231,9 +231,9 @@ def create_anchors_with_provenance(
     version: int = 1,
     anchors: list[dict[str, Any]],
 ) -> int:
+    """Persist verbatim anchors and RELATE anchored_in edges inside a batched SurrealDB transaction."""
     from extractor import surreal_db
 
-    """Persist verbatim anchors and RELATE anchored_in edges inside a batched SurrealDB transaction."""
     if not anchors:
         return 0
 
@@ -315,9 +315,9 @@ def search_anchors_hybrid(
     limit: int = 12,
     doc_slug: str | None = None,
 ) -> list[dict[str, Any]]:
+    """Run BM25 + F16 HNSW search on active anchors and fuse via Reciprocal Rank Fusion (RRF)."""
     from extractor import surreal_db
 
-    """Run BM25 + F16 HNSW search on active anchors and fuse via Reciprocal Rank Fusion (RRF)."""
     k_limit = max(1, min(int(limit), 50))
     if getattr(settings, "SURREALDB_OFFLINE", False):
         matches = _offline_search_anchors(query_text, owner_id, k_limit)
@@ -376,14 +376,14 @@ def search_anchors_hybrid(
 
 
 def tombstone_source(source_id: str, owner_id: str) -> dict[str, Any] | None:
-    from extractor import surreal_db
-
     """Mark a purged GCS asset as a Tombstone while preserving sha256 and verbatim anchors.
 
     Returns the tombstoned source row, or None when no source matches
     (missing record or owner mismatch) — the same not-found/lost-race
     sentinel used by the claim/CAS document helpers.
     """
+    from extractor import surreal_db
+
     if getattr(settings, "SURREALDB_OFFLINE", False):
         src = surreal_db._test_korda_sources.get(source_id)
         if src and src.get("owner_id") == str(owner_id):
@@ -402,9 +402,9 @@ def tombstone_source(source_id: str, owner_id: str) -> dict[str, Any] | None:
 
 
 def create_crystal_with_provenance(crystal: CrystalGrounding) -> dict[str, Any]:
+    """Create a crystal record and RELATE grounded_in edges to owner-verified supporting anchors."""
     from extractor import surreal_db
 
-    """Create a crystal record and RELATE grounded_in edges to owner-verified supporting anchors."""
     crystal_id = crystal.crystal_id
     owner_id = crystal.owner_id
     doc_slug = crystal.doc_slug
@@ -490,9 +490,9 @@ def list_crystals_for_user(
     status: str = "verified",
     limit: int = 100,
 ) -> list[dict[str, Any]]:
+    """Fetch user-owned crystals along with their grounded anchor_ids."""
     from extractor import surreal_db
 
-    """Fetch user-owned crystals along with their grounded anchor_ids."""
     k_limit = max(1, min(int(limit), 500))
     if getattr(settings, "SURREALDB_OFFLINE", False):
         rows = [

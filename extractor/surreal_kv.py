@@ -20,9 +20,9 @@ RAG_SEARCH_CACHE_PREFIX = "rag_search_cache:"
 
 
 def kv_cache_get(key: str) -> Any | None:
+    """Retrieve a cached value by key. Returns None on miss or expiry."""
     from extractor import surreal_db
 
-    """Retrieve a cached value by key. Returns None on miss or expiry."""
     sql = (
         "SELECT cache_value FROM kv_cache "
         "WHERE cache_key = $cache_key AND (expires_at IS NONE OR expires_at > time::now());"
@@ -41,10 +41,10 @@ def kv_cache_get(key: str) -> Any | None:
 
 
 def kv_cache_set(key: str, value: Any, ttl_seconds: int | None = None) -> None:
-    from extractor import surreal_db
-
     """Store a value in the KV cache with optional TTL."""
     from datetime import timedelta
+
+    from extractor import surreal_db
 
     if ttl_seconds is not None:
         # Pass a Python datetime object — not an ISO string — so the SurrealDB 2.x driver
@@ -126,9 +126,9 @@ def kv_cache_delete(key: str) -> None:
 
 
 def kv_cache_delete_pattern(prefix: str) -> None:
+    """Delete all KV entries whose key starts with the given prefix."""
     from extractor import surreal_db
 
-    """Delete all KV entries whose key starts with the given prefix."""
     sql = "DELETE FROM kv_cache WHERE string::starts_with(cache_key, $prefix);"
     res = surreal_db._run(sql, {"prefix": prefix})
     surreal_db._check_surreal_error(res)

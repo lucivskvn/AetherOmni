@@ -73,10 +73,10 @@ def _validate_field_name(field_name: str) -> None:
 
 
 def create_document(data: dict) -> dict:
-    from extractor import surreal_db
-
     """Create a new document metadata record in SurrealDB."""
     from django.conf import settings
+
+    from extractor import surreal_db
 
     if getattr(settings, "SURREALDB_OFFLINE", False):
         from django.contrib.auth import get_user_model
@@ -320,13 +320,13 @@ def update_document(doc_uuid: str, data: dict) -> dict:
 
 
 def touch_document(doc_uuid: str, expected_task: str = "") -> bool:
-    from extractor import surreal_db
-
     """Refresh updated_at as a worker-liveness heartbeat for the stale-task reaper.
 
     When expected_task is given, the write is fenced to the owning Cloud Task
     identity so a superseded worker cannot keep a dead document looking alive.
     """
+    from extractor import surreal_db
+
     doc_uuid = str(doc_uuid)
     from django.conf import settings
     from django.utils import timezone
@@ -353,11 +353,10 @@ def touch_document(doc_uuid: str, expected_task: str = "") -> bool:
 
 
 def _conditional_update_document_offline(doc_uuid, data, allowed_statuses):
-    from extractor import surreal_db
-
     """Atomic compare-and-swap update guarded by the document's current status."""
     from django.utils import timezone
 
+    from extractor import surreal_db
     from extractor.models import SourceDocument
 
     try:
@@ -387,9 +386,9 @@ def _conditional_update_document_offline(doc_uuid, data, allowed_statuses):
 
 
 def _conditional_update_document_surreal(doc_uuid, data, allowed_statuses):
+    """SurrealDB counterpart: UPDATE ... WHERE status still in the allowed set."""
     from extractor import surreal_db
 
-    """SurrealDB counterpart: UPDATE ... WHERE status still in the allowed set."""
     VALID_FIELDS = {"status", "retry_count", "error_message", CANCEL_REQUESTED}
     payload = {k: v for k, v in data.items() if k in VALID_FIELDS and v is not None}
     if not payload:
@@ -436,13 +435,12 @@ def update_document_if_status(doc_uuid: str, data: dict, *, allowed_statuses: li
 
 
 def _cas_update_document_offline(doc_uuid, data, allowed_statuses, allowed_pending_operations=None):
-    from extractor import surreal_db
-
     """Offline counterpart of ``_cas_update_document_surreal``: single-statement
     UPDATE guarded by status so the check-and-write cannot interleave."""
     from django.contrib.auth import get_user_model
     from django.utils import timezone
 
+    from extractor import surreal_db
     from extractor.models import SourceDocument
 
     try:
@@ -475,11 +473,11 @@ def _cas_update_document_offline(doc_uuid, data, allowed_statuses, allowed_pendi
 
 
 def _cas_update_document_surreal(doc_uuid, data, allowed_statuses, allowed_pending_operations=None):
-    from extractor import surreal_db
-
     """Full-payload CAS: same field handling as ``_update_document_surreal`` but
     the WHERE clause additionally requires status IN allowed_statuses. Worker
     task-name fencing is preserved when the ContextVar is set."""
+    from extractor import surreal_db
+
     payload = {k: v for k, v in data.items() if v is not None and k in VALID_DOCUMENT_FIELDS and k != "doc_uuid"}
     if not payload:
         return surreal_db.get_document(doc_uuid) or {}
@@ -540,9 +538,9 @@ def update_document_cas(
 
 
 def claim_document_for_processing(doc_uuid: str) -> dict | None:
+    """Atomically claim a pending document for a single processing attempt."""
     from extractor import surreal_db
 
-    """Atomically claim a pending document for a single processing attempt."""
     doc_uuid = str(doc_uuid)
     from django.conf import settings
 
@@ -594,10 +592,10 @@ def claim_document_for_processing(doc_uuid: str) -> dict | None:
 
 
 def claim_document_for_reembedding(doc_uuid: str) -> dict | None:
-    from extractor import surreal_db
-
     """Claim edited content before changing status or deleting its existing chunks."""
     from django.conf import settings
+
+    from extractor import surreal_db
 
     doc_uuid = str(doc_uuid)
     task_name = surreal_db.document_task_name.get()
@@ -632,9 +630,9 @@ def claim_document_for_reembedding(doc_uuid: str) -> dict | None:
 
 
 def get_document(doc_uuid: str) -> dict | None:
+    """Retrieve a single document record by UUID."""
     from extractor import surreal_db
 
-    """Retrieve a single document record by UUID."""
     doc_uuid = str(doc_uuid)
     from django.conf import settings
 
@@ -684,9 +682,9 @@ def _split_offline_document_ids(clean_uuids: list[str]) -> tuple[list[int], list
 
 
 def get_documents(doc_uuids: list[str]) -> list[dict]:
+    """Retrieve multiple document records by a list of UUIDs."""
     from extractor import surreal_db
 
-    """Retrieve multiple document records by a list of UUIDs."""
     if not doc_uuids:
         return []
 
@@ -724,10 +722,10 @@ def get_documents(doc_uuids: list[str]) -> list[dict]:
 
 
 def list_documents(user_id: str | None = None, limit: int | None = None) -> list[dict]:
-    from extractor import surreal_db
-
     """Retrieve documents from SurrealDB (user-specific + public)."""
     from django.conf import settings
+
+    from extractor import surreal_db
 
     if getattr(settings, "SURREALDB_OFFLINE", False):
         from extractor.models import SourceDocument
@@ -833,14 +831,14 @@ def _offline_document_statuses(user_id: str | None, limit: int | None) -> list[d
 
 
 def list_document_statuses(user_id: str | None = None, limit: int | None = None) -> list[dict]:
-    from extractor import surreal_db
-
     """Lightweight document listing for dashboard/status snapshots.
 
     Same tenant scoping and ordering as ``surreal_db.list_documents`` but projects only
     the fields the dashboard views render, avoiding full-content blobs.
     """
     from django.conf import settings
+
+    from extractor import surreal_db
 
     if getattr(settings, "SURREALDB_OFFLINE", False):
         return _offline_document_statuses(user_id, limit)
@@ -862,12 +860,12 @@ def list_document_statuses(user_id: str | None = None, limit: int | None = None)
 
 
 def get_user_total_spend(user_id: str | None = None, since: datetime | None = None):
-    from extractor import surreal_db
-
     """Aggregate monthly/live document spend in SurrealDB without loading document blobs."""
     from decimal import Decimal
 
     from django.conf import settings
+
+    from extractor import surreal_db
 
     if getattr(settings, "SURREALDB_OFFLINE", False):
         from django.db.models import Sum
@@ -902,10 +900,10 @@ def get_user_total_spend(user_id: str | None = None, since: datetime | None = No
 
 
 def get_document_by_hash(file_hash: str, user_id: str | None = None) -> dict | None:
-    from extractor import surreal_db
-
     """Find document by file_hash (optionally for a specific user)."""
     from django.conf import settings
+
+    from extractor import surreal_db
 
     if getattr(settings, "SURREALDB_OFFLINE", False):
         from extractor.models import SourceDocument
@@ -933,10 +931,10 @@ _SYSTEM_SETTINGS_CACHE_TTL = 30
 
 
 def get_system_settings() -> dict:
-    from extractor import surreal_db
-
     """Get the global system settings record. Creates default if missing."""
     from django.conf import settings
+
+    from extractor import surreal_db
 
     if getattr(settings, "SURREALDB_OFFLINE", False):
         from extractor.models import SystemSettings
@@ -985,10 +983,10 @@ ALLOWED_SETTINGS_KEYS = frozenset(
 
 
 def save_system_settings(data: dict) -> dict:
-    from extractor import surreal_db
-
     """Upsert system settings record in SurrealDB."""
     from django.conf import settings
+
+    from extractor import surreal_db
 
     if getattr(settings, "SURREALDB_OFFLINE", False):
         from extractor.models import SystemSettings
@@ -1034,9 +1032,9 @@ def _delete_offline_document(doc_uuid: str) -> None:
 
 
 def delete_document(doc_uuid: str) -> None:
+    """Delete document record and all associated chunks/cache entries."""
     from extractor import surreal_db
 
-    """Delete document record and all associated chunks/cache entries."""
     doc_uuid = str(doc_uuid)
     from django.conf import settings
 
@@ -1095,13 +1093,13 @@ _CHUNK_UPSERT_MUTATION = (
 
 
 def _write_worker_chunks(doc_uuid: str, payloads: list[dict] | None = None) -> bool:
-    from extractor import surreal_db
-
     """Fence each chunk mutation against cancellation, deletion, and replacement tasks.
 
     Returns True when the document guard passed and the mutation ran, False when
     the write was fenced out (superseded task, cancelled, or deleted document).
     """
+    from extractor import surreal_db
+
     params = {"doc_uuid": doc_uuid, "expected_task": surreal_db.document_task_name.get(), "payloads": payloads}
     exists = (
         "(SELECT id FROM documents WHERE doc_uuid = $doc_uuid "
@@ -1132,14 +1130,14 @@ def _transaction_flag(res: Any) -> bool:
 
 
 def _write_unfenced_chunks(doc_uuid: str, payloads: list[dict] | None = None) -> bool:
-    from extractor import surreal_db
-
     """Non-worker chunk mutation fenced only on document existence.
 
     Used by regeneration/clone/admin paths that carry no task identity: writes
     are skipped when the document was deleted mid-operation so orphaned chunks
     are never left behind (AUD-354). Returns the transaction guard flag.
     """
+    from extractor import surreal_db
+
     params = {"doc_uuid": doc_uuid, "payloads": payloads}
     exists = "(SELECT id FROM documents WHERE doc_uuid = $doc_uuid)"
     if payloads is None:
@@ -1159,9 +1157,9 @@ def _write_unfenced_chunks(doc_uuid: str, payloads: list[dict] | None = None) ->
 
 
 def _write_chunks_guarded(doc_uuid: str, payloads: list[dict] | None = None) -> bool:
+    """Dispatch a chunk mutation to the worker-fenced or existence-fenced writer."""
     from extractor import surreal_db
 
-    """Dispatch a chunk mutation to the worker-fenced or existence-fenced writer."""
     if surreal_db.document_task_name.get():
         return _write_worker_chunks(doc_uuid, payloads)
     return _write_unfenced_chunks(doc_uuid, payloads)
@@ -1195,8 +1193,6 @@ def _compensating_delete_chunks(doc_uuid: str) -> None:
 
 
 def recreate_chunks(doc_uuid: str, chunk_payloads: list[dict]) -> None:
-    from extractor import surreal_db
-
     """
     Replace all chunks for a document.
 
@@ -1207,6 +1203,8 @@ def recreate_chunks(doc_uuid: str, chunk_payloads: list[dict]) -> None:
     behind for RAG to serve as complete. The worker path fences each mutation
     on task identity and cancellation state instead.
     """
+    from extractor import surreal_db
+
     doc_uuid = str(doc_uuid)
     from django.conf import settings
 
@@ -1246,9 +1244,9 @@ def recreate_chunks(doc_uuid: str, chunk_payloads: list[dict]) -> None:
 
 
 def delete_chunks(doc_uuid: str) -> None:
+    """Remove all vector chunks for a document."""
     from extractor import surreal_db
 
-    """Remove all vector chunks for a document."""
     doc_uuid = str(doc_uuid)
     from django.conf import settings
 
@@ -1265,9 +1263,9 @@ def delete_chunks(doc_uuid: str) -> None:
 
 
 def count_document_chunks(doc_uuid: str) -> int:
+    """Returns the number of chunks stored in SurrealDB for the given doc_uuid."""
     from extractor import surreal_db
 
-    """Returns the number of chunks stored in SurrealDB for the given doc_uuid."""
     doc_uuid = str(doc_uuid)
     from django.conf import settings
 
@@ -1295,12 +1293,12 @@ def _parse_chunk_counts(results, doc_uuids):
 
 
 def count_documents_chunks(doc_uuids: list[str]) -> dict[str, int]:
-    from extractor import surreal_db
-
     """
     Returns a dictionary mapping doc_uuid to the number of chunks stored in SurrealDB
     for each doc_uuid in the provided list.
     """
+    from extractor import surreal_db
+
     doc_uuids = [str(u) for u in doc_uuids]
     from django.conf import settings
 
@@ -1321,9 +1319,9 @@ def count_documents_chunks(doc_uuids: list[str]) -> dict[str, int]:
 
 
 def get_document_chunks(doc_uuid: str, limit: int = 100, start: int = 0) -> list[dict[str, Any]]:
+    """Retrieve chunks for a document ordered by chunk_index."""
     from extractor import surreal_db
 
-    """Retrieve chunks for a document ordered by chunk_index."""
     doc_uuid = str(doc_uuid)
     limit = min(max(1, int(limit)), 500)
     start = max(0, int(start))
@@ -1345,8 +1343,6 @@ def get_document_chunks(doc_uuid: str, limit: int = 100, start: int = 0) -> list
 
 
 def get_document_all_chunks(doc_uuid: str) -> list[dict[str, Any]]:
-    from extractor import surreal_db
-
     """Retrieve every chunk for a document in one query.
 
     Unlike surreal_db.get_document_chunks this applies no LIMIT, so callers needing a
@@ -1354,6 +1350,8 @@ def get_document_all_chunks(doc_uuid: str) -> list[dict[str, Any]]:
     a single atomic read instead of paginated windows that can straddle a
     concurrent surreal_db.recreate_chunks delete+insert cycle.
     """
+    from extractor import surreal_db
+
     doc_uuid = str(doc_uuid)
     from django.conf import settings
 
@@ -1373,9 +1371,9 @@ def get_document_all_chunks(doc_uuid: str) -> list[dict[str, Any]]:
 
 
 def clone_chunks(source_uuid: str, target_uuid: str) -> None:
+    """Copy all chunks from source_uuid to target_uuid (deduplication flow)."""
     from extractor import surreal_db
 
-    """Copy all chunks from source_uuid to target_uuid (deduplication flow)."""
     source_uuid = str(source_uuid).strip()
     target_uuid = str(target_uuid).strip()
     if ":" in source_uuid:
@@ -1418,14 +1416,14 @@ def clone_chunks(source_uuid: str, target_uuid: str) -> None:
 def search_chunks_hnsw(
     query_embedding: list[float], limit: int = 10, allowed_doc_uuids: list[str] | None = None
 ) -> list[dict]:
-    from extractor import surreal_db
-
     """
     Approximate nearest-neighbour chunk search using the HNSW index.
     Optionally restricts results to an allowlist of doc UUIDs (tenant isolation).
     Uses the KNN operator so idx_chunks_hnsw is actually consulted, and excludes
     chunks whose embedding failed to generate (stored as NONE).
     """
+    from extractor import surreal_db
+
     params = {"query_embedding": query_embedding, "limit": limit}
     knn_k = min(max(int(limit), 1) * 3, 100)
     # knn_k is a bounded integer derived from limit; never user-controlled text.
@@ -1530,9 +1528,9 @@ def _bm25_surreal_params(
 
 
 def search_chunks_bm25(query_text: str, limit: int = 10, allowed_doc_uuids: list[str] | None = None) -> list[dict]:
+    """Execute keyword search over SurrealDB document chunks for sparse retrieval."""
     from extractor import surreal_db
 
-    """Execute keyword search over SurrealDB document chunks for sparse retrieval."""
     terms = _bm25_query_terms(query_text)
     from django.conf import settings
 

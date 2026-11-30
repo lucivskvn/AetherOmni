@@ -17,12 +17,12 @@ logger = logging.getLogger(__name__)
 
 
 def check_rate_limit_atomic(key: str, max_requests: int, window_seconds: int = 3600) -> bool:
-    from extractor import surreal_db
-
     """
     Atomic fixed-window rate limit checker in SurrealDB (window anchored at
     first request, not sliding). Returns True if allowed, False if exceeded.
     """
+    from extractor import surreal_db
+
     if getattr(settings, "SURREALDB_OFFLINE", False):
         return True
 
@@ -87,9 +87,9 @@ def _extract_stmt_decision(val: Any, max_requests: int) -> bool | None:
 
 
 def _parse_rate_limit_transaction_result(res: Any, max_requests: int) -> bool | None:
+    """Extract boolean decision from SurrealDB rate limit transaction statement results."""
     from extractor import surreal_db
 
-    """Extract boolean decision from SurrealDB rate limit transaction statement results."""
     if isinstance(res, bool):
         return res
     candidates = res if isinstance(res, list) else [res]
