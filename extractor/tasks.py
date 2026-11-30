@@ -44,14 +44,14 @@ from extractor.utils import (
     broadcast_status_change,
     check_budget_and_api_limit,
     chunk_document_semantically,
+    convert_csv_local_to_markdown,
+    convert_excel_local_to_markdown,
+    convert_json_local_to_markdown,
+    convert_pdf_local_to_markdown,
+    convert_txt_local_to_markdown,
     format_datetime,
     generate_surreal_embeddings,
     log_audit_event,
-    process_csv_local,
-    process_excel_local,
-    process_json_local,
-    process_pdf_local,
-    process_txt_local,
     run_stage1_multimodal_ocr,
     run_stage2_editorial_refinement,
 )
@@ -533,24 +533,24 @@ def _acquire_stage1_raw_markdown(
         return cached_result
 
     if lower_name.endswith((".txt", ".md", ".markdown")):
-        raw_md = process_txt_local(working_path)
+        raw_md = convert_txt_local_to_markdown(working_path)
         return raw_md, "TXT", _determine_actual_page_count(working_path, "TXT"), Decimal("0.0"), 0, 0
 
     if lower_name.endswith(".csv"):
-        raw_md = process_csv_local(working_path)
+        raw_md = convert_csv_local_to_markdown(working_path)
         return raw_md, "CSV", _determine_actual_page_count(working_path, "CSV"), Decimal("0.0"), 0, 0
 
     if lower_name.endswith((".xlsx", ".xls")):
-        raw_md = process_excel_local(working_path)
+        raw_md = convert_excel_local_to_markdown(working_path)
         return raw_md, "EXCEL", _determine_actual_page_count(working_path, "EXCEL"), Decimal("0.0"), 0, 0
 
     if lower_name.endswith(".json"):
-        raw_md = process_json_local(working_path)
+        raw_md = convert_json_local_to_markdown(working_path)
         return raw_md, "JSON", _determine_actual_page_count(working_path, "JSON"), Decimal("0.0"), 0, 0
 
     if lower_name.endswith(".pdf"):
         # 1. Try zero-cost native digital text extraction first
-        local_pdf_text, pdf_pages = process_pdf_local(working_path)
+        local_pdf_text, pdf_pages = convert_pdf_local_to_markdown(working_path)
         if local_pdf_text:
             logger.info(
                 "[Worker/Stage 1] Extracted native digital text from PDF at $0.00 cost (Doc: %s, Pages: %d)",

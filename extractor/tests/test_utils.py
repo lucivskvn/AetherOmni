@@ -16,13 +16,13 @@ from extractor.utils import (
     calculate_file_sha256,
     calculate_gemini_cost,
     chunk_document_semantically,
+    convert_csv_local_to_markdown,
+    convert_excel_local_to_markdown,
+    convert_json_local_to_markdown,
+    convert_pdf_local_to_markdown,
+    convert_txt_local_to_markdown,
     format_localized_cost,
     get_locale_currency_details,
-    process_csv_local,
-    process_excel_local,
-    process_json_local,
-    process_pdf_local,
-    process_txt_local,
     validate_url_scheme,
 )
 
@@ -37,7 +37,7 @@ class LocalParsersTestCase(TestCase):
             temp_path = f.name
 
         try:
-            markdown_table = process_csv_local(temp_path)
+            markdown_table = convert_csv_local_to_markdown(temp_path)
             self.assertIn("| Name | Language | Cost |", markdown_table)
             self.assertIn("| Book 1 | Arabic | 0.02 |", markdown_table)
             self.assertIn("| Book 2 | English | 0.05 |", markdown_table)
@@ -51,7 +51,7 @@ class LocalParsersTestCase(TestCase):
             temp_path = f.name
 
         try:
-            content = process_txt_local(temp_path)
+            content = convert_txt_local_to_markdown(temp_path)
             self.assertEqual(content, "Islamic Knowledge Extract\nPage 1 Content")
         finally:
             os.unlink(temp_path)
@@ -69,7 +69,7 @@ class LocalParsersTestCase(TestCase):
             temp_path = f.name
 
         try:
-            content = process_txt_local(temp_path)
+            content = convert_txt_local_to_markdown(temp_path)
             self.assertIn("بِسْمِ ٱللَّهِ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ", content)
             self.assertIn("In the Name of Allah", content)
             self.assertIn("Dengan nama Allah", content)
@@ -82,7 +82,7 @@ class LocalParsersTestCase(TestCase):
             temp_path = f.name
 
         try:
-            result = process_excel_local(temp_path)
+            result = convert_excel_local_to_markdown(temp_path)
             self.assertIn("Empty or Unreadable", result)
         finally:
             os.unlink(temp_path)
@@ -93,7 +93,7 @@ class LocalParsersTestCase(TestCase):
             temp_path = f.name
 
         try:
-            text, _pages = process_pdf_local(temp_path)
+            text, _pages = convert_pdf_local_to_markdown(temp_path)
             self.assertEqual(text, "")
         finally:
             os.unlink(temp_path)
@@ -111,7 +111,7 @@ class LocalParsersTestCase(TestCase):
             temp_path = f.name
 
         try:
-            result = process_json_local(temp_path)
+            result = convert_json_local_to_markdown(temp_path)
             self.assertIn("| surah | ayah | text_ar | text_en |", result)
             self.assertIn("بِسْمِ ٱللَّهِ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ", result)
         finally:
@@ -128,7 +128,7 @@ class LocalParsersTestCase(TestCase):
             temp_path = f.name
 
         try:
-            result_dict = process_json_local(temp_path)
+            result_dict = convert_json_local_to_markdown(temp_path)
             self.assertIn("## Book Title", result_dict)
             self.assertIn("Sahih Hadith Collection", result_dict)
             self.assertIn("Actions are judged by intentions.", result_dict)
@@ -405,7 +405,7 @@ class LocalParsersEncodingFallbackTestCase(TestCase):
             temp_path = f.name
 
         try:
-            markdown_table = process_csv_local(temp_path)
+            markdown_table = convert_csv_local_to_markdown(temp_path)
             self.assertIn("Résumé", markdown_table)
             self.assertIn("Français", markdown_table)
         finally:
@@ -419,7 +419,7 @@ class LocalParsersEncodingFallbackTestCase(TestCase):
             temp_path = f.name
 
         try:
-            text = process_txt_local(temp_path)
+            text = convert_txt_local_to_markdown(temp_path)
             self.assertEqual(text, "Islamic Knowledge Résumé")
         finally:
             os.unlink(temp_path)

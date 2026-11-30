@@ -95,7 +95,7 @@ class FileIngestTestCase(TestCase):
                 patch("extractor.file_ingest._LOCAL_MAX_MARKDOWN_BYTES", 10_000),
                 self.assertRaises(ValueError),
             ):
-                file_ingest.process_csv_local(tmp_path)
+                file_ingest.convert_csv_local_to_markdown(tmp_path)
         finally:
             os.unlink(tmp_path)
 
@@ -104,7 +104,7 @@ class FileIngestTestCase(TestCase):
             tmp.write('name,desc\nrow1,"has | pipe"\nrow2,"line1\nline2",ok\n')
             tmp_path = tmp.name
         try:
-            result = file_ingest.process_csv_local(tmp_path)
+            result = file_ingest.convert_csv_local_to_markdown(tmp_path)
             self.assertIn("| name | desc |", result)
             self.assertIn("has \\| pipe", result)
             self.assertIn("line1<br>line2", result)
@@ -117,7 +117,7 @@ class FileIngestTestCase(TestCase):
             tmp_path = tmp.name
         try:
             with self.assertRaises(ValueError):
-                file_ingest.process_json_local(tmp_path)
+                file_ingest.convert_json_local_to_markdown(tmp_path)
         finally:
             os.unlink(tmp_path)
 
@@ -132,6 +132,6 @@ class FileIngestTestCase(TestCase):
             tmp_path = tmp.name
         try:
             with self.assertRaises(ValueError):
-                file_ingest.process_excel_local(tmp_path)
+                file_ingest.convert_excel_local_to_markdown(tmp_path)
         finally:
             os.unlink(tmp_path)

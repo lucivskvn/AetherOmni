@@ -200,7 +200,7 @@ def _emit_csv_table(reader: Any, headers: list[str], markdown_lines: list[str], 
         _emit_row([_escape_cell(c) for c in row])
 
 
-def process_csv_local(file_path: str) -> str:
+def convert_csv_local_to_markdown(file_path: str) -> str:
     """
     Converts tabular CSV files cleanly to an aligned Markdown table locally ($0 cost!).
     Supports heavy columns and escapes standard symbols.
@@ -228,7 +228,7 @@ def process_csv_local(file_path: str) -> str:
     raise ValueError(f"CSV document could not be decoded: {last_error}") from last_error
 
 
-def process_txt_local(file_path: str) -> str:
+def convert_txt_local_to_markdown(file_path: str) -> str:
     """
     Reads local TXT and Markdown files (including Quran Arabic text with Harakat and translations),
     preserving UTF-8 encoding and layout structure cleanly ($0 API cost).
@@ -287,7 +287,7 @@ def _format_json_data(data: Any) -> str:
     return str(data)
 
 
-def process_json_local(file_path: str) -> str:
+def convert_json_local_to_markdown(file_path: str) -> str:
     """
     Parses local JSON documents (including Quran verse datasets, Hadith collections,
     and structured JSON payloads) into structured Markdown sections and tables ($0 API cost).
@@ -487,7 +487,7 @@ def _parse_excel_zipxml(file_path: str) -> str | None:
         return None
 
 
-def process_excel_local(file_path: str) -> str:
+def convert_excel_local_to_markdown(file_path: str) -> str:
     """
     Converts Excel spreadsheets (.xlsx, .xls) cleanly to Markdown tables locally ($0 API cost).
     Supports multi-sheet workbooks using openpyxl or pure standard library XML parsing.
@@ -550,7 +550,7 @@ def _extract_pdf_pypdf(file_path: str) -> tuple[str, int]:
     return "", page_count
 
 
-def process_pdf_local(file_path: str) -> tuple[str, int]:
+def convert_pdf_local_to_markdown(file_path: str) -> tuple[str, int]:
     """
     Extracts native digital text and page structure from PDF pages locally ($0 API cost).
     Returns a tuple of (extracted_markdown, page_count).

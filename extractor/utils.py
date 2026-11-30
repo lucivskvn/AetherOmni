@@ -75,11 +75,11 @@ from extractor.export_generators import (
 )
 from extractor.file_ingest import (
     calculate_file_sha256,
-    process_csv_local,
-    process_excel_local,
-    process_json_local,
-    process_pdf_local,
-    process_txt_local,
+    convert_csv_local_to_markdown,
+    convert_excel_local_to_markdown,
+    convert_json_local_to_markdown,
+    convert_pdf_local_to_markdown,
+    convert_txt_local_to_markdown,
 )
 from extractor.file_markup import clean_html_content, render_markdown_to_html
 
@@ -318,6 +318,11 @@ __all__ = [
     "check_budget_and_api_limit",
     "chunk_document_semantically",
     "clean_html_content",
+    "convert_csv_local_to_markdown",
+    "convert_excel_local_to_markdown",
+    "convert_json_local_to_markdown",
+    "convert_pdf_local_to_markdown",
+    "convert_txt_local_to_markdown",
     "execute_with_backoff",
     "format_localized_cost",
     "generate_curated_csv_bundle",
@@ -330,11 +335,6 @@ __all__ = [
     "get_client_ip",
     "get_locale_currency_details",
     "log_audit_event",
-    "process_csv_local",
-    "process_excel_local",
-    "process_json_local",
-    "process_pdf_local",
-    "process_txt_local",
     "query_semantic_knowledge_rag",
     "render_markdown_to_html",
     "run_stage1_multimodal_ocr",
