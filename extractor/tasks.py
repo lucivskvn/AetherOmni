@@ -415,7 +415,7 @@ def _acquire_stage1_raw_markdown(
     raw_md = ocr_res["raw_markdown"]
     page_cnt = _determine_actual_page_count(working_path, doc_type)
 
-    if file_hash and raw_md and not is_offline():
+    if file_hash and raw_md:
         surreal_db.kv_cache_set(
             _ocr_cache_key(file_hash, doc),
             {"raw_markdown": raw_md, "document_type": doc_type, "page_count": page_cnt},
