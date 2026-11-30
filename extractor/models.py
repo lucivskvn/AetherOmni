@@ -280,7 +280,9 @@ class MonthlySpendLog(models.Model):
 
         # Append-only ledger INSERT: concurrent spend events cannot lose
         # increments through a read-modify-write on a shared KV value.
-        return surreal_db.monthly_spend_ledger_add(year, month, float(cost), in_tok, out_tok)
+        return surreal_db.monthly_spend_ledger_add(
+            year, month=month, cost_usd=float(cost), input_tokens=in_tok, output_tokens=out_tok
+        )
 
     @classmethod
     def _add_cost_django(cls, year: int, month: int, cost: Decimal, in_tok: int, out_tok: int) -> bool:

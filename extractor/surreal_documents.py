@@ -1418,7 +1418,7 @@ def clone_chunks(source_uuid: str, target_uuid: str) -> None:
 
 
 def search_chunks_hnsw(
-    query_embedding: list[float], limit: int = 10, allowed_doc_uuids: list[str] | None = None
+    query_embedding: list[float], *, limit: int = 10, allowed_doc_uuids: list[str] | None = None
 ) -> list[dict]:
     """
     Approximate nearest-neighbour chunk search using the HNSW index.
@@ -1531,7 +1531,7 @@ def _bm25_surreal_params(
     return f"{select_cols}{where}{scope} LIMIT $limit;", params  # nosec B608 -- clauses/cols are static; values are bound params
 
 
-def search_chunks_bm25(query_text: str, limit: int = 10, allowed_doc_uuids: list[str] | None = None) -> list[dict]:
+def search_chunks_bm25(query_text: str, *, limit: int = 10, allowed_doc_uuids: list[str] | None = None) -> list[dict]:
     """Execute keyword search over SurrealDB document chunks for sparse retrieval."""
     from extractor import surreal_db
 

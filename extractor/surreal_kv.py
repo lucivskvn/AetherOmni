@@ -40,7 +40,7 @@ def kv_cache_get(key: str) -> Any | None:
     return None
 
 
-def kv_cache_set(key: str, value: Any, ttl_seconds: int | None = None) -> None:
+def kv_cache_set(key: str, value: Any, *, ttl_seconds: int | None = None) -> None:
     """Store a value in the KV cache with optional TTL."""
     from datetime import timedelta
 
@@ -81,7 +81,7 @@ def kv_cache_set(key: str, value: Any, ttl_seconds: int | None = None) -> None:
         logger.debug("[KVCache] Set failed for key %r: %s", key, exc)
 
 
-def kv_cache_add(key: str, value: Any, ttl_seconds: int | None = None) -> bool:
+def kv_cache_add(key: str, value: Any, *, ttl_seconds: int | None = None) -> bool:
     """INSERT-only KV write: returns False when the key already exists.
 
     Unlike kv_cache_set this never overwrites, so it can serve as a

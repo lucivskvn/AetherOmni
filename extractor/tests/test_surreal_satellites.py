@@ -71,7 +71,11 @@ class MonthlySpendLedgerTests(SimpleTestCase):
 
     def test_monthly_spend_ledger_add_coerces_params(self):
         with patch("extractor.surreal_db._run", return_value=[{"result": []}]) as mock_run:
-            self.assertTrue(surreal_audit.monthly_spend_ledger_add("2026", "1", "2.5", "10", "20"))
+            self.assertTrue(
+                surreal_audit.monthly_spend_ledger_add(
+                    "2026", month="1", cost_usd="2.5", input_tokens="10", output_tokens="20"
+                )
+            )
         params = mock_run.call_args[0][1]
         self.assertEqual(params["year"], 2026)
         self.assertEqual(params["month"], 1)
@@ -81,7 +85,9 @@ class MonthlySpendLedgerTests(SimpleTestCase):
 
     def test_monthly_spend_ledger_add_failure_returns_false(self):
         with patch("extractor.surreal_db._run", side_effect=RuntimeError("db down")):
-            self.assertFalse(surreal_audit.monthly_spend_ledger_add(2026, 1, 1.0, 1, 1))
+            self.assertFalse(
+                surreal_audit.monthly_spend_ledger_add(2026, month=1, cost_usd=1.0, input_tokens=1, output_tokens=1)
+            )
 
 
 class ExamItemPayloadTests(SimpleTestCase):

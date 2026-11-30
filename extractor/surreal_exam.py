@@ -57,7 +57,7 @@ def _normalize_exam_item_payload(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def save_exam_items(owner_id: str, items: list[dict[str, Any]], crystal_ids: list[str] | None = None) -> int:
+def save_exam_items(owner_id: str, items: list[dict[str, Any]], *, crystal_ids: list[str] | None = None) -> int:
     """Persist generated exam_item records and RELATE tests->crystal edges in a single transaction."""
     from extractor import surreal_db
 

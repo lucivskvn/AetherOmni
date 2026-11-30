@@ -63,7 +63,7 @@ def upsert_rag_cache(
 
 
 def search_rag_cache_hnsw(
-    user_id: str, query_embedding: list[float], threshold: float = 0.15, limit: int = 1
+    user_id: str, query_embedding: list[float], *, threshold: float = 0.15, limit: int = 1
 ) -> list[dict]:
     """Search for a semantically similar cached answer for this user."""
     from extractor import surreal_db
