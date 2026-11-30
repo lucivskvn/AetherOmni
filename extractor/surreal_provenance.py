@@ -365,25 +365,30 @@ def search_anchors_hybrid(
     return [{**records[aid], "rrf_score": rrf_scores[aid]} for aid in ranked_ids]
 
 
-def tombstone_source(source_id: str, owner_id: str) -> bool:
+def tombstone_source(source_id: str, owner_id: str) -> dict[str, Any] | None:
     from extractor import surreal_db
 
-    """Mark a purged GCS asset as a Tombstone while preserving sha256 and verbatim anchors."""
+    """Mark a purged GCS asset as a Tombstone while preserving sha256 and verbatim anchors.
+
+    Returns the tombstoned source row, or None when no source matches
+    (missing record or owner mismatch) — the same not-found/lost-race
+    sentinel used by the claim/CAS document helpers.
+    """
     if getattr(settings, "SURREALDB_OFFLINE", False):
         src = surreal_db._test_korda_sources.get(source_id)
         if src and src.get("owner_id") == str(owner_id):
             src["gcs_status"] = "purged"
             src["gcs_uri"] = ""
-            return True
-        return False
+            return src
+        return None
     sql = """
     UPDATE source SET gcs_status = "purged", gcs_uri = "", updated_at = time::now()
-    WHERE source_id = $source_id AND owner_id = $owner_id;
+    WHERE source_id = $source_id AND owner_id = $owner_id RETURN AFTER;
     """
     res = surreal_db._run(sql, {"source_id": source_id, "owner_id": str(owner_id)})
     surreal_db._check_surreal_error(res)
     rows = surreal_db._first_result(res)
-    return bool(rows)
+    return rows[0] if rows else None
 
 
 def create_crystal_with_provenance(crystal: CrystalGrounding) -> dict[str, Any]:

@@ -287,10 +287,14 @@ def record_attempt(attempt: ExamAttempt) -> bool:
     return bool(surreal_db._last_non_null_result(res))
 
 
-def update_attempt_rating(*, session_id: str, item_id: str, owner_id: str, rating: int) -> bool:
+def update_attempt_rating(*, session_id: str, item_id: str, owner_id: str, rating: int) -> dict[str, Any] | None:
     from extractor import surreal_db
 
-    """Update an existing session attempt's FSRS self-rating (1=Again..4=Easy)."""
+    """Update an existing session attempt's FSRS self-rating (1=Again..4=Easy).
+
+    Returns the updated attempt row, or None when no attempt matches
+    (missing record or owner mismatch).
+    """
     safe_rating = max(1, min(int(rating), 4))
     if getattr(settings, "SURREALDB_OFFLINE", False):
         for att in surreal_db._test_korda_attempts:
@@ -310,11 +314,11 @@ def update_attempt_rating(*, session_id: str, item_id: str, owner_id: str, ratin
                         base_difficulty=att.get("pre_difficulty"),
                         increment_reps=False,
                     )
-                return True
-        return False
+                return att
+        return None
     sql = """
     UPDATE attempt SET rating = $rating
-    WHERE session_id = $session_id AND item_id = $item_id AND owner_id = $owner_id;
+    WHERE session_id = $session_id AND item_id = $item_id AND owner_id = $owner_id RETURN AFTER;
     """
     res = surreal_db._run(
         sql,
@@ -326,7 +330,8 @@ def update_attempt_rating(*, session_id: str, item_id: str, owner_id: str, ratin
         },
     )
     surreal_db._check_surreal_error(res)
-    return bool(surreal_db._first_result(res))
+    rows = surreal_db._first_result(res)
+    return rows[0] if rows else None
 
 
 def _offline_get_anchors_by_ids(anchor_ids: list[str], owner_id: str) -> dict[str, dict[str, Any]]:
