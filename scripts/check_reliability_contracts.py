@@ -155,38 +155,21 @@ def main() -> int:
         settings = _read("core/settings.py")
         surreal = "\n".join(
             _read(path)
-            for path in (
-                "extractor/surreal_db.py",
-                "extractor/surreal_audit.py",
-                "extractor/surreal_cache.py",
-                "extractor/surreal_exam.py",
-                "extractor/surreal_memory.py",
-                "extractor/surreal_provenance.py",
-            )
+            for path in sorted(str(path.relative_to(ROOT)) for path in (ROOT / "extractor").glob("surreal_*.py"))
         )
+        extractor_dir = ROOT / "extractor"
         exports = "\n".join(
             _read(path)
-            for path in (
-                "extractor/file_utils.py",
-                "extractor/file_ingest.py",
-                "extractor/file_markup.py",
-                "extractor/export_generators.py",
+            for path in sorted(
+                str(path.relative_to(ROOT))
+                for pattern in ("file_*.py", "export_*.py")
+                for path in extractor_dir.glob(pattern)
             )
         )
         views = "\n".join(
             _read(path)
-            for path in (
-                "extractor/views.py",
-                "extractor/view_common.py",
-                "extractor/view_dashboard.py",
-                "extractor/view_upload.py",
-                "extractor/view_documents.py",
-                "extractor/view_exports.py",
-                "extractor/view_rag.py",
-                "extractor/view_admin.py",
-                "extractor/view_auth.py",
-                "extractor/view_quiz.py",
-                "extractor/view_misc.py",
+            for path in sorted(
+                {"extractor/views.py"} | {str(path.relative_to(ROOT)) for path in extractor_dir.glob("view_*.py")}
             )
         )
         dashboard = _read("static/js/main.js")
