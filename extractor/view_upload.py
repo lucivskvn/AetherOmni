@@ -353,27 +353,6 @@ class UploadView(LoginRequiredMixin, View):
     Supports multi-file batch uploads.
     """
 
-    def _clone_deduplicated_document(self, request, existing_doc, orig_name, file_hash):
-        return _clone_deduplicated_doc(request, existing_doc, orig_name, file_hash)
-
-    def _retry_existing_failed_document(self, request, existing_doc, orig_name):
-        return _retry_failed_doc(request, existing_doc, orig_name)
-
-    def _create_fresh_document(self, request, uploaded_file, file_hash):
-        return _create_fresh_uploaded_doc(request, uploaded_file, file_hash)
-
-    def _validate_uploaded_file(self, orig_name, size):
-        return _validate_upload_file(orig_name, size)
-
-    def _find_existing_doc(self, file_hash, user_id):
-        return _find_existing_doc_by_hash(file_hash, user_id)
-
-    def _handle_existing_doc_match(self, request, existing_doc, orig_name, file_hash, actor_id):
-        return _handle_existing_doc_match(request, existing_doc, orig_name, file_hash, actor_id)
-
-    def _process_single_file(self, request, uploaded_file, processed_hashes):
-        return _process_single_upload_file(request, uploaded_file, processed_hashes)
-
     def post(self, request):
         uploaded_files = request.FILES.getlist("file")
         if not uploaded_files:
@@ -406,7 +385,7 @@ class UploadView(LoginRequiredMixin, View):
         processed_hashes = set()
 
         for uploaded_file in uploaded_files:
-            res = self._process_single_file(request, uploaded_file, processed_hashes)
+            res = _process_single_upload_file(request, uploaded_file, processed_hashes)
             if res["status"] == "success":
                 successful_uploads.append(res["name"])
             elif res["status"] == "cached":
