@@ -229,25 +229,7 @@ class DocumentDeleteView(LoginRequiredMixin, View):
     """
 
     def _count_shared_references(self, doc_uuid, file_hash):
-        from django.conf import settings
-
-        if getattr(settings, "SURREALDB_OFFLINE", False):
-            from extractor.models import SourceDocument
-
-            try:
-                int_id = int(doc_uuid)
-                return (
-                    SourceDocument.objects.filter(file_hash=file_hash)
-                    .exclude(Q(id=int_id) | Q(uuid=str(doc_uuid)))
-                    .count()
-                )
-            except ValueError, TypeError:
-                return SourceDocument.objects.filter(file_hash=file_hash).exclude(uuid=str(doc_uuid)).count()
-
-        sql = "SELECT doc_uuid FROM documents WHERE file_hash = $file_hash;"
-        rows = surreal_db._first_result(surreal_db._run(sql, {"file_hash": file_hash}))
-        other_uuids = [r["doc_uuid"] for r in rows if str(r.get("doc_uuid")) != str(doc_uuid)]
-        return len(other_uuids)
+        return surreal_db.count_documents_with_hash_excluding(file_hash, str(doc_uuid))
 
     @staticmethod
     def _purge_physical_file(file_rel_path: str, file_hash: str, shared_references: int) -> None:

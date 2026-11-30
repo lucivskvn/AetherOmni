@@ -692,6 +692,7 @@ from extractor.surreal_documents import (  # noqa: F401
     clone_chunks,
     count_document_chunks,
     count_documents_chunks,
+    count_documents_with_hash_excluding,
     create_document,
     delete_chunks,
     delete_document,

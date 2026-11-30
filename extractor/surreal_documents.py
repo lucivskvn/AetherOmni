@@ -923,6 +923,32 @@ def get_document_by_hash(file_hash: str, user_id: str | None = None) -> dict[str
     return rows[0] if rows else None
 
 
+def count_documents_with_hash_excluding(file_hash: str, exclude_doc_uuid: str) -> int:
+    """Count other documents sharing a content hash (de-dup reference count)."""
+    from django.conf import settings
+
+    from extractor import surreal_db
+
+    if getattr(settings, "SURREALDB_OFFLINE", False):
+        from django.db.models import Q
+
+        from extractor.models import SourceDocument
+
+        try:
+            int_id = int(exclude_doc_uuid)
+            return (
+                SourceDocument.objects.filter(file_hash=file_hash)
+                .exclude(Q(id=int_id) | Q(uuid=str(exclude_doc_uuid)))
+                .count()
+            )
+        except ValueError, TypeError:
+            return SourceDocument.objects.filter(file_hash=file_hash).exclude(uuid=str(exclude_doc_uuid)).count()
+
+    sql = "SELECT doc_uuid FROM documents WHERE file_hash = $file_hash;"
+    rows = surreal_db._first_result(surreal_db._run(sql, {"file_hash": file_hash}))
+    return len([r for r in rows if str(r.get("doc_uuid")) != str(exclude_doc_uuid)])
+
+
 # ── System Settings helpers ─────────────────────────────────────────────────
 
 
