@@ -8,12 +8,14 @@ import math
 import random
 import re
 import uuid
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 from django.conf import settings
 
 from extractor import compiler, llm_gateway, surreal_db
+from extractor.surreal_exam import ExamItemRecord, GeneratedExamItemRaw
 
 logger = logging.getLogger(__name__)
 
@@ -34,18 +36,15 @@ class QuizGenerationRequest:
     blueprint_weights: dict[str, float] | None = None
 
 
-KEY_DISTRACTOR_RATIONALES = "distractor_rationales"
-
-
 def _normalize_generated_item(
-    raw: dict[str, Any],
+    raw: GeneratedExamItemRaw,
     *,
     owner_id: str,
     diff: str,
     default_format: str,
     fallback_anchor_ids: list[str],
     valid_anchor_ids: set[str] | None = None,
-) -> dict[str, Any]:
+) -> ExamItemRecord:
     # LLM output is untrusted: near-miss enums ("multi-select", "MCQ ") would
     # silently break grading, and hallucinated anchor_ids yield empty evidence
     # cards — normalize both against known-good sets (AUD-291).
@@ -68,7 +67,7 @@ def _normalize_generated_item(
         "choices": list(raw.get("choices") or []),
         "correct_answer": raw.get("correct_answer"),
         "hint": str(raw.get("hint") or ""),
-        KEY_DISTRACTOR_RATIONALES: dict(raw.get(KEY_DISTRACTOR_RATIONALES) or {}),
+        "distractor_rationales": dict(raw.get("distractor_rationales") or {}),
         "anchor_ids": anchor_ids,
     }
 
@@ -121,7 +120,7 @@ def _record_quiz_generation_spend(model_name: str, response: Any) -> None:
         logger.warning("[QuizStudio] Failed to record generation spend: %s", exc)
 
 
-def generate_and_persist_quiz(request: QuizGenerationRequest) -> list[dict[str, Any]]:
+def generate_and_persist_quiz(request: QuizGenerationRequest) -> list[ExamItemRecord]:
     """Generate persistent quiz items grounded in crystals + anchors (two-tier Gemini routing)."""
     owner_id = request.owner_id
     crystals = request.crystals
@@ -171,7 +170,11 @@ def generate_and_persist_quiz(request: QuizGenerationRequest) -> list[dict[str, 
     except json.JSONDecodeError:
         parsed = {}
     items_field = parsed.get("items") if isinstance(parsed, dict) else []
-    raw_items = [it for it in items_field if isinstance(it, dict)] if isinstance(items_field, list) else []
+    raw_items = (
+        [cast(GeneratedExamItemRaw, it) for it in items_field if isinstance(it, dict)]
+        if isinstance(items_field, list)
+        else []
+    )
 
     fallback_anchor_ids = [aid for c in crystals for aid in (c.get("anchor_ids") or [])]
     valid_anchor_ids = set(fallback_anchor_ids)
@@ -193,7 +196,7 @@ def generate_and_persist_quiz(request: QuizGenerationRequest) -> list[dict[str, 
 
 
 def build_mock_exam_session(
-    items: list[dict[str, Any]],
+    items: Iterable[Mapping[str, Any]],
     *,
     seed: int | None = None,
     duration_seconds: int = 900,
@@ -334,7 +337,7 @@ def _grade_single_item(
         "submitted": submitted,
         "correct_answer": expected,
         "is_correct": is_correct,
-        KEY_DISTRACTOR_RATIONALES: item.get(KEY_DISTRACTOR_RATIONALES) or {},
+        "distractor_rationales": item.get("distractor_rationales") or {},
         "evidence": evidence,
     }
 

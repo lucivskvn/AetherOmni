@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, TypedDict
 
 from extractor import surreal_offline_store
 from extractor.surreal_offline_store import is_offline
@@ -28,6 +28,41 @@ from extractor.surreal_offline_store import is_offline
 # ── KORDA Lane 2: Quiz Studio & FSRS Attempt Persistence ─────────────────────
 
 FIELD_FSRS_DIFFICULTY = "fsrs_difficulty"
+
+
+class GeneratedExamItemRaw(TypedDict, total=False):
+    """Untrusted LLM-generated exam item wire shape (quiz prompt contract)."""
+
+    topic: str
+    difficulty: str
+    item_format: str
+    stem: str
+    choices: list[str]
+    correct_answer: str | list[str]
+    hint: str
+    distractor_rationales: dict[str, str]
+    anchor_ids: list[str]
+
+
+class ExamItemRecord(TypedDict, total=False):
+    """Persisted exam_item record: generated fields plus owner/FSRS state."""
+
+    item_id: str
+    owner_id: str
+    topic: str
+    difficulty: str
+    item_format: str
+    stem: str
+    choices: list[str]
+    correct_answer: str | list[str] | None
+    hint: str
+    distractor_rationales: dict[str, str]
+    anchor_ids: list[str]
+    crystal_ids: list[str]
+    fsrs_stability: float
+    fsrs_difficulty: float
+    fsrs_reps: int
+    fsrs_due_at: Any
 
 
 @dataclass(frozen=True)
@@ -43,7 +78,7 @@ class ExamAttempt:
     response_ms: int = 0
 
 
-def _normalize_exam_item_payload(item: dict[str, Any]) -> dict[str, Any]:
+def _normalize_exam_item_payload(item: ExamItemRecord) -> ExamItemRecord:
     return {
         "item_id": str(item["item_id"]),
         "topic": str(item.get("topic") or ""),
@@ -58,7 +93,7 @@ def _normalize_exam_item_payload(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def save_exam_items(owner_id: str, items: list[dict[str, Any]], *, crystal_ids: list[str] | None = None) -> int:
+def save_exam_items(owner_id: str, items: list[ExamItemRecord], *, crystal_ids: list[str] | None = None) -> int:
     """Persist generated exam_item records and RELATE tests->crystal edges in a single transaction."""
     from extractor import surreal_db
 
