@@ -17,9 +17,15 @@ from django.views.decorators.cache import never_cache
 from extractor import surreal_db, view_common
 from extractor.currency import format_localized_cost, get_locale_currency_details
 from extractor.llm_gateway import APPLICATION_JSON
-from extractor.models import AuditAction
+from extractor.models import AuditAction, DocumentStatus
 from extractor.request_utils import get_client_ip
-from extractor.task_state import CANCEL_REQUESTED, PENDING_OPERATION, PROCESS_DOCUMENT_TASK, REEMBED_DOCUMENT_TASK
+from extractor.task_state import (
+    CANCEL_REQUESTED,
+    IN_FLIGHT_STATUSES,
+    PENDING_OPERATION,
+    PROCESS_DOCUMENT_TASK,
+    REEMBED_DOCUMENT_TASK,
+)
 from extractor.utils import HEADER_X_REQUESTED_WITH, VALUE_XML_HTTP_REQUEST, broadcast_status_change
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
@@ -98,7 +104,7 @@ class DocumentDetailView(LoginRequiredMixin, View):
 def _build_document_save_payload(request, sanitized_markdown: str) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "refined_markdown": sanitized_markdown,
-        "status": "PENDING",
+        "status": DocumentStatus.PENDING,
         # Marks the pending state as awaiting re-embed (not full pipeline) so
         # the stale-task reaper re-enqueues the right task type if the
         # reembed delivery is lost (AUD-318).
@@ -142,7 +148,7 @@ class DocumentSaveView(LoginRequiredMixin, View):
             return redirect("dashboard")
 
         doc_status = raw_doc.get("status") if isinstance(raw_doc, dict) else getattr(raw_doc, "status", "")
-        if doc_status in ("PENDING", "EXTRACTING", "REFINING", "EMBEDDING"):
+        if doc_status in IN_FLIGHT_STATUSES:
             messages.error(
                 request,
                 "Document is currently being processed. Stop processing or wait for completion before editing.",
@@ -171,7 +177,7 @@ class DocumentSaveView(LoginRequiredMixin, View):
         # document back into an active status between the read above and this
         # write; an unconditional update would clobber it back to PENDING and
         # overwrite in-flight pipeline output (AUD-433).
-        doc_ref = surreal_db.update_document_cas(doc_uuid, payload, allowed_statuses=["COMPLETED", "FAILED"])
+        doc_ref = surreal_db.update_document_cas(doc_uuid, payload, allowed_statuses=[DocumentStatus.COMPLETED, DocumentStatus.FAILED])
         if doc_ref is None:
             # raw_doc is a pre-write snapshot; a stop/restart landing between
             # the read and the rejected CAS would leave its cancel flag stale.
@@ -207,7 +213,7 @@ def _finalize_document_save(request, doc_uuid, doc_wrapped) -> None:
         cloud_tasks.enqueue(REEMBED_DOCUMENT_TASK, {"document_id": doc_id})
     else:
         cloud_tasks.enqueue(REEMBED_DOCUMENT_TASK, {"document_uuid": doc_uuid})
-    broadcast_status_change(str(doc_uuid), "PENDING", owner_id=view_common._doc_owner_id(doc_wrapped))
+    broadcast_status_change(str(doc_uuid), DocumentStatus.PENDING, owner_id=view_common._doc_owner_id(doc_wrapped))
 
     # Audit only after the re-embed enqueue succeeds; otherwise the audit
     # row would claim "re-indexing queued" for a save whose enqueue failed.
@@ -251,12 +257,12 @@ class DocumentDeleteView(LoginRequiredMixin, View):
 
     @staticmethod
     def _abort_active_processing(doc, doc_uuid) -> None:
-        if getattr(doc, "status", None) not in ["PENDING", "EXTRACTING", "REFINING", "EMBEDDING"]:
+        if getattr(doc, "status", None) not in IN_FLIGHT_STATUSES:
             return
         from extractor.cloud_tasks import cancel_document_task
 
         cancel_document_task(doc_uuid, surreal_db.get_document(doc_uuid) or {})
-        broadcast_status_change(str(doc_uuid), "FAILED", owner_id=view_common._doc_owner_id(doc))
+        broadcast_status_change(str(doc_uuid), DocumentStatus.FAILED, owner_id=view_common._doc_owner_id(doc))
 
     def post(self, request, doc_uuid):
         is_ajax = (
@@ -356,7 +362,7 @@ class DocumentPurgeAllView(LoginRequiredMixin, UserPassesTestMixin, View):
     @staticmethod
     def _abort_inflight_docs(raw_docs):
         """Broadcast FAILED to any in-flight workers before wiping SurrealDB."""
-        _IN_FLIGHT = {"PENDING", "EXTRACTING", "REFINING", "EMBEDDING"}
+        _IN_FLIGHT = set(IN_FLIGHT_STATUSES)
         for doc in raw_docs:
             if doc.get("status", "") not in _IN_FLIGHT:
                 continue
@@ -366,7 +372,7 @@ class DocumentPurgeAllView(LoginRequiredMixin, UserPassesTestMixin, View):
             from extractor.cloud_tasks import cancel_document_task
 
             cancel_document_task(doc_uuid, surreal_db.get_document(doc_uuid) or doc)
-            broadcast_status_change(str(doc_uuid), "FAILED", owner_id=doc.get("uploaded_by_id"))
+            broadcast_status_change(str(doc_uuid), DocumentStatus.FAILED, owner_id=doc.get("uploaded_by_id"))
 
     def post(self, request):
         # The RESET confirmation is enforced server-side; the template gate is
@@ -442,7 +448,7 @@ def _enqueue_restarted_document(doc: dict, doc_uuid: str, cloud_tasks: Any, *, r
         cloud_tasks.enqueue(task_name, {"document_id": doc_id})
     else:
         cloud_tasks.enqueue(task_name, {"document_uuid": doc_uuid})
-    broadcast_status_change(doc_uuid, "PENDING", owner_id=doc.get("uploaded_by_id"))
+    broadcast_status_change(doc_uuid, DocumentStatus.PENDING, owner_id=doc.get("uploaded_by_id"))
 
 
 def _restart_single_document(doc, request, cloud_tasks):
@@ -452,9 +458,9 @@ def _restart_single_document(doc, request, cloud_tasks):
 
     status = doc.get("status")
     retry_cnt = int(doc.get("retry_count") or 0)
-    if status == "FAILED" and retry_cnt >= 3:
+    if status == DocumentStatus.FAILED and retry_cnt >= 3:
         return False
-    if status not in ["PENDING", "FAILED", "COMPLETED"]:
+    if status not in [DocumentStatus.PENDING, DocumentStatus.FAILED, DocumentStatus.COMPLETED]:
         return False
 
     # A doc marked pending_operation="reembed" carries unsaved user edits in
@@ -470,14 +476,14 @@ def _restart_single_document(doc, request, cloud_tasks):
     doc_ref = surreal_db.update_document_cas(
         doc_uuid,
         {
-            "status": "PENDING",
+            "status": DocumentStatus.PENDING,
             PENDING_OPERATION: "reembed" if pending_reembed else "",
-            "retry_count": retry_cnt + 1 if status == "FAILED" else retry_cnt,
+            "retry_count": retry_cnt + 1 if status == DocumentStatus.FAILED else retry_cnt,
             "error_message": "",
             CANCEL_REQUESTED: False,
             "updated_at": view_common.format_datetime(timezone.now()),
         },
-        allowed_statuses=["PENDING", "FAILED", "COMPLETED"],
+        allowed_statuses=[DocumentStatus.PENDING, DocumentStatus.FAILED, DocumentStatus.COMPLETED],
         # A save that lands between the read and this write flips the doc to
         # PENDING with pending_operation="reembed"; matching only on status
         # would clobber that marker and queue full re-extraction over the
@@ -545,13 +551,13 @@ def _cleanup_file_storage(file_rel_path, shared_references: int, default_storage
 
 
 def _abort_inflight_processing(doc, doc_uuid, surreal_db) -> None:
-    if getattr(doc, "status", None) in ["PENDING", "EXTRACTING", "REFINING", "EMBEDDING"]:
+    if getattr(doc, "status", None) in IN_FLIGHT_STATUSES:
         try:
             from extractor.cloud_tasks import cancel_document_task
 
             raw_surreal_doc = surreal_db.get_document(doc_uuid) if hasattr(surreal_db, "get_document") else {}
             cancel_document_task(doc_uuid, raw_surreal_doc or {})
-            broadcast_status_change(str(doc_uuid), "FAILED", owner_id=view_common._doc_owner_id(doc))
+            broadcast_status_change(str(doc_uuid), DocumentStatus.FAILED, owner_id=view_common._doc_owner_id(doc))
         except Exception as abort_err:
             logger.debug("[Bulk Delete] Could not cancel in-flight doc %s: %s", doc_uuid, abort_err)
 
@@ -759,11 +765,11 @@ class DocumentRetryView(LoginRequiredMixin, View):
 
         # Refuse to re-queue a document that is actively in mid-flight (EXTRACTING, REFINING, EMBEDDING)
         # to prevent two concurrent workers on the same document from racing.
-        _ACTIVE_PROCESSING = {"EXTRACTING", "REFINING", "EMBEDDING"}
+        _ACTIVE_PROCESSING = {DocumentStatus.EXTRACTING, DocumentStatus.REFINING, DocumentStatus.EMBEDDING}
         if doc.status in _ACTIVE_PROCESSING:
             return "Document is currently being processed. Stop it first before retrying.", 409
 
-        is_restart = doc.status in ["COMPLETED", "PENDING"]
+        is_restart = doc.status in [DocumentStatus.COMPLETED, DocumentStatus.PENDING]
         retry_cnt = doc.retry_count
 
         if not is_restart and retry_cnt >= 3:
@@ -844,7 +850,7 @@ class DocumentRetryView(LoginRequiredMixin, View):
         if gate_response is not None:
             return gate_response
 
-        is_restart = doc.status in ["COMPLETED", "PENDING"]
+        is_restart = doc.status in [DocumentStatus.COMPLETED, DocumentStatus.PENDING]
         retry_cnt = doc.retry_count
         return self._apply_retry_requeue(request, doc_uuid, raw_doc, doc, users_map, is_ajax, is_restart, retry_cnt)
 
@@ -860,13 +866,13 @@ class DocumentRetryView(LoginRequiredMixin, View):
         doc_ref = surreal_db.update_document_cas(
             doc_uuid,
             {
-                "status": "PENDING",
+                "status": DocumentStatus.PENDING,
                 PENDING_OPERATION: "reembed" if pending_reembed else "",
                 "error_message": "",
                 "retry_count": 0 if is_restart else retry_cnt + 1,
                 CANCEL_REQUESTED: False,
             },
-            allowed_statuses=["PENDING", "FAILED", "COMPLETED"],
+            allowed_statuses=[DocumentStatus.PENDING, DocumentStatus.FAILED, DocumentStatus.COMPLETED],
             allowed_pending_operations=[(raw_doc.get(PENDING_OPERATION) or "")],
         )
         if doc_ref is None:
@@ -878,7 +884,7 @@ class DocumentRetryView(LoginRequiredMixin, View):
         doc_wrapped = view_common._wrap_surreal_doc(doc_ref, users_map)
 
         self._requeue_document_task(doc_wrapped, doc_uuid, request, reembed_only=pending_reembed)
-        broadcast_status_change(str(doc_uuid), "PENDING", owner_id=view_common._doc_owner_id(doc_ref))
+        broadcast_status_change(str(doc_uuid), DocumentStatus.PENDING, owner_id=view_common._doc_owner_id(doc_ref))
 
         if is_ajax:
             return JsonResponse({"status": "success", "message": "Curation pipeline re-enqueued."})
@@ -901,7 +907,7 @@ def _cancel_guard_response(request, raw_doc, doc, is_ajax, *, is_authorized: boo
         messages.error(request, CANCEL_PERM_DENIED_MSG)
         return redirect("dashboard")
 
-    if doc.status == "COMPLETED" or (doc.status == "FAILED" and not raw_doc.get(CANCEL_REQUESTED)):
+    if doc.status == DocumentStatus.COMPLETED or (doc.status == DocumentStatus.FAILED and not raw_doc.get(CANCEL_REQUESTED)):
         msg = f"Cannot cancel document in terminal state '{doc.status}'."
         if is_ajax:
             return JsonResponse({"error": msg}, status=400)
@@ -937,7 +943,7 @@ class DocumentCancelView(LoginRequiredMixin, View):
                 return JsonResponse({"error": DOCUMENT_CANCEL_FAILURE_MSG}, status=503)
             messages.error(request, DOCUMENT_CANCEL_FAILURE_MSG)
             return redirect("dashboard")
-        broadcast_status_change(str(doc_uuid), "FAILED", owner_id=raw_doc.get("uploaded_by_id"))
+        broadcast_status_change(str(doc_uuid), DocumentStatus.FAILED, owner_id=raw_doc.get("uploaded_by_id"))
 
         view_common._record_view_audit(
             request,
