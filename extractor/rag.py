@@ -33,6 +33,7 @@ import re
 import uuid
 from typing import Any
 
+from extractor.document_chunking import chunk_document_semantically  # noqa: F401
 from extractor.llm_gateway import (
     generate_llm_content_unified,
     generate_llm_stream_unified,
@@ -43,94 +44,6 @@ from extractor.task_state import PENDING_OPERATION
 logger = logging.getLogger(__name__)
 
 GEMINI_API_KEY_ERROR = "GEMINI_API_KEY is not configured."
-
-
-def _ingest_paragraph_into_chunks(
-    p: str, max_chunk_size: int, current_chunk: list[str], current_size: int, chunks: list[str]
-) -> tuple[list[str], int]:
-    """Helper to append a paragraph to the active chunk or split long paragraphs."""
-    p_len = len(p)
-    if current_size + p_len <= max_chunk_size:
-        current_chunk.append(p)
-        return current_chunk, current_size + p_len + 2
-
-    if current_chunk:
-        chunks.append("\n\n".join(current_chunk))
-
-    if p_len > max_chunk_size:
-        return _chunk_long_paragraph(p, max_chunk_size, chunks)
-
-    return [p], p_len
-
-
-def chunk_document_semantically(text: str, max_chunk_size: int = 1200) -> list[str]:
-    """
-    Chunks large documents on natural structural boundaries (chapters, Surahs, Hadiths,
-    page breaks, and complete sentences) to maintain context coherence. Boundaries are
-    preferred, not guaranteed: a single sentence/verse longer than max_chunk_size is
-    hard-sliced, so Ayahs or paragraphs without trailing boundary punctuation can
-    still be split mid-unit.
-    """
-    if not text or not text.strip():
-        return []
-
-    normalized_text = text.replace("\r\n", "\n").replace("\r", "\n")
-    raw_blocks = re.split(r"\n[ \t]*---[ \t]*\n|\n(?=#{2,3}\s)", normalized_text)
-    blocks = [b.strip() for b in raw_blocks if b.strip()]
-
-    chunks: list[str] = []
-    current_chunk: list[str] = []
-    current_size = 0
-
-    for block in blocks:
-        paragraphs = [p.strip() for p in block.split("\n\n") if p.strip()]
-        for p in paragraphs:
-            current_chunk, current_size = _ingest_paragraph_into_chunks(
-                p, max_chunk_size, current_chunk, current_size, chunks
-            )
-
-    if current_chunk:
-        chunks.append("\n\n".join(current_chunk))
-
-    return chunks
-
-
-def _handle_oversized_sentence(
-    s: str, max_chunk_size: int, sub_chunk: list[str], chunks: list[str]
-) -> tuple[list[str], int]:
-    if sub_chunk:
-        chunks.append(" ".join(sub_chunk))
-    for i in range(0, len(s), max_chunk_size):
-        chunks.append(s[i : i + max_chunk_size])
-    return [], 0
-
-
-def _chunk_long_paragraph(paragraph: str, max_chunk_size: int, chunks: list[str]) -> tuple[list[str], int]:
-    """
-    Split a long paragraph into sentence- and verse-level sub-chunks without
-    cutting in the middle of Arabic Ayahs (verse numbers, Harakat) or translations.
-    """
-    # Split on Latin and Arabic sentence/verse boundaries (including ۝, (1), ., ?, !, ؟)
-    sentences = re.split(r"(?<=[.!?؟؛;۝\)])\s+", paragraph)
-    sub_chunk: list[str] = []
-    sub_size = 0
-    for s in sentences:
-        s_len = len(s)
-        if s_len > max_chunk_size:
-            sub_chunk, sub_size = _handle_oversized_sentence(s, max_chunk_size, sub_chunk, chunks)
-            continue
-
-        if sub_size + s_len <= max_chunk_size:
-            sub_chunk.append(s)
-            sub_size += s_len + 1
-        else:
-            if sub_chunk:
-                chunks.append(" ".join(sub_chunk))
-            sub_chunk = [s]
-            sub_size = s_len
-    if sub_chunk:
-        chunks.append(" ".join(sub_chunk))
-    return [], 0
 
 
 def _fallback_batch_embeddings(batch: list[str], err: Exception, is_offline: bool) -> list[Any]:

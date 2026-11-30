@@ -217,7 +217,7 @@ def _get_offline_docs(document_ids, user):
 
 
 def _surreal_doc_to_export(raw_doc, user, actor_id: str | None, users_map):
-    from extractor.view_common import _wrap_surreal_doc
+    from extractor.document_projection import _wrap_surreal_doc
 
     if not raw_doc or raw_doc.get("status") != "COMPLETED":
         return None
@@ -234,7 +234,7 @@ def _surreal_doc_to_export(raw_doc, user, actor_id: str | None, users_map):
 
 def _get_surreal_docs(document_ids, user, actor_id: str | None = None):
     from extractor import surreal_db
-    from extractor.view_common import _build_users_map
+    from extractor.document_projection import _build_users_map
 
     docs_list = []
     raw_docs = surreal_db.get_documents(document_ids)
@@ -378,8 +378,7 @@ def _build_sft_pair(
 
 def _offline_doc_chunks(doc: Any) -> list[dict[str, Any]]:
     """Re-chunk an offline document's markdown into export payloads (unbounded)."""
-    from extractor.rag import chunk_document_semantically
-    from extractor.tasks import _build_chunk_payload
+    from extractor.document_chunking import build_chunk_payload, chunk_document_semantically
 
     content = (
         getattr(doc, "refined_markdown", None)
@@ -389,7 +388,7 @@ def _offline_doc_chunks(doc: Any) -> list[dict[str, Any]]:
     )
     raw_chunks = chunk_document_semantically(content)
     lang = str(getattr(doc, "language", None) or "en")
-    return [_build_chunk_payload(idx, raw_text, None, lang)[0] for idx, raw_text in enumerate(raw_chunks)]
+    return [build_chunk_payload(idx, raw_text, None, lang)[0] for idx, raw_text in enumerate(raw_chunks)]
 
 
 def _get_doc_chunks(doc: Any, doc_uuid: str, limit: int) -> list[dict[str, Any]]:

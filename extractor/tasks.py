@@ -23,7 +23,6 @@ from typing import Any
 
 from django.conf import settings
 from django.utils import timezone
-from django.utils.text import slugify
 
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, IN_FLIGHT_STATUSES, PENDING_OPERATION
 
@@ -36,6 +35,7 @@ _MAX_DOCTYPE_LEN = 100
 _MAX_SIG_LEN = 255
 
 from extractor import surreal_db
+from extractor.document_chunking import build_chunk_payload
 from extractor.models import AuditAction
 from extractor.utils import (
     VIDEO_FILE_EXTENSIONS,
@@ -1142,29 +1142,6 @@ def _persist_stage2_results(
     return updated
 
 
-def _build_chunk_payload(
-    chunk_index: int, chunk_text: str, emb: list[float] | None, doc_language: str
-) -> tuple[dict, int, str]:
-    """Helper to parse chunk markers and construct SurrealDB chunk payload."""
-    page_match = re.search(r"## Page (\d+)", chunk_text, re.IGNORECASE)
-    current_page = int(page_match.group(1)) if page_match else 1
-    chap_match = re.search(r"(?:###?|Chapter|Surah|Hadith)\s+([^\n]+)", chunk_text, re.IGNORECASE)
-    current_chapter = chap_match.group(1).strip() if chap_match else ""
-    anchor_slug = f"page-{current_page}" if not current_chapter else f"p{current_page}-{slugify(current_chapter[:30])}"
-
-    payload = {
-        "chunk_index": chunk_index,
-        "content": chunk_text,
-        "token_count": len(chunk_text.split()),
-        "language": doc_language,
-        "page_number": current_page,
-        "chapter_title": current_chapter,
-        "anchor_id": anchor_slug,
-        "embedding": emb,
-    }
-    return payload, current_page, current_chapter
-
-
 def _complete_stage3_empty_chunks(doc: dict, doc_uuid: str, retention_days: int) -> dict | None:
     """Handle stage 3 completion when no semantic chunks are generated."""
     if not _check_pipeline_active(doc_uuid):
@@ -1223,7 +1200,7 @@ def _run_stage3(text_for_chunks: str, doc_uuid: str) -> dict | None:
         embeddings = generate_surreal_embeddings(chunks, model_name="text-embedding-004")
         doc_lang = doc.get("language") or ""
         chunk_payloads = [
-            _build_chunk_payload(i, chunk_text, emb, doc_lang)[0]
+            build_chunk_payload(i, chunk_text, emb, doc_lang)[0]
             for i, (chunk_text, emb) in enumerate(zip(chunks, embeddings))
         ]
 
@@ -1460,7 +1437,7 @@ def _recreate_and_embed_chunks(doc_uuid: str, doc: dict, chunks: list[str], exis
         return -1
     doc_language = doc.get("language") or ""
     chunk_payloads = [
-        _build_chunk_payload(i, ct, emb, doc_language)[0] for i, (ct, emb) in enumerate(zip(chunks, embeddings))
+        build_chunk_payload(i, ct, emb, doc_language)[0] for i, (ct, emb) in enumerate(zip(chunks, embeddings))
     ]
     try:
         surreal_db.recreate_chunks(doc_uuid, chunk_payloads)
