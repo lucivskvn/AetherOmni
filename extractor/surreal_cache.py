@@ -1,10 +1,11 @@
 """
 KORDA SurrealDB Semantic RAG Cache Adapter
 
-Semantic RAG cache entries, chunk-embedding reuse lookups, and the
-shared expired-row purge plumbing plus the cross-domain ``purge_all``
-orchestrator. KV cache lives in ``surreal_kv`` and atomic rate limiting
-in ``surreal_rate_limit``. Infrastructure resolves through
+Semantic RAG cache entries and the shared expired-row purge plumbing.
+KV cache lives in ``surreal_kv``, atomic rate limiting in
+``surreal_rate_limit``, chunk-embedding reuse lookups in
+``surreal_documents``, and the cross-domain ``purge_all`` orchestrator in
+``data_lifecycle``. Infrastructure resolves through
 ``extractor.surreal_db`` at call time to preserve mock.patch semantics.
 """
 
@@ -15,8 +16,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 from django.conf import settings
-
-from extractor import surreal_offline_store
 
 logger = logging.getLogger(__name__)
 
@@ -173,90 +172,3 @@ def delete_rag_cache_for_document(doc_uuid: str) -> None:
     if getattr(settings, "SURREALDB_OFFLINE", False):
         return
     surreal_db._run("DELETE FROM rag_cache WHERE $doc_uuid INSIDE sources;", {"doc_uuid": str(doc_uuid)})
-
-
-def purge_all() -> None:
-    """Delete all user-derived knowledge records, retaining financial and audit data.
-
-    Covers the full derived corpus — documents, chunks, rag_cache, sources,
-    anchors, crystals, exam items/attempts (including their tests and
-    attempted_on graph edges), entity graph, context cache, and user
-    memories — while preserving monthly_spend_ledger,
-    document_spend_reconciliations, audit_logs, system_settings, and kv_cache
-    (which carries spend/settings state required for budget accounting).
-    """
-    from extractor import surreal_db
-
-    if getattr(settings, "SURREALDB_OFFLINE", False):
-        from extractor.models import SourceDocument
-
-        SourceDocument.objects.all().delete()
-        surreal_offline_store.clear_all()
-        return
-
-    documents = surreal_db.list_documents()
-    if not all(surreal_db._flush_document_cost(document) for document in documents):
-        raise RuntimeError("Document costs could not be recorded; purge aborted.")
-    surreal_db._run(
-        "DELETE FROM documents; DELETE FROM chunks; DELETE FROM rag_cache; DELETE FROM user_memories; "
-        "DELETE FROM source; DELETE FROM anchor; DELETE FROM anchored_in; "
-        "DELETE FROM crystal; DELETE FROM grounded_in; "
-        "DELETE FROM exam_item; DELETE FROM attempt; DELETE FROM tests; DELETE FROM attempted_on; "
-        "DELETE FROM entities; DELETE FROM chunk_references; DELETE FROM entity_relations; "
-        "DELETE FROM context_cache;"
-    )
-
-
-# ── Chunk-embedding reuse lookups ─────────────────────────────────────────────
-
-
-def _valid_embedding_dim(embedding: Any) -> bool:
-    """Accept only vectors matching the production embedding dimension.
-
-    Cached vectors bypass the generate_query_embedding dimension guard, so a
-    wrong-dim row written before that guard (or by any future path) would be
-    re-injected into new chunk sets forever. Reject anything that is not a
-    non-empty list of the expected length.
-    """
-    return isinstance(embedding, list) and len(embedding) == 768
-
-
-def find_chunk_embedding(text: str) -> list[float] | None:
-    """Finds an existing embedding for the exact text block from any previously ingested document."""
-    from extractor import surreal_db
-
-    # embedding != NONE: a chunk row without an embedding must not shadow a
-    # reusable one for identical content (AUD-372).
-    sql = "SELECT embedding FROM chunks WHERE content = $text AND embedding != NONE LIMIT 1;"
-    results = surreal_db._first_result(surreal_db._run(sql, {"text": text}))
-    if results and isinstance(results[0], dict) and "embedding" in results[0]:
-        emb = results[0]["embedding"]
-        return emb if _valid_embedding_dim(emb) else None
-    return None
-
-
-def find_chunk_embeddings_batch(texts: list[str]) -> dict[str, list[float]]:
-    """
-    Finds existing embeddings for a batch of text blocks in a single SurrealDB query.
-    Returns a mapping of {content: embedding}.
-    """
-    from extractor import surreal_db
-
-    if not texts:
-        return {}
-    unique_texts = [t for t in set(texts) if t][:500]
-    if not unique_texts:
-        return {}
-    sql = "SELECT content, embedding FROM chunks WHERE content IN $texts AND embedding != NONE;"
-    results = surreal_db._first_result(surreal_db._run(sql, {"texts": unique_texts}))
-    mapping: dict[str, list[float]] = {}
-    if results and isinstance(results, list):
-        for row in results:
-            if (
-                isinstance(row, dict)
-                and "content" in row
-                and "embedding" in row
-                and _valid_embedding_dim(row["embedding"])
-            ):
-                mapping[row["content"]] = row["embedding"]
-    return mapping

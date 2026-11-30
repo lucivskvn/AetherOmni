@@ -30,9 +30,9 @@ from django.core.exceptions import ImproperlyConfigured
 from surrealdb import AsyncSurreal
 
 from extractor.surreal_offline_store import (  # noqa: F401
-    offline_korda_attempts as _offline_attempts,
     offline_chunks as _offline_chunks,
     offline_korda_anchors as _offline_korda_anchors,
+    offline_korda_attempts as _offline_attempts,
     offline_korda_crystals as _offline_korda_crystals,
     offline_korda_exam_items as _offline_korda_exam_items,
     offline_korda_sources as _offline_korda_sources,
@@ -667,6 +667,7 @@ def check_health() -> bool:
         return False
 
 
+from extractor.data_lifecycle import purge_all  # noqa: F401
 from extractor.surreal_audit import (  # noqa: F401
     _flush_document_cost,
     _record_document_spend,
@@ -678,9 +679,6 @@ from extractor.surreal_audit import (  # noqa: F401
 from extractor.surreal_cache import (  # noqa: F401
     _purge_expired_table,
     delete_rag_cache_for_document,
-    find_chunk_embedding,
-    find_chunk_embeddings_batch,
-    purge_all,
     purge_all_rag_cache,
     purge_expired_rag_cache,
     search_rag_cache_hnsw,
@@ -697,6 +695,8 @@ from extractor.surreal_documents import (  # noqa: F401
     create_document,
     delete_chunks,
     delete_document,
+    find_chunk_embedding,
+    find_chunk_embeddings_batch,
     get_document,
     get_document_all_chunks,
     get_document_by_hash,

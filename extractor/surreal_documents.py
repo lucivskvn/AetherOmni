@@ -1543,3 +1543,58 @@ def search_chunks_bm25(query_text: str, *, limit: int = 10, allowed_doc_uuids: l
     sql, params = _bm25_surreal_params(query_text, terms, limit, allowed_doc_uuids)
     rows = surreal_db._first_result(surreal_db._run(sql, params))
     return _rank_bm25_rows(rows if isinstance(rows, list) else [], terms, limit)
+
+
+# ── Chunk-embedding reuse lookups ─────────────────────────────────────────────
+
+
+def _valid_embedding_dim(embedding: Any) -> bool:
+    """Accept only vectors matching the production embedding dimension.
+
+    Cached vectors bypass the generate_query_embedding dimension guard, so a
+    wrong-dim row written before that guard (or by any future path) would be
+    re-injected into new chunk sets forever. Reject anything that is not a
+    non-empty list of the expected length.
+    """
+    return isinstance(embedding, list) and len(embedding) == 768
+
+
+def find_chunk_embedding(text: str) -> list[float] | None:
+    """Finds an existing embedding for the exact text block from any previously ingested document."""
+    from extractor import surreal_db
+
+    # embedding != NONE: a chunk row without an embedding must not shadow a
+    # reusable one for identical content (AUD-372).
+    sql = "SELECT embedding FROM chunks WHERE content = $text AND embedding != NONE LIMIT 1;"
+    results = surreal_db._first_result(surreal_db._run(sql, {"text": text}))
+    if results and isinstance(results[0], dict) and "embedding" in results[0]:
+        emb = results[0]["embedding"]
+        return emb if _valid_embedding_dim(emb) else None
+    return None
+
+
+def find_chunk_embeddings_batch(texts: list[str]) -> dict[str, list[float]]:
+    """
+    Finds existing embeddings for a batch of text blocks in a single SurrealDB query.
+    Returns a mapping of {content: embedding}.
+    """
+    from extractor import surreal_db
+
+    if not texts:
+        return {}
+    unique_texts = [t for t in set(texts) if t][:500]
+    if not unique_texts:
+        return {}
+    sql = "SELECT content, embedding FROM chunks WHERE content IN $texts AND embedding != NONE;"
+    results = surreal_db._first_result(surreal_db._run(sql, {"texts": unique_texts}))
+    mapping: dict[str, list[float]] = {}
+    if results and isinstance(results, list):
+        for row in results:
+            if (
+                isinstance(row, dict)
+                and "content" in row
+                and "embedding" in row
+                and _valid_embedding_dim(row["embedding"])
+            ):
+                mapping[row["content"]] = row["embedding"]
+    return mapping
