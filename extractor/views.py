@@ -52,6 +52,7 @@ from extractor.view_common import (
     _get_offline_surreal_doc,
     _invalidate_doc_rag_caches,
     _is_budget_exceeded,
+    _is_doc_owner_or_staff,
     _parse_json_dict_body,
     _parse_positive_int,
     _parse_user_query_ids,
@@ -96,7 +97,6 @@ from extractor.view_documents import (
     _get_surreal_docs_for_delete,
     _handle_bulk_delete,
     _handle_bulk_restart,
-    _is_doc_owner_or_staff,
     _restart_single_document,
 )
 from extractor.view_exports import (

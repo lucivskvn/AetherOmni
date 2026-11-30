@@ -456,16 +456,6 @@ class DocumentPurgeAllView(LoginRequiredMixin, UserPassesTestMixin, View):
         return redirect("dashboard")
 
 
-def _is_doc_owner_or_staff(doc: dict, request: Any) -> bool:
-    if request.user.is_staff or request.user.is_superuser:
-        return True
-    uploaded_by_id = str(doc.get("uploaded_by_id") or "")
-    if not uploaded_by_id:
-        return False
-    actor_id = view_common.get_request_actor_id(request)
-    return uploaded_by_id in (actor_id, str(getattr(request.user, "id", "")))
-
-
 def _enqueue_restarted_document(doc: dict, doc_uuid: str, cloud_tasks: Any, *, reembed_only: bool = False) -> None:
     from django.conf import settings
 
@@ -480,7 +470,7 @@ def _enqueue_restarted_document(doc: dict, doc_uuid: str, cloud_tasks: Any, *, r
 
 def _restart_single_document(doc, request, cloud_tasks):
     doc_uuid = view_common._extract_clean_doc_uuid(doc)
-    if not doc_uuid or not _is_doc_owner_or_staff(doc, request):
+    if not doc_uuid or not view_common._is_doc_owner_or_staff(doc, request):
         return False
 
     status = doc.get("status")
@@ -672,21 +662,8 @@ def _get_surreal_docs_for_delete(request, document_ids, users_map=None):
         user_ids = {d.get("uploaded_by_id") for d in raw_docs if d and d.get("uploaded_by_id")}
         users_map = view_common._build_users_map(user_ids, fallback_user=request.user)
     docs = []
-    actor_id = view_common.get_request_actor_id(request)
     for raw_doc in raw_docs:
-        uploaded_by_id = str(raw_doc.get("uploaded_by_id") or "")
-        is_authorized = (
-            request.user.is_staff
-            or request.user.is_superuser
-            or (
-                uploaded_by_id
-                and (
-                    uploaded_by_id == actor_id
-                    or (hasattr(request.user, "id") and uploaded_by_id == str(request.user.id))
-                )
-            )
-        )
-        if not is_authorized:
+        if not view_common._is_doc_owner_or_staff(raw_doc, request):
             continue
         docs.append(view_common._wrap_surreal_doc(raw_doc, users_map))
     return docs
@@ -800,11 +777,7 @@ class DocumentRetryView(LoginRequiredMixin, View):
     """
 
     def _handle_retry_permissions_and_limits(self, request, doc):
-        actor_id = view_common.get_request_actor_id(request)
-        is_owner = (doc.uploaded_by is not None and doc.uploaded_by == request.user) or (
-            getattr(doc, "uploaded_by_id", None) and doc.uploaded_by_id == actor_id
-        )
-        if not (request.user.is_staff or request.user.is_superuser or is_owner):
+        if not view_common._is_doc_owner_or_staff(doc, request):
             return "Permission denied to retry this document.", 403
 
         # Refuse to re-queue a document that is actively in mid-flight (EXTRACTING, REFINING, EMBEDDING)

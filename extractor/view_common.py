@@ -241,6 +241,29 @@ def _record_view_audit(request, action, details: str, document=None, ip: str | N
     )
 
 
+def _is_doc_owner_or_staff(doc, request) -> bool:
+    """Canonical document-ownership predicate shared by all view paths.
+
+    Accepts a raw SurrealDB dict or a wrapped document. Staff/superuser
+    always pass; owners match on either the durable actor id
+    (``get_request_actor_id``) or the local Django pk fallback, plus the
+    resolved ``uploaded_by`` User object for wrapped docs.
+    """
+    if request.user.is_staff or request.user.is_superuser:
+        return True
+    if isinstance(doc, dict):
+        uploaded_by_id = doc.get("uploaded_by_id")
+        uploaded_by = None
+    else:
+        uploaded_by_id = getattr(doc, "uploaded_by_id", None)
+        uploaded_by = getattr(doc, "uploaded_by", None)
+    actor_id = get_request_actor_id(request)
+    django_pk = str(getattr(request.user, "id", "") or "")
+    if uploaded_by_id and str(uploaded_by_id) in (actor_id, django_pk):
+        return True
+    return uploaded_by is not None and uploaded_by == request.user
+
+
 def _get_authorized_wrapped_doc(request, doc_uuid, allow_unowned: bool = False):
     """
     Fetch a raw SurrealDB document by UUID, wrap it with Django user mappings,
@@ -255,14 +278,10 @@ def _get_authorized_wrapped_doc(request, doc_uuid, allow_unowned: bool = False):
     users_map = _build_users_map([uid], fallback_user=request.user)
     doc = _wrap_surreal_doc(raw_doc, users_map)
 
-    actor_id = get_request_actor_id(request)
-    is_owner = (doc.uploaded_by is not None and doc.uploaded_by == request.user) or (
-        getattr(doc, "uploaded_by_id", None) and doc.uploaded_by_id == actor_id
-    )
     # "Unowned" must key off the recorded owner id, not the resolved User:
     # uploaded_by is None whenever the owner key cannot be mapped to a Django
     # user (e.g. another tenant's Supabase subject), which would otherwise
     # make allow_unowned=True grant access to every other user's document.
     is_unowned = not raw_doc.get("uploaded_by_id")
-    is_authorized = request.user.is_staff or request.user.is_superuser or (allow_unowned and is_unowned) or is_owner
+    is_authorized = _is_doc_owner_or_staff(doc, request) or (allow_unowned and is_unowned)
     return raw_doc, doc, is_authorized, users_map
