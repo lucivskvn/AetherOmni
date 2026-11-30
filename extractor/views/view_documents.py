@@ -548,22 +548,7 @@ def _abort_inflight_processing(doc, doc_uuid, surreal_db) -> None:
 
 
 def _delete_db_record(doc, doc_uuid, surreal_db) -> None:
-
-    if is_offline():
-        from extractor.models import SourceDocument
-
-        if isinstance(doc, SourceDocument):
-            doc.delete()
-        else:
-            surreal_db.delete_document(doc_uuid)
-    else:
-        surreal_db.delete_document(doc_uuid)
-        try:
-            from extractor.models import SourceDocument
-
-            SourceDocument.objects.filter(uuid=doc_uuid).delete()
-        except Exception as sqlite_cleanup_err:
-            logger.debug("[Delete] SQLite cleanup for doc_uuid=%s skipped: %s", doc_uuid, sqlite_cleanup_err)
+    surreal_db.delete_document_with_mirror(doc, doc_uuid)
 
 
 def _delete_single_document(doc, hash_ref_counts, request, default_storage, surreal_db):
@@ -645,25 +630,7 @@ def _get_docs_for_delete(request, document_ids, users_map=None):
 
 def _get_hash_ref_counts(file_hashes):
 
-    hash_ref_counts = {}
-    if not file_hashes:
-        return hash_ref_counts
-
-    if is_offline():
-        from django.db.models import Count
-
-        from extractor.models import SourceDocument
-
-        counts = (
-            SourceDocument.objects.filter(file_hash__in=file_hashes).values("file_hash").annotate(n=Count("file_hash"))
-        )
-        hash_ref_counts = {item["file_hash"]: item["n"] for item in counts}
-    else:
-        count_sql = "SELECT file_hash, count() AS n FROM documents WHERE file_hash IN $file_hashes GROUP BY file_hash;"
-        res = surreal_db._first_result(surreal_db._run(count_sql, {"file_hashes": list(file_hashes)}))
-        res = res or []
-        hash_ref_counts = {r["file_hash"]: r.get("n", 0) for r in res if isinstance(r, dict) and "file_hash" in r}
-
+    hash_ref_counts = surreal_db.count_documents_by_file_hash(list(file_hashes)) if file_hashes else {}
     for file_hash in file_hashes:
         if file_hash not in hash_ref_counts:
             hash_ref_counts[file_hash] = 0

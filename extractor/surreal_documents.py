@@ -936,6 +936,31 @@ def count_documents_with_hash_excluding(file_hash: str, exclude_doc_uuid: str) -
     return len([r for r in rows if str(r.get("doc_uuid")) != str(exclude_doc_uuid)])
 
 
+def count_documents_by_file_hash(file_hashes: list[str]) -> dict[str, int]:
+    """Reference counts per file_hash across both backends.
+
+    Used by bulk delete to compute how many documents share each stored
+    file before deciding whether the physical blob can be removed.
+    """
+
+    from extractor import surreal_db
+
+    hashes = [h for h in file_hashes if h]
+    if not hashes:
+        return {}
+    if is_offline():
+        from django.db.models import Count
+
+        from extractor.models import SourceDocument
+
+        counts = SourceDocument.objects.filter(file_hash__in=hashes).values("file_hash").annotate(n=Count("file_hash"))
+        return {item["file_hash"]: item["n"] for item in counts}
+
+    count_sql = "SELECT file_hash, count() AS n FROM documents WHERE file_hash IN $file_hashes GROUP BY file_hash;"
+    res = surreal_db._first_result(surreal_db._run(count_sql, {"file_hashes": hashes}))
+    return {r["file_hash"]: r.get("n", 0) for r in (res or []) if isinstance(r, dict) and "file_hash" in r}
+
+
 # ── System Settings helpers ─────────────────────────────────────────────────
 
 
@@ -1085,6 +1110,32 @@ def delete_document(doc_uuid: str) -> None:
         "COMMIT TRANSACTION;"
     )
     surreal_db._run(sql, {"doc_uuid": doc_uuid})
+
+
+def delete_document_with_mirror(doc: Any, doc_uuid: str) -> None:
+    """Delete a document across the primary store and the Django mirror.
+
+    ``doc`` may be a SurrealDB-shaped dict or (offline) a SourceDocument
+    instance. In online mode the ORM mirror row is removed best-effort after
+    the primary delete so a mirror cleanup failure cannot resurrect the doc.
+    """
+
+    from extractor import surreal_db
+    from extractor.models import SourceDocument
+
+    doc_uuid = str(doc_uuid)
+    if is_offline():
+        if isinstance(doc, SourceDocument):
+            doc.delete()
+        else:
+            surreal_db.delete_document(doc_uuid)
+        return
+
+    surreal_db.delete_document(doc_uuid)
+    try:
+        SourceDocument.objects.filter(uuid=doc_uuid).delete()
+    except Exception as sqlite_cleanup_err:
+        logger.debug("[Delete] SQLite cleanup for doc_uuid=%s skipped: %s", doc_uuid, sqlite_cleanup_err)
 
 
 # ── Chunk helpers ─────────────────────────────────────────────────────────────
