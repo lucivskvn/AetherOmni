@@ -365,7 +365,7 @@ async def _detect_active_namespace(url: str, auth: dict, db_name: str) -> str:
                 )
                 await asyncio.sleep(wait_secs)
             else:
-                logger.warning(
+                logger.error(
                     "[SurrealDB] Failed to auto-detect namespaces after %d attempts, falling back to '%s': %s",
                     _max_attempts,
                     fallback_ns,
@@ -671,7 +671,7 @@ async def _async_check_health() -> bool:
             logger.debug("[SurrealDB] WebSocket health check ping successful.")
         return True
     except Exception as e:
-        logger.warning("[SurrealDB] WebSocket health check failed: %s", e)
+        logger.error("[SurrealDB] WebSocket health check failed: %s", e)
         return False
 
 
@@ -706,7 +706,7 @@ def check_health() -> bool:
     try:
         return bool(_submit_to_rpc_loop(_async_check_health(), timeout=15))
     except Exception as health_err:
-        logger.warning("[SurrealDB] Health check dispatch failed: %s", health_err)
+        logger.error("[SurrealDB] Health check dispatch failed: %s", health_err)
         return False
 
 
@@ -1667,7 +1667,7 @@ def delete_document(doc_uuid: str) -> None:
                 float(cost),
             )
         if not _flush_document_cost(doc):
-            logger.warning(
+            logger.error(
                 "[Delete] Cost flush failed for doc_uuid=%s; proceeding with delete to avoid soft-bricking.",
                 doc_uuid,
             )
@@ -1784,7 +1784,7 @@ def _compensating_delete_chunks(doc_uuid: str) -> None:
     try:
         _write_chunks_guarded(doc_uuid)
     except Exception as cleanup_err:
-        logger.warning(
+        logger.error(
             "[Chunks] Compensating delete failed for %s after batch insert failure: %s",
             doc_uuid,
             cleanup_err,

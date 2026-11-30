@@ -45,7 +45,7 @@ def _record_document_spend(doc_uuid: str, spend_month: datetime, cost: float, in
             },
         )
     except Exception as exc:
-        logger.warning("[Delete] Failed to reconcile document spend: %s", exc)
+        logger.error("[Delete] Failed to reconcile document spend: %s", exc)
         return False
     return True
 
@@ -79,7 +79,7 @@ def monthly_spend_ledger_add(year: int, month: int, cost_usd: float, input_token
             },
         )
     except Exception as exc:
-        logger.warning("[SurrealDB] Failed to append monthly spend ledger entry: %s", exc)
+        logger.error("[SurrealDB] Failed to append monthly spend ledger entry: %s", exc)
         return False
     return True
 
@@ -96,7 +96,7 @@ def monthly_spend_ledger_total(year: int, month: int) -> dict[str, float] | None
     try:
         rows = surreal_db._first_result(surreal_db._run(sql, {"year": int(year), "month": int(month)}))
     except Exception as exc:
-        logger.warning("[SurrealDB] Failed to read monthly spend ledger: %s", exc)
+        logger.error("[SurrealDB] Failed to read monthly spend ledger: %s", exc)
         return None
     if not rows:
         return {"cost_usd": 0.0, "input_tokens": 0.0, "output_tokens": 0.0}
@@ -124,7 +124,7 @@ def deleted_document_spend_total(year: int, month: int) -> float | None:
     try:
         rows = surreal_db._first_result(surreal_db._run(sql, {"year": int(year), "month": int(month)}))
     except Exception as exc:
-        logger.warning("[SurrealDB] Failed to read deleted-document spend: %s", exc)
+        logger.error("[SurrealDB] Failed to read deleted-document spend: %s", exc)
         return None
     if not rows:
         return 0.0
@@ -181,7 +181,7 @@ def _flush_document_cost(doc) -> bool:
             out_tok=output_tokens,
         )
     except Exception as exc:
-        logger.warning("[Delete] Failed to flush cost to MonthlySpendLog in delete_document: %s", exc)
+        logger.error("[Delete] Failed to flush cost to MonthlySpendLog in delete_document: %s", exc)
         return False
 
 
@@ -214,4 +214,4 @@ def log_audit(
     try:
         surreal_db._run(sql, params)
     except Exception as exc:
-        logger.warning("[SurrealDB] Failed to write audit log for action=%s user=%s: %s", action, user_id, exc)
+        logger.error("[SurrealDB] Failed to write audit log for action=%s user=%s: %s", action, user_id, exc)
