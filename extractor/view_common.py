@@ -11,13 +11,12 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.serializers.json import DjangoJSONEncoder
 from django.http import JsonResponse
-from django.utils import timezone
 from django.utils.safestring import mark_safe
 
 from extractor import surreal_db
 from extractor.utils import (
     ISO_8601_FORMAT,
-    format_datetime,
+    format_datetime as format_datetime,
     get_client_ip,
     render_markdown_to_html,
 )
