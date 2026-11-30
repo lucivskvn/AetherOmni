@@ -3,12 +3,11 @@ from __future__ import annotations
 from django.db import transaction  # noqa: F401
 
 from extractor import surreal_db  # noqa: F401
-from extractor.view_admin import (
+from extractor.view_admin import SaveSettingsView
+from extractor.view_audit import (
     AUDIT_ACTION_ALIASES,
     AUDIT_ACTION_CHOICES,
     AuditLogListView,
-    DeploymentControllerView,
-    SaveSettingsView,
     _build_audit_docs_map,
     _filter_audit_logs,
     _get_offline_audit_logs,
@@ -16,7 +15,6 @@ from extractor.view_admin import (
     _get_surreal_audit_logs,
     _parse_surreal_audit_details,
     _parse_surreal_audit_log,
-    _resolve_worker_config,
     normalize_audit_action,
 )
 from extractor.view_auth import (
@@ -73,6 +71,7 @@ from extractor.view_dashboard import (
     _get_dashboard_stats,
     _sort_dashboard_docs,
 )
+from extractor.view_deployment import DeploymentControllerView, _resolve_worker_config
 from extractor.view_documents import (
     CANCEL_PERM_DENIED_MSG,
     DOCUMENT_CANCEL_FAILURE_MSG,

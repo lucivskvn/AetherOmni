@@ -1,0 +1,281 @@
+"""Audit-log read pipeline: offline ORM + SurrealDB query/parse/filter views."""
+
+from __future__ import annotations
+
+import json
+import logging
+from types import SimpleNamespace
+
+from django.conf import settings
+from django.contrib import messages
+from django.contrib.auth.mixins import LoginRequiredMixin
+from django.db.models import Q
+from django.shortcuts import render
+from django.views import View
+
+from extractor import surreal_db, view_common
+from extractor.models import AuditAction, AuditLog
+
+logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
+
+
+AUDIT_ACTION_CHOICES = (
+    (AuditAction.LOGIN, "Login"),
+    (AuditAction.LOGOUT, "Logout"),
+    (AuditAction.UPLOAD, "Upload fresh"),
+    (AuditAction.UPLOAD_CACHED, "Upload cached"),
+    (AuditAction.EXTRACTION_START, "Pipeline started"),
+    (AuditAction.EXTRACTION_COMPLETED, "Pipeline completed"),
+    (AuditAction.EXTRACTION_FAILED, "Pipeline failed"),
+    (AuditAction.DELETE, "Delete document"),
+    (AuditAction.PURGE_ALL, "Purge all records"),
+    (AuditAction.DOCUMENT_EDITED, "Document edited"),
+    (AuditAction.DOCUMENT_REQUEUED, "Document requeued"),
+    (AuditAction.DOCUMENT_CANCELLED, "Document cancelled"),
+    (AuditAction.SYSTEM_CONTROL, "System control"),
+    (AuditAction.EXPORT, "Export dataset"),
+)
+AUDIT_ACTION_ALIASES = {
+    "UPLOAD_FRESH": AuditAction.UPLOAD,
+    "PIPELINE_STARTED": AuditAction.EXTRACTION_START,
+    "PIPELINE_COMPLETED": AuditAction.EXTRACTION_COMPLETED,
+    "PIPELINE_FAILED": AuditAction.EXTRACTION_FAILED,
+    "DELETE_DOCUMENT": AuditAction.DELETE,
+    "PURGE_ALL_RECORDS": AuditAction.PURGE_ALL,
+}
+
+
+def normalize_audit_action(action):
+    """Return the canonical audit action for current and legacy ledger entries."""
+    normalized = str(action or "").strip().upper().replace("-", "_").replace(" ", "_")
+    return AUDIT_ACTION_ALIASES.get(normalized, normalized)
+
+
+def _get_offline_audit_logs(request, is_staff_or_superuser, action_filter, user_query, search_query):
+    if is_staff_or_superuser:
+        logs_qs = AuditLog.objects.all().select_related("user", "document")
+    else:
+        logs_qs = AuditLog.objects.filter(user=request.user).select_related("user", "document")
+
+    if action_filter:
+        # Audit records are immutable and older deployments may have used a
+        # different case. Canonicalize the request and match case-insensitively.
+        logs_qs = logs_qs.filter(action__iexact=action_filter)
+    if is_staff_or_superuser and user_query:
+        logs_qs = logs_qs.filter(user__username__icontains=user_query)
+    if search_query:
+        logs_qs = logs_qs.filter(
+            Q(details__icontains=search_query)
+            | Q(ip_address__icontains=search_query)
+            | Q(document__original_filename__icontains=search_query)
+            | Q(document__title__icontains=search_query)
+            | Q(document__publisher__icontains=search_query)
+            | Q(document__publication_year__icontains=search_query)
+            | Q(document__doi__icontains=search_query)
+        )
+
+    logs = list(logs_qs.distinct().order_by("-created_at")[:200])
+    return {
+        "logs": logs,
+        "action_choices": AUDIT_ACTION_CHOICES,
+        "selected_action": action_filter,
+        "selected_user": user_query if is_staff_or_superuser else "",
+        "search_query": search_query,
+    }
+
+
+def _parse_surreal_audit_details(raw_log):
+    """Return human-readable details from current and historical audit rows."""
+    details = raw_log.get("details", "")
+    metadata = raw_log.get("metadata")
+    if details or not metadata:
+        return str(details)
+    if isinstance(metadata, dict):
+        return str(metadata.get("details", ""))
+    if not isinstance(metadata, str):
+        return ""
+    try:
+        decoded_metadata = json.loads(metadata)
+    except json.JSONDecodeError:
+        return metadata
+    return str(decoded_metadata.get("details", "") if isinstance(decoded_metadata, dict) else metadata)
+
+
+def _get_surreal_audit_document(raw_log, users_map, docs_map=None):
+    document_id = raw_log.get("doc_uuid")
+    if not document_id:
+        return None
+    if docs_map is not None:
+        raw_document = docs_map.get(document_id)
+    else:
+        raw_document = surreal_db.get_document(document_id)
+    if raw_document:
+        return view_common._wrap_surreal_doc(raw_document, users_map)
+    # If the document was deleted or purged, provide a fallback object so Target File displays gracefully
+    fallback = SimpleNamespace()
+    fallback.uuid = document_id
+    fallback.status = "DELETED"
+    fallback.get_status_display = lambda: "Deleted"
+    fallback.original_filename = f"Deleted Document ({document_id[:8]})"
+    return fallback
+
+
+def _parse_surreal_audit_log(rl, users_map, docs_map=None):
+    if not rl:
+        return None
+    ts = rl.get("timestamp")
+    if ts and isinstance(ts, str):
+        import datetime
+
+        try:
+            ts_parsed = datetime.datetime.strptime(ts, view_common.ISO_8601_FORMAT).replace(tzinfo=datetime.UTC)
+        except ValueError:
+            ts_parsed = view_common.parse_datetime(ts)
+    else:
+        ts_parsed = view_common.parse_datetime(ts)
+
+    uid = rl.get("user_id")
+    u = users_map.get(uid) if uid else None
+
+    class DummyAuditLog:
+        pass
+
+    a = DummyAuditLog()
+    a.id = rl.get("id", "")
+    a.user = u
+    a.action = normalize_audit_action(rl.get("action"))
+    a.document = _get_surreal_audit_document(rl, users_map, docs_map=docs_map)
+    a.details = _parse_surreal_audit_details(rl)
+    a.ip_address = rl.get("ip_address", "")
+    a.created_at = ts_parsed
+    a.timestamp = ts_parsed
+    return a
+
+
+def _filter_audit_logs(logs, is_staff_or_superuser, action_filter, user_query, search_query):
+    if action_filter:
+        logs = [log_item for log_item in logs if normalize_audit_action(log_item.action) == action_filter]
+
+    if is_staff_or_superuser and user_query:
+        logs = [
+            log_item
+            for log_item in logs
+            if log_item.user and user_query.lower() in getattr(log_item.user, "username", "").lower()
+        ]
+
+    if search_query:
+        sq = search_query.lower()
+        logs = [
+            log_item
+            for log_item in logs
+            if sq in (log_item.details or "").lower()
+            or sq in (log_item.ip_address or "").lower()
+            or (log_item.document and sq in getattr(log_item.document, "original_filename", "").lower())
+            or (log_item.document and sq in getattr(log_item.document, "title", "").lower())
+            or (log_item.document and sq in getattr(log_item.document, "publisher", "").lower())
+            or (log_item.document and sq in getattr(log_item.document, "publication_year", "").lower())
+            or (log_item.document and sq in getattr(log_item.document, "doi", "").lower())
+        ]
+    return logs
+
+
+def _build_audit_docs_map(raw_logs):
+    """Retrieve and map documents for the given audit logs in a single batch query."""
+    doc_uuids = list({rl.get("doc_uuid") for rl in raw_logs if rl.get("doc_uuid")})
+    if not doc_uuids:
+        return {}
+
+    raw_docs = surreal_db.get_documents(doc_uuids)
+    docs_map = {}
+    for d in raw_docs:
+        if not d:
+            continue
+        doc_uuid = d.get("doc_uuid")
+        if doc_uuid:
+            docs_map[doc_uuid] = d
+            docs_map[str(doc_uuid)] = d
+        doc_id = d.get("id")
+        if doc_id:
+            docs_map[doc_id] = d
+            docs_map[str(doc_id)] = d
+    return docs_map
+
+
+def _get_surreal_audit_logs(request, is_staff_or_superuser, action_filter, user_query, search_query):
+    where_clauses = []
+    params = {}
+    if not is_staff_or_superuser:
+        where_clauses.append("user_id = $user_id")
+        params["user_id"] = view_common.get_request_actor_id(request)
+    sql = "SELECT * FROM audit_logs"
+    if where_clauses:
+        sql += " WHERE " + " AND ".join(where_clauses)
+    # Filter actions after normalizing legacy ledger values. This keeps old,
+    # immutable entries discoverable while all new writes remain canonical.
+    # Action/user/search predicates are applied in Python after the fetch, so
+    # widen the window when filters are active — otherwise matches beyond the
+    # newest rows are silently invisible (AUD-313).
+    row_limit = 5000 if (action_filter or user_query or search_query) else 500
+    sql += f" ORDER BY timestamp DESC LIMIT {row_limit};"
+
+    raw_logs = surreal_db._first_result(surreal_db._run(sql, params))
+
+    user_ids = {rl.get("user_id") for rl in raw_logs if rl.get("user_id")}
+    users_map = view_common._build_users_map(user_ids, fallback_user=request.user)
+    actor_id = view_common.get_request_actor_id(request)
+    if actor_id:
+        users_map[actor_id] = request.user
+
+    docs_map = _build_audit_docs_map(raw_logs)
+
+    logs = []
+    for rl in raw_logs:
+        a = _parse_surreal_audit_log(rl, users_map, docs_map=docs_map)
+        if a:
+            logs.append(a)
+
+    logs = _filter_audit_logs(logs, is_staff_or_superuser, action_filter, user_query, search_query)
+    return {
+        "logs": logs,
+        "action_choices": AUDIT_ACTION_CHOICES,
+        "selected_action": action_filter,
+        "selected_user": user_query if is_staff_or_superuser else "",
+        "search_query": search_query,
+    }
+
+
+class AuditLogListView(LoginRequiredMixin, View):
+    """
+    Renders the secure, premium glassmorphic system audit trail.
+    Standard users see only their own logs, while superusers and staff members see all logs.
+    Enables quick action filtering, search index, and complete traceability.
+    """
+
+    def get(self, request):
+        is_staff_or_superuser = request.user.is_superuser or request.user.is_staff
+        action_filter = normalize_audit_action(request.GET.get("action", ""))
+        if action_filter and action_filter not in dict(AUDIT_ACTION_CHOICES):
+            action_filter = ""
+        user_query = request.GET.get("user", "").strip()
+        search_query = request.GET.get("q", "").strip()
+        try:
+            if getattr(settings, "SURREALDB_OFFLINE", False):
+                context = _get_offline_audit_logs(
+                    request, is_staff_or_superuser, action_filter, user_query, search_query
+                )
+            else:
+                context = _get_surreal_audit_logs(
+                    request, is_staff_or_superuser, action_filter, user_query, search_query
+                )
+        except Exception as exc:
+            logger.warning("[Audit Logs] Failed to retrieve SurrealDB logs, falling back to local store: %s", exc)
+            # Surface the degraded store: in production the Django AuditLog
+            # mirror can be empty/stale, and "no logs" would look like a clean
+            # trail rather than a backend failure (AUD-314).
+            messages.warning(
+                request,
+                "The primary audit store is unavailable; showing the local mirror, which may be incomplete.",
+            )
+            context = _get_offline_audit_logs(request, is_staff_or_superuser, action_filter, user_query, search_query)
+
+        return render(request, "extractor/audit_logs.html", context)

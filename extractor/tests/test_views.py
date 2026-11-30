@@ -1157,9 +1157,9 @@ class DeploymentControllerViewTestCase(TestCase):
 
     def setUp(self):
         # The deployment console caches GCP reads for ~60s; reset between tests.
-        from extractor import view_admin
+        from extractor import view_deployment
 
-        view_admin._GCP_CONSOLE_CACHE.clear()
+        view_deployment._GCP_CONSOLE_CACHE.clear()
         self.admin = User.objects.create_superuser(username="depadmin", password="password123")
         self.staff = User.objects.create_user(username="depstaff", password="password123", is_staff=True)
         self.user = User.objects.create_user(username="depuser", password="password123")
