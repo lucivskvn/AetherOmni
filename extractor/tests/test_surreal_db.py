@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 
 from django.test import TestCase, override_settings
 
-from extractor import surreal_db
+from extractor import surreal_db, surreal_documents
 
 
 class SurrealDBClientTestCase(TestCase):
@@ -305,13 +305,13 @@ class SurrealDBClientTestCase(TestCase):
         self.assertIn("DELETE FROM rate_limits", sql)
 
     def test_update_document_offline_nonexistent(self):
-        res = surreal_db._update_document_offline("00000000-0000-0000-0000-000000000000", {"title": "New Title"})
+        res = surreal_documents._update_document_offline("00000000-0000-0000-0000-000000000000", {"title": "New Title"})
         self.assertEqual(res, {})
 
     def test_delete_offline_document_nonexistent(self):
         # Should not raise exception
-        surreal_db._delete_offline_document("00000000-0000-0000-0000-000000000000")
-        surreal_db._delete_offline_document("not-a-valid-int-or-uuid")
+        surreal_documents._delete_offline_document("00000000-0000-0000-0000-000000000000")
+        surreal_documents._delete_offline_document("not-a-valid-int-or-uuid")
 
     @override_settings(SURREALDB_OFFLINE=True)
     def test_find_chunk_embeddings_batch_offline(self):
