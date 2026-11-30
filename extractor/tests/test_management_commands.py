@@ -1,8 +1,12 @@
 import datetime
+import gzip
+import io
+import os
 from io import StringIO
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.test import TestCase
 
 from extractor.models import SourceDocument
@@ -77,3 +81,107 @@ class InitSurrealAndMigratorTestCase(TestCase):
 
         # Verify ExtractorConfig has a valid shutdown Event
         self.assertFalse(ExtractorConfig._shutdown_event.is_set())
+
+
+class BackupSurrealCommandTestCase(TestCase):
+    def _env(self, **overrides):
+        env = {
+            "BACKUP_BUCKET_NAME": "test-bucket",
+            "SURREAL_URL": "wss://surreal.example.com/rpc",
+            "SURREAL_USER": "root",
+            "SURREAL_PASS": "secret",
+            "SURREAL_NS": "korda",
+            "SURREAL_DB": "extractor",
+        }
+        env.update(overrides)
+        return patch.dict(os.environ, env)
+
+    def test_missing_env_raises_command_error(self):
+        with patch.dict(os.environ, {}, clear=True), self.assertRaises(CommandError):
+            call_command("backup_surreal")
+
+    def test_insecure_surreal_url_rejected(self):
+        with self._env(SURREAL_URL="http://surreal.example.com"), self.assertRaises(CommandError):
+            call_command("backup_surreal")
+
+    @patch("extractor.management.commands.backup_surreal.storage.Client")
+    @patch("extractor.management.commands.backup_surreal.Command._stream_export")
+    def test_backup_streams_to_staging_then_promotes(self, mock_stream, mock_client):
+        mock_stream.return_value = (1234, "a" * 64)
+        bucket = MagicMock()
+        staging_blob = bucket.blob.return_value
+        mock_client.return_value.bucket.return_value = bucket
+
+        out = StringIO()
+        with self._env():
+            call_command("backup_surreal", stdout=out)
+
+        blob_names = [c.args[0] for c in bucket.blob.call_args_list]
+        self.assertTrue(all(n.startswith("staging/") for n in blob_names))
+        # metadata recorded on staging before promotion, then server-side copy
+        self.assertEqual(staging_blob.metadata["surreal_ns"], "korda")
+        staging_blob.patch.assert_called_once()
+        bucket.copy_blob.assert_called_once()
+        copy_args = bucket.copy_blob.call_args.args
+        self.assertTrue(copy_args[2].startswith("backups/korda/extractor/"))
+        staging_blob.delete.assert_called_once()
+        self.assertIn("Uploaded SurrealDB backup", out.getvalue())
+
+    @patch("extractor.management.commands.backup_surreal.storage.Client")
+    def test_stream_export_failure_deletes_staging(self, mock_client):
+        bucket = MagicMock()
+        staging_blob = bucket.blob.return_value
+        mock_client.return_value.bucket.return_value = bucket
+
+        with (
+            self._env(),
+            patch(
+                "extractor.management.commands.backup_surreal.Command._stream_export",
+                side_effect=RuntimeError("boom"),
+            ),
+            self.assertRaises(CommandError),
+        ):
+            call_command("backup_surreal")
+        staging_blob.delete.assert_called_once()
+
+    def test_stream_export_empty_snapshot_aborts(self):
+        from extractor.management.commands.backup_surreal import Command
+
+        cmd = Command()
+        staging_blob = MagicMock()
+        staging_blob.open.return_value.__enter__.return_value = io.BytesIO()
+
+        response = MagicMock()
+        response.raise_for_status = MagicMock()
+        response.iter_bytes.return_value = iter([b""])
+
+        stream_ctx = MagicMock()
+        stream_ctx.__enter__.return_value = response
+        with (
+            patch("extractor.management.commands.backup_surreal.httpx.stream", return_value=stream_ctx),
+            self.assertRaises(CommandError),
+        ):
+            cmd._stream_export("https://x", "u", "p", "ns", "db", staging_blob)
+
+    def test_stream_export_gzip_roundtrip(self):
+        from extractor.management.commands.backup_surreal import Command
+
+        cmd = Command()
+        payload = b"DEFINE TABLE test;"
+        staging_blob = MagicMock()
+        raw = io.BytesIO()
+        staging_blob.open.return_value.__enter__.return_value = raw
+
+        response = MagicMock()
+        response.raise_for_status = MagicMock()
+        response.iter_bytes.return_value = iter([payload])
+
+        stream_ctx = MagicMock()
+        stream_ctx.__enter__.return_value = response
+        with patch("extractor.management.commands.backup_surreal.httpx.stream", return_value=stream_ctx):
+            total, sha = cmd._stream_export("https://x", "u", "p", "ns", "db", staging_blob)
+
+        self.assertEqual(total, len(payload))
+        self.assertEqual(len(sha), 64)
+        raw.seek(0)
+        self.assertEqual(gzip.decompress(raw.read()), payload)
