@@ -486,7 +486,7 @@ def _parse_gcs_event_fields(payload: dict, bucket_name: str, object_name: str) -
     }
 
 
-def _digitalize_gcs_object(payload: dict, bucket_name: str, object_name: str) -> dict:
+def _digitalize_gcs_object(payload: dict, bucket_name: str, object_name: str) -> dict[str, Any]:
     """Upsert source metadata and extract verbatim anchors from a raw/ GCS object."""
     from . import llm_gateway, surreal_db
 

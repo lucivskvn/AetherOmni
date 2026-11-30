@@ -275,7 +275,7 @@ def _mark_auth_unavailable(request: HttpRequest | None) -> None:
 
 def _request_supabase_token(
     request: HttpRequest | None, supabase_url: str, supabase_key: str, body: dict
-) -> dict | None:
+) -> dict[str, Any] | None:
     """POST the password grant to GoTrue; returns the token response or None."""
     url = f"{supabase_url.rstrip('/')}/auth/v1/token?grant_type=password"
     app_ver = getattr(settings, "APP_VERSION", "unknown")

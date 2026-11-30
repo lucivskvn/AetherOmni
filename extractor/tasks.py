@@ -253,7 +253,7 @@ def _budget_gate(doc_uuid: str, stage: str) -> bool:
     return True
 
 
-def _prepare_document_for_processing(doc_uuid: str) -> dict | None:
+def _prepare_document_for_processing(doc_uuid: str) -> dict[str, Any] | None:
     """
     Lock document row and transition status to EXTRACTING.
     Returns None if document is already finalised, doesn't exist, or budget is exceeded.
@@ -301,7 +301,7 @@ def _get_working_path(doc_or_id: Any, download: bool = True) -> str:
     return _get_working_path_surreal(doc_or_id, download)
 
 
-def _as_doc_dict(doc: Any) -> dict:
+def _as_doc_dict(doc: Any) -> dict[str, Any]:
     """Normalize a pipeline stage return value (model instance or dict) to a dict."""
     if isinstance(doc, dict):
         return doc
@@ -725,7 +725,7 @@ def _clean_val(val):
     return s
 
 
-def _extract_meta_dict(meta, default_title, default_author, default_lang, default_doc_type) -> dict:
+def _extract_meta_dict(meta, default_title, default_author, default_lang, default_doc_type) -> dict[str, Any]:
     return {
         "title": _clean_val(meta.get("title")) or default_title,
         "author": _clean_val(meta.get("author")) or default_author,
@@ -748,7 +748,7 @@ def _parse_yaml_metadata(
     default_author: str | None,
     default_lang: str | None,
     default_doc_type: str | None,
-) -> dict:
+) -> dict[str, Any]:
     """Parse YAML metadata block, fallback to defaults on error."""
     import yaml  # type: ignore[import-untyped]
 
@@ -1004,7 +1004,7 @@ def _execute_stage2_chunks_refinement(
     )
 
 
-def _run_stage2(raw_markdown: str, doc_uuid: str) -> dict:
+def _run_stage2(raw_markdown: str, doc_uuid: str) -> dict[str, Any]:
     """Stage 2: Editorial reasoning refinement."""
     doc = surreal_db.get_document(doc_uuid)
     if not doc:
@@ -1080,7 +1080,7 @@ def _persist_stage2_results(
     stage2_cost: float,
     stage2_input_tokens: int,
     stage2_output_tokens: int,
-) -> dict:
+) -> dict[str, Any]:
     """Save stage 2 refined content, token usage, and metadata to SurrealDB."""
     doc_ref = surreal_db.get_document(doc_uuid)
     if not doc_ref or not _check_pipeline_active(doc_uuid):
@@ -1122,7 +1122,7 @@ def _persist_stage2_results(
     return updated
 
 
-def _complete_stage3_empty_chunks(doc: dict, doc_uuid: str, retention_days: int) -> dict | None:
+def _complete_stage3_empty_chunks(doc: dict, doc_uuid: str, retention_days: int) -> dict[str, Any] | None:
     """Handle stage 3 completion when no semantic chunks are generated."""
     if not _check_pipeline_active(doc_uuid):
         logger.warning("[Stage 3] Pipeline no longer active for %s; aborting empty-chunks completion.", doc_uuid)
@@ -1144,7 +1144,7 @@ def _complete_stage3_empty_chunks(doc: dict, doc_uuid: str, retention_days: int)
 
 def _complete_stage3_chunks(
     doc: dict, doc_uuid: str, chunks: list[str], chunk_payloads: list[dict], retention_days: int
-) -> dict | None:
+) -> dict[str, Any] | None:
     """Handle stage 3 completion when semantic chunks are successfully generated."""
     surreal_db.recreate_chunks(doc_uuid, chunk_payloads)
 
@@ -1161,7 +1161,7 @@ def _complete_stage3_chunks(
     )
 
 
-def _run_stage3(text_for_chunks: str, doc_uuid: str) -> dict | None:
+def _run_stage3(text_for_chunks: str, doc_uuid: str) -> dict[str, Any] | None:
     """
     Stage 3: Semantic chunking and SurrealDB HNSW vector embedding.
     """
@@ -1374,7 +1374,7 @@ def process_document_task(payload: dict) -> None:
             raise
 
 
-def _claim_for_reembedding(doc_uuid: str) -> dict | None:
+def _claim_for_reembedding(doc_uuid: str) -> dict[str, Any] | None:
     claimed = surreal_db.claim_document_for_reembedding(doc_uuid)
     if not claimed:
         logger.warning("[Worker] reembed_edited_document_task: failed to claim doc %s. Aborting.", doc_uuid)

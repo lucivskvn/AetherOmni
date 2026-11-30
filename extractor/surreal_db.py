@@ -49,7 +49,7 @@ document_task_name: ContextVar[str] = ContextVar("document_task_name", default="
 # for compatibility; the canonical owner is extractor.surreal_offline_store.
 
 
-def _parse_datetime_field(value: Any) -> datetime | Any:
+def _parse_datetime_field(value: Any) -> datetime | str | int | float | None:
     """Convert an ISO-8601 string to an aware datetime; return value unchanged if already datetime."""
     if isinstance(value, datetime):
         return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
@@ -63,7 +63,7 @@ def _parse_datetime_field(value: Any) -> datetime | Any:
     return value
 
 
-def _model_to_dict(doc) -> dict:
+def _model_to_dict(doc) -> dict[str, Any]:
     if not doc:
         return {}
     return {
@@ -97,7 +97,7 @@ def _model_to_dict(doc) -> dict:
     }
 
 
-def _settings_to_dict(settings_obj) -> dict:
+def _settings_to_dict(settings_obj) -> dict[str, Any]:
     if not settings_obj:
         return {}
     return {
@@ -107,7 +107,7 @@ def _settings_to_dict(settings_obj) -> dict:
     }
 
 
-def _audit_log_to_dict(log) -> dict:
+def _audit_log_to_dict(log) -> dict[str, Any]:
     if not log:
         return {}
     from extractor.utils import format_datetime
@@ -182,7 +182,7 @@ def _get_surreal_url() -> str:
     return _detected_url
 
 
-def _get_surreal_auth() -> dict:
+def _get_surreal_auth() -> dict[str, Any]:
     user = getattr(settings, "SURREAL_USER", None) or os.getenv("SURREAL_USER")
     password = getattr(settings, "SURREAL_PASS", None) or os.getenv("SURREAL_PASS")
 
@@ -245,7 +245,7 @@ def _extract_doc_count(count_res: Any) -> int:
     return 0
 
 
-async def _probe_namespaces(db, namespaces, db_name):
+async def _probe_namespaces(db: AsyncSurreal, namespaces: list[str], db_name: str) -> str | None:
     for ns in namespaces:
         try:
             await db.use(ns, db_name)
@@ -274,7 +274,7 @@ def _prioritize_namespaces(namespaces: list[str]) -> list[str]:
     return res
 
 
-async def _perform_ns_detection(db, db_name: str, fallback_ns: str) -> str:
+async def _perform_ns_detection(db: AsyncSurreal, db_name: str, fallback_ns: str) -> str:
     root_info_res = await db.query("INFO FOR ROOT;")
     namespaces = _prioritize_namespaces(_extract_namespaces(root_info_res))
     if not namespaces:
@@ -436,7 +436,7 @@ def _submit_to_rpc_loop(coro, timeout: float | None = None):
         raise RuntimeError("SurrealDB RPC timed out; retry later.") from exc
 
 
-def _connection_is_open(db) -> bool:
+def _connection_is_open(db: AsyncSurreal) -> bool:
     """Best-effort liveness probe for the shared WebSocket connection."""
     socket = getattr(db, "socket", None)
     if socket is None:
@@ -488,7 +488,7 @@ async def _ensure_shared_db(url: str, auth: dict):
         return db
 
 
-async def _use_ns_db_if_needed(db, ns: str, db_name: str) -> None:
+async def _use_ns_db_if_needed(db: AsyncSurreal, ns: str, db_name: str) -> None:
     """Issue USE only when the session namespace/database actually changes."""
     global _RPC_DB_NS, _RPC_DB_NAME
     if ns == _RPC_DB_NS and db_name == _RPC_DB_NAME:

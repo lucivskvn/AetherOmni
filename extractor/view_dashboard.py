@@ -25,7 +25,7 @@ logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 SNAPSHOT_CAPPED = "snapshot_capped"
 
 
-def _get_unbounded_doc_aggregates(request, since: datetime | None = None) -> dict:
+def _get_unbounded_doc_aggregates(request, since: datetime | None = None) -> dict[str, Any]:
     """Spend/token/status aggregates over ALL scoped documents.
 
     The display snapshot is capped for page weight; stats derived from it
@@ -43,7 +43,7 @@ def _get_unbounded_doc_aggregates(request, since: datetime | None = None) -> dic
     return _doc_aggregates_surreal(actor_id, since)
 
 
-def _doc_aggregates_offline(actor_id: str | None, since: datetime | None) -> dict:
+def _doc_aggregates_offline(actor_id: str | None, since: datetime | None) -> dict[str, Any]:
     from django.db.models import Count, Q, Sum
 
     from extractor.models import SourceDocument
@@ -70,7 +70,7 @@ def _doc_aggregates_offline(actor_id: str | None, since: datetime | None) -> dic
     }
 
 
-def _doc_aggregates_surreal(actor_id: str | None, since: datetime | None) -> dict:
+def _doc_aggregates_surreal(actor_id: str | None, since: datetime | None) -> dict[str, Any]:
     # Match list_document_statuses scoping: own docs plus unowned ones.
     scope = " WHERE (uploaded_by_id = $uid OR uploaded_by_id = NONE)" if actor_id else ""
     params: dict[str, Any] = {"uid": actor_id} if actor_id else {}

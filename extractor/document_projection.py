@@ -55,7 +55,7 @@ def _parse_user_query_ids(needed_ids: set[str], pk_field: Any) -> list[Any]:
     return query_ids
 
 
-def _build_users_map(user_ids=None, fallback_user=None) -> dict:
+def _build_users_map(user_ids=None, fallback_user=None) -> dict[str, Any]:
     """
     Build a mapping of {str(user_id): user_obj} targeting only requested user_ids
     instead of bulk-loading all users in the database.

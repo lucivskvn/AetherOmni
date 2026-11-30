@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import re
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from extractor import surreal_offline_store
@@ -73,7 +74,7 @@ def _validate_field_name(field_name: str) -> None:
         raise ValueError(f"Invalid field name: {field_name}")
 
 
-def create_document(data: dict) -> dict:
+def create_document(data: dict) -> dict[str, Any]:
     """Create a new document metadata record in SurrealDB."""
     from django.conf import settings
 
@@ -310,7 +311,7 @@ def _update_document_surreal(doc_uuid, data):
     return rows[0] if rows else {}
 
 
-def update_document(doc_uuid: str, data: dict) -> dict:
+def update_document(doc_uuid: str, data: dict) -> dict[str, Any]:
     """Update fields on a document record in SurrealDB."""
     doc_uuid = str(doc_uuid)
     from django.conf import settings
@@ -417,7 +418,7 @@ def _conditional_update_document_surreal(doc_uuid, data, allowed_statuses):
     return rows[0] if rows else None
 
 
-def update_document_if_status(doc_uuid: str, data: dict, *, allowed_statuses: list[str]) -> dict | None:
+def update_document_if_status(doc_uuid: str, data: dict, *, allowed_statuses: list[str]) -> dict[str, Any] | None:
     """Conditionally update a document only while its status remains in allowed_statuses.
 
     Compare-and-swap guard for the stale-task reaper: a worker that completes or
@@ -522,7 +523,7 @@ def update_document_cas(
     *,
     allowed_statuses: list[str],
     allowed_pending_operations: list[str] | None = None,
-) -> dict | None:
+) -> dict[str, Any] | None:
     """Update a document only while its status remains in ``allowed_statuses``.
 
     General-purpose compare-and-swap for view-layer read-check-write flows:
@@ -538,7 +539,7 @@ def update_document_cas(
     return _cas_update_document_surreal(doc_uuid, data, allowed_statuses, allowed_pending_operations)
 
 
-def claim_document_for_processing(doc_uuid: str) -> dict | None:
+def claim_document_for_processing(doc_uuid: str) -> dict[str, Any] | None:
     """Atomically claim a pending document for a single processing attempt."""
     from extractor import surreal_db
 
@@ -592,7 +593,7 @@ def claim_document_for_processing(doc_uuid: str) -> dict | None:
     return rows[0] if rows else None
 
 
-def claim_document_for_reembedding(doc_uuid: str) -> dict | None:
+def claim_document_for_reembedding(doc_uuid: str) -> dict[str, Any] | None:
     """Claim edited content before changing status or deleting its existing chunks."""
     from django.conf import settings
 
@@ -630,7 +631,7 @@ def claim_document_for_reembedding(doc_uuid: str) -> dict | None:
     return rows[0] if rows else None
 
 
-def get_document(doc_uuid: str) -> dict | None:
+def get_document(doc_uuid: str) -> dict[str, Any] | None:
     """Retrieve a single document record by UUID."""
     from extractor import surreal_db
 
@@ -860,10 +861,8 @@ def list_document_statuses(user_id: str | None = None, limit: int | None = None)
     return surreal_db._first_result(surreal_db._run(sql, params))
 
 
-def get_user_total_spend(user_id: str | None = None, since: datetime | None = None):
+def get_user_total_spend(user_id: str | None = None, since: datetime | None = None) -> Decimal:
     """Aggregate monthly/live document spend in SurrealDB without loading document blobs."""
-    from decimal import Decimal
-
     from django.conf import settings
 
     from extractor import surreal_db
@@ -900,7 +899,7 @@ def get_user_total_spend(user_id: str | None = None, since: datetime | None = No
     return Decimal(0)
 
 
-def get_document_by_hash(file_hash: str, user_id: str | None = None) -> dict | None:
+def get_document_by_hash(file_hash: str, user_id: str | None = None) -> dict[str, Any] | None:
     """Find document by file_hash (optionally for a specific user)."""
     from django.conf import settings
 
@@ -931,7 +930,7 @@ _SYSTEM_SETTINGS_CACHE_KEY = "surreal:system_settings"
 _SYSTEM_SETTINGS_CACHE_TTL = 30
 
 
-def get_system_settings() -> dict:
+def get_system_settings() -> dict[str, Any]:
     """Get the global system settings record. Creates default if missing."""
     from django.conf import settings
 
@@ -983,7 +982,7 @@ ALLOWED_SETTINGS_KEYS = frozenset(
 )
 
 
-def save_system_settings(data: dict) -> dict:
+def save_system_settings(data: dict) -> dict[str, Any]:
     """Upsert system settings record in SurrealDB."""
     from django.conf import settings
 

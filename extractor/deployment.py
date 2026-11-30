@@ -161,7 +161,7 @@ def _detect_production_gcp_project(project_id, region):
     return project_id, region, project_number
 
 
-def get_gcp_project_details():
+def get_gcp_project_details() -> dict[str, str | None]:
     """Retrieves the GCP project ID and region from environment variables
 
     or the local GCP Metadata Server.
