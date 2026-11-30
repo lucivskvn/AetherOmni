@@ -67,9 +67,6 @@ class DocumentRAGSearchView(LoginRequiredMixin, View):
             )
         return None
 
-    def _parse_document_ids(self, document_ids_str):
-        return _parse_rag_document_ids(document_ids_str)
-
     def get(self, request):
         query = request.GET.get("q", "").strip()[:1000]
         if not query:
@@ -79,7 +76,7 @@ class DocumentRAGSearchView(LoginRequiredMixin, View):
         if limit_response:
             return limit_response
 
-        document_ids = self._parse_document_ids(request.GET.get("document_ids", "").strip())
+        document_ids = _parse_rag_document_ids(request.GET.get("document_ids", "").strip())
 
         from django.utils.functional import SimpleLazyObject
 
@@ -137,9 +134,6 @@ class StreamQueryRAGView(LoginRequiredMixin, View):
             )
         return None
 
-    def _parse_doc_ids(self, document_ids_str: str) -> list[Any] | None:
-        return _parse_rag_document_ids(document_ids_str)
-
     def get(self, request):
         from extractor.rag import stream_query_rag
 
@@ -152,7 +146,7 @@ class StreamQueryRAGView(LoginRequiredMixin, View):
         if limit_resp:
             return limit_resp
 
-        document_ids = self._parse_doc_ids(request.GET.get("document_ids", "").strip())
+        document_ids = _parse_rag_document_ids(request.GET.get("document_ids", "").strip())
         if document_ids:
             document_ids = document_ids[:50]
 

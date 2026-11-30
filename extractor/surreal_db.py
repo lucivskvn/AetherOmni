@@ -591,7 +591,7 @@ def _first_result(results: Any) -> list[Any]:
         return []
     if isinstance(results, list):
         _check_surreal_error(results)
-        if len(results) > 0 and isinstance(results[0], dict) and "result" in results[0]:
+        if isinstance(results[0], dict) and "result" in results[0]:
             return results[0].get("result", [])
         return results
     if isinstance(results, dict):

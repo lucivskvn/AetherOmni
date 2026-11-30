@@ -530,7 +530,6 @@ def invalidate_rag_cache_on_delete(sender, instance, **kwargs):
     try:
         from extractor import surreal_db
 
-        surreal_deleted = False
         try:
             surreal_db.delete_document(str(instance.uuid))
             surreal_deleted = True

@@ -130,7 +130,8 @@ def kv_cache_delete_pattern(prefix: str) -> None:
 
     """Delete all KV entries whose key starts with the given prefix."""
     sql = "DELETE FROM kv_cache WHERE string::starts_with(cache_key, $prefix);"
-    surreal_db._run(sql, {"prefix": prefix})
+    res = surreal_db._run(sql, {"prefix": prefix})
+    surreal_db._check_surreal_error(res)
 
 
 def purge_expired_kv_cache() -> int:

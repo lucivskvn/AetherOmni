@@ -309,10 +309,6 @@ def generate_surreal_embeddings(
     return final_embeddings
 
 
-# Keep old name as alias for backward compatibility with any remaining call sites
-generate_pgvector_embeddings = generate_surreal_embeddings
-
-
 def _sync_postgres_memories_to_surreal(user, surreal_db, user_memory):
     pg_memories = list(user_memory.objects.filter(user=user))
     if pg_memories:
@@ -432,7 +428,7 @@ def _lookup_semantic_cache(
     cache_key: str,
     query_embedding: list[float],
     user: Any,
-    document_ids: list[int] | None,
+    document_ids: list[str] | list[int] | None,
     actor_id: str | None = None,
     allowed_uuids: list[str] | None = None,
 ) -> dict[str, Any] | None:
@@ -625,7 +621,7 @@ def _get_selected_rag_model() -> str:
 
 def query_semantic_knowledge_rag(
     query: str,
-    document_ids: list[int] | None = None,
+    document_ids: list[str] | list[int] | None = None,
     top_k: int = 5,
     user: Any = None,
     actor_id: str | None = None,
@@ -790,7 +786,7 @@ def _generate_rag_answer(query_cleaned: str, context_str: str, user_memories_blo
 
 def _stream_query_rag_events(
     query: str,
-    document_ids: list[int] | None = None,
+    document_ids: list[str] | list[int] | None = None,
     top_k: int = 5,
     user: Any = None,
     actor_id: str | None = None,
@@ -904,7 +900,7 @@ def _stream_query_rag_events(
 
 def stream_query_rag(
     query: str,
-    document_ids: list[int] | None = None,
+    document_ids: list[str] | list[int] | None = None,
     top_k: int = 5,
     user: Any = None,
     actor_id: str | None = None,

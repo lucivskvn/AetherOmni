@@ -130,10 +130,6 @@ from extractor.request_utils import (  # noqa: F401
     get_client_ip,
 )
 
-# Backward-compatible alias: the helper was private while it lived in this
-# module; tasks.py and tests now use extractor.gcs.get_gcs_bucket.
-_get_gcs_bucket = get_gcs_bucket
-
 __all__ = [
     "APPLICATION_JSON",
     "EXPORT_MAX_DOCUMENTS_LIMIT",

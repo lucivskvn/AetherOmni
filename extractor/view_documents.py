@@ -313,7 +313,14 @@ class DocumentDeleteView(LoginRequiredMixin, View):
                 return JsonResponse({"error": DOCUMENT_DELETE_FAILURE_MSG}, status=503)
             messages.error(request, DOCUMENT_DELETE_FAILURE_MSG)
             return redirect("dashboard")
-        surreal_db.delete_document(doc_uuid)
+        try:
+            surreal_db.delete_document(doc_uuid)
+        except Exception:
+            logger.exception("SurrealDB record deletion failed for %s", doc_uuid)
+            if is_ajax:
+                return JsonResponse({"error": DOCUMENT_DELETE_FAILURE_MSG}, status=503)
+            messages.error(request, DOCUMENT_DELETE_FAILURE_MSG)
+            return redirect("dashboard")
 
         view_common._record_view_audit(
             request,

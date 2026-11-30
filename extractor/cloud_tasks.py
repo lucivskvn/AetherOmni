@@ -22,7 +22,7 @@ from typing import Any
 
 from django.conf import settings
 
-from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME
+from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, IN_FLIGHT_STATUSES
 
 logger = logging.getLogger(__name__)
 _LOG_FORMAT = "[CloudTasks] %s"
@@ -192,15 +192,6 @@ def _enqueue_cloud(task_name: str, payload: dict, countdown: int) -> None:
             },
         },
     }
-    if task_name in {"process_document", REEMBED_DOCUMENT_TASK}:
-        # HTTP targets default to a 10-minute dispatch deadline, but pipeline
-        # stages can legitimately run up to the 25-minute heartbeat ceiling.
-        # Without an explicit deadline every long document is marked
-        # DEADLINE_EXCEEDED and retried while the original worker is still
-        # running, duplicating LLM spend. 1740s stays under the 1800s max.
-        import datetime as _dt
-
-        task["dispatch_deadline"] = _dt.timedelta(seconds=1740)
     if countdown > 0:
         import datetime
 
@@ -270,9 +261,6 @@ def _persist_document_task(task_name: str, payload: dict) -> None:
         raise RuntimeError("Could not persist the task identity; dispatch was not attempted.")
 
 
-_IN_FLIGHT_STATUSES = ["PENDING", "EXTRACTING", "REFINING", "EMBEDDING"]
-
-
 def cancel_document_task(doc_uuid: str, document: dict) -> None:
     """Persist cancellation before deleting queued work; retain identity on failure."""
     from google.api_core.exceptions import NotFound
@@ -286,7 +274,7 @@ def cancel_document_task(doc_uuid: str, document: dict) -> None:
     updated = surreal_db.update_document_if_status(
         doc_uuid,
         {"status": "FAILED", CANCEL_REQUESTED: True, "error_message": "Processing stopped by user."},
-        allowed_statuses=_IN_FLIGHT_STATUSES,
+        allowed_statuses=IN_FLIGHT_STATUSES,
     )
     if updated is None:
         updated = surreal_db.get_document(doc_uuid) or document
