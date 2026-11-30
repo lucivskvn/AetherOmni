@@ -2130,24 +2130,13 @@ from extractor.surreal_audit import (  # noqa: F401
     monthly_spend_ledger_total,
 )
 from extractor.surreal_cache import (  # noqa: F401
-    RAG_SEARCH_CACHE_PREFIX,
-    _extract_stmt_decision,
-    _parse_rate_limit_transaction_result,
     _purge_expired_table,
-    check_rate_limit_atomic,
     delete_rag_cache_for_document,
     find_chunk_embedding,
     find_chunk_embeddings_batch,
-    kv_cache_add,
-    kv_cache_delete,
-    kv_cache_delete_pattern,
-    kv_cache_get,
-    kv_cache_set,
     purge_all,
     purge_all_rag_cache,
-    purge_expired_kv_cache,
     purge_expired_rag_cache,
-    purge_expired_rate_limits,
     search_rag_cache_hnsw,
     upsert_rag_cache,
 )
@@ -2162,6 +2151,15 @@ from extractor.surreal_exam import (  # noqa: F401
     record_attempt,
     save_exam_items,
     update_attempt_rating,
+)
+from extractor.surreal_kv import (  # noqa: F401
+    RAG_SEARCH_CACHE_PREFIX,
+    kv_cache_add,
+    kv_cache_delete,
+    kv_cache_delete_pattern,
+    kv_cache_get,
+    kv_cache_set,
+    purge_expired_kv_cache,
 )
 from extractor.surreal_memory import (  # noqa: F401
     add_user_memory,
@@ -2182,4 +2180,10 @@ from extractor.surreal_provenance import (  # noqa: F401
     search_anchors_hybrid,
     tombstone_source,
     upsert_source,
+)
+from extractor.surreal_rate_limit import (  # noqa: F401
+    _extract_stmt_decision,
+    _parse_rate_limit_transaction_result,
+    check_rate_limit_atomic,
+    purge_expired_rate_limits,
 )
