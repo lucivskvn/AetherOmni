@@ -186,7 +186,8 @@ def main() -> int:
         surreal_schema = _read("schema.surql")
         sonar_autoscan = _read(".sonarcloud.properties")
         tasks_source = "\n".join(
-            _read(path) for path in sorted(str(path.relative_to(ROOT)) for path in (ROOT / "extractor").glob("tasks*.py"))
+            _read(path)
+            for path in sorted(str(path.relative_to(ROOT)) for path in (ROOT / "extractor").glob("tasks*.py"))
         )
     except OSError as exc:
         print(f"FAILED: {exc}", file=sys.stderr)
