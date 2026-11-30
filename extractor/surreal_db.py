@@ -89,8 +89,6 @@ _test_korda_exam_items: dict[str, dict[str, Any]] = {}
 _test_korda_attempts: list[dict[str, Any]] = []
 
 
-ISO8601_FMT = "%Y-%m-%dT%H:%M:%SZ"
-
 _DATETIME_FIELDS = frozenset({"created_at", "updated_at", "expires_at"})
 
 
@@ -155,13 +153,15 @@ def _settings_to_dict(settings_obj) -> dict:
 def _audit_log_to_dict(log) -> dict:
     if not log:
         return {}
+    from extractor.utils import format_datetime
+
     return {
         "user_id": str(log.user.id) if log.user else None,
         "doc_uuid": str(log.document.uuid) if log.document else None,
         "action": log.action,
         "details": log.details,
         "ip_address": log.ip_address,
-        "timestamp": log.timestamp.strftime("%Y-%m-%dT%H:%M:%SZ") if log.timestamp else None,
+        "timestamp": format_datetime(log.timestamp),
     }
 
 
