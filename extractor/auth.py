@@ -259,9 +259,9 @@ def _supabase_captcha_allows(request: HttpRequest | None, captcha_token: str) ->
     if captcha_token and getattr(settings, "CF_TURNSTILE_SECRET_KEY", ""):
         # Server-side siteverify when configured; GoTrue captcha remains
         # the verifier otherwise (AUD-296).
-        from extractor.view_auth import _verify_turnstile_token
+        from extractor.captcha import verify_turnstile_token
 
-        if not _verify_turnstile_token(captcha_token):
+        if not verify_turnstile_token(captcha_token):
             logger.warning("[Auth] Supabase authentication rejected: CAPTCHA verification failed.")
             return False
     return True

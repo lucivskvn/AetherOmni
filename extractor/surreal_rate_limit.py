@@ -19,7 +19,9 @@ logger = logging.getLogger(__name__)
 def check_rate_limit_atomic(key: str, max_requests: int, window_seconds: int = 3600) -> bool:
     """
     Atomic fixed-window rate limit checker in SurrealDB (window anchored at
-    first request, not sliding). Returns True if allowed, False if exceeded.
+    first request, not sliding). Every call records/consumes one request slot
+    in the same transaction before returning the decision: True if allowed,
+    False if the window's quota is already exhausted.
     """
     from extractor import surreal_db
 

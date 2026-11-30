@@ -1202,6 +1202,11 @@ def recreate_chunks(doc_uuid: str, chunk_payloads: list[dict]) -> None:
     the document's chunks are deleted again so a partial set is never left
     behind for RAG to serve as complete. The worker path fences each mutation
     on task identity and cancellation state instead.
+
+    If a write is fenced out (task superseded, document cancelled, or deleted
+    mid-write) the call still returns normally — callers cannot distinguish
+    "chunks replaced" from "writes skipped" from the return value; check the
+    document/chunk state afterwards when that distinction matters.
     """
     from extractor import surreal_db
 
@@ -1255,11 +1260,10 @@ def delete_chunks(doc_uuid: str) -> None:
         surreal_db._run("DELETE FROM chunks WHERE doc_uuid = $doc_uuid;", {"doc_uuid": doc_uuid})
         return
 
-    sql = "DELETE FROM chunks WHERE doc_uuid = $doc_uuid;"
-    if surreal_db.document_task_name.get():
-        _write_worker_chunks(doc_uuid)
-    else:
-        surreal_db._run(sql, {"doc_uuid": doc_uuid})
+    # Route through the shared dispatcher so the delete gets the same fencing
+    # contract as every other chunk mutation: task-identity fence on the
+    # worker path, document-existence fence elsewhere.
+    _write_chunks_guarded(doc_uuid)
 
 
 def count_document_chunks(doc_uuid: str) -> int:

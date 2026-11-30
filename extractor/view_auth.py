@@ -17,6 +17,7 @@ from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_http_methods
 
 from extractor import view_common
+from extractor.captcha import verify_turnstile_token
 from extractor.utils import (
     APPLICATION_JSON,
     get_client_ip,
@@ -28,35 +29,6 @@ TEMPLATE_REGISTER = "extractor/register.html"
 TEMPLATE_FORGOT_PASSWORD = "extractor/forgot_password.html"  # nosec B105
 
 
-def _verify_turnstile_token(captcha_token: str) -> bool:
-    """Verify a Turnstile token against Cloudflare siteverify (AUD-296).
-
-    Returns True when verification succeeds or no secret is configured (the
-    presence check already ran and GoTrue captcha remains the verifier).
-    Fails closed on transport/parse errors so a forged token cannot pass.
-    """
-    secret = getattr(settings, "CF_TURNSTILE_SECRET_KEY", "")
-    if not secret:
-        return True
-    import urllib.parse
-    import urllib.request
-
-    try:
-        data = urllib.parse.urlencode({"secret": secret, "response": captcha_token}).encode()
-        req = urllib.request.Request(
-            "https://challenges.cloudflare.com/turnstile/v0/siteverify",
-            data=data,
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=5) as resp:  # nosec B310 nosemgrep
-            result = json.loads(resp.read().decode("utf-8"))
-        return bool(result.get("success"))
-    except Exception as exc:
-        logger.warning("[Auth] Turnstile siteverify request failed: %s", exc)
-        return False
-
-
 def _turnstile_token_error(request) -> str | None:
     """Return a user-facing error when Turnstile is configured but the token is missing/invalid."""
     if not getattr(settings, "CF_TURNSTILE_SITE_KEY", ""):
@@ -64,7 +36,7 @@ def _turnstile_token_error(request) -> str | None:
     captcha_token = request.POST.get("cf-turnstile-response", "").strip()
     if not captcha_token:
         return "CAPTCHA verification is required. Please complete the security check and try again."
-    if not _verify_turnstile_token(captcha_token):
+    if not verify_turnstile_token(captcha_token):
         return "CAPTCHA verification failed. Please complete the security check and try again."
     return None
 

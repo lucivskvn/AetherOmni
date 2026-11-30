@@ -27,9 +27,13 @@ def upsert_rag_cache(
     query_embedding: list[float],
     answer_text: str,
     sources: list[str],
+    *,
     ttl_seconds: int = 604800,
 ) -> None:
-    """Insert a new semantic cache entry with a default 7-day TTL."""
+    """Insert a new semantic cache entry with a default 7-day TTL.
+
+    Parameter order: user_id, query_text, query_embedding, answer_text,
+    sources identify the cache row; ttl_seconds is keyword-only."""
     from datetime import timedelta
 
     from extractor import surreal_db
