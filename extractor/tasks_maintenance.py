@@ -180,6 +180,22 @@ def _fetch_expired_docs_surreal(now_str, surreal_db):
     return expired_docs, hash_counts
 
 
+def _fetch_stale_docs(stale_threshold, stale_threshold_str, surreal_db):
+    from django.conf import settings
+
+    if getattr(settings, "SURREALDB_OFFLINE", False):
+        from extractor.models import SourceDocument
+
+        stale_qs = SourceDocument.objects.filter(
+            status__in=IN_FLIGHT_STATUSES, updated_at__lte=stale_threshold
+        )
+        return [surreal_db._model_to_dict(d) for d in stale_qs]
+    stale_sql = "SELECT * FROM documents WHERE status INSIDE $states AND updated_at <= <datetime> $threshold;"
+    return surreal_db._first_result(
+        surreal_db._run(stale_sql, {"states": IN_FLIGHT_STATUSES, "threshold": stale_threshold_str})
+    )
+
+
 def cleanup_expired_documents_task(_payload: dict | None = None) -> None:
     """
     Reference-counted document garbage disposal.
@@ -429,23 +445,7 @@ def reap_stale_tasks(_payload: dict | None = None) -> int:
     stale_threshold = timezone.now() - timezone.timedelta(minutes=5)
     stale_threshold_str = format_datetime(stale_threshold)
 
-    from django.conf import settings
-
-    if getattr(settings, "SURREALDB_OFFLINE", False):
-        from extractor.models import SourceDocument
-
-        stale_qs = SourceDocument.objects.filter(
-            status__in=IN_FLIGHT_STATUSES, updated_at__lte=stale_threshold
-        )
-        stale_docs = [surreal_db._model_to_dict(d) for d in stale_qs]
-    else:
-        stale_sql = "SELECT * FROM documents WHERE status INSIDE $states AND updated_at <= <datetime> $threshold;"
-        stale_docs = surreal_db._first_result(
-            surreal_db._run(
-                stale_sql,
-                {"states": IN_FLIGHT_STATUSES, "threshold": stale_threshold_str},
-            )
-        )
+    stale_docs = _fetch_stale_docs(stale_threshold, stale_threshold_str, surreal_db)
     reaped_count = 0
 
     for doc in stale_docs or []:
