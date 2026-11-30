@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -117,7 +117,7 @@ def _get_dashboard_stats(request, document_limit: int | None = None):
     """
     currency_details = get_locale_currency_details(request)
     now = timezone.now()
-    first_of_month = datetime(now.year, now.month, 1, tzinfo=timezone.UTC)
+    first_of_month = datetime(now.year, now.month, 1, tzinfo=UTC)
 
     user = request.user
     if user.is_staff or user.is_superuser:

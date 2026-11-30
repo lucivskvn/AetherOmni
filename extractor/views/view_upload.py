@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from typing import Any
 
 from django.conf import settings
@@ -131,7 +132,7 @@ def _clone_deduplicated_doc(request, existing_doc, orig_name: str, file_hash: st
         "created_at": view_common.format_datetime(timezone.now()),
         "updated_at": view_common.format_datetime(timezone.now()),
         "expires_at": view_common.format_datetime(
-            timezone.now() + timezone.timedelta(days=int(getattr(settings, "DATA_RETENTION_DAYS", 30)))
+            timezone.now() + timedelta(days=int(getattr(settings, "DATA_RETENTION_DAYS", 30)))
         ),
     }
     doc = surreal_db.create_document(data)

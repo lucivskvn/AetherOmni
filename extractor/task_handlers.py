@@ -17,7 +17,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
-from datetime import UTC
+from datetime import UTC, timedelta
 
 from django.conf import settings
 from django.http import HttpRequest, HttpResponse, JsonResponse
@@ -120,7 +120,7 @@ def _has_active_document_claim(doc: DocumentRecord, claimed_before=None) -> bool
         # claim — treat it as stale so the delivery stays retryable and the
         # reaper can recover it.
         return False
-    stale_cutoff = timezone.now() - timezone.timedelta(minutes=5)
+    stale_cutoff = timezone.now() - timedelta(minutes=5)
     return not (updated_at <= stale_cutoff or (claimed_before is not None and updated_at > claimed_before))
 
 

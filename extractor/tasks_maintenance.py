@@ -13,6 +13,7 @@ the ``document_projection`` leaf, so this module no longer imports
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from typing import Any
 
 from django.core.files.storage import default_storage
@@ -436,7 +437,7 @@ def reap_stale_tasks(_payload: dict | None = None) -> int:
     Automatically re-enqueues them up to 3 times, or marks them FAILED if retries are exhausted.
     """
     logger.info("[Reaper] Scanning for stale or stuck tasks...")
-    stale_threshold = timezone.now() - timezone.timedelta(minutes=5)
+    stale_threshold = timezone.now() - timedelta(minutes=5)
     stale_threshold_str = format_datetime(stale_threshold)
 
     stale_docs = _fetch_stale_docs(stale_threshold, stale_threshold_str, surreal_db)
