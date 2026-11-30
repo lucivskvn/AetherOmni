@@ -27,6 +27,7 @@ from extractor.task_state import (
     IN_FLIGHT_STATUSES,
     PENDING_OPERATION,
     PROCESS_DOCUMENT_TASK,
+    REEMBED_DOCUMENT_TASK,
 )
 from extractor.utils import AuditEvent, broadcast_status_change, format_datetime, log_audit_event
 
@@ -299,7 +300,6 @@ def _reap_single_stale_doc(doc: dict) -> bool:
     current_status = doc.get("status", "UNKNOWN")
 
     from extractor import cloud_tasks
-    from extractor.task_state import REEMBED_DOCUMENT_TASK
 
     # A PENDING document whose recorded Cloud Task still exists is genuinely
     # queued behind a busy worker, not dead — reaping it would burn retry

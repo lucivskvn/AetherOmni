@@ -28,7 +28,7 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
-from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, PROCESS_DOCUMENT_TASK
+from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, PROCESS_DOCUMENT_TASK, REEMBED_DOCUMENT_TASK
 
 logger = logging.getLogger(__name__)
 
@@ -84,8 +84,6 @@ def get_task_registry() -> dict[str, Callable]:
 
 def _document_task_identity(task_name: str, payload: dict) -> str:
     """Return a write-fence identity only for a task that owns one document."""
-    from extractor.task_state import REEMBED_DOCUMENT_TASK
-
     if task_name in {PROCESS_DOCUMENT_TASK, REEMBED_DOCUMENT_TASK}:
         return payload.get(CLOUD_TASK_NAME, "")
     return ""
@@ -122,8 +120,6 @@ def _has_active_document_claim(doc: dict, claimed_before=None) -> bool:
 
 def _confirm_document_outcome(task_name: str, payload: dict, delivery_started=None) -> None:
     """Do not acknowledge an unfinished delivery after a worker/storage failure."""
-    from extractor.task_state import REEMBED_DOCUMENT_TASK
-
     if task_name not in {PROCESS_DOCUMENT_TASK, REEMBED_DOCUMENT_TASK}:
         return
     from extractor import surreal_db
