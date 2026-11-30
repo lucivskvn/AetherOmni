@@ -792,6 +792,7 @@ class LLMGatewayVertexFallbackTestCase(TestCase):
         self, mock_sleep, mock_client_init, mock_get_vertex_client_for_location, mock_settings
     ):
         mock_settings.GEMINI_API_KEY = "valid-api-key"
+        mock_settings.VERTEX_REGION_FALLBACK_CHAIN = ["r1", "r2", "r3", "r4"]
         from extractor.llm_gateway import execute_embed_content_with_fallback
 
         # Mock Vertex Client to fail with 429 (forces fallback to AI Studio)
@@ -813,9 +814,11 @@ class LLMGatewayVertexFallbackTestCase(TestCase):
 
         self.assertEqual(response, mock_ai_studio_response)
         # regions in fallback chain * 5 retry attempts per region
-        from extractor.llm_gateway import VERTEX_REGION_FALLBACK_CHAIN
+        from django.conf import settings
 
-        self.assertEqual(mock_vertex_client.models.embed_content.call_count, len(VERTEX_REGION_FALLBACK_CHAIN) * 5)
+        self.assertEqual(
+            mock_vertex_client.models.embed_content.call_count, len(settings.VERTEX_REGION_FALLBACK_CHAIN) * 5
+        )
         mock_ai_studio_client.models.embed_content.assert_called_once()
 
 

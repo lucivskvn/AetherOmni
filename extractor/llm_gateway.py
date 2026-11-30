@@ -249,7 +249,7 @@ def _call_openrouter(prompt: str, system_instruction: str | None, model_name: st
 
 
 def _try_vertex_fallback_chain(model_name, contents, config):
-    for region in VERTEX_REGION_FALLBACK_CHAIN:
+    for region in _vertex_region_fallback_chain():
         vertex_client = get_vertex_client_for_location(region)
         if vertex_client:
             try:
@@ -654,7 +654,7 @@ def _try_stream_vertex_fallback_chain(
     usage_sink: dict | None = None,
 ):
     """Attempt streaming content across regional Vertex AI endpoints."""
-    for region in VERTEX_REGION_FALLBACK_CHAIN:
+    for region in _vertex_region_fallback_chain():
         vertex_client = get_vertex_client_for_location(region)
         if not vertex_client:
             continue
@@ -880,18 +880,11 @@ def is_rate_limit_error(exception: Exception) -> bool:
     )
 
 
-# Ordered list of Vertex AI regions to try when a model is unavailable in the
-# primary region. Prioritized for minimal latency, full model availability (Gemini 2.5 Flash), and low carbon:
-# 1. SG (asia-southeast1 — Singapore: primary APAC hub with full Gemini 2.5 Flash / Flash-Lite availability)
-# 2. EU (europe-west9 / europe-west4 — Paris/Netherlands: GDPR-compliant EU hubs)
-# 3. CA (northamerica-northeast1 — Montreal: low-carbon, on-par data privacy Canadian hub)
-# Override via settings.VERTEX_REGION_FALLBACK_CHAIN or the env variable.
-VERTEX_REGION_FALLBACK_CHAIN: list[str] = getattr(settings, "VERTEX_REGION_FALLBACK_CHAIN", None) or [
-    "asia-southeast1",  # SG: Singapore — primary APAC hub with full Gemini 2.5 Flash support
-    "europe-west9",  # EU: Paris — GDPR compliant high-capacity hub
-    "europe-west4",  # EU: Netherlands — secondary EU fallback
-    "northamerica-northeast1",  # CA: Montreal — Canadian on-par data privacy hub
-]
+def _vertex_region_fallback_chain() -> list[str]:
+    """Return the configured Vertex fallback chain, read at call time so
+    settings/env overrides take effect without re-importing this module."""
+    chain = getattr(settings, "VERTEX_REGION_FALLBACK_CHAIN", None)
+    return list(chain) if chain else []
 
 
 def get_vertex_client_for_location(location: str) -> Any | None:
@@ -933,7 +926,7 @@ def get_vertex_client() -> Any | None:
     primary_location = (
         getattr(settings, "GCP_REGION", None)
         or os.getenv("GCP_REGION")
-        or (VERTEX_REGION_FALLBACK_CHAIN[0] if VERTEX_REGION_FALLBACK_CHAIN else "asia-southeast1")
+        or ((_vertex_region_fallback_chain() or ["asia-southeast1"])[0])
     )
     client = get_vertex_client_for_location(primary_location)
     if client:
@@ -947,7 +940,7 @@ def execute_embed_content_with_fallback(
 ) -> Any:
     """Execute embedding content generation across fallback chains."""
     # 1. Prioritise Vertex AI via ADC across regions fallback chain
-    for region in VERTEX_REGION_FALLBACK_CHAIN:
+    for region in _vertex_region_fallback_chain():
         vertex_client = get_vertex_client_for_location(region)
         if vertex_client:
             try:
@@ -1120,7 +1113,7 @@ def _execute_vertex_fallback(fallback_list: list[str], config: Any, vertex_conte
     """
     last_error: Exception | None = None
 
-    for region in VERTEX_REGION_FALLBACK_CHAIN:
+    for region in _vertex_region_fallback_chain():
         region_client = get_vertex_client_for_location(region)
         if region_client is None:
             logger.warning("[Gateway/Vertex] Could not initialize client for region %s, skipping.", region)

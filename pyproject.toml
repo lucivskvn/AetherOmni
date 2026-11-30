@@ -33,6 +33,15 @@ dev = [
     "pip-audit>=2.10.1",
     "coverage>=7.15.4",
 ]
+# Optional local-parser extras for the $0-cost extraction paths in
+# extractor/file_ingest.py (native PDF text via pypdf/PyMuPDF, XLSX fast path
+# via openpyxl). Not installed in the shipped image; install where wanted with
+# `pip install 'korda[parsers]'`.
+parsers = [
+    "openpyxl>=3.1.5",
+    "pymupdf>=1.24.0",
+    "pypdf>=5.0.0",
+]
 
 [tool.ruff]
 exclude = [

@@ -351,6 +351,9 @@ def _format_markdown_table_sheet(
     return formatted
 
 
+# Optional local parsers (openpyxl, PyMuPDF, pypdf) ship as the `parsers`
+# extra in pyproject.toml; when absent these helpers return None/("", 0) and
+# the pipeline falls back to hosted extraction.
 def _parse_excel_openpyxl(file_path: str) -> str | None:
     """Extracts tables from workbook using openpyxl."""
     try:

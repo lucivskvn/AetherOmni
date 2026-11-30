@@ -326,7 +326,7 @@ class LLMGatewayTestCase(TestCase):
         self.assertGreater(calculate_openrouter_cost("vendor/freedom-70b", 1000, 500), Decimal("0"))
 
     @patch("extractor.llm_gateway.get_vertex_client_for_location")
-    @patch("extractor.llm_gateway.VERTEX_REGION_FALLBACK_CHAIN", ["r1", "r2"])
+    @patch("extractor.llm_gateway._vertex_region_fallback_chain", lambda: ["r1", "r2"])
     def test_stream_vertex_chain_aborts_after_partial_yield(self, mock_client_for):
         """A mid-stream region failure after yielding chunks must NOT fail over to
         the next region — that would restart generation and duplicate content."""

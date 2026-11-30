@@ -185,6 +185,9 @@ MIDDLEWARE = [
     "django.middleware.gzip.GZipMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
+    # Must precede CsrfViewMiddleware: it rebuilds CSRF_TRUSTED_ORIGINS and
+    # ALLOWED_HOSTS from SystemSettings on each request and patches the CSRF
+    # middleware's origin check at import time (core/middleware.py).
     "core.middleware.DynamicCsrfTrustedOriginsMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
@@ -547,6 +550,21 @@ GCP_PROJECT = os.getenv("GCP_PROJECT") or os.getenv("GOOGLE_CLOUD_PROJECT")
 GCP_REGION = os.getenv("GCP_REGION") or os.getenv("GOOGLE_CLOUD_LOCATION") or "asia-southeast1"
 GCP_QUEUE_LOCATION = os.getenv("GCP_QUEUE_LOCATION") or GCP_REGION
 VERTEX_API_KEY = os.getenv("VERTEX_API_KEY")
+
+# Ordered Vertex AI regions tried when a model is unavailable in the primary
+# region (GCP_REGION). Override with a comma-separated
+# VERTEX_REGION_FALLBACK_CHAIN env var; defaults prioritize APAC latency,
+# EU GDPR hubs, then the low-carbon Canadian region.
+VERTEX_REGION_FALLBACK_CHAIN = [
+    region.strip()
+    for region in os.getenv("VERTEX_REGION_FALLBACK_CHAIN", "").split(",")
+    if region.strip()
+] or [
+    "asia-southeast1",  # SG: Singapore — primary APAC hub with full Gemini 2.5 Flash support
+    "europe-west9",  # EU: Paris — GDPR compliant high-capacity hub
+    "europe-west4",  # EU: Netherlands — secondary EU fallback
+    "northamerica-northeast1",  # CA: Montreal — Canadian on-par data privacy hub
+]
 
 
 # ── Authentication Gateway ────────────────────────────────────────────────────
