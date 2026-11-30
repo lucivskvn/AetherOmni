@@ -197,7 +197,7 @@ def _get_offline_docs(document_ids, user):
 
     from django.db.models import Q
 
-    from extractor.models import SourceDocument
+    from extractor.models import DocumentStatus, SourceDocument
 
     int_ids = []
     uuid_strs = []
@@ -210,7 +210,7 @@ def _get_offline_docs(document_ids, user):
             except ValueError, TypeError, AttributeError:
                 continue
 
-    docs = SourceDocument.objects.filter(Q(id__in=int_ids) | Q(uuid__in=uuid_strs), status="COMPLETED")
+    docs = SourceDocument.objects.filter(Q(id__in=int_ids) | Q(uuid__in=uuid_strs), status=DocumentStatus.COMPLETED)
     if user and not (user.is_staff or user.is_superuser):
         docs = docs.filter(uploaded_by=user)
     return list(docs)
@@ -218,8 +218,9 @@ def _get_offline_docs(document_ids, user):
 
 def _surreal_doc_to_export(raw_doc, user, actor_id: str | None, users_map):
     from extractor.document_projection import _wrap_surreal_doc
+    from extractor.models import DocumentStatus
 
-    if not raw_doc or raw_doc.get("status") != "COMPLETED":
+    if not raw_doc or raw_doc.get("status") != DocumentStatus.COMPLETED:
         return None
 
     uploaded_by_id = raw_doc.get("uploaded_by_id")

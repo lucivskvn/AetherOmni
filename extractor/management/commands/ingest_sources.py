@@ -11,7 +11,7 @@ from django.utils import timezone
 from extractor import cloud_tasks
 from extractor.file_ingest import calculate_file_sha256
 from extractor.llm_gateway import BudgetExceededException, check_budget_and_api_limit
-from extractor.models import SourceDocument
+from extractor.models import DocumentStatus, SourceDocument
 from extractor.task_state import PROCESS_DOCUMENT_TASK
 from extractor.tasks import process_document_task
 
@@ -78,7 +78,7 @@ class Command(BaseCommand):
                 file_hash = calculate_file_sha256(f)
             self.stdout.write(f"   - SHA-256 Hash: {file_hash}")
 
-            existing_doc = SourceDocument.objects.filter(file_hash=file_hash, status="COMPLETED").first()
+            existing_doc = SourceDocument.objects.filter(file_hash=file_hash, status=DocumentStatus.COMPLETED).first()
             exact_name_match = SourceDocument.objects.filter(file_hash=file_hash, original_filename=filename).exists()
 
             if existing_doc and exact_name_match and not force_mode:
@@ -146,7 +146,7 @@ class Command(BaseCommand):
                 file=existing_doc.file,
                 original_filename=filename,
                 file_hash=file_hash,
-                status="COMPLETED",
+                status=DocumentStatus.COMPLETED,
                 language=existing_doc.language,
                 author=existing_doc.author,
                 title=f"{existing_doc.title} (Duplicate Source)",
@@ -165,7 +165,7 @@ class Command(BaseCommand):
         try:
             surreal_db.clone_chunks(str(existing_doc.uuid), str(doc.uuid))
         except Exception as exc:
-            doc.status = "FAILED"
+            doc.status = DocumentStatus.FAILED
             doc.error_message = f"Chunk clone failed: {exc}"
             doc.save(update_fields=["status", "error_message"])
             self.stdout.write(self.style.ERROR(f"   - [ERROR] Chunk clone failed; doc marked FAILED: {exc}"))
@@ -194,7 +194,7 @@ class Command(BaseCommand):
             django_file = File(f, name=filename)
             with transaction.atomic():
                 return SourceDocument.objects.create(
-                    file=django_file, original_filename=filename, file_hash=file_hash, status="PENDING"
+                    file=django_file, original_filename=filename, file_hash=file_hash, status=DocumentStatus.PENDING
                 )
 
     def _process_document(self, doc, sync_mode):
@@ -204,7 +204,7 @@ class Command(BaseCommand):
             self.stdout.write("   - Running extraction pipeline synchronously...")
             process_document_task({"document_id": doc.id})
             doc.refresh_from_db()
-            if doc.status == "COMPLETED":
+            if doc.status == DocumentStatus.COMPLETED:
                 self.stdout.write(
                     self.style.SUCCESS(
                         f"   - [SUCCESS] Processed! Title: '{doc.title}', Author: '{doc.author}', "

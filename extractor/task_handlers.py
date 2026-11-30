@@ -128,10 +128,11 @@ def _confirm_document_outcome(task_name: str, payload: dict, delivery_started=No
     if task_name not in {PROCESS_DOCUMENT_TASK, REEMBED_DOCUMENT_TASK}:
         return
     from extractor import surreal_db
+    from extractor.models import DocumentStatus
 
     doc_uuid = payload.get("document_uuid") or payload.get("document_id")
     doc = surreal_db.get_document(doc_uuid) if doc_uuid else None
-    if not doc or doc.get("status") in {"COMPLETED", "FAILED"} or doc.get(CANCEL_REQUESTED):
+    if not doc or doc.get("status") in {DocumentStatus.COMPLETED, DocumentStatus.FAILED} or doc.get(CANCEL_REQUESTED):
         return
     # Deliveries enqueued before task-identity enforcement lack the payload
     # key; fall back to the document's stored claim so they are not retried

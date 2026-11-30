@@ -6,7 +6,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from extractor.cloud_tasks import enqueue
-from extractor.models import SourceDocument
+from extractor.models import DocumentStatus, SourceDocument
 from extractor.task_state import PROCESS_DOCUMENT_TASK
 
 logger = logging.getLogger(__name__)
@@ -31,7 +31,7 @@ class Command(BaseCommand):
         cutoff_date = datetime.datetime(2026, 7, 16, tzinfo=datetime.UTC)
 
         # Find completed legacy documents where publisher is Unknown/empty or doi is empty
-        docs = SourceDocument.objects.filter(status="COMPLETED", created_at__lt=cutoff_date).filter(
+        docs = SourceDocument.objects.filter(status=DocumentStatus.COMPLETED, created_at__lt=cutoff_date).filter(
             Q(publisher__in=["", "Unknown"]) | Q(doi="")
         )
 
@@ -46,7 +46,7 @@ class Command(BaseCommand):
         # Optimization: Perform single batch update instead of individual doc.save() calls.
         # updated_at must be set explicitly: QuerySet.update() bypasses auto_now,
         # and updated_at drives monthly spend attribution (AUD-303/AUD-361).
-        docs.update(status="PENDING", error_message="", updated_at=timezone.now())
+        docs.update(status=DocumentStatus.PENDING, error_message="", updated_at=timezone.now())
 
         for doc in doc_list:
             # Send to background worker queue with canonical task name and payload

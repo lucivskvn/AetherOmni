@@ -13,9 +13,9 @@ from django.views import View
 from extractor import surreal_db, view_common
 from extractor.file_ingest import calculate_file_sha256
 from extractor.llm_gateway import VIDEO_FILE_EXTENSIONS
-from extractor.models import AuditAction
+from extractor.models import AuditAction, DocumentStatus
 from extractor.request_utils import get_client_ip
-from extractor.task_state import PENDING_OPERATION, PROCESS_DOCUMENT_TASK
+from extractor.task_state import IN_FLIGHT_STATUSES, PENDING_OPERATION, PROCESS_DOCUMENT_TASK
 from extractor.utils import broadcast_status_change
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
@@ -106,7 +106,7 @@ def _clone_deduplicated_doc(request, existing_doc, orig_name: str, file_hash: st
         "file": file_path,
         "original_filename": orig_name,
         "file_hash": file_hash,
-        "status": "COMPLETED",
+        "status": DocumentStatus.COMPLETED,
         "uploaded_by_id": view_common.get_request_actor_id(request),
         "language": _get_dedup_field(existing_doc, "language"),
         "author": _get_dedup_field(existing_doc, "author"),
@@ -163,7 +163,7 @@ def _clone_deduplicated_doc(request, existing_doc, orig_name: str, file_hash: st
         ip=ip,
     )
     # The clone belongs to the acting user, not the source document's owner.
-    broadcast_status_change(new_uuid, "COMPLETED", owner_id=view_common.get_request_actor_id(request))
+    broadcast_status_change(new_uuid, DocumentStatus.COMPLETED, owner_id=view_common.get_request_actor_id(request))
     return {"status": "cached", "name": orig_name}
 
 
@@ -188,13 +188,13 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
     doc_ref = surreal_db.update_document_if_status(
         doc_uuid,
         {
-            "status": "PENDING",
+            "status": DocumentStatus.PENDING,
             PENDING_OPERATION: "",
             "error_message": "",
             "cancel_requested": False,
             "retry_count": retry_cnt + 1,
         },
-        allowed_statuses=["FAILED"],
+        allowed_statuses=[DocumentStatus.FAILED],
     )
     if doc_ref is None:
         return {
@@ -219,7 +219,7 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
 
     # Reprocessing may change derived content; drop cached answers built on it.
     view_common._invalidate_doc_rag_caches(doc_uuid, actor_id)
-    broadcast_status_change(str(doc_uuid), "PENDING", owner_id=actor_id)
+    broadcast_status_change(str(doc_uuid), DocumentStatus.PENDING, owner_id=actor_id)
     return {"status": "success", "name": f"{orig_name} (re-enqueued)"}
 
 
@@ -249,7 +249,7 @@ def _create_fresh_uploaded_doc(request, uploaded_file, file_hash: str) -> dict[s
         "file": saved_path,
         "original_filename": orig_name,
         "file_hash": file_hash,
-        "status": "PENDING",
+        "status": DocumentStatus.PENDING,
         "uploaded_by_id": view_common.get_request_actor_id(request),
         "title": title_guess,
         "document_type": ext_guess,
@@ -297,7 +297,7 @@ def _handle_existing_doc_match(
 ) -> dict[str, str] | None:
     status = existing_doc.get("status")
     uploaded_by_id = existing_doc.get("uploaded_by_id")
-    if status == "COMPLETED":
+    if status == DocumentStatus.COMPLETED:
         if uploaded_by_id == actor_id:
             logger.info(
                 "[Deduplication] User already has completed document with hash %s. Reusing without copy.",
@@ -306,13 +306,13 @@ def _handle_existing_doc_match(
             return {"status": "cached", "name": orig_name}
 
         return _clone_deduplicated_doc(request, existing_doc, orig_name, file_hash)
-    elif status in ["PENDING", "EXTRACTING", "REFINING", "EMBEDDING"]:
+    elif status in IN_FLIGHT_STATUSES:
         return {
             "status": "error",
             "name": orig_name,
             "error": f"File '{orig_name}' is already being processed by the background worker.",
         }
-    elif status == "FAILED":
+    elif status == DocumentStatus.FAILED:
         return _retry_failed_doc(request, existing_doc, orig_name)
     return None
 
