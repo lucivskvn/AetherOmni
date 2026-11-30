@@ -20,16 +20,12 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
-import tempfile
 import threading
-import time
-import urllib.parse
 import urllib.request
 from decimal import Decimal
 from typing import Any
 
 from django.conf import settings
-from django.utils.text import slugify
 
 from extractor.export_generators import (
     APPLICATION_JSON,
@@ -205,45 +201,6 @@ _rates_cache: dict[str, Any] = {}
 _rates_cache_lock = threading.Lock()
 
 
-def cleanup_stale_temp_artifacts(temp_dir: str | None = None, max_age_seconds: int = 86400) -> int:
-    """Automated cleanup policy per DevSecOps best practices.
-
-    Scans temporary directories for stale processing files older than max_age_seconds (default: 24h).
-    Returns total count of removed temporary artifacts.
-    """
-    import os
-
-    # VULN-01 / S5443 fix: resolve absolute realpath to prevent symlink traversal in temp dir
-    raw_dir = (
-        temp_dir if temp_dir is not None else tempfile.gettempdir()
-    )  # NOSONAR python:S5443 -- Resolved with realpath validation before use.
-    target_dir = os.path.realpath(raw_dir)
-    if not os.path.exists(target_dir):
-        return 0
-
-    now = time.time()
-    removed_count = 0
-    prefix_patterns = ("tmpx", "tmp", "korda_", "aetheromni_", "pdf_export_")
-
-    for filename in os.listdir(target_dir):
-        if not filename.startswith(prefix_patterns):
-            continue
-        file_path = os.path.realpath(os.path.join(target_dir, filename))
-        # Ensure resolved file path remains safely within target_dir
-        if not file_path.startswith(target_dir + os.sep):
-            continue
-        try:
-            if os.path.isfile(file_path):
-                file_age = now - os.path.getmtime(file_path)
-                if file_age > max_age_seconds:
-                    os.remove(file_path)
-                    removed_count += 1
-        except OSError as exc:
-            logger.debug("[File Cleanup] Could not remove temporary file %s: %s", file_path, exc)
-
-    return removed_count
-
-
 def _is_internal_proxy_addr(addr: Any) -> bool:
     if addr.is_loopback or addr.is_link_local:
         return True
@@ -291,20 +248,6 @@ def get_client_ip(request: Any) -> str:
         if not is_internal:
             return ip_str
     return parsed[-1][0]
-
-
-def build_gcs_prefix_path(user_id: str, doc_slug: str, filename: str, *, ephemeral: bool = True) -> str:
-    """Build deterministic GCS prefix key under raw/ephemeral/ or raw/latest/."""
-    import os
-    import uuid
-
-    safe_user = slugify(str(user_id)) or "anon"
-    safe_slug = slugify(str(doc_slug)) or "document"
-    base, ext = os.path.splitext(str(filename or "upload.bin"))
-    safe_name = f"{slugify(base) or 'file'}{ext.lower()}"
-    if ephemeral:
-        return f"raw/ephemeral/{safe_user}/{safe_slug}/{uuid.uuid4().hex[:12]}-{safe_name}"
-    return f"raw/latest/{safe_user}/{safe_slug}/{safe_name}"
 
 
 def _resolve_currency_and_symbol(accept_language: str) -> tuple[str, str]:
@@ -452,61 +395,6 @@ def format_localized_cost(cost_usd: Decimal, currency_details: dict[str, Any]) -
         return f"{currency_details['symbol']}{int(local_val):,} (~{fmt_usd(usd_val)})"
 
     return f"{currency_details['symbol']}{local_val:.2f} (~{fmt_usd(usd_val)})"
-
-
-def get_google_oidc_token(audience: str) -> str | None:
-    """
-    Fetches an OIDC ID token from the GCP metadata server for the given audience.
-    Returns None immediately in DEBUG mode to skip blocking network calls.
-    """
-    if settings.DEBUG:
-        return None
-
-    query = urllib.parse.urlencode({"audience": audience})
-    url = f"http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?{query}"
-    req = urllib.request.Request(url, headers={"Metadata-Flavor": "Google"})
-    try:
-        with urllib.request.urlopen(req, timeout=5) as response:  # nosec B310 nosemgrep
-            return response.read().decode("utf-8").strip()
-    except Exception as exc:
-        logger.warning("[OIDC] Failed to fetch OIDC identity (not in GCP?): %s", exc)
-        return None
-
-
-def extract_pdf_diagrams_with_vision(pdf_path: str, max_pages: int = 5) -> str:
-    """
-    Extracts embedded diagrams, flowcharts, and architectural schemas from PDF pages
-    using Gemini 3.6 Multi-Modal Vision OCR.
-    """
-    try:
-        import fitz  # PyMuPDF
-    except ImportError:
-        logger.debug("[Vision OCR] PyMuPDF (fitz) is not installed.")
-        return ""
-
-    from extractor.llm_gateway import generate_multimodal_vision_ocr
-
-    diagram_notes: list[str] = []
-    try:
-        with fitz.open(pdf_path) as doc:
-            for page_num in range(min(len(doc), max_pages)):
-                page = doc[page_num]
-                image_list = page.get_images(full=True)
-                if image_list:
-                    pix = page.get_pixmap(dpi=150)
-                    img_bytes = pix.tobytes("jpeg")
-                    ocr_result = generate_multimodal_vision_ocr(
-                        img_bytes,
-                        mime_type="image/jpeg",
-                        prompt=f"Page {page_num + 1} contains a diagram or schema. Describe the structure, nodes, flowchart connections, and text accurately in Markdown.",
-                    )
-                    if ocr_result:
-                        diagram_notes.append(
-                            f"\n### 📊 Page {page_num + 1} Visual Diagram & Schema Extraction\n{ocr_result}\n"
-                        )
-    except Exception as exc:
-        logger.warning("[Vision OCR] Failed to process PDF page diagrams: %s", exc)
-    return "\n".join(diagram_notes)
 
 
 __all__ = [

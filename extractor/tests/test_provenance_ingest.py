@@ -3,19 +3,12 @@ from unittest.mock import MagicMock, patch
 
 from django.test import RequestFactory, TestCase, override_settings
 
-from extractor import compiler, file_utils, llm_gateway, rag, task_handlers
+from extractor import compiler, llm_gateway, rag, task_handlers
 
 
 class ProvenanceIngestTests(TestCase):
     def setUp(self):
         self.factory = RequestFactory()
-
-    def test_build_gcs_prefix_path_ephemeral_and_latest(self):
-        eph = file_utils.build_gcs_prefix_path("user-1", "legal-contract", "Contract v1.pdf", ephemeral=True)
-        latest = file_utils.build_gcs_prefix_path("user-1", "legal-contract", "Contract v2.pdf", ephemeral=False)
-        self.assertTrue(eph.startswith("raw/ephemeral/user-1/legal-contract/"))
-        self.assertTrue(eph.endswith(".pdf"))
-        self.assertEqual(latest, "raw/latest/user-1/legal-contract/contract-v2.pdf")
 
     def test_extract_anchors_from_gcs_uri_uses_part_from_uri_and_minimal_thinking(self):
         mock_part = MagicMock()

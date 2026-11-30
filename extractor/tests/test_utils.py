@@ -886,30 +886,6 @@ class ArabicLayoutTestCase(TestCase):
         self.assertNotIn('class="arabic-text"', result)
 
 
-class GoogleOIDCTestCase(TestCase):
-    """Tests GCP metadata server OIDC ID token retrieval and debug bypass."""
-
-    def test_oidc_token_debug_mode_bypass(self):
-        from extractor.file_utils import get_google_oidc_token
-
-        with self.settings(DEBUG=True):
-            token = get_google_oidc_token("https://worker.internal")
-            self.assertIsNone(token)
-
-    @patch("urllib.request.urlopen")
-    def test_oidc_token_production_retrieval(self, mock_urlopen):
-        from extractor.file_utils import get_google_oidc_token
-
-        mock_resp = MagicMock()
-        mock_resp.read.return_value = b"eySampleToken12345\n"
-        mock_resp.__enter__.return_value = mock_resp
-        mock_urlopen.return_value = mock_resp
-
-        with self.settings(DEBUG=False):
-            token = get_google_oidc_token("https://worker.internal")
-            self.assertEqual(token, "eySampleToken12345")
-
-
 class SurrealDocsTestCase(TestCase):
     """Tests SurrealDB document retrieval helper."""
 
