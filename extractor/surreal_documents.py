@@ -121,7 +121,7 @@ def create_document(data: dict) -> DocumentRecord:
 
             doc.expires_at = django_parse(data["expires_at"])
             doc.save()
-        return surreal_db._model_to_dict(doc)
+        return surreal_db.model_to_dict(doc)
 
     payload = {k: v for k, v in data.items() if v is not None and k in VALID_DOCUMENT_FIELDS}
     # Cast datetime-typed fields from ISO-8601 strings to Python datetime objects so that
@@ -241,10 +241,10 @@ def _update_document_worker_offline(source_document, lookup, data, user_model, e
             query = query.filter(cloud_task_name=expected_task)
         if not values:
             doc = query.first()
-            return surreal_db._model_to_dict(doc) if doc else {}
+            return surreal_db.model_to_dict(doc) if doc else {}
         if query.update(**values, updated_at=timezone.now()) != 1:
             return {}
-        return surreal_db._model_to_dict(source_document.objects.get(**lookup))
+        return surreal_db.model_to_dict(source_document.objects.get(**lookup))
 
     return _retry_sqlite_lock(conditional_update)
 
@@ -274,7 +274,7 @@ def _update_document_offline(doc_uuid, data) -> DocumentRecord:
 
         _apply_offline_doc_update(doc, data, user_model)
         doc.save()
-        return surreal_db._model_to_dict(doc)
+        return surreal_db.model_to_dict(doc)
 
 
 def _update_document_surreal(doc_uuid, data) -> DocumentRecord:
@@ -381,7 +381,7 @@ def _conditional_update_document_offline(doc_uuid, data, allowed_statuses) -> Do
     if updated != 1:
         return None
     try:
-        return surreal_db._model_to_dict(SourceDocument.objects.get(**lookup))
+        return surreal_db.model_to_dict(SourceDocument.objects.get(**lookup))
     except SourceDocument.DoesNotExist:
         return None
 
@@ -469,7 +469,7 @@ def _cas_update_document_offline(
     if updated != 1:
         return None
     try:
-        return surreal_db._model_to_dict(SourceDocument.objects.get(**lookup))
+        return surreal_db.model_to_dict(SourceDocument.objects.get(**lookup))
     except SourceDocument.DoesNotExist:
         return None
 
@@ -573,7 +573,7 @@ def claim_document_for_processing(doc_uuid: str) -> DocumentRecord | None:
         # BUG-11: Wrap in try/except — a concurrent delete between the atomic
         # .update() and this .get() would otherwise crash the worker thread.
         try:
-            return surreal_db._model_to_dict(SourceDocument.objects.get(id=document_id))
+            return surreal_db.model_to_dict(SourceDocument.objects.get(id=document_id))
         except SourceDocument.DoesNotExist:
             return None
 
@@ -648,7 +648,7 @@ def get_document(doc_uuid: str) -> DocumentRecord | None:
                 doc = SourceDocument.objects.get(uuid=doc_uuid)
             except ValueError:
                 doc = SourceDocument.objects.get(id=int(doc_uuid))
-            return surreal_db._model_to_dict(doc)
+            return surreal_db.model_to_dict(doc)
         except SourceDocument.DoesNotExist, ValueError:
             return None
 
@@ -709,7 +709,7 @@ def get_documents(doc_uuids: list[str]) -> list[DocumentRecord]:
         int_ids, uuid_strs = _split_offline_document_ids(clean_uuids)
         try:
             docs = SourceDocument.objects.filter(Q(id__in=int_ids) | Q(uuid__in=uuid_strs))
-            return [surreal_db._model_to_dict(doc) for doc in docs]
+            return [surreal_db.model_to_dict(doc) for doc in docs]
         except Exception as exc:
             logger.debug("[SurrealDB] Offline surreal_db.get_documents lookup failed: %s", exc)
             return []
@@ -736,7 +736,7 @@ def list_documents(user_id: str | None = None, limit: int | None = None) -> list
             qs = SourceDocument.objects.all()
         if limit is not None:
             qs = qs[: max(1, int(limit))]
-        return [surreal_db._model_to_dict(doc) for doc in qs]
+        return [surreal_db.model_to_dict(doc) for doc in qs]
 
     if user_id:
         if limit is not None:
@@ -905,7 +905,7 @@ def get_document_by_hash(file_hash: str, user_id: str | None = None) -> Document
         if user_id:
             qs = qs.filter(uploaded_by_id=user_id)
         doc = qs.first()
-        return surreal_db._model_to_dict(doc) if doc else None
+        return surreal_db.model_to_dict(doc) if doc else None
 
     if user_id:
         sql = "SELECT * FROM documents WHERE file_hash = $file_hash AND uploaded_by_id = $user_id LIMIT 1;"

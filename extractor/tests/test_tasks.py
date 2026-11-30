@@ -321,10 +321,10 @@ class ResilienceAndSafetyTestCase(TestCase):
     def test_sanitise_yaml_block_escapes_backslashes(self):
         import yaml
 
-        from extractor.tasks import _sanitise_yaml_block
+        from extractor.tasks import sanitise_yaml_block
 
         raw_yaml = "title: Introduction to \\theta calculus\nauthor: Dr. O'Connor\npath: C:\\data\\documents\n"
-        sanitized = _sanitise_yaml_block(raw_yaml)
+        sanitized = sanitise_yaml_block(raw_yaml)
         parsed = yaml.safe_load(sanitized)
         self.assertIsInstance(parsed, dict)
         self.assertEqual(parsed.get("title"), "Introduction to \\theta calculus")

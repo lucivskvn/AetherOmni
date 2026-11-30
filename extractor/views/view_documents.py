@@ -79,12 +79,12 @@ class DocumentDetailView(LoginRequiredMixin, View):
             try:
                 import yaml  # type: ignore[import-untyped]
 
-                from extractor.tasks import _sanitise_yaml_block
+                from extractor.tasks import sanitise_yaml_block
 
                 try:
                     meta_raw = yaml.safe_load(doc.yaml_metadata)
                 except yaml.YAMLError:
-                    meta_raw = yaml.safe_load(_sanitise_yaml_block(doc.yaml_metadata))
+                    meta_raw = yaml.safe_load(sanitise_yaml_block(doc.yaml_metadata))
                 if isinstance(meta_raw, dict):
                     parsed_yaml = {str(k).strip().lower(): v for k, v in meta_raw.items()}
                     parsed_yaml["source_link"] = view_common._safe_metadata_source_link(parsed_yaml.get("source_link"))
@@ -499,9 +499,9 @@ def _handle_bulk_restart(request, document_ids):
     restarted_count = 0
     failed_count = 0
     if is_offline():
-        from extractor.surreal_db import _model_to_dict
+        from extractor.surreal_db import model_to_dict
 
-        docs = [_model_to_dict(d) for d in _get_offline_docs_for_delete(request, document_ids)]
+        docs = [model_to_dict(d) for d in _get_offline_docs_for_delete(request, document_ids)]
     else:
         clean_ids = [view_common.extract_clean_doc_uuid(i) for i in document_ids if i]
         docs = surreal_db.get_documents(clean_ids)

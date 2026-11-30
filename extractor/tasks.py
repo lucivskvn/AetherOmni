@@ -49,8 +49,8 @@ from extractor.tasks_parsing import (  # noqa: F401
     _fallback_doc_type,
     _ocr_cache_key,
     _parse_yaml_metadata,
-    _sanitise_yaml_block,
     _split_markdown_into_chunks,
+    sanitise_yaml_block,
 )
 from extractor.tasks_pipeline import (
     _check_pipeline_active,
@@ -195,9 +195,9 @@ def _as_doc_dict(doc: Any) -> DocumentRecord:
     """Normalize a pipeline stage return value (model instance or dict) to a dict."""
     if isinstance(doc, dict):
         return cast(DocumentRecord, doc)
-    from extractor.surreal_db import _model_to_dict
+    from extractor.surreal_db import model_to_dict
 
-    return _model_to_dict(doc)
+    return model_to_dict(doc)
 
 
 def _resolve_offline_source_doc(doc_or_id: Any):

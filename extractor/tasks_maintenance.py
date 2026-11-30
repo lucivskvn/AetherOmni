@@ -146,7 +146,7 @@ def _fetch_expired_docs_offline(now, surreal_db):
     from django.db.models import Count
 
     expired_qs = SourceDocument.objects.filter(expires_at__lte=now)
-    expired_docs = [surreal_db._model_to_dict(d) for d in expired_qs]
+    expired_docs = [surreal_db.model_to_dict(d) for d in expired_qs]
     if not expired_docs:
         return [], {}
 
@@ -187,7 +187,7 @@ def _fetch_stale_docs(stale_threshold, stale_threshold_str, surreal_db):
         from extractor.models import SourceDocument
 
         stale_qs = SourceDocument.objects.filter(status__in=IN_FLIGHT_STATUSES, updated_at__lte=stale_threshold)
-        return [surreal_db._model_to_dict(d) for d in stale_qs]
+        return [surreal_db.model_to_dict(d) for d in stale_qs]
     stale_sql = "SELECT * FROM documents WHERE status INSIDE $states AND updated_at <= <datetime> $threshold;"
     return surreal_db._first_result(
         surreal_db._run(stale_sql, {"states": IN_FLIGHT_STATUSES, "threshold": stale_threshold_str})

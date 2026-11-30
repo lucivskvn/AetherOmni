@@ -2,7 +2,7 @@
 reads, YAML metadata extraction, and stage-2 markdown chunk sizing.
 
 Extracted from ``tasks.py``; that module imports these helpers so existing
-``extractor.tasks.X`` references (including ``_sanitise_yaml_block`` used by
+``extractor.tasks.X`` references (including ``sanitise_yaml_block`` used by
 view_documents and tests) keep working.
 """
 
@@ -167,7 +167,7 @@ def _extract_cached_ocr(
     return None
 
 
-def _sanitise_yaml_block(raw: str) -> str:
+def sanitise_yaml_block(raw: str) -> str:
     """
     Pre-process LLM-generated YAML before parsing.
 
@@ -269,7 +269,7 @@ def _parse_yaml_metadata(
     if not yaml_metadata_block:
         return parsed
 
-    for attempt, block in enumerate([yaml_metadata_block, _sanitise_yaml_block(yaml_metadata_block)]):
+    for attempt, block in enumerate([yaml_metadata_block, sanitise_yaml_block(yaml_metadata_block)]):
         try:
             meta_raw = yaml.safe_load(block)
             if not isinstance(meta_raw, dict):

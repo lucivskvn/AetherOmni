@@ -72,7 +72,7 @@ def _parse_datetime_field(value: Any) -> datetime | str | int | float | None:
     return value
 
 
-def _model_to_dict(doc) -> DocumentRecord:
+def model_to_dict(doc) -> DocumentRecord:
     if not doc:
         return {}
     return cast(
