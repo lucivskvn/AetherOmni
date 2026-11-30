@@ -8,6 +8,8 @@ All task functions receive a `payload` dict (as dispatched by cloud_tasks.enqueu
 The task_handlers.TASK_REGISTRY maps task_name → function.
 """
 
+from __future__ import annotations
+
 import logging
 import os
 import re
