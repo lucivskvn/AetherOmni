@@ -48,7 +48,7 @@ from extractor.llm_gateway import (
     run_stage1_multimodal_ocr,
     run_stage2_editorial_refinement,
 )
-from extractor.models import AuditAction
+from extractor.models import AuditAction, DocumentStatus
 from extractor.rag import generate_surreal_embeddings
 from extractor.tasks_parsing import (  # noqa: F401
     _chunk_size_for_language,
@@ -85,7 +85,7 @@ def _fail_document(doc_uuid: str, error_message: str, details: str, log_audit: b
     # here. Never flap a terminal document back to FAILED.
     failed = surreal_db.update_document_if_status(
         doc_uuid,
-        {"status": "FAILED", "error_message": error_message},
+        {"status": DocumentStatus.FAILED, "error_message": error_message},
         allowed_statuses=IN_FLIGHT_STATUSES,
     )
     if failed is None:
@@ -111,7 +111,7 @@ def _fail_document(doc_uuid: str, error_message: str, details: str, log_audit: b
 
     # Broadcast failure outside transaction
     try:
-        broadcast_status_change(doc_uuid, "FAILED", owner_id=doc.get("uploaded_by_id"))
+        broadcast_status_change(doc_uuid, DocumentStatus.FAILED, owner_id=doc.get("uploaded_by_id"))
     except Exception as exc:
         logger.debug("[Worker] Failed to broadcast status failure: %s", exc)
 
@@ -186,7 +186,7 @@ def _prepare_document_for_processing(doc_uuid: str) -> dict[str, Any] | None:
     )
 
     try:
-        broadcast_status_change(doc_uuid, "EXTRACTING", owner_id=doc.get("uploaded_by_id"))
+        broadcast_status_change(doc_uuid, DocumentStatus.EXTRACTING, owner_id=doc.get("uploaded_by_id"))
     except Exception as exc:
         logger.debug("[Task/Prepare] Failed to broadcast EXTRACTING status: %s", exc)
     return doc
@@ -466,7 +466,7 @@ def _save_stage1_offline(document_id, fallback_doc, stage1_result):
             input_tokens=F("input_tokens") + input_tokens,
             output_tokens=F("output_tokens") + output_tokens,
             cost_usd=F("cost_usd") + stage1_cost,
-            status="REFINING",
+            status=DocumentStatus.REFINING,
             updated_at=timezone.now(),
         )
         if updated != 1:
@@ -491,7 +491,7 @@ def _run_stage1(working_path: str, document_id: str | int) -> Any:
                 if isinstance(doc, dict)
                 else (str(doc.uploaded_by_id) if getattr(doc, "uploaded_by_id", None) else None)
             )
-            broadcast_status_change(str(doc_ref.uuid), "REFINING", owner_id=owner_id)
+            broadcast_status_change(str(doc_ref.uuid), DocumentStatus.REFINING, owner_id=owner_id)
         return doc_ref
 
     (
@@ -513,10 +513,10 @@ def _run_stage1(working_path: str, document_id: str | int) -> Any:
         "input_tokens": current_input + stage1_input_tokens,
         "output_tokens": current_output + stage1_output_tokens,
         "cost_usd": float(Decimal(str(current_cost)) + stage1_cost),
-        "status": "REFINING",
+        "status": DocumentStatus.REFINING,
     }
     surreal_db.update_document(str(doc.get("doc_uuid")), updated_data)
-    broadcast_status_change(str(doc.get("doc_uuid")), "REFINING", owner_id=doc.get("uploaded_by_id"))
+    broadcast_status_change(str(doc.get("doc_uuid")), DocumentStatus.REFINING, owner_id=doc.get("uploaded_by_id"))
     return doc
 
 
@@ -784,14 +784,14 @@ def _persist_stage2_results(
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
             "cost_usd": cost_usd,
-            "status": "EMBEDDING",
+            "status": DocumentStatus.EMBEDDING,
         },
     )
 
     # A fenced-out update returns {} — do not broadcast a status the write
     # never applied.
     if updated:
-        broadcast_status_change(doc_uuid, "EMBEDDING", owner_id=doc.get("uploaded_by_id"))
+        broadcast_status_change(doc_uuid, DocumentStatus.EMBEDDING, owner_id=doc.get("uploaded_by_id"))
     return updated
 
 
@@ -809,7 +809,7 @@ def _complete_stage3_empty_chunks(doc: dict, doc_uuid: str, retention_days: int)
         doc_uuid,
         {
             "page_count": final_page_count,
-            "status": "COMPLETED",
+            "status": DocumentStatus.COMPLETED,
             "expires_at": format_datetime(expires_at),
         },
     )
@@ -828,7 +828,7 @@ def _complete_stage3_chunks(
         doc_uuid,
         {
             "page_count": final_page_count,
-            "status": "COMPLETED",
+            "status": DocumentStatus.COMPLETED,
             "expires_at": format_datetime(expires_at),
         },
     )
@@ -875,7 +875,7 @@ def _run_stage3(text_for_chunks: str, doc_uuid: str) -> dict[str, Any] | None:
 
     if not updated:
         return None
-    broadcast_status_change(doc_uuid, "COMPLETED", owner_id=doc.get("uploaded_by_id"))
+    broadcast_status_change(doc_uuid, DocumentStatus.COMPLETED, owner_id=doc.get("uploaded_by_id"))
     return updated
 
 
@@ -890,7 +890,7 @@ def _check_pipeline_active(doc_uuid: str) -> bool:
         return False
     expected_task = surreal_db.document_task_name.get()
     if (
-        doc.get("status") == "FAILED"
+        doc.get("status") == DocumentStatus.FAILED
         or doc.get(CANCEL_REQUESTED)
         or (expected_task and doc.get(CLOUD_TASK_NAME) != expected_task)
     ):
@@ -1053,7 +1053,7 @@ def _claim_for_reembedding(doc_uuid: str) -> dict[str, Any] | None:
         logger.warning("[Worker] reembed_edited_document_task: failed to claim doc %s. Aborting.", doc_uuid)
         return None
 
-    broadcast_status_change(doc_uuid, "EMBEDDING", owner_id=claimed.get("uploaded_by_id"))
+    broadcast_status_change(doc_uuid, DocumentStatus.EMBEDDING, owner_id=claimed.get("uploaded_by_id"))
     return claimed
 
 
@@ -1140,7 +1140,7 @@ def reembed_edited_document_task(payload: dict) -> None:
             return
 
         surreal_db.update_document(
-            doc_uuid, {"page_count": final_page_count, "status": "COMPLETED", PENDING_OPERATION: ""}
+            doc_uuid, {"page_count": final_page_count, "status": DocumentStatus.COMPLETED, PENDING_OPERATION: ""}
         )
         logger.info("[Worker] Re-embedding successful for Document UUID: %s!", doc_uuid)
         uploaded_by_id = doc.get("uploaded_by_id")
@@ -1154,7 +1154,7 @@ def reembed_edited_document_task(payload: dict) -> None:
                 details=f"Re-embedding completed successfully for '{doc.get('original_filename')}' (Pages: {final_page_count}).",
             )
         )
-        broadcast_status_change(doc_uuid, "COMPLETED", owner_id=doc.get("uploaded_by_id"))
+        broadcast_status_change(doc_uuid, DocumentStatus.COMPLETED, owner_id=doc.get("uploaded_by_id"))
 
     except BudgetExceededException as exc:
         logger.warning("[Worker] Budget exceeded during re-embedding for doc %s: %s", doc_uuid, exc)
@@ -1172,13 +1172,13 @@ def reembed_edited_document_task(payload: dict) -> None:
 
 def _handle_reembed_failure(doc_uuid, doc, exc, prior_status, chunks_replaced) -> None:
     logger.error("[Worker] Exception in re-embedding for %s", doc_uuid, exc_info=exc)
-    if prior_status == "COMPLETED" and not chunks_replaced:
+    if prior_status == DocumentStatus.COMPLETED and not chunks_replaced:
         # The previous chunk set is still intact (replacement never ran or
         # was aborted before writing), so the document remains usable —
         # restore COMPLETED instead of stranding a healthy doc as FAILED.
         try:
-            surreal_db.update_document(doc_uuid, {"status": "COMPLETED", "error_message": "", PENDING_OPERATION: ""})
-            broadcast_status_change(doc_uuid, "COMPLETED", owner_id=doc.get("uploaded_by_id"))
+            surreal_db.update_document(doc_uuid, {"status": DocumentStatus.COMPLETED, "error_message": "", PENDING_OPERATION: ""})
+            broadcast_status_change(doc_uuid, DocumentStatus.COMPLETED, owner_id=doc.get("uploaded_by_id"))
         except Exception as restore_err:
             logger.warning("[Worker] Failed to restore COMPLETED status for %s: %s", doc_uuid, restore_err)
             _fail_document(

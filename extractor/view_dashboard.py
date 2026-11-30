@@ -43,7 +43,7 @@ def _get_unbounded_doc_aggregates(request, since: datetime | None = None) -> dic
 def _doc_aggregates_offline(actor_id: str | None, since: datetime | None) -> dict[str, Any]:
     from django.db.models import Count, Q, Sum
 
-    from extractor.models import SourceDocument
+    from extractor.models import DocumentStatus, SourceDocument
 
     qs = SourceDocument.objects.all()
     if actor_id:
@@ -55,7 +55,7 @@ def _doc_aggregates_offline(actor_id: str | None, since: datetime | None) -> dic
         total_out=Sum("output_tokens"),
     )
     monthly_cost = qs.filter(updated_at__gte=since).aggregate(total=Sum("cost_usd"))["total"] if since else None
-    pages = qs.filter(status="COMPLETED").aggregate(total=Sum("page_count"))["total"] or 0
+    pages = qs.filter(status=DocumentStatus.COMPLETED).aggregate(total=Sum("page_count"))["total"] or 0
     status_counts = {row["status"]: row["n"] for row in qs.values("status").annotate(n=Count("id"))}
     return {
         "total_cost": Decimal(str(agg["total_cost"] or 0)),

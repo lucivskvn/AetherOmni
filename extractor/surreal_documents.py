@@ -598,12 +598,13 @@ def claim_document_for_reembedding(doc_uuid: str) -> dict[str, Any] | None:
     from django.conf import settings
 
     from extractor import surreal_db
+    from extractor.models import DocumentStatus
 
     doc_uuid = str(doc_uuid)
     task_name = surreal_db.document_task_name.get()
     statuses = [DocumentStatus.PENDING, DocumentStatus.COMPLETED, DocumentStatus.FAILED]
     if getattr(settings, "SURREALDB_OFFLINE", False):
-        from extractor.models import DocumentStatus, SourceDocument
+        from extractor.models import SourceDocument
 
         document = surreal_db.get_document(doc_uuid)
         if not document:
