@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, patch
 
 from django.test import RequestFactory, TestCase, override_settings
 
-from extractor import compiler, llm_gateway, rag, surreal_offline_store, task_handlers
+from extractor import compiler, eventarc_gcs, llm_gateway, rag, surreal_offline_store, task_handlers
 
 
 class ProvenanceIngestTests(TestCase):
@@ -166,7 +166,7 @@ class ProvenanceIngestTests(TestCase):
     def test_eventarc_gcs_raw_view_ignores_non_raw_prefix_with_valid_oidc(self):
         payload = json.dumps({"bucket": "b", "name": "exports/out.md"}).encode("utf-8")
         request = self.factory.post("/internal/events/gcs-raw/", data=payload, content_type="application/json")
-        view = task_handlers.EventarcGCSRawView()
+        view = eventarc_gcs.EventarcGCSRawView()
         with patch.object(task_handlers, "_verify_oidc_token", return_value=True):
             resp = view.post(request)
         self.assertEqual(resp.status_code, 200)
@@ -182,7 +182,7 @@ class ProvenanceIngestTests(TestCase):
             }
         ).encode("utf-8")
         request = self.factory.post("/internal/events/gcs-raw/", data=payload, content_type="application/json")
-        view = task_handlers.EventarcGCSRawView()
+        view = eventarc_gcs.EventarcGCSRawView()
         with (
             patch.object(task_handlers, "_verify_oidc_token", return_value=True) as mock_oidc,
             patch("extractor.surreal_db.upsert_source") as mock_upsert,
@@ -208,8 +208,6 @@ class ProvenanceIngestTests(TestCase):
 
         from django.test import RequestFactory, override_settings
 
-        from extractor import task_handlers
-
         rf = RequestFactory()
         inner = {
             "bucket": "test-bucket",
@@ -224,10 +222,10 @@ class ProvenanceIngestTests(TestCase):
             patch("extractor.llm_gateway.extract_anchors_from_gcs_uri", return_value={"anchors": []}),
             patch("extractor.surreal_db.upsert_source", return_value={"source_id": "user1:slug1"}),
         ):
-            r1 = task_handlers.EventarcGCSRawView.as_view()(
+            r1 = eventarc_gcs.EventarcGCSRawView.as_view()(
                 rf.post("/internal/events/gcs-raw/", data=json.dumps(ce_payload), content_type="application/json")
             )
-            r2 = task_handlers.EventarcGCSRawView.as_view()(
+            r2 = eventarc_gcs.EventarcGCSRawView.as_view()(
                 rf.post("/internal/events/gcs-raw/", data=json.dumps(pubsub_payload), content_type="application/json")
             )
         self.assertEqual(r1.status_code, 200)
@@ -369,8 +367,6 @@ class ProvenanceIngestTests(TestCase):
     def test_eventarc_digitalize_increments_version_and_records_spend(self):
         from django.test import override_settings
 
-        from extractor import task_handlers
-
         surreal_offline_store.offline_korda_sources.clear()
         surreal_offline_store.offline_korda_anchors.clear()
         payload = {
@@ -382,7 +378,7 @@ class ProvenanceIngestTests(TestCase):
         with (
             override_settings(SURREALDB_OFFLINE=True),
             patch("extractor.llm_gateway.check_budget_and_api_limit", return_value=None),
-            patch("extractor.task_handlers._record_korda_spend") as mock_spend,
+            patch("extractor.eventarc_gcs._record_korda_spend") as mock_spend,
             patch(
                 "extractor.llm_gateway.extract_anchors_from_gcs_uri",
                 return_value={
@@ -391,12 +387,12 @@ class ProvenanceIngestTests(TestCase):
                 },
             ),
         ):
-            r1 = task_handlers._digitalize_gcs_object(payload, "test-bucket", "raw/latest/u99/spec/doc.pdf")
+            r1 = eventarc_gcs._digitalize_gcs_object(payload, "test-bucket", "raw/latest/u99/spec/doc.pdf")
             # A retry of the identical object (same gcs_uri + sha256) converges
             # on the existing version; new content is required to bump it.
-            r2 = task_handlers._digitalize_gcs_object(payload, "test-bucket", "raw/latest/u99/spec/doc.pdf")
+            r2 = eventarc_gcs._digitalize_gcs_object(payload, "test-bucket", "raw/latest/u99/spec/doc.pdf")
             payload_v3 = {**payload, "metadata": {"sha256": "sha-v3"}}
-            r3 = task_handlers._digitalize_gcs_object(payload_v3, "test-bucket", "raw/latest/u99/spec/doc.pdf")
+            r3 = eventarc_gcs._digitalize_gcs_object(payload_v3, "test-bucket", "raw/latest/u99/spec/doc.pdf")
         self.assertEqual(r1["version"], 1)
         self.assertEqual(r2["version"], 1)
         self.assertEqual(r3["version"], 2)
@@ -407,7 +403,7 @@ class ProvenanceIngestTests(TestCase):
         """Budget exhaustion is permanent for the delivery; return 202, not a retryable 5xx."""
         import json
 
-        from extractor import task_handlers
+        from extractor import eventarc_gcs
         from extractor.llm_gateway import BudgetExceededException
 
         payload = json.dumps(
@@ -418,14 +414,14 @@ class ProvenanceIngestTests(TestCase):
             "extractor.llm_gateway.check_budget_and_api_limit",
             side_effect=BudgetExceededException("cap reached"),
         ):
-            resp = task_handlers.EventarcGCSRawView.as_view()(request)
+            resp = eventarc_gcs.EventarcGCSRawView.as_view()(request)
         self.assertEqual(resp.status_code, 202)
         self.assertEqual(json.loads(resp.content)["reason"], "monthly-budget-exceeded")
 
     @override_settings(DEBUG=False)
     def test_deferred_digitalization_reenqueues_on_budget_exceeded(self):
         """A deferred digitalization task must re-arm itself while the budget is still exhausted."""
-        from extractor import task_handlers
+        from extractor import eventarc_gcs
         from extractor.llm_gateway import BudgetExceededException
 
         task_payload = {
@@ -438,20 +434,19 @@ class ProvenanceIngestTests(TestCase):
             },
         }
         with (
-            patch.object(task_handlers, "_digitalize_gcs_object", side_effect=BudgetExceededException("cap")),
+            patch.object(eventarc_gcs, "_digitalize_gcs_object", side_effect=BudgetExceededException("cap")),
             patch("extractor.cloud_tasks.enqueue") as mock_enqueue,
         ):
-            task_handlers.digitalize_gcs_object_task(task_payload)
+            eventarc_gcs.digitalize_gcs_object_task(task_payload)
         mock_enqueue.assert_called_once()
         args, kwargs = mock_enqueue.call_args
         self.assertEqual(args[0], "digitalize_gcs_object")
-        self.assertEqual(kwargs["countdown"], task_handlers.DEFERRED_DIGITALIZATION_COUNTDOWN)
+        self.assertEqual(kwargs["countdown"], eventarc_gcs.DEFERRED_DIGITALIZATION_COUNTDOWN)
         self.assertEqual(args[1]["name"], "raw/ephemeral/u1/spec/doc.pdf")
 
     @override_settings(DEBUG=False)
     def test_deferred_digitalization_drops_invalid_payload(self):
-        from extractor import task_handlers
 
-        with patch.object(task_handlers, "_digitalize_gcs_object") as mock_digitalize:
-            task_handlers.digitalize_gcs_object_task({"bucket": "", "name": "", "event": None})
+        with patch.object(eventarc_gcs, "_digitalize_gcs_object") as mock_digitalize:
+            eventarc_gcs.digitalize_gcs_object_task({"bucket": "", "name": "", "event": None})
         mock_digitalize.assert_not_called()
