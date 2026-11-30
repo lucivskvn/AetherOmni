@@ -83,7 +83,7 @@ def create_document(data: dict) -> dict[str, Any]:
     if getattr(settings, "SURREALDB_OFFLINE", False):
         from django.contrib.auth import get_user_model
 
-        from extractor.models import SourceDocument
+        from extractor.models import DocumentStatus, SourceDocument
 
         user_model = get_user_model()
 
@@ -100,7 +100,7 @@ def create_document(data: dict) -> dict[str, Any]:
             file=data.get("file"),
             original_filename=data.get("original_filename", ""),
             file_hash=data.get("file_hash", ""),
-            status=data.get("status", "PENDING"),
+            status=data.get("status", DocumentStatus.PENDING),
             uploaded_by=uploaded_by,
             language=data.get("language", ""),
             author=data.get("author", ""),
@@ -547,28 +547,28 @@ def claim_document_for_processing(doc_uuid: str) -> dict[str, Any] | None:
     from django.conf import settings
 
     if getattr(settings, "SURREALDB_OFFLINE", False):
-        from extractor.models import SourceDocument
+        from extractor.models import DocumentStatus, SourceDocument
 
         try:
             import uuid
 
             try:
                 document_id = (
-                    SourceDocument.objects.filter(uuid=uuid.UUID(doc_uuid), status="PENDING")
+                    SourceDocument.objects.filter(uuid=uuid.UUID(doc_uuid), status=DocumentStatus.PENDING)
                     .values_list("id", flat=True)
                     .first()
                 )
             except ValueError:
-                pending_docs = SourceDocument.objects.filter(id=int(doc_uuid), status="PENDING")
+                pending_docs = SourceDocument.objects.filter(id=int(doc_uuid), status=DocumentStatus.PENDING)
                 document_id = pending_docs.values_list("id", flat=True).first()
         except TypeError, ValueError:
             return None
         if document_id is None:
             return None
-        claim = SourceDocument.objects.filter(id=document_id, status="PENDING", cancel_requested=False)
+        claim = SourceDocument.objects.filter(id=document_id, status=DocumentStatus.PENDING, cancel_requested=False)
         if task_name := surreal_db.document_task_name.get():
             claim = claim.filter(cloud_task_name=task_name)
-        if claim.update(status="EXTRACTING") != 1:
+        if claim.update(status=DocumentStatus.EXTRACTING) != 1:
             return None
         # BUG-11: Wrap in try/except — a concurrent delete between the atomic
         # .update() and this .get() would otherwise crash the worker thread.
@@ -601,9 +601,9 @@ def claim_document_for_reembedding(doc_uuid: str) -> dict[str, Any] | None:
 
     doc_uuid = str(doc_uuid)
     task_name = surreal_db.document_task_name.get()
-    statuses = ["PENDING", "COMPLETED", "FAILED"]
+    statuses = [DocumentStatus.PENDING, DocumentStatus.COMPLETED, DocumentStatus.FAILED]
     if getattr(settings, "SURREALDB_OFFLINE", False):
-        from extractor.models import SourceDocument
+        from extractor.models import DocumentStatus, SourceDocument
 
         document = surreal_db.get_document(doc_uuid)
         if not document:
@@ -611,7 +611,7 @@ def claim_document_for_reembedding(doc_uuid: str) -> dict[str, Any] | None:
         claim = SourceDocument.objects.filter(uuid=document["doc_uuid"], status__in=statuses, cancel_requested=False)
         if task_name:
             claim = claim.filter(cloud_task_name=task_name)
-        if claim.update(status="EMBEDDING") != 1:
+        if claim.update(status=DocumentStatus.EMBEDDING) != 1:
             return None
         return surreal_db.get_document(doc_uuid)
     if task_name:

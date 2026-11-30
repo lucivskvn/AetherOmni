@@ -423,9 +423,9 @@ def _ensure_chunks_loaded(allowed_uuids):
         from django.conf import settings
 
         if getattr(settings, "SURREALDB_OFFLINE", False):
-            from extractor.models import SourceDocument
+            from extractor.models import DocumentStatus, SourceDocument
 
-            all_uuids = SourceDocument.objects.filter(status="COMPLETED").values_list("uuid", flat=True)
+            all_uuids = SourceDocument.objects.filter(status=DocumentStatus.COMPLETED).values_list("uuid", flat=True)
         else:
             from extractor import surreal_db
 
@@ -1027,7 +1027,9 @@ def _regenerate_chunks_for_doc(doc: dict, doc_uuid_str: str, surreal_db) -> None
     identity checks apply. Doing it synchronously inside a search request
     multiplied spend and could exceed the request timeout (AUD-348).
     """
-    if doc.get("status") != "COMPLETED" or not (doc.get("refined_markdown") or "").strip():
+    from extractor.models import DocumentStatus
+
+    if doc.get("status") != DocumentStatus.COMPLETED or not (doc.get("refined_markdown") or "").strip():
         logger.warning(f"[Surreal Sync] Document {doc_uuid_str} is status {doc.get('status')}, skipping sync.")
         return
     if doc.get(PENDING_OPERATION) == "reembed":
@@ -1045,7 +1047,7 @@ def _regenerate_chunks_for_doc(doc: dict, doc_uuid_str: str, surreal_db) -> None
         # reaped as reembed (never full pipeline, which would destroy edits).
         # CAS on COMPLETED: if the doc changed state, skip the enqueue.
         marked = surreal_db.update_document_cas(
-            doc_uuid_str, {PENDING_OPERATION: "reembed"}, allowed_statuses=["COMPLETED"]
+            doc_uuid_str, {PENDING_OPERATION: "reembed"}, allowed_statuses=[DocumentStatus.COMPLETED]
         )
         if marked is None:
             return
@@ -1056,7 +1058,7 @@ def _regenerate_chunks_for_doc(doc: dict, doc_uuid_str: str, surreal_db) -> None
             # by this guard forever; clear the marker so a later query can
             # retry the regeneration enqueue.
             try:
-                surreal_db.update_document_cas(doc_uuid_str, {PENDING_OPERATION: ""}, allowed_statuses=["COMPLETED"])
+                surreal_db.update_document_cas(doc_uuid_str, {PENDING_OPERATION: ""}, allowed_statuses=[DocumentStatus.COMPLETED])
             except Exception:
                 logger.debug("[Surreal Sync] Failed to clear reembed marker for %s", doc_uuid_str)
             raise

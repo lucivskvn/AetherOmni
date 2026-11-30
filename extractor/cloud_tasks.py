@@ -264,6 +264,7 @@ def cancel_document_task(doc_uuid: str, document: dict) -> None:
     from google.api_core.exceptions import NotFound
 
     from extractor import surreal_db
+    from extractor.models import DocumentStatus
 
     # Status-guarded write: if a worker reached a terminal state between the
     # caller's snapshot and this write, do not flap a COMPLETED document back
@@ -271,7 +272,7 @@ def cancel_document_task(doc_uuid: str, document: dict) -> None:
     # Cloud Tasks entry cannot resurrect the document.
     updated = surreal_db.update_document_if_status(
         doc_uuid,
-        {"status": "FAILED", CANCEL_REQUESTED: True, "error_message": "Processing stopped by user."},
+        {"status": DocumentStatus.FAILED, CANCEL_REQUESTED: True, "error_message": "Processing stopped by user."},
         allowed_statuses=IN_FLIGHT_STATUSES,
     )
     if updated is None:

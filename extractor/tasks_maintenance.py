@@ -20,7 +20,7 @@ from django.utils import timezone
 
 from extractor import surreal_db
 from extractor.document_projection import resolve_user_by_id
-from extractor.models import AuditAction, SourceDocument
+from extractor.models import AuditAction, DocumentStatus, SourceDocument
 from extractor.task_state import (
     CANCEL_REQUESTED,
     CLOUD_TASK_NAME,
@@ -68,13 +68,13 @@ def _delete_physical_file(doc_obj, file_rel_path, file_hash):
 
 
 def _abort_inflight_expired_doc(doc: dict, doc_uuid: str, surreal_db) -> None:
-    if doc.get("status") in {"PENDING", "EXTRACTING", "REFINING", "EMBEDDING"}:
+    if doc.get("status") in IN_FLIGHT_STATUSES:
         try:
             from extractor.cloud_tasks import cancel_document_task
 
             raw_surreal_doc = surreal_db.get_document(doc_uuid) if hasattr(surreal_db, "get_document") else {}
             cancel_document_task(doc_uuid, raw_surreal_doc or doc)
-            broadcast_status_change(str(doc_uuid), "FAILED", owner_id=doc.get("uploaded_by_id"))
+            broadcast_status_change(str(doc_uuid), DocumentStatus.FAILED, owner_id=doc.get("uploaded_by_id"))
         except Exception as abort_err:
             logger.debug("[Cron] Could not cancel in-flight expired doc %s: %s", doc_uuid, abort_err)
 
@@ -304,7 +304,7 @@ def _reap_single_stale_doc(doc: dict) -> bool:
     # A PENDING document whose recorded Cloud Task still exists is genuinely
     # queued behind a busy worker, not dead — reaping it would burn retry
     # budget and eventually mark a healthy backlog item FAILED (AUD-315).
-    if current_status == "PENDING":
+    if current_status == DocumentStatus.PENDING:
         recorded_task = doc.get(CLOUD_TASK_NAME)
         if recorded_task and cloud_tasks.document_task_still_queued(recorded_task):
             return False
@@ -339,7 +339,7 @@ def _reap_auto_retry(doc: dict, doc_uuid: str, task_name: str, retry_count: int,
     claimed = surreal_db.update_document_if_status(
         doc_uuid,
         {
-            "status": "PENDING",
+            "status": DocumentStatus.PENDING,
             "retry_count": retry_count + 1,
             "error_message": "",
             CANCEL_REQUESTED: False,
@@ -361,7 +361,7 @@ def _reap_auto_retry(doc: dict, doc_uuid: str, task_name: str, retry_count: int,
         else:
             cloud_tasks.enqueue(task_name, {"document_uuid": doc_uuid})
         try:
-            broadcast_status_change(str(doc_uuid), "PENDING", owner_id=doc.get("uploaded_by_id"))
+            broadcast_status_change(str(doc_uuid), DocumentStatus.PENDING, owner_id=doc.get("uploaded_by_id"))
         except Exception as bcast_err:
             logger.debug("[Reaper] Failed to broadcast status PENDING: %s", bcast_err)
         logger.info("[Reaper] Successfully auto-re-enqueued document %s", doc_uuid)
@@ -373,7 +373,7 @@ def _reap_auto_retry(doc: dict, doc_uuid: str, task_name: str, retry_count: int,
         surreal_db.update_document_if_status(
             doc_uuid,
             {"retry_count": retry_count, "status": current_status},
-            allowed_statuses=["PENDING"],
+            allowed_statuses=[DocumentStatus.PENDING],
         )
         return False
 
@@ -383,7 +383,7 @@ def _reap_mark_failed(doc: dict, doc_uuid: str, current_status: str) -> bool:
     failed = surreal_db.update_document_if_status(
         doc_uuid,
         {
-            "status": "FAILED",
+            "status": DocumentStatus.FAILED,
             "error_message": (
                 "Task timed out or terminated unexpectedly. "
                 "The background worker may have scaled down, been preempted, or queue permissions were missing."
@@ -417,7 +417,7 @@ def _reap_mark_failed(doc: dict, doc_uuid: str, current_status: str) -> bool:
     )
 
     try:
-        broadcast_status_change(doc_uuid, "FAILED", owner_id=doc.get("uploaded_by_id"))
+        broadcast_status_change(doc_uuid, DocumentStatus.FAILED, owner_id=doc.get("uploaded_by_id"))
     except Exception as exc:
         logger.debug("[Reaper] Failed to broadcast status failure: %s", exc)
 
@@ -439,7 +439,7 @@ def reap_stale_tasks(_payload: dict | None = None) -> int:
         from extractor.models import SourceDocument
 
         stale_qs = SourceDocument.objects.filter(
-            status__in=["PENDING", "EXTRACTING", "REFINING", "EMBEDDING"], updated_at__lte=stale_threshold
+            status__in=IN_FLIGHT_STATUSES, updated_at__lte=stale_threshold
         )
         stale_docs = [surreal_db._model_to_dict(d) for d in stale_qs]
     else:
@@ -447,7 +447,7 @@ def reap_stale_tasks(_payload: dict | None = None) -> int:
         stale_docs = surreal_db._first_result(
             surreal_db._run(
                 stale_sql,
-                {"states": ["PENDING", "EXTRACTING", "REFINING", "EMBEDDING"], "threshold": stale_threshold_str},
+                {"states": IN_FLIGHT_STATUSES, "threshold": stale_threshold_str},
             )
         )
     reaped_count = 0
