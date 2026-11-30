@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from django.conf import settings
+from extractor.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +25,7 @@ def check_rate_limit_atomic(key: str, max_requests: int, window_seconds: int = 3
     """
     from extractor import surreal_db
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         return True
 
     try:

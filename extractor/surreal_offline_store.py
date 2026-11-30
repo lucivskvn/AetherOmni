@@ -11,6 +11,18 @@ from __future__ import annotations
 
 from typing import Any
 
+
+def is_offline() -> bool:
+    """Single predicate for offline backend mode.
+
+    Reads Django settings lazily so ``override_settings`` in tests and
+    runtime flag flips are honored at call time.
+    """
+    from django.conf import settings
+
+    return bool(getattr(settings, "SURREALDB_OFFLINE", False))
+
+
 offline_chunks: dict[str, list[dict]] = {}
 offline_korda_sources: dict[str, dict[str, Any]] = {}
 offline_korda_anchors: dict[str, dict[str, Any]] = {}

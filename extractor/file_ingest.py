@@ -42,6 +42,7 @@ _XLSX_MAX_COLUMNS: int = 50
 _XLSX_MAX_CELL_CHARS: int = 1_024
 _XLSX_MAX_MARKDOWN_BYTES: int = 16 * 1024 * 1024
 _LOCAL_MAX_MARKDOWN_BYTES: int = 16 * 1024 * 1024
+_EMPTY_JSON_DOCUMENT = object()
 _LOCAL_MAX_PDF_PAGES: int = 600
 
 
@@ -287,6 +288,33 @@ def _format_json_data(data: Any) -> str:
     return str(data)
 
 
+def _decode_json_document(file_path: str) -> Any:
+    """Decode JSON as UTF-8, retrying as latin-1.
+
+    Returns ``_EMPTY_JSON_DOCUMENT`` for empty files and raises ValueError
+    when the payload is genuinely undecodable.
+    """
+    try:
+        with open(file_path, encoding="utf-8") as f:
+            return json.load(f)
+    except ValueError, RecursionError:
+        pass
+    try:
+        with open(file_path, encoding="latin-1") as f:
+            return json.load(f)
+    except Exception:
+        pass
+    try:
+        with open(file_path, "rb") as raw:
+            if not raw.read().strip():
+                return _EMPTY_JSON_DOCUMENT
+    except OSError:
+        pass
+    # A genuinely empty document keeps the placeholder contract; corrupt
+    # JSON fails the task like the CSV decoder does.
+    raise ValueError("JSON document could not be decoded.")
+
+
 def convert_json_local_to_markdown(file_path: str) -> str:
     """
     Parses local JSON documents (including Quran verse datasets, Hadith collections,
@@ -298,24 +326,9 @@ def convert_json_local_to_markdown(file_path: str) -> str:
 
     if os.path.getsize(file_path) > 25 * 1024 * 1024:
         raise ValueError("JSON document exceeds the maximum supported input size.")
-    try:
-        with open(file_path, encoding="utf-8") as f:
-            data = json.load(f)
-    except ValueError, RecursionError:
-        try:
-            with open(file_path, encoding="latin-1") as f:
-                data = json.load(f)
-        except Exception:
-            # A genuinely empty document keeps the placeholder contract; corrupt
-            # JSON fails the task like the CSV decoder does.
-            try:
-                with open(file_path, "rb") as raw:
-                    if not raw.read().strip():
-                        return "*Empty JSON Document*"
-            except OSError:
-                pass
-            raise ValueError("JSON document could not be decoded.") from None
-
+    data = _decode_json_document(file_path)
+    if data is _EMPTY_JSON_DOCUMENT:
+        return "*Empty JSON Document*"
     result = _format_json_data(data)
     if len(result.encode("utf-8")) > _LOCAL_MAX_MARKDOWN_BYTES:
         raise ValueError("JSON document exceeds the rendered output limit.")

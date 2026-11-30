@@ -5,7 +5,6 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from django.conf import settings
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.http import JsonResponse
 from django.shortcuts import render
@@ -16,6 +15,7 @@ from django.views.decorators.cache import never_cache
 
 from extractor import surreal_db
 from extractor.currency import format_localized_cost, get_locale_currency_details
+from extractor.surreal_offline_store import is_offline
 from extractor.views import view_common
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
@@ -30,13 +30,12 @@ def _get_unbounded_doc_aggregates(request, since: datetime | None = None) -> dic
     undercount for heavy users and diverge from the worker budget gate
     (AUD-342). These aggregates query SurrealDB/Django directly instead.
     """
-    from django.conf import settings
 
     user = request.user
     staff = bool(user.is_staff or user.is_superuser)
     actor_id = None if staff else view_common.get_request_actor_id(request)
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         return _doc_aggregates_offline(actor_id, since)
     return _doc_aggregates_surreal(actor_id, since)
 
@@ -152,7 +151,7 @@ def _get_dashboard_stats(request, document_limit: int | None = None):
     monthly_logged = MonthlySpendLog.total_for_month(now.year, now.month)
     deleted_spend = Decimal(0)
     spend_read_incomplete = False
-    if not getattr(settings, "SURREALDB_OFFLINE", False):
+    if not is_offline():
         try:
             deleted_total = surreal_db.deleted_document_spend_total(now.year, now.month)
             if deleted_total is None:

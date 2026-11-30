@@ -3,7 +3,6 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 from django.db.models import Q
@@ -19,6 +18,7 @@ from extractor.currency import format_localized_cost, get_locale_currency_detail
 from extractor.llm_gateway import APPLICATION_JSON
 from extractor.models import AuditAction, DocumentStatus
 from extractor.request_utils import get_client_ip
+from extractor.surreal_offline_store import is_offline
 from extractor.task_state import (
     CANCEL_REQUESTED,
     IN_FLIGHT_STATUSES,
@@ -178,7 +178,9 @@ class DocumentSaveView(LoginRequiredMixin, View):
         # document back into an active status between the read above and this
         # write; an unconditional update would clobber it back to PENDING and
         # overwrite in-flight pipeline output (AUD-433).
-        doc_ref = surreal_db.update_document_cas(doc_uuid, payload, allowed_statuses=[DocumentStatus.COMPLETED, DocumentStatus.FAILED])
+        doc_ref = surreal_db.update_document_cas(
+            doc_uuid, payload, allowed_statuses=[DocumentStatus.COMPLETED, DocumentStatus.FAILED]
+        )
         if doc_ref is None:
             # raw_doc is a pre-write snapshot; a stop/restart landing between
             # the read and the rejected CAS would leave its cancel flag stale.
@@ -390,7 +392,7 @@ class DocumentPurgeAllView(LoginRequiredMixin, UserPassesTestMixin, View):
                 AuditLog.objects.update(document=None)
                 SourceDocument.objects.all()._raw_delete(using="default")
                 UserMemory.objects.all().delete()
-                if getattr(settings, "SURREALDB_OFFLINE", False):
+                if is_offline():
                     MonthlySpendLog.objects.all().delete()
             except Exception as sqlite_err:
                 raise RuntimeError("Local record cleanup failed; purge requires retry.") from sqlite_err
@@ -491,13 +493,12 @@ def _restart_single_document(doc, request, cloud_tasks):
 
 
 def _handle_bulk_restart(request, document_ids):
-    from django.conf import settings
 
     from extractor import cloud_tasks
 
     restarted_count = 0
     failed_count = 0
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         from extractor.surreal_db import _model_to_dict
 
         docs = [_model_to_dict(d) for d in _get_offline_docs_for_delete(request, document_ids)]
@@ -547,9 +548,8 @@ def _abort_inflight_processing(doc, doc_uuid, surreal_db) -> None:
 
 
 def _delete_db_record(doc, doc_uuid, surreal_db) -> None:
-    from django.conf import settings
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         from extractor.models import SourceDocument
 
         if isinstance(doc, SourceDocument):
@@ -637,21 +637,19 @@ def _get_surreal_docs_for_delete(request, document_ids, users_map=None):
 
 
 def _get_docs_for_delete(request, document_ids, users_map=None):
-    from django.conf import settings
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         return _get_offline_docs_for_delete(request, document_ids)
     return _get_surreal_docs_for_delete(request, document_ids, users_map=users_map)
 
 
 def _get_hash_ref_counts(file_hashes):
-    from django.conf import settings
 
     hash_ref_counts = {}
     if not file_hashes:
         return hash_ref_counts
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         from django.db.models import Count
 
         from extractor.models import SourceDocument
@@ -769,7 +767,6 @@ class DocumentRetryView(LoginRequiredMixin, View):
             document=doc_wrapped,
         )
 
-
         from extractor import cloud_tasks
 
         task_name = REEMBED_DOCUMENT_TASK if reembed_only else PROCESS_DOCUMENT_TASK
@@ -886,7 +883,9 @@ def _cancel_guard_response(request, raw_doc, doc, is_ajax, *, is_authorized: boo
         messages.error(request, CANCEL_PERM_DENIED_MSG)
         return redirect("dashboard")
 
-    if doc.status == DocumentStatus.COMPLETED or (doc.status == DocumentStatus.FAILED and not raw_doc.get(CANCEL_REQUESTED)):
+    if doc.status == DocumentStatus.COMPLETED or (
+        doc.status == DocumentStatus.FAILED and not raw_doc.get(CANCEL_REQUESTED)
+    ):
         msg = f"Cannot cancel document in terminal state '{doc.status}'."
         if is_ajax:
             return JsonResponse({"error": msg}, status=400)

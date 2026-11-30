@@ -30,6 +30,7 @@ from django.core.exceptions import ImproperlyConfigured
 from surrealdb import AsyncSurreal
 
 from extractor.surreal_offline_store import (  # noqa: F401
+    is_offline,
     offline_chunks as _offline_chunks,
     offline_korda_anchors as _offline_korda_anchors,
     offline_korda_attempts as _offline_attempts,
@@ -189,19 +190,14 @@ def _get_surreal_auth() -> dict[str, Any]:
     is_testing = "test" in sys.argv or getattr(settings, "TESTING", False)
 
     # In production, require secure credentials (unless running in explicit offline mode)
-    if (
-        not settings.DEBUG
-        and (not user or not password)
-        and not getattr(settings, "SURREALDB_OFFLINE", False)
-        and not is_testing
-    ):
+    if not settings.DEBUG and (not user or not password) and not is_offline() and not is_testing:
         logger.warning(
             "[SurrealDB WARNING] Running in production mode with missing SurrealDB credentials. "
             "Set SURREAL_USER and SURREAL_PASS environment variables to secure credentials."
         )
 
     # Also reject empty credentials in DEBUG mode unless explicitly offline or testing
-    if (not user or not password) and not getattr(settings, "SURREALDB_OFFLINE", False) and not is_testing:
+    if (not user or not password) and not is_offline() and not is_testing:
         raise ImproperlyConfigured(
             "[SurrealDB] SURREAL_USER and SURREAL_PASS cannot be empty. "
             "Set SURREALDB_OFFLINE=True in settings/env if running without a live SurrealDB instance."
@@ -568,9 +564,8 @@ async def _async_run(sql: str, params: dict | None = None) -> list[dict]:
 
 
 def _run(sql: str, params: dict | None = None) -> list[dict]:
-    from django.conf import settings
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         return [{"status": "OK", "result": []}]
 
     return _submit_to_rpc_loop(_async_run(sql, params))
@@ -586,21 +581,24 @@ def _check_surreal_error(obj: Any) -> None:
         raise RuntimeError(f"SurrealDB query failed: {detail}")
 
 
+def _result_payload(item: Any) -> Any:
+    return item.get("result") if isinstance(item, dict) and "result" in item else item
+
+
+def _as_result_list(val: Any) -> list[Any]:
+    return val if isinstance(val, list) else ([val] if val is not None else [])
+
+
 def _first_result(results: Any) -> list[Any]:
     if not results:
         return []
+    _check_surreal_error(results)
     if isinstance(results, list):
-        _check_surreal_error(results)
-        if isinstance(results[0], dict) and "result" in results[0]:
-            val = results[0]["result"]
-            return val if isinstance(val, list) else ([val] if val is not None else [])
+        if results and isinstance(results[0], dict) and "result" in results[0]:
+            return _as_result_list(_result_payload(results[0]))
         return results
     if isinstance(results, dict):
-        _check_surreal_error(results)
-        if "result" in results:
-            val = results["result"]
-            return val if isinstance(val, list) else ([val] if val is not None else [])
-        return [results]
+        return _as_result_list(_result_payload(results))
     return []
 
 
@@ -655,9 +653,8 @@ atexit.register(_shutdown_rpc_loop)
 
 
 def check_health() -> bool:
-    from django.conf import settings
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         return False
 
     try:

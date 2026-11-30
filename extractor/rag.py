@@ -39,6 +39,7 @@ from extractor.llm_gateway import (
     generate_llm_stream_unified,
     record_unified_response_spend,
 )
+from extractor.surreal_offline_store import is_offline
 from extractor.task_state import PENDING_OPERATION, REEMBED_DOCUMENT_TASK
 
 logger = logging.getLogger(__name__)
@@ -61,11 +62,10 @@ def _fetch_missing_embeddings(
     model_name: str,
 ) -> dict[int, list[float] | None]:
     """Batch-fetch embeddings for texts not found in the SurrealDB cache."""
-    from django.conf import settings
 
     from extractor.llm_gateway import execute_embed_content_with_fallback
 
-    is_offline = getattr(settings, "SURREALDB_OFFLINE", False)
+    offline_mode = is_offline()
     logger.info("[Embeddings] Fetching %s new embeddings from API...", len(missing_texts))
     batch_size = 20
     generated_embeddings: list[list[float] | None] = []
@@ -78,7 +78,7 @@ def _fetch_missing_embeddings(
                 # per-chunk fallback instead of storing a corrupt [] vector.
                 generated_embeddings.append(embedding_obj.values or None)
         except Exception as e:
-            generated_embeddings.extend(_fallback_batch_embeddings(batch, e, is_offline))
+            generated_embeddings.extend(_fallback_batch_embeddings(batch, e, offline_mode))
 
     return dict(zip(missing_indices, generated_embeddings, strict=False))
 
@@ -157,11 +157,10 @@ _EMBEDDING_FAILED_SENTINEL = None
 
 
 def _fill_missing_fallbacks(final_embeddings, chunks_list, model_name):
-    from django.conf import settings
 
     from extractor.llm_gateway import execute_embed_content_with_fallback
 
-    is_offline = getattr(settings, "SURREALDB_OFFLINE", False)
+    offline_mode = is_offline()
 
     consecutive_failures = 0
     max_consecutive_failures = 10
@@ -172,7 +171,7 @@ def _fill_missing_fallbacks(final_embeddings, chunks_list, model_name):
             # Whitespace-only chunk: no provider call; remains a failed sentinel.
             final_embeddings[idx] = _EMBEDDING_FAILED_SENTINEL
             continue
-        if is_offline:
+        if offline_mode:
             final_embeddings[idx] = generate_deterministic_embedding(chunks_list[idx])
             continue
         if consecutive_failures >= max_consecutive_failures:
@@ -277,9 +276,7 @@ def _fetch_user_memories_block(user: Any, query_embedding: list[float], actor_id
             logger.debug("[Memories Sync] SurrealDB memory count check failed: %s", count_err)
             db_count = 0
 
-        from django.conf import settings
-
-        if db_count == 0 and getattr(settings, "SURREALDB_OFFLINE", False) and user_auth:
+        if db_count == 0 and is_offline() and user_auth:
             _sync_postgres_memories_to_surreal(user, surreal_db, UserMemory)
 
         memories = surreal_db.search_user_memories(effective_id, query_embedding, limit=5)
@@ -420,9 +417,8 @@ def _ensure_chunks_loaded(allowed_uuids):
         ensure_document_chunks_loaded(allowed_uuids)
     else:
         # For admins/superusers (allowed_uuids is None), ensure chunks are loaded for all completed documents
-        from django.conf import settings
 
-        if getattr(settings, "SURREALDB_OFFLINE", False):
+        if is_offline():
             from extractor.models import DocumentStatus, SourceDocument
 
             all_uuids = SourceDocument.objects.filter(status=DocumentStatus.COMPLETED).values_list("uuid", flat=True)
@@ -484,7 +480,6 @@ def _retrieve_matching_chunks(
 
 
 def _get_query_embedding(query_cleaned: str) -> list[float]:
-    from django.conf import settings
 
     from extractor.llm_gateway import GeminiProcessingError, execute_embed_content_with_fallback
 
@@ -501,7 +496,7 @@ def _get_query_embedding(query_cleaned: str) -> list[float]:
         # provider embeddings; using them against a production corpus returns
         # meaningless neighbours presented as grounded answers. Only degrade in
         # offline mode where the whole corpus shares the deterministic space.
-        if getattr(settings, "SURREALDB_OFFLINE", False):
+        if is_offline():
             logger.warning("[RAG Query] Embedding API unavailable, using deterministic embedding fallback: %s", e)
             return generate_deterministic_embedding(query_cleaned)
         raise
@@ -971,9 +966,8 @@ def _get_allowed_doc_uuids(
     Returns None if the user is staff/superuser (no filter).
     Enforces tenant isolation on semantic cache hits and chunk searches.
     """
-    from django.conf import settings
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         return _get_offline_uuids(user, document_ids)
 
     return _get_surreal_uuids(user, document_ids, actor_id=actor_id)
@@ -1058,7 +1052,9 @@ def _regenerate_chunks_for_doc(doc: dict, doc_uuid_str: str, surreal_db) -> None
             # by this guard forever; clear the marker so a later query can
             # retry the regeneration enqueue.
             try:
-                surreal_db.update_document_cas(doc_uuid_str, {PENDING_OPERATION: ""}, allowed_statuses=[DocumentStatus.COMPLETED])
+                surreal_db.update_document_cas(
+                    doc_uuid_str, {PENDING_OPERATION: ""}, allowed_statuses=[DocumentStatus.COMPLETED]
+                )
             except Exception:
                 logger.debug("[Surreal Sync] Failed to clear reembed marker for %s", doc_uuid_str)
             raise

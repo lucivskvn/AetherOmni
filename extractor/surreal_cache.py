@@ -15,7 +15,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from django.conf import settings
+from extractor.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
 
@@ -169,6 +169,6 @@ def delete_rag_cache_for_document(doc_uuid: str) -> None:
     """
     from extractor import surreal_db
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         return
     surreal_db._run("DELETE FROM rag_cache WHERE $doc_uuid INSIDE sources;", {"doc_uuid": str(doc_uuid)})

@@ -166,12 +166,13 @@ def main() -> int:
                 for path in extractor_dir.glob(pattern)
             )
         )
-        views = "\n".join(
-            _read(path)
-            for path in sorted(
-                {"extractor/views.py"} | {str(path.relative_to(ROOT)) for path in extractor_dir.glob("view_*.py")}
-            )
-        )
+        views_dir = extractor_dir / "views"
+        view_paths = {str(path.relative_to(ROOT)) for path in extractor_dir.glob("view_*.py")}
+        if views_dir.is_dir():
+            view_paths |= {str(path.relative_to(ROOT)) for path in views_dir.glob("*.py")}
+        elif (extractor_dir / "views.py").is_file():
+            view_paths.add("extractor/views.py")
+        views = "\n".join(_read(path) for path in sorted(view_paths))
         dashboard = _read("static/js/main.js")
         login = _read("extractor/templates/extractor/login.html")
         recovery = _read("extractor/templates/extractor/reset_password_confirm.html")
@@ -290,7 +291,7 @@ def main() -> int:
     _require(
         errors,
         spend_delete_signal,
-        ('getattr(settings, "SURREALDB_OFFLINE", False)', "return"),
+        ("is_offline()", "return"),
         "Online document deletion must not double-count spend through the Django mirror signal.",
     )
     _require(

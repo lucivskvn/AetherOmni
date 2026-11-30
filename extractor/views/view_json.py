@@ -10,7 +10,7 @@ from django.http import JsonResponse
 
 from extractor.utils import ISO_8601_FORMAT
 
-logger = logging.getLogger("extractor.views")
+logger = logging.getLogger(__package__)
 
 
 class AetherJSONEncoder(DjangoJSONEncoder):

@@ -1834,7 +1834,10 @@ class BulkDocumentActionTestCase(TestCase):
         # Verify they are deleted from DB
         self.assertEqual(SourceDocument.objects.filter(id__in=[self.doc1.id, self.doc2.id]).count(), 0)
 
-    @patch("extractor.views.view_documents._delete_single_document", side_effect=[RuntimeError("storage unavailable"), None])
+    @patch(
+        "extractor.views.view_documents._delete_single_document",
+        side_effect=[RuntimeError("storage unavailable"), None],
+    )
     def test_bulk_delete_continues_after_individual_failure(self, mock_delete):
         self.client.force_login(self.user)
 

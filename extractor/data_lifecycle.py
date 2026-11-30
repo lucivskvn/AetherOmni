@@ -8,9 +8,8 @@ rather than a single domain — currently ``purge_all``, the user-triggered
 
 from __future__ import annotations
 
-from django.conf import settings
-
 from extractor import surreal_offline_store
+from extractor.surreal_offline_store import is_offline
 
 
 def purge_all() -> None:
@@ -25,7 +24,7 @@ def purge_all() -> None:
     """
     from extractor import surreal_db
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         from extractor.models import SourceDocument
 
         SourceDocument.objects.all().delete()

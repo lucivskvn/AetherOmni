@@ -12,6 +12,7 @@ from extractor import cloud_tasks
 from extractor.file_ingest import calculate_file_sha256
 from extractor.llm_gateway import BudgetExceededException, check_budget_and_api_limit
 from extractor.models import DocumentStatus, SourceDocument
+from extractor.surreal_offline_store import is_offline
 from extractor.task_state import PROCESS_DOCUMENT_TASK
 from extractor.tasks import process_document_task
 
@@ -47,7 +48,7 @@ class Command(BaseCommand):
         self.stdout.write(f"Processing Mode: {'SYNCHRONOUS (Live logs)' if sync_mode else 'ASYNCHRONOUS (Queue)'}")
         self.stdout.write(f"Force Re-ingest: {force_mode}\n")
 
-        if not getattr(settings, "SURREALDB_OFFLINE", False):
+        if not is_offline():
             raise CommandError(
                 "ingest_sources writes through the Django ORM, which is the offline document store. "
                 "In production, documents and chunks live in SurrealDB, so this command would create "

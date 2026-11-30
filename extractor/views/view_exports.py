@@ -19,6 +19,7 @@ from extractor.export_generators import (
 )
 from extractor.models import AuditAction
 from extractor.request_utils import get_client_ip
+from extractor.surreal_offline_store import is_offline
 from extractor.utils import HEADER_CACHE_PRIVATE_NO_TRANSFORM, HEADER_X_CONTENT_TYPE_OPTIONS
 from extractor.views import view_common
 
@@ -36,9 +37,8 @@ def _acquire_export_lock(request) -> bool:
     # TTL must exceed worst-case generation time for the 1000-doc/64MiB
     # budget, or the lock expires mid-export and a second export can start
     # (AUD-363).
-    from django.conf import settings
 
-    if not getattr(settings, "SURREALDB_OFFLINE", False):
+    if not is_offline():
         # LocMemCache is per-process: with multiple Gunicorn workers each has
         # its own lock table, so cache.add cannot exclude concurrent exports.
         # The SurrealDB kv_cache unique index gives a shared atomic check-and-set.
@@ -59,11 +59,10 @@ def _acquire_export_lock(request) -> bool:
 
 
 def _release_export_lock(request) -> None:
-    from django.conf import settings
 
     key = f"export_inflight_{view_common.get_request_actor_id(request)}"
     try:
-        if not getattr(settings, "SURREALDB_OFFLINE", False):
+        if not is_offline():
             from extractor import surreal_db as _sdb
 
             _sdb.kv_cache_delete(key)
@@ -84,7 +83,7 @@ def _reserve_export_rate_limit(request) -> bool:
     user_key = f"export_ratelimit_{view_common.get_request_actor_id(request)}"
     ip_key = f"export_ratelimit_{get_client_ip(request)}"
 
-    if not getattr(settings, "DEBUG", False) and not getattr(settings, "SURREALDB_OFFLINE", False):
+    if not getattr(settings, "DEBUG", False) and not is_offline():
         return view_common._enforce_distributed_rate_limit(
             f"export:{user_key}", user_key, max_requests=1, window_seconds=60
         ) and view_common._enforce_distributed_rate_limit(f"export:{ip_key}", ip_key, max_requests=1, window_seconds=60)

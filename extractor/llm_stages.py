@@ -275,7 +275,9 @@ def _run_ocr_vertex(client: Any, file_path: str, model_name: str, ocr_prompt: st
         file_bytes = f.read()
 
     contents = [types.Part.from_bytes(data=file_bytes, mime_type=mime_type), ocr_prompt]
-    return _llm.execute_generate_content_with_fallback(client, model_name, contents=contents, file_path_for_vertex=file_path)
+    return _llm.execute_generate_content_with_fallback(
+        client, model_name, contents=contents, file_path_for_vertex=file_path
+    )
 
 
 def _poll_gemini_file(client: Any, file_ref: Any, file_path: str) -> Any:

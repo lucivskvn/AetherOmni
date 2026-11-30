@@ -13,7 +13,9 @@ from urllib.parse import urlparse
 
 from django.conf import settings
 
-logger = logging.getLogger("extractor.views")
+from extractor.surreal_offline_store import is_offline
+
+logger = logging.getLogger(__package__)
 
 
 def _is_budget_exceeded(user, actor_id: str | None = None) -> bool:
@@ -71,14 +73,14 @@ def _is_budget_exceeded(user, actor_id: str | None = None) -> bool:
             # Fail closed in production: an unreadable spend source must not
             # let uploads/quiz generation slip past the budget pre-check.
             # The worker-side gate remains the authoritative enforcement.
-            if not getattr(settings, "SURREALDB_OFFLINE", False):
+            if not is_offline():
                 logger.warning("[Budget Check] SurrealDB live-spend read failed; denying request: %s", err)
                 return True
             logger.debug("[Budget Check] SurrealDB query bypassed, relying on MonthlySpendLog: %s", err)
 
         return (monthly_live + monthly_logged) >= budget_cap
     except Exception as exc:
-        if getattr(settings, "SURREALDB_OFFLINE", False):
+        if is_offline():
             logger.warning("[Budget Check] Offline budget evaluation failed; allowing local-only request: %s", exc)
             return False
         logger.exception("[Budget Check] Budget evaluation failed; denying production request")
@@ -92,7 +94,7 @@ def _enforce_distributed_rate_limit(
     window_seconds: int = 60,
 ) -> bool:
     """Enforce rate limit via SurrealDB in production, or local cache in debug/offline mode."""
-    if not getattr(settings, "DEBUG", False) and not getattr(settings, "SURREALDB_OFFLINE", False):
+    if not getattr(settings, "DEBUG", False) and not is_offline():
         try:
             from extractor import surreal_db
 

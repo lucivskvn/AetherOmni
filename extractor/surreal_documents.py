@@ -17,6 +17,7 @@ from decimal import Decimal
 from typing import Any
 
 from extractor import surreal_offline_store
+from extractor.surreal_offline_store import is_offline
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, PENDING_OPERATION
 
 logger = logging.getLogger(__name__)
@@ -76,11 +77,10 @@ def _validate_field_name(field_name: str) -> None:
 
 def create_document(data: dict) -> dict[str, Any]:
     """Create a new document metadata record in SurrealDB."""
-    from django.conf import settings
 
     from extractor import surreal_db
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         from django.contrib.auth import get_user_model
 
         from extractor.models import DocumentStatus, SourceDocument
@@ -314,9 +314,8 @@ def _update_document_surreal(doc_uuid, data):
 def update_document(doc_uuid: str, data: dict) -> dict[str, Any]:
     """Update fields on a document record in SurrealDB."""
     doc_uuid = str(doc_uuid)
-    from django.conf import settings
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         return _update_document_offline(doc_uuid, data)
     return _update_document_surreal(doc_uuid, data)
 
@@ -330,10 +329,9 @@ def touch_document(doc_uuid: str, expected_task: str = "") -> bool:
     from extractor import surreal_db
 
     doc_uuid = str(doc_uuid)
-    from django.conf import settings
     from django.utils import timezone
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         from extractor.models import SourceDocument
 
         try:
@@ -429,9 +427,8 @@ def update_document_if_status(doc_uuid: str, data: dict, *, allowed_statuses: li
     Returns the updated row, or None when the guard rejected the write.
     """
     doc_uuid = str(doc_uuid)
-    from django.conf import settings
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         return _conditional_update_document_offline(doc_uuid, data, allowed_statuses)
     return _conditional_update_document_surreal(doc_uuid, data, allowed_statuses)
 
@@ -532,9 +529,8 @@ def update_document_cas(
     status guard rejected the write (the document changed state concurrently).
     """
     doc_uuid = str(doc_uuid)
-    from django.conf import settings
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         return _cas_update_document_offline(doc_uuid, data, allowed_statuses, allowed_pending_operations)
     return _cas_update_document_surreal(doc_uuid, data, allowed_statuses, allowed_pending_operations)
 
@@ -544,9 +540,8 @@ def claim_document_for_processing(doc_uuid: str) -> dict[str, Any] | None:
     from extractor import surreal_db
 
     doc_uuid = str(doc_uuid)
-    from django.conf import settings
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         from extractor.models import DocumentStatus, SourceDocument
 
         try:
@@ -595,7 +590,6 @@ def claim_document_for_processing(doc_uuid: str) -> dict[str, Any] | None:
 
 def claim_document_for_reembedding(doc_uuid: str) -> dict[str, Any] | None:
     """Claim edited content before changing status or deleting its existing chunks."""
-    from django.conf import settings
 
     from extractor import surreal_db
     from extractor.models import DocumentStatus
@@ -603,7 +597,7 @@ def claim_document_for_reembedding(doc_uuid: str) -> dict[str, Any] | None:
     doc_uuid = str(doc_uuid)
     task_name = surreal_db.document_task_name.get()
     statuses = [DocumentStatus.PENDING, DocumentStatus.COMPLETED, DocumentStatus.FAILED]
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         from extractor.models import SourceDocument
 
         document = surreal_db.get_document(doc_uuid)
@@ -637,9 +631,8 @@ def get_document(doc_uuid: str) -> dict[str, Any] | None:
     from extractor import surreal_db
 
     doc_uuid = str(doc_uuid)
-    from django.conf import settings
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         from extractor.models import SourceDocument
 
         try:
@@ -703,9 +696,7 @@ def get_documents(doc_uuids: list[str]) -> list[dict]:
     if not clean_uuids:
         return []
 
-    from django.conf import settings
-
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         from django.db.models import Q
 
         from extractor.models import SourceDocument
@@ -726,11 +717,10 @@ def get_documents(doc_uuids: list[str]) -> list[dict]:
 
 def list_documents(user_id: str | None = None, limit: int | None = None) -> list[dict]:
     """Retrieve documents from SurrealDB (user-specific + public)."""
-    from django.conf import settings
 
     from extractor import surreal_db
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         from extractor.models import SourceDocument
 
         if user_id:
@@ -839,11 +829,10 @@ def list_document_statuses(user_id: str | None = None, limit: int | None = None)
     Same tenant scoping and ordering as ``surreal_db.list_documents`` but projects only
     the fields the dashboard views render, avoiding full-content blobs.
     """
-    from django.conf import settings
 
     from extractor import surreal_db
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         return _offline_document_statuses(user_id, limit)
 
     field_list = ", ".join(_STATUS_DOC_FIELDS)
@@ -864,11 +853,10 @@ def list_document_statuses(user_id: str | None = None, limit: int | None = None)
 
 def get_user_total_spend(user_id: str | None = None, since: datetime | None = None) -> Decimal:
     """Aggregate monthly/live document spend in SurrealDB without loading document blobs."""
-    from django.conf import settings
 
     from extractor import surreal_db
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         from django.db.models import Sum
 
         from extractor.models import SourceDocument
@@ -902,11 +890,10 @@ def get_user_total_spend(user_id: str | None = None, since: datetime | None = No
 
 def get_document_by_hash(file_hash: str, user_id: str | None = None) -> dict[str, Any] | None:
     """Find document by file_hash (optionally for a specific user)."""
-    from django.conf import settings
 
     from extractor import surreal_db
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         from extractor.models import SourceDocument
 
         qs = SourceDocument.objects.filter(file_hash=file_hash)
@@ -926,11 +913,10 @@ def get_document_by_hash(file_hash: str, user_id: str | None = None) -> dict[str
 
 def count_documents_with_hash_excluding(file_hash: str, exclude_doc_uuid: str) -> int:
     """Count other documents sharing a content hash (de-dup reference count)."""
-    from django.conf import settings
 
     from extractor import surreal_db
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         from django.db.models import Q
 
         from extractor.models import SourceDocument
@@ -959,11 +945,10 @@ _SYSTEM_SETTINGS_CACHE_TTL = 30
 
 def get_system_settings() -> dict[str, Any]:
     """Get the global system settings record. Creates default if missing."""
-    from django.conf import settings
 
     from extractor import surreal_db
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         from extractor.models import SystemSettings
 
         s = SystemSettings.get_settings()
@@ -1011,11 +996,10 @@ ALLOWED_SETTINGS_KEYS = frozenset(
 
 def save_system_settings(data: dict) -> dict[str, Any]:
     """Upsert system settings record in SurrealDB."""
-    from django.conf import settings
 
     from extractor import surreal_db
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         from extractor.models import SystemSettings
 
         s = SystemSettings.get_settings()
@@ -1062,9 +1046,8 @@ def delete_document(doc_uuid: str) -> None:
     from extractor import surreal_db
 
     doc_uuid = str(doc_uuid)
-    from django.conf import settings
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         _delete_offline_document(doc_uuid)
         return
 
@@ -1237,9 +1220,8 @@ def recreate_chunks(doc_uuid: str, chunk_payloads: list[dict]) -> None:
     from extractor import surreal_db
 
     doc_uuid = str(doc_uuid)
-    from django.conf import settings
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         surreal_offline_store.offline_chunks[doc_uuid] = chunk_payloads
         # Execute mock run if patched in tests
         surreal_db._run("INSERT INTO chunks $payloads;", {"payloads": chunk_payloads})
@@ -1279,9 +1261,8 @@ def delete_chunks(doc_uuid: str) -> None:
     from extractor import surreal_db
 
     doc_uuid = str(doc_uuid)
-    from django.conf import settings
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         surreal_offline_store.offline_chunks.pop(doc_uuid, None)
         surreal_db._run("DELETE FROM chunks WHERE doc_uuid = $doc_uuid;", {"doc_uuid": doc_uuid})
         return
@@ -1297,9 +1278,8 @@ def count_document_chunks(doc_uuid: str) -> int:
     from extractor import surreal_db
 
     doc_uuid = str(doc_uuid)
-    from django.conf import settings
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         sql = "SELECT count() AS n FROM chunks WHERE doc_uuid = $doc_uuid GROUP ALL;"
         results = surreal_db._first_result(surreal_db._run(sql, {"doc_uuid": doc_uuid}))
         if results:
@@ -1330,9 +1310,8 @@ def count_documents_chunks(doc_uuids: list[str]) -> dict[str, int]:
     from extractor import surreal_db
 
     doc_uuids = [str(u) for u in doc_uuids]
-    from django.conf import settings
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         sql = "SELECT count() AS n, doc_uuid FROM chunks WHERE doc_uuid INSIDE $doc_uuids GROUP BY doc_uuid;"
         results = surreal_db._first_result(surreal_db._run(sql, {"doc_uuids": doc_uuids}))
         if results:
@@ -1355,9 +1334,8 @@ def get_document_chunks(doc_uuid: str, limit: int = 100, start: int = 0) -> list
     doc_uuid = str(doc_uuid)
     limit = min(max(1, int(limit)), 500)
     start = max(0, int(start))
-    from django.conf import settings
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         sql = "SELECT * FROM chunks WHERE doc_uuid = $doc_uuid ORDER BY chunk_index ASC LIMIT $limit START $start;"
         result = surreal_db._first_result(surreal_db._run(sql, {"doc_uuid": doc_uuid, "limit": limit, "start": start}))
         if isinstance(result, list) and result:
@@ -1383,9 +1361,8 @@ def get_document_all_chunks(doc_uuid: str) -> list[dict[str, Any]]:
     from extractor import surreal_db
 
     doc_uuid = str(doc_uuid)
-    from django.conf import settings
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         sql = "SELECT * FROM chunks WHERE doc_uuid = $doc_uuid ORDER BY chunk_index ASC;"
         result = surreal_db._first_result(surreal_db._run(sql, {"doc_uuid": doc_uuid}))
         if isinstance(result, list) and result:
@@ -1411,9 +1388,7 @@ def clone_chunks(source_uuid: str, target_uuid: str) -> None:
     if ":" in target_uuid:
         target_uuid = target_uuid.split(":", 1)[1]
 
-    from django.conf import settings
-
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         source_chunks = surreal_offline_store.offline_chunks.get(source_uuid, [])
         surreal_offline_store.offline_chunks[target_uuid] = [{**c, "doc_uuid": target_uuid} for c in source_chunks]
         return
@@ -1561,9 +1536,8 @@ def search_chunks_bm25(query_text: str, *, limit: int = 10, allowed_doc_uuids: l
     from extractor import surreal_db
 
     terms = _bm25_query_terms(query_text)
-    from django.conf import settings
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         return _bm25_offline_chunks(query_text, terms, limit, allowed_doc_uuids)
 
     sql, params = _bm25_surreal_params(query_text, terms, limit, allowed_doc_uuids)

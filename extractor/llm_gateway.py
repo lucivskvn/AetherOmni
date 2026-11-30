@@ -31,6 +31,7 @@ import httpx
 from django.conf import settings
 from django.utils import timezone
 
+from extractor.surreal_offline_store import is_offline
 from extractor.task_state import PROCESS_DOCUMENT_TASK, REEMBED_DOCUMENT_TASK  # noqa: F401
 
 logger = logging.getLogger(__name__)
@@ -125,7 +126,6 @@ def check_budget_and_api_limit() -> None:
     (including documents already deleted, via MonthlySpendLog) and raises an
     exception if the budget limit is exceeded.
     """
-    from django.conf import settings
     from django.db import models
 
     from extractor.models import MonthlySpendLog, SourceDocument, SystemSettings
@@ -136,7 +136,7 @@ def check_budget_and_api_limit() -> None:
     # EDGE-03 / Q2 fix: Deleted documents (flushed to log before removal)
     logged_spent = MonthlySpendLog.total_for_month(now.year, now.month)
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         # Attribute spend by updated_at (last pipeline activity), not
         # created_at: a document created last month but processed this month
         # consumed this month's budget (AUD-303).
@@ -181,7 +181,7 @@ def check_budget_and_api_limit() -> None:
         cap_value = res.get("cap")
         monthly_cap = Decimal(str(10.0 if cap_value is None else cap_value))
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         deleted_spent = Decimal("0.0")
     total_spent = live_spent + logged_spent + deleted_spent
 
@@ -378,7 +378,7 @@ def get_cheapest_regional_gemini_model(region: str | None = None, is_vision: boo
             MODEL_GEMINI_PRO,
         ]
 
-    if getattr(settings, "SURREALDB_OFFLINE", False) or os.getenv("CI"):
+    if is_offline() or os.getenv("CI"):
         selected_model = candidates[0]
     else:
         priced: list[tuple[Decimal, str]] = []
@@ -1032,38 +1032,41 @@ from extractor.llm_response_parsing import (  # noqa: F401
 # Names re-exported from llm_stages on first access (PEP 562). Keeps
 # ``llm_gateway.<name>`` attribute lookups and ``from ... import`` working
 # without a circular top-level import.
-_STAGE_EXPORTS = frozenset({
-    'CascadableModelError',
-    'EMBEDDING_DIMENSION',
-    '_VERTEX_NOT_FOUND_SIGNALS',
-    '_attempt_generate_content',
-    '_attempt_vertex_model',
-    '_coerce_optional_number',
-    '_execute_vertex_fallback',
-    '_get_mime_type',
-    '_get_vertex_client',
-    '_init_ocr_client',
-    '_init_refinement_client',
-    '_is_file_ref',
-    '_log_vertex_model_failure',
-    '_normalize_anchor_entry',
-    '_parse_anchor_extraction_response',
-    '_poll_gemini_file',
-    '_prepare_vertex_contents',
-    '_record_vision_ocr_spend',
-    '_run_ocr_vertex',
-    '_run_ocr_with_upload',
-    'execute_generate_content_with_fallback',
-    'extract_anchors_from_gcs_uri',
-    'generate_multimodal_vision_ocr',
-    'generate_query_embedding',
-    'run_stage1_multimodal_ocr',
-    'run_stage2_editorial_refinement',
-})
+_STAGE_EXPORTS = frozenset(
+    {
+        "CascadableModelError",
+        "EMBEDDING_DIMENSION",
+        "_VERTEX_NOT_FOUND_SIGNALS",
+        "_attempt_generate_content",
+        "_attempt_vertex_model",
+        "_coerce_optional_number",
+        "_execute_vertex_fallback",
+        "_get_mime_type",
+        "_get_vertex_client",
+        "_init_ocr_client",
+        "_init_refinement_client",
+        "_is_file_ref",
+        "_log_vertex_model_failure",
+        "_normalize_anchor_entry",
+        "_parse_anchor_extraction_response",
+        "_poll_gemini_file",
+        "_prepare_vertex_contents",
+        "_record_vision_ocr_spend",
+        "_run_ocr_vertex",
+        "_run_ocr_with_upload",
+        "execute_generate_content_with_fallback",
+        "extract_anchors_from_gcs_uri",
+        "generate_multimodal_vision_ocr",
+        "generate_query_embedding",
+        "run_stage1_multimodal_ocr",
+        "run_stage2_editorial_refinement",
+    }
+)
 
 
 def __getattr__(name: str) -> Any:
     if name in _STAGE_EXPORTS:
         from extractor import llm_stages
+
         return getattr(llm_stages, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

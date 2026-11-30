@@ -15,9 +15,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from django.conf import settings
-
 from extractor import surreal_offline_store
+from extractor.surreal_offline_store import is_offline
 
 _ANCHOR_ID_SAFE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,200}$")
 
@@ -58,7 +57,7 @@ def get_next_source_version(owner_id: str, doc_slug: str) -> int:
     """Return the next monotonic integer version for an owner's doc_slug."""
     from extractor import surreal_db
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         versions = [
             int(src.get("version") or 1)
             for src in surreal_offline_store.offline_korda_sources.values()
@@ -88,7 +87,7 @@ def upsert_source(source: SourceUpsert) -> dict[str, Any]:
     sha256 = source.sha256
     version = source.version
     custom_time = source.custom_time
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         existing = surreal_offline_store.offline_korda_sources.get(source_id)
         if existing and existing.get("owner_id") != str(owner_id):
             raise PermissionError("Source record belongs to a different owner.")
@@ -241,7 +240,7 @@ def create_anchors_with_provenance(
     ver = max(1, int(version))
     payload_anchors = _build_anchor_payloads(source_id, ver, anchors)
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         return _persist_offline_anchors(source_id, doc_slug, owner_id, ver, payload_anchors)
 
     sql = """
@@ -319,7 +318,7 @@ def search_anchors_hybrid(
     from extractor import surreal_db
 
     k_limit = max(1, min(int(limit), 50))
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         matches = _offline_search_anchors(query_text, owner_id, k_limit)
         if doc_slug:
             matches = [m for m in matches if m.get("doc_slug") == doc_slug]
@@ -384,7 +383,7 @@ def tombstone_source(source_id: str, owner_id: str) -> dict[str, Any] | None:
     """
     from extractor import surreal_db
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         src = surreal_offline_store.offline_korda_sources.get(source_id)
         if src and src.get("owner_id") == str(owner_id):
             src["gcs_status"] = "purged"
@@ -415,7 +414,7 @@ def create_crystal_with_provenance(crystal: CrystalGrounding) -> dict[str, Any]:
     tags = crystal.tags
     dedup_aids = list(dict.fromkeys(str(a) for a in (anchor_ids or []) if a))
     safe_status = status if status in {"draft", "verified", "archived"} else "draft"
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         owned_aids = [
             aid
             for aid in dedup_aids
@@ -494,7 +493,7 @@ def list_crystals_for_user(
     from extractor import surreal_db
 
     k_limit = max(1, min(int(limit), 500))
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         rows = [
             c
             for c in surreal_offline_store.offline_korda_crystals.values()
@@ -525,7 +524,7 @@ def list_active_gcs_sources(limit: int = 100) -> list[dict[str, Any]]:
     from extractor import surreal_db
 
     k_limit = max(1, min(int(limit), 500))
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         return [
             {
                 "source_id": src.get("source_id"),

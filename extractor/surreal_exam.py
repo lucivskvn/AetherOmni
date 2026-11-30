@@ -22,9 +22,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from django.conf import settings
-
 from extractor import surreal_offline_store
+from extractor.surreal_offline_store import is_offline
 
 # ── KORDA Lane 2: Quiz Studio & FSRS Attempt Persistence ─────────────────────
 
@@ -71,7 +70,7 @@ def save_exam_items(owner_id: str, items: list[dict[str, Any]], *, crystal_ids: 
     # unique up front and existing tests edges are cleared before re-relating.
     unique_crystal_ids = [str(c) for c in dict.fromkeys(crystal_ids or [])]
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         for entry in normalized:
             existing = surreal_offline_store.offline_korda_exam_items.get(str(entry["item_id"])) or {}
             surreal_offline_store.offline_korda_exam_items[str(entry["item_id"])] = {
@@ -133,7 +132,7 @@ def list_exam_items(
     from extractor import surreal_db
 
     k_limit = max(1, min(int(limit), 200))
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         now_dt = datetime.now(UTC)
         all_rows = [
             it
@@ -178,7 +177,7 @@ def get_exam_items_by_ids(owner_id: str, item_ids: list[str]) -> list[dict[str, 
     if not item_ids:
         return []
     wanted = {str(i) for i in item_ids}
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         return [
             it
             for it in surreal_offline_store.offline_korda_exam_items.values()
@@ -225,7 +224,7 @@ def record_attempt(attempt: ExamAttempt) -> bool:
     response_ms = attempt.response_ms
     safe_rating = max(1, min(int(rating), 4))
     safe_ms = max(0, int(response_ms))
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         if session_id and any(
             a.get("session_id") == session_id and a.get("item_id") == item_id and a.get("owner_id") == str(owner_id)
             for a in surreal_offline_store.offline_korda_attempts
@@ -298,7 +297,7 @@ def update_attempt_rating(*, session_id: str, item_id: str, owner_id: str, ratin
     from extractor import surreal_db
 
     safe_rating = max(1, min(int(rating), 4))
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         for att in surreal_offline_store.offline_korda_attempts:
             if (
                 att.get("session_id") == session_id
@@ -360,7 +359,7 @@ def get_anchors_by_ids(anchor_ids: list[str], owner_id: str) -> dict[str, dict[s
 
     if not anchor_ids:
         return {}
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         return _offline_get_anchors_by_ids(anchor_ids, owner_id)
     sql = "SELECT * FROM anchor WHERE owner_id = $owner_id AND anchor_id INSIDE $anchor_ids;"
     rows = surreal_db._first_result(surreal_db._run(sql, {"owner_id": str(owner_id), "anchor_ids": list(anchor_ids)}))

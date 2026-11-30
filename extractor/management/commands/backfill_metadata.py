@@ -7,6 +7,7 @@ from django.utils import timezone
 
 from extractor.cloud_tasks import enqueue
 from extractor.models import DocumentStatus, SourceDocument
+from extractor.surreal_offline_store import is_offline
 from extractor.task_state import PROCESS_DOCUMENT_TASK
 
 logger = logging.getLogger(__name__)
@@ -18,9 +19,7 @@ class Command(BaseCommand):
     def handle(self, *args: Any, **options: Any) -> None:
         import datetime
 
-        from django.conf import settings
-
-        if not getattr(settings, "SURREALDB_OFFLINE", False):
+        if not is_offline():
             raise CommandError(
                 "backfill_metadata resets the Django ORM mirror only; production document state lives in "
                 "SurrealDB and is untouched by this command. Run it only with SURREALDB_OFFLINE=True."

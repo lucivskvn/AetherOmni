@@ -14,6 +14,7 @@ from decimal import Decimal
 from typing import Any
 
 from extractor.llm_gateway import VIDEO_FILE_EXTENSIONS
+from extractor.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
 
@@ -153,17 +154,12 @@ def _ocr_cache_key(file_hash: str, doc: Any) -> str:
 def _extract_cached_ocr(
     file_hash: str, working_path: str, lower_name: str, doc: Any = None
 ) -> tuple[str, str, int, Decimal, int, int] | None:
-    from django.conf import settings
 
     from extractor import surreal_db
 
     if doc is None:
         return None
-    cached_ocr = (
-        surreal_db.kv_cache_get(_ocr_cache_key(file_hash, doc))
-        if (file_hash and not getattr(settings, "SURREALDB_OFFLINE", False))
-        else None
-    )
+    cached_ocr = surreal_db.kv_cache_get(_ocr_cache_key(file_hash, doc)) if (file_hash and not is_offline()) else None
     if isinstance(cached_ocr, dict) and cached_ocr.get("raw_markdown"):
         logger.info("[Worker/Stage 1] Found cached OCR result in KV Cache for file_hash %s", file_hash)
         doc_type = cached_ocr.get("document_type") or _fallback_doc_type(lower_name)

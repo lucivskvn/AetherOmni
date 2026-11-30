@@ -11,6 +11,7 @@ from django.contrib.auth.models import User
 from django.http import HttpRequest
 
 from extractor.llm_gateway import APPLICATION_JSON
+from extractor.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
 
@@ -199,7 +200,7 @@ class SupabaseAuthBackend(ModelBackend):
             # fail closed: falling back to ModelBackend would bypass the IdP
             # and leave Turnstile tokens unverified (they are only checked
             # for presence, never validated, on the local path).
-            if getattr(settings, "DEBUG", False) or getattr(settings, "SURREALDB_OFFLINE", False):
+            if getattr(settings, "DEBUG", False) or is_offline():
                 return _fallback_local_auth()
             logger.warning(
                 "[Auth] Supabase is not fully configured; refusing local password authentication in production."

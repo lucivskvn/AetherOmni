@@ -22,6 +22,7 @@ from typing import Any
 
 from django.conf import settings
 
+from extractor.surreal_offline_store import is_offline
 from extractor.task_state import (
     CANCEL_REQUESTED,
     CLOUD_TASK_NAME,
@@ -101,7 +102,7 @@ def enqueue_document_task(task_name: str, doc: Any, doc_uuid: str, countdown: in
     them by document uuid. Centralizing the branch keeps the offline flag
     out of view/task call sites.
     """
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         doc_id = doc.get("id") if isinstance(doc, dict) else getattr(doc, "id", None)
         payload = {"document_id": doc_id}
     else:
@@ -247,7 +248,7 @@ def document_task_still_queued(task_name: str | None) -> bool:
     conservatively treated as queued so a transient API error cannot trigger
     a duplicate replacement enqueue.
     """
-    if not task_name or settings.DEBUG or getattr(settings, "SURREALDB_OFFLINE", False):
+    if not task_name or settings.DEBUG or is_offline():
         return False
     try:
         from google.api_core.exceptions import NotFound

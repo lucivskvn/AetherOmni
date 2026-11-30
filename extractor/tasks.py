@@ -20,6 +20,7 @@ from typing import Any
 from django.conf import settings
 from django.utils import timezone
 
+from extractor.surreal_offline_store import is_offline
 from extractor.task_state import IN_FLIGHT_STATUSES, PENDING_OPERATION
 
 logger = logging.getLogger(__name__)
@@ -105,9 +106,11 @@ def _fail_document(doc_uuid: str, error_message: str, details: str, log_audit: b
     except Exception as exc:
         logger.debug("[Worker] Failed to broadcast status failure: %s", exc)
 
+
 def _user_facing_stage_error(stage_name: str, exc: Exception) -> str:
     """Bounded, user-safe failure summary — full tracebacks stay in logs only."""
     return f"{stage_name} failed: {exc!s}"[:500]
+
 
 def _handle_stage_failure(doc_uuid: str, stage_name: str, exception: Exception) -> None:
     """Centralised failure handler — logs traceback and delegates to _fail_document."""
@@ -124,6 +127,7 @@ def _handle_stage_failure(doc_uuid: str, stage_name: str, exception: Exception) 
         details=f"{stage_name} process failed: {exception!s}",
     )
 
+
 def _budget_gate(doc_uuid: str, stage: str) -> bool:
     """Fail the document if the monthly budget is breached before a pipeline stage."""
     try:
@@ -137,6 +141,7 @@ def _budget_gate(doc_uuid: str, stage: str) -> bool:
         )
         return False
     return True
+
 
 def _prepare_document_for_processing(doc_uuid: str) -> dict[str, Any] | None:
     """
@@ -177,12 +182,13 @@ def _prepare_document_for_processing(doc_uuid: str) -> dict[str, Any] | None:
         logger.debug("[Task/Prepare] Failed to broadcast EXTRACTING status: %s", exc)
     return doc
 
-def _get_working_path(doc_or_id: Any, download: bool = True) -> str:
-    from django.conf import settings
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+def _get_working_path(doc_or_id: Any, download: bool = True) -> str:
+
+    if is_offline():
         return _get_working_path_offline(doc_or_id, download)
     return _get_working_path_surreal(doc_or_id, download)
+
 
 def _as_doc_dict(doc: Any) -> dict[str, Any]:
     """Normalize a pipeline stage return value (model instance or dict) to a dict."""
@@ -191,6 +197,7 @@ def _as_doc_dict(doc: Any) -> dict[str, Any]:
     from extractor.surreal_db import _model_to_dict
 
     return _model_to_dict(doc)
+
 
 def _resolve_offline_source_doc(doc_or_id: Any):
     from extractor.models import SourceDocument
@@ -213,6 +220,7 @@ def _resolve_offline_source_doc(doc_or_id: Any):
     except SourceDocument.DoesNotExist, ValueError:
         raise ValueError(f"Document {doc_id} not found in SQLite")
 
+
 def _read_offline_file_bytes(doc_file) -> bytes:
     try:
         raw_open = getattr(doc_file, "open", None)
@@ -232,6 +240,7 @@ def _read_offline_file_bytes(doc_file) -> bytes:
         logger.exception("[Worker] Failed to read file from SQLite storage")
         raise
 
+
 def _get_working_path_offline(doc_or_id: Any, download: bool) -> str:
     doc = _resolve_offline_source_doc(doc_or_id)
     if not download:
@@ -248,6 +257,7 @@ def _get_working_path_offline(doc_or_id: Any, download: bool) -> str:
     with os.fdopen(fd, "wb") as f_out:
         f_out.write(content)
     return temp_path
+
 
 def _get_working_path_surreal(doc_or_id: Any, download: bool) -> str:
     import os
@@ -297,10 +307,10 @@ def _get_working_path_surreal(doc_or_id: Any, download: bool) -> str:
     blob.download_to_filename(temp_path)
     return temp_path
 
-def _get_doc_info_stage1(document_id):
-    from django.conf import settings
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+def _get_doc_info_stage1(document_id):
+
+    if is_offline():
         from extractor.models import SourceDocument
 
         try:
@@ -321,6 +331,7 @@ def _get_doc_info_stage1(document_id):
             raise ValueError(f"Document {document_id} not found in SurrealDB")
         return doc, doc.get("original_filename", "").lower(), doc.get("doc_uuid")
 
+
 def _extract_existing_raw(
     doc: Any, doc_id_display: str, working_path: str, lower_name: str
 ) -> tuple[str, str, int, Decimal, int, int] | None:
@@ -336,6 +347,7 @@ def _extract_existing_raw(
         return existing_raw, doc_type, page_cnt, Decimal("0.0"), 0, 0
     return None
 
+
 def _get_existing_or_cached_markdown(
     doc: Any, file_hash: str, doc_id_display: str, working_path: str, lower_name: str
 ) -> tuple[str, str, int, Decimal, int, int] | None:
@@ -348,11 +360,11 @@ def _get_existing_or_cached_markdown(
         return cached_res
     return None
 
+
 def _acquire_stage1_raw_markdown(
     working_path: str, lower_name: str, doc: Any, file_hash: str, doc_id_display: str
 ) -> tuple[str, str, int, Decimal, int, int]:
     """Helper to route document through cached, local, or multimodal OCR extraction."""
-    from django.conf import settings
 
     from extractor import surreal_db
 
@@ -402,7 +414,7 @@ def _acquire_stage1_raw_markdown(
     raw_md = ocr_res["raw_markdown"]
     page_cnt = _determine_actual_page_count(working_path, doc_type)
 
-    if file_hash and raw_md and not getattr(settings, "SURREALDB_OFFLINE", False):
+    if file_hash and raw_md and not is_offline():
         surreal_db.kv_cache_set(
             _ocr_cache_key(file_hash, doc),
             {"raw_markdown": raw_md, "document_type": doc_type, "page_count": page_cnt},
@@ -416,6 +428,7 @@ def _acquire_stage1_raw_markdown(
         ocr_res["input_tokens"],
         ocr_res["output_tokens"],
     )
+
 
 def _save_stage1_offline(document_id, fallback_doc, stage1_result):
     """Persist Stage 1 output only while the locked offline row still belongs to this worker."""
@@ -450,6 +463,7 @@ def _save_stage1_offline(document_id, fallback_doc, stage1_result):
 
     return surreal_db._retry_sqlite_lock(conditional_update)
 
+
 def _run_stage1(working_path: str, document_id: str | int) -> Any:
     """Stage 1: OCR / local parsing."""
     doc, lower_name, doc_id_display = _get_doc_info_stage1(document_id)
@@ -457,7 +471,7 @@ def _run_stage1(working_path: str, document_id: str | int) -> Any:
 
     stage1_result = _acquire_stage1_raw_markdown(working_path, lower_name, doc, file_hash, doc_id_display)
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         doc_ref, saved = _save_stage1_offline(document_id, doc, stage1_result)
         if saved:
             owner_id = (
@@ -492,6 +506,7 @@ def _run_stage1(working_path: str, document_id: str | int) -> Any:
     surreal_db.update_document(str(doc.get("doc_uuid")), updated_data)
     broadcast_status_change(str(doc.get("doc_uuid")), DocumentStatus.REFINING, owner_id=doc.get("uploaded_by_id"))
     return doc
+
 
 def _run_pipeline_stages(initial_doc: dict, working_path: str, doc_uuid: str) -> bool:
     initial_doc = _as_doc_dict(initial_doc)
@@ -567,6 +582,7 @@ def _run_pipeline_stages(initial_doc: dict, working_path: str, doc_uuid: str) ->
         _handle_stage_failure(doc_uuid, "Stage 3", exc)
         return False
 
+
 def process_document_task(payload: dict) -> None:
     """
     Main pipeline handler: OCR → Refinement → Embedding.
@@ -609,6 +625,7 @@ def process_document_task(payload: dict) -> None:
             logger.exception("[Worker] Double-fault! Could not save crash to DB: %s", db_err)
             raise
 
+
 def _claim_for_reembedding(doc_uuid: str) -> dict[str, Any] | None:
     claimed = surreal_db.claim_document_for_reembedding(doc_uuid)
     if not claimed:
@@ -618,8 +635,10 @@ def _claim_for_reembedding(doc_uuid: str) -> dict[str, Any] | None:
     broadcast_status_change(doc_uuid, DocumentStatus.EMBEDDING, owner_id=claimed.get("uploaded_by_id"))
     return claimed
 
+
 class _ChunkWriteFailedError(Exception):
     """recreate_chunks raised; the previous chunk set may be partially replaced."""
+
 
 def _recreate_and_embed_chunks(doc_uuid: str, doc: dict, chunks: list[str], existing_pages: int) -> int:
     if not chunks:
@@ -657,6 +676,7 @@ def _recreate_and_embed_chunks(doc_uuid: str, doc: dict, chunks: list[str], exis
     except Exception as exc:
         raise _ChunkWriteFailedError(str(exc)) from exc
     return existing_pages if existing_pages > 0 else len(chunks)
+
 
 def reembed_edited_document_task(payload: dict) -> None:
     """
@@ -728,6 +748,7 @@ def reembed_edited_document_task(payload: dict) -> None:
     finally:
         heartbeat_stop.set()
 
+
 def _handle_reembed_failure(doc_uuid, doc, exc, prior_status, chunks_replaced) -> None:
     logger.error("[Worker] Exception in re-embedding for %s", doc_uuid, exc_info=exc)
     if prior_status == DocumentStatus.COMPLETED and not chunks_replaced:
@@ -735,7 +756,9 @@ def _handle_reembed_failure(doc_uuid, doc, exc, prior_status, chunks_replaced) -
         # was aborted before writing), so the document remains usable —
         # restore COMPLETED instead of stranding a healthy doc as FAILED.
         try:
-            surreal_db.update_document(doc_uuid, {"status": DocumentStatus.COMPLETED, "error_message": "", PENDING_OPERATION: ""})
+            surreal_db.update_document(
+                doc_uuid, {"status": DocumentStatus.COMPLETED, "error_message": "", PENDING_OPERATION: ""}
+            )
             broadcast_status_change(doc_uuid, DocumentStatus.COMPLETED, owner_id=doc.get("uploaded_by_id"))
         except Exception as restore_err:
             logger.warning("[Worker] Failed to restore COMPLETED status for %s: %s", doc_uuid, restore_err)

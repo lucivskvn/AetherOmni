@@ -21,6 +21,7 @@ from django.utils import timezone
 from extractor import surreal_db
 from extractor.document_projection import resolve_user_by_id
 from extractor.models import AuditAction, DocumentStatus, SourceDocument
+from extractor.surreal_offline_store import is_offline
 from extractor.task_state import (
     CANCEL_REQUESTED,
     CLOUD_TASK_NAME,
@@ -35,9 +36,8 @@ logger = logging.getLogger(__name__)
 
 
 def _resolve_local_doc_obj(doc_uuid):
-    from django.conf import settings
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         from extractor.models import SourceDocument
 
         try:
@@ -181,14 +181,11 @@ def _fetch_expired_docs_surreal(now_str, surreal_db):
 
 
 def _fetch_stale_docs(stale_threshold, stale_threshold_str, surreal_db):
-    from django.conf import settings
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         from extractor.models import SourceDocument
 
-        stale_qs = SourceDocument.objects.filter(
-            status__in=IN_FLIGHT_STATUSES, updated_at__lte=stale_threshold
-        )
+        stale_qs = SourceDocument.objects.filter(status__in=IN_FLIGHT_STATUSES, updated_at__lte=stale_threshold)
         return [surreal_db._model_to_dict(d) for d in stale_qs]
     stale_sql = "SELECT * FROM documents WHERE status INSIDE $states AND updated_at <= <datetime> $threshold;"
     return surreal_db._first_result(
@@ -203,7 +200,6 @@ def cleanup_expired_documents_task(_payload: dict | None = None) -> None:
     Purges expired SurrealDB RAG cache entries.
     Writes audit entries for each purged document.
     """
-    from django.conf import settings
 
     from extractor import surreal_db
 
@@ -211,7 +207,7 @@ def cleanup_expired_documents_task(_payload: dict | None = None) -> None:
     now = timezone.now()
     now_str = format_datetime(now)
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         expired_docs, hash_counts = _fetch_expired_docs_offline(now, surreal_db)
     else:
         expired_docs, hash_counts = _fetch_expired_docs_surreal(now_str, surreal_db)
@@ -266,10 +262,9 @@ def _reconcile_source_assets(surreal_db, limit: int = 200) -> None:
     objects. Bounded per run; tombstoned rows leave the active set so the
     oldest-first scan rotates through the corpus.
     """
-    from django.conf import settings
     from django.core.files.storage import default_storage
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         return
 
     try:
@@ -370,7 +365,6 @@ def _reap_auto_retry(doc: dict, doc_uuid: str, task_name: str, retry_count: int,
         )
         return False
     try:
-
         cloud_tasks.enqueue_document_task(task_name, doc, doc_uuid)
         try:
             broadcast_status_change(str(doc_uuid), DocumentStatus.PENDING, owner_id=doc.get("uploaded_by_id"))

@@ -7,6 +7,7 @@ reports the specific contract that was violated.
 
 import contextlib
 import io
+from pathlib import Path
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
@@ -53,19 +54,8 @@ class ReliabilityContractsMainTestCase(SimpleTestCase):
 
     def test_main_reports_violated_contract(self):
         real_read = contracts._read
-        view_paths = {
-            "extractor/views.py",
-            "extractor/view_common.py",
-            "extractor/view_dashboard.py",
-            "extractor/view_upload.py",
-            "extractor/view_documents.py",
-            "extractor/view_exports.py",
-            "extractor/view_rag.py",
-            "extractor/view_admin.py",
-            "extractor/view_auth.py",
-            "extractor/view_quiz.py",
-            "extractor/view_misc.py",
-        }
+        view_dir = Path(contracts.ROOT) / "extractor" / "views"
+        view_paths = {str(path.relative_to(contracts.ROOT)) for path in view_dir.glob("*.py")} | {"extractor/views.py"}
 
         def doctored_read(relative_path):
             if relative_path in view_paths:

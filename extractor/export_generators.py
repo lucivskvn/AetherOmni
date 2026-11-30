@@ -28,10 +28,10 @@ from datetime import UTC, datetime
 from io import BytesIO
 from typing import Any
 
-from django.conf import settings
 from django.utils.text import slugify
 
 from extractor.file_markup import _build_yaml_frontmatter, _get_doc_field_str
+from extractor.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
 
@@ -251,7 +251,7 @@ def _get_surreal_docs(document_ids, user, actor_id: str | None = None):
 
 def _get_export_docs(document_ids, user, actor_id: str | None = None):
     """Backend-neutral document fetch for export pipelines (offline ORM vs SurrealDB)."""
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         return _get_offline_docs(document_ids, user)
     return _get_surreal_docs(document_ids, user, actor_id=actor_id)
 
@@ -400,7 +400,7 @@ def _get_doc_chunks(doc: Any, doc_uuid: str, limit: int) -> list[dict[str, Any]]
 
     from extractor import surreal_db
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         return _offline_doc_chunks(doc)[:limit]
 
     try:
@@ -420,7 +420,7 @@ def _iter_all_doc_chunks(doc: Any, doc_uuid: str):
     """
     from extractor import surreal_db
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         yield from _offline_doc_chunks(doc)
         return
 

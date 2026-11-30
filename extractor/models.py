@@ -8,6 +8,7 @@ from django.contrib.auth.models import User
 from django.db import models
 from django.db.models import JSONField
 
+from extractor.surreal_offline_store import is_offline
 from extractor.utils import KEY_CSRF_TRUSTED_ORIGINS
 
 logger = logging.getLogger(__name__)
@@ -140,9 +141,8 @@ class SystemSettings(models.Model):
 
     @classmethod
     def get_settings(cls):
-        from django.conf import settings
 
-        if not getattr(settings, "SURREALDB_OFFLINE", False):
+        if not is_offline():
             from decimal import Decimal
 
             from extractor import surreal_db
@@ -180,7 +180,7 @@ class SystemSettings(models.Model):
                     # A malformed remote payload must not silently degrade to
                     # Django defaults (e.g. the $10 budget fallback) in prod.
                     logger.error("[SystemSettings] Malformed SurrealDB settings payload: %s", e)
-                    if not getattr(settings, "SURREALDB_OFFLINE", False):
+                    if not is_offline():
                         raise RuntimeError(
                             "System settings payload is malformed; refusing to fall back to local defaults."
                         ) from e
@@ -319,10 +319,9 @@ class MonthlySpendLog(models.Model):
     @classmethod
     def add_cost(cls, date, cost: Decimal, in_tok: int = 0, out_tok: int = 0) -> bool:
         """Thread-safe upsert: add cost to the specified year/month bucket."""
-        from django.conf import settings
 
         year, month = date.year, date.month
-        if not getattr(settings, "SURREALDB_OFFLINE", False):
+        if not is_offline():
             return cls._add_cost_surreal(year, month, cost, in_tok, out_tok)
         return cls._add_cost_django(year, month, cost, in_tok, out_tok)
 
@@ -331,9 +330,7 @@ class MonthlySpendLog(models.Model):
         """Return the total spend for the given calendar month."""
         from decimal import Decimal as D
 
-        from django.conf import settings
-
-        if not getattr(settings, "SURREALDB_OFFLINE", False):
+        if not is_offline():
             import json
 
             from extractor import surreal_db
@@ -416,9 +413,8 @@ def purge_rag_cache():
     Purges all cached query/answer pairs from the SurrealDB rag_cache table
     and wipes exact-match KV cache entries with the 'rag_search_cache:' prefix.
     """
-    from django.conf import settings
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         return
     try:
         from extractor import surreal_db
@@ -438,9 +434,8 @@ def flush_cost_to_monthly_log(sender, instance, **kwargs):
     the mirrored Django row. Keeping this signal offline-only prevents one
     production deletion from incrementing the monthly ledger twice.
     """
-    from django.conf import settings
 
-    if not getattr(settings, "SURREALDB_OFFLINE", False):
+    if not is_offline():
         return
     if instance.cost_usd and instance.cost_usd > 0:
         # Attribute to last pipeline activity, matching the live-spend budget
@@ -469,11 +464,9 @@ def _delete_orphaned_document_blob(instance) -> None:
     if not object_name:
         return
     try:
-        from django.conf import settings
-
         from extractor import surreal_db
 
-        if getattr(settings, "SURREALDB_OFFLINE", False):
+        if is_offline():
             still_referenced = (
                 SourceDocument.objects.filter(file_hash=instance.file_hash).exclude(pk=instance.pk).exists()
             )
@@ -505,9 +498,8 @@ def invalidate_rag_cache_on_save(sender, instance, **kwargs):
     """
     if instance.status != DocumentStatus.COMPLETED:
         return
-    from django.conf import settings
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         return
     try:
         from extractor import surreal_db
@@ -528,9 +520,8 @@ def invalidate_rag_cache_on_save(sender, instance, **kwargs):
 
 @receiver(post_delete, sender=SourceDocument)
 def invalidate_rag_cache_on_delete(sender, instance, **kwargs):
-    from django.conf import settings
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         return
     surreal_deleted = False
     try:

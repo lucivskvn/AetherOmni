@@ -16,6 +16,7 @@ from typing import Any
 
 from django.core.exceptions import ValidationError
 
+from extractor.surreal_offline_store import is_offline
 from extractor.views.view_json import parse_datetime
 
 logger = logging.getLogger("extractor.views")
@@ -177,9 +178,8 @@ def _doc_owner_id(doc: Any) -> str | None:
 def _wrap_surreal_doc(d, users_map=None):
     if not d:
         return None
-    from django.conf import settings
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         offline_doc = _get_offline_surreal_doc(d.get("doc_uuid") or d.get("id"))
         if offline_doc is not None:
             return offline_doc

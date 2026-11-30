@@ -23,6 +23,7 @@ from extractor.document_chunking import build_chunk_payload, chunk_document_sema
 from extractor.llm_gateway import check_budget_and_api_limit, run_stage2_editorial_refinement
 from extractor.models import DocumentStatus
 from extractor.rag import generate_surreal_embeddings
+from extractor.surreal_offline_store import is_offline
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME
 from extractor.tasks_parsing import _chunk_size_for_language, _parse_yaml_metadata, _split_markdown_into_chunks
 from extractor.utils import broadcast_status_change, format_datetime
@@ -179,7 +180,7 @@ def _execute_stage2_chunks_refinement(
 
     refined_markdown = "\n\n---\n\n".join(p for p in refined_parts if p.strip())
 
-    if file_hash and refined_markdown and not getattr(settings, "SURREALDB_OFFLINE", False):
+    if file_hash and refined_markdown and not is_offline():
         surreal_db.kv_cache_set(
             f"refine:{file_hash}",
             {
@@ -211,11 +212,7 @@ def _run_stage2(raw_markdown: str, doc_uuid: str) -> dict[str, Any]:
     ) or ""
     existing_yaml = (doc.get("yaml_metadata") if isinstance(doc, dict) else getattr(doc, "yaml_metadata", None)) or ""
     file_hash = (doc.get("file_hash") if isinstance(doc, dict) else getattr(doc, "file_hash", None)) or ""
-    cached_refine = (
-        surreal_db.kv_cache_get(f"refine:{file_hash}")
-        if (file_hash and not getattr(settings, "SURREALDB_OFFLINE", False))
-        else None
-    )
+    cached_refine = surreal_db.kv_cache_get(f"refine:{file_hash}") if (file_hash and not is_offline()) else None
 
     if len(existing_refined.strip()) > 20 and len(existing_yaml.strip()) > 5:
         logger.info("[Worker/Stage 2] Reusing existing refined_markdown for Document UUID: %s", doc_uuid)
@@ -449,5 +446,3 @@ def _start_pipeline_heartbeat(doc_uuid: str) -> threading.Event:
 
     threading.Thread(target=_beat, daemon=True, name=f"doc-hb-{doc_uuid}").start()
     return stop
-
-

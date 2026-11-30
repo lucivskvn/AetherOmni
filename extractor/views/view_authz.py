@@ -10,19 +10,18 @@ from __future__ import annotations
 
 import logging
 
-from django.conf import settings
-
 from extractor import surreal_db
+from extractor.surreal_offline_store import is_offline
 from extractor.views.view_doc_projection import _build_users_map, _wrap_surreal_doc
 
-logger = logging.getLogger("extractor.views")
+logger = logging.getLogger(__package__)
 
 
 def get_request_actor_id(request) -> str:
     """Return the durable Supabase subject in production, not a local Django PK."""
     if not request.user.is_authenticated:
         return ""
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         return str(request.user.id)
     supabase_id = request.session.get("supabase_user_id")
     if not supabase_id:

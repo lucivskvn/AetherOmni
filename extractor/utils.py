@@ -32,6 +32,8 @@ from dataclasses import dataclass
 from datetime import UTC
 from typing import Any
 
+from extractor.surreal_offline_store import is_offline
+
 logger = logging.getLogger(__name__)
 
 ISO_8601_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
@@ -143,7 +145,7 @@ def log_audit_event(event: AuditEvent) -> None:
     # production audit reads go to SurrealDB — so skip the wasted INSERT and
     # its unbounded growth in production (AUD-265).
 
-    if getattr(settings, "SURREALDB_OFFLINE", False) or getattr(settings, "DEBUG", False):
+    if is_offline() or getattr(settings, "DEBUG", False):
         _write_sqlite_audit(event, AuditLog)
 
     # Leg 2: SurrealDB audit_logs table

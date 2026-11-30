@@ -13,7 +13,7 @@ import logging
 from datetime import datetime
 from decimal import Decimal
 
-from django.conf import settings
+from extractor.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
 
@@ -164,7 +164,7 @@ def _flush_document_cost(doc) -> bool:
 
     input_tokens = doc.get("input_tokens") or 0
     output_tokens = doc.get("output_tokens") or 0
-    if not getattr(settings, "SURREALDB_OFFLINE", False):
+    if not is_offline():
         doc_uuid = str(doc.get("doc_uuid") or "")
         if not doc_uuid:
             logger.warning("[SurrealDB] event=surrealdb_missing_document_uuid")
@@ -191,7 +191,7 @@ def log_audit(
     """Write an audit log entry to SurrealDB."""
     from extractor import surreal_db
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
+    if is_offline():
         # Offline audit persistence is handled by log_audit_event's Django ORM
         # leg; writing here would only produce swallowed failures (AUD-371).
         return

@@ -16,6 +16,7 @@ from django.views.decorators.cache import never_cache
 
 from extractor.models import AuditAction
 from extractor.request_utils import get_client_ip
+from extractor.surreal_offline_store import is_offline
 from extractor.utils import KNATIVE_MIN_SCALE
 from extractor.views import view_common
 
@@ -216,7 +217,7 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
 
         # Preflight health check
         health_status = check_service_dependencies_health()
-        if not health_status.get("surrealdb") and not getattr(settings, "SURREALDB_OFFLINE", False):
+        if not health_status.get("surrealdb") and not is_offline():
             messages.warning(request, "Preflight alert: SurrealDB is currently offline or unreachable.")
 
         # Resolve which service to scale on GCP. Reject names that sanitize
