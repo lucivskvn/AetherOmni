@@ -4,43 +4,43 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase, override_settings
 
-from extractor import surreal_audit, surreal_cache, surreal_db, surreal_exam, surreal_provenance
+from extractor import surreal_audit, surreal_db, surreal_exam, surreal_provenance, surreal_rate_limit
 
 
 class RateLimitResultParsingTests(SimpleTestCase):
     def test_extract_stmt_decision_bool_passthrough(self):
-        self.assertIs(surreal_cache._extract_stmt_decision(True, 10), True)
-        self.assertIs(surreal_cache._extract_stmt_decision(False, 10), False)
+        self.assertIs(surreal_rate_limit._extract_stmt_decision(True, 10), True)
+        self.assertIs(surreal_rate_limit._extract_stmt_decision(False, 10), False)
 
     def test_extract_stmt_decision_list_of_bool(self):
-        self.assertIs(surreal_cache._extract_stmt_decision([True], 10), True)
-        self.assertIs(surreal_cache._extract_stmt_decision([False, True], 10), False)
+        self.assertIs(surreal_rate_limit._extract_stmt_decision([True], 10), True)
+        self.assertIs(surreal_rate_limit._extract_stmt_decision([False, True], 10), False)
 
     def test_extract_stmt_decision_request_count_threshold(self):
         within = [{"request_count": 3}]
         over = [{"request_count": 11}]
-        self.assertIs(surreal_cache._extract_stmt_decision(within, 10), True)
-        self.assertIs(surreal_cache._extract_stmt_decision(over, 10), False)
+        self.assertIs(surreal_rate_limit._extract_stmt_decision(within, 10), True)
+        self.assertIs(surreal_rate_limit._extract_stmt_decision(over, 10), False)
 
     def test_extract_stmt_decision_unrecognized_shapes(self):
-        self.assertIsNone(surreal_cache._extract_stmt_decision(None, 10))
-        self.assertIsNone(surreal_cache._extract_stmt_decision("yes", 10))
-        self.assertIsNone(surreal_cache._extract_stmt_decision([{"other": 1}], 10))
-        self.assertIsNone(surreal_cache._extract_stmt_decision([], 10))
+        self.assertIsNone(surreal_rate_limit._extract_stmt_decision(None, 10))
+        self.assertIsNone(surreal_rate_limit._extract_stmt_decision("yes", 10))
+        self.assertIsNone(surreal_rate_limit._extract_stmt_decision([{"other": 1}], 10))
+        self.assertIsNone(surreal_rate_limit._extract_stmt_decision([], 10))
 
     def test_parse_rate_limit_transaction_result_bool(self):
-        self.assertIs(surreal_cache._parse_rate_limit_transaction_result(True, 10), True)
+        self.assertIs(surreal_rate_limit._parse_rate_limit_transaction_result(True, 10), True)
 
     def test_parse_rate_limit_transaction_result_dict_result(self):
         res = [{"result": [{"request_count": 2}]}]
-        self.assertIs(surreal_cache._parse_rate_limit_transaction_result(res, 10), True)
+        self.assertIs(surreal_rate_limit._parse_rate_limit_transaction_result(res, 10), True)
 
     def test_parse_rate_limit_transaction_result_scans_candidates(self):
         res = [{"status": "OK"}, {"result": False}]
-        self.assertIs(surreal_cache._parse_rate_limit_transaction_result(res, 10), False)
+        self.assertIs(surreal_rate_limit._parse_rate_limit_transaction_result(res, 10), False)
 
     def test_parse_rate_limit_transaction_result_no_decision(self):
-        self.assertIsNone(surreal_cache._parse_rate_limit_transaction_result([{"x": 1}], 10))
+        self.assertIsNone(surreal_rate_limit._parse_rate_limit_transaction_result([{"x": 1}], 10))
 
 
 class MonthlySpendLedgerTests(SimpleTestCase):
