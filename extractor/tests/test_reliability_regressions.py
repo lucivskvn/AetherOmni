@@ -403,7 +403,7 @@ class DurableDeliveryTests(SimpleTestCase):
     @patch("extractor.surreal_db.update_document_if_status")
     def test_reaper_clears_cancel_requested_flag(self, mock_update, mock_enqueue):
         from extractor.task_state import CANCEL_REQUESTED
-        from extractor.tasks import _reap_single_stale_doc
+        from extractor.tasks_maintenance import _reap_single_stale_doc
 
         mock_update.return_value = {"doc_uuid": "test-uuid-reap", "status": "PENDING"}
         doc = {
@@ -431,7 +431,7 @@ class DurableDeliveryTests(SimpleTestCase):
     def test_reaper_skips_reenqueue_when_document_changed_state(self, mock_update, mock_enqueue):
         """CAS guard: a worker that completed the doc after the scan must not
         be overwritten with PENDING or receive a duplicate processing task."""
-        from extractor.tasks import _reap_single_stale_doc
+        from extractor.tasks_maintenance import _reap_single_stale_doc
 
         mock_update.return_value = None
         doc = {
@@ -466,7 +466,7 @@ class DurableDeliveryTests(SimpleTestCase):
         # called_args: (client, model, contents=...)
         self.assertEqual(called_args[1], MODEL_GEMINI_FLASH_LITE)
 
-    @patch("extractor.tasks._record_memory_distill_spend")
+    @patch("extractor.tasks_maintenance._record_memory_distill_spend")
     @patch("extractor.llm_gateway._init_refinement_client")
     @patch("extractor.llm_gateway.execute_generate_content_with_fallback")
     @patch("extractor.rag.generate_surreal_embeddings")

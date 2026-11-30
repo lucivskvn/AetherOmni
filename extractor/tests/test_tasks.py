@@ -336,11 +336,11 @@ class ResilienceAndSafetyTestCase(TestCase):
 class CleanupExpiredDocumentsTestCase(TestCase):
     """Verifies reference-counted document garbage disposal and query optimization."""
 
-    @patch("extractor.tasks._resolve_local_doc_obj", return_value=None)
-    @patch("extractor.tasks.default_storage.exists", return_value=True)
-    @patch("extractor.tasks.default_storage.delete", side_effect=OSError("storage unavailable"))
+    @patch("extractor.tasks_maintenance._resolve_local_doc_obj", return_value=None)
+    @patch("extractor.tasks_maintenance.default_storage.exists", return_value=True)
+    @patch("extractor.tasks_maintenance.default_storage.delete", side_effect=OSError("storage unavailable"))
     def test_cleanup_retains_record_when_storage_delete_fails(self, _delete, _exists, _resolve):
-        from extractor.tasks import _cleanup_single_expired_doc
+        from extractor.tasks_maintenance import _cleanup_single_expired_doc
 
         surreal = MagicMock()
         retained = _cleanup_single_expired_doc(
@@ -483,7 +483,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
     @patch("extractor.cloud_tasks.enqueue")
     @patch("extractor.surreal_db.update_document_if_status")
     def test_reap_single_stale_doc_skips_cancelled_doc(self, mock_update, mock_enqueue):
-        from extractor.tasks import _reap_single_stale_doc
+        from extractor.tasks_maintenance import _reap_single_stale_doc
 
         mock_update.return_value = {"doc_uuid": "doc-cancelled-123", "status": "FAILED"}
         doc = {
@@ -510,14 +510,14 @@ class CleanupExpiredDocumentsTestCase(TestCase):
             allowed_statuses=["PENDING", "EXTRACTING", "REFINING", "EMBEDDING"],
         )
 
-    @patch("extractor.tasks.log_audit_event")
-    @patch("extractor.tasks._delete_physical_file", return_value=True)
+    @patch("extractor.tasks_maintenance.log_audit_event")
+    @patch("extractor.tasks_maintenance._delete_physical_file", return_value=True)
     @patch("extractor.surreal_db.delete_chunks")
     @patch("extractor.surreal_db.delete_document")
     def test_cleanup_single_expired_doc_passes_actor_id(
         self, mock_del_doc, mock_del_chunks, mock_del_file, mock_log_audit
     ):
-        from extractor.tasks import _cleanup_single_expired_doc
+        from extractor.tasks_maintenance import _cleanup_single_expired_doc
 
         mock_db = MagicMock()
         doc = {
@@ -539,7 +539,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
     @patch("django.core.files.storage.default_storage.delete")
     @patch("django.core.files.storage.default_storage.exists", return_value=True)
     def test_delete_physical_file_sanitizes_paths(self, mock_exists, mock_delete):
-        from extractor.tasks import _delete_physical_file
+        from extractor.tasks_maintenance import _delete_physical_file
 
         # Case 1: Empty or whitespace path without doc_obj should return True and not call storage.exists
         self.assertTrue(_delete_physical_file(None, "", "hash1"))
@@ -552,16 +552,16 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         mock_exists.assert_called_once_with("uploads/test.pdf")
         mock_delete.assert_called_once_with("uploads/test.pdf")
 
-    @patch("extractor.tasks.broadcast_status_change")
+    @patch("extractor.tasks_maintenance.broadcast_status_change")
     @patch("extractor.cloud_tasks.cancel_document_task")
-    @patch("extractor.tasks.log_audit_event")
-    @patch("extractor.tasks._delete_physical_file", return_value=True)
+    @patch("extractor.tasks_maintenance.log_audit_event")
+    @patch("extractor.tasks_maintenance._delete_physical_file", return_value=True)
     @patch("extractor.surreal_db.delete_chunks")
     @patch("extractor.surreal_db.delete_document")
     def test_cleanup_single_expired_doc_cancels_inflight_task(
         self, mock_del_doc, mock_del_chunks, mock_del_file, mock_log_audit, mock_cancel_task, mock_bcast
     ):
-        from extractor.tasks import _cleanup_single_expired_doc
+        from extractor.tasks_maintenance import _cleanup_single_expired_doc
 
         mock_db = MagicMock()
         mock_db.get_document.return_value = {"cloud_task_name": "task-abc"}
