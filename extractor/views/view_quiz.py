@@ -7,7 +7,8 @@ from django.contrib.auth.mixins import LoginRequiredMixin
 from django.http import HttpResponse, JsonResponse
 from django.views import View
 
-from extractor import surreal_db, view_common
+from extractor import surreal_db
+from extractor.views import view_common
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 

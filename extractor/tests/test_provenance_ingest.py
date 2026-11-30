@@ -253,7 +253,8 @@ class ProvenanceIngestTests(TestCase):
 
         from django.test import RequestFactory, override_settings
 
-        from extractor import surreal_db, view_common, views
+        from extractor import surreal_db, views
+        from extractor.views import view_common
 
         surreal_offline_store.offline_korda_sources.clear()
         surreal_offline_store.offline_korda_anchors.clear()

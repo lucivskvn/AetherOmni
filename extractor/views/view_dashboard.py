@@ -14,8 +14,9 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.cache import never_cache
 
-from extractor import surreal_db, view_common
+from extractor import surreal_db
 from extractor.currency import format_localized_cost, get_locale_currency_details
+from extractor.views import view_common
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 

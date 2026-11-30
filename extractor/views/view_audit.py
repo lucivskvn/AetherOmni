@@ -13,8 +13,9 @@ from django.db.models import Q
 from django.shortcuts import render
 from django.views import View
 
-from extractor import surreal_db, view_common
+from extractor import surreal_db
 from extractor.models import AuditAction, AuditLog
+from extractor.views import view_common
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 

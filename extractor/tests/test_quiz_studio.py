@@ -161,7 +161,8 @@ class QuizStudioTests(SimpleTestCase):
 
         from django.test import RequestFactory
 
-        from extractor import view_common, views
+        from extractor import views
+        from extractor.views import view_common
 
         rf = RequestFactory()
         req = rf.post(
@@ -187,7 +188,8 @@ class QuizStudioTests(SimpleTestCase):
 
         from django.test import RequestFactory
 
-        from extractor import view_common, views
+        from extractor import views
+        from extractor.views import view_common
 
         rf = RequestFactory()
         user = SimpleNamespace(is_authenticated=True, id=1, username="u1")
@@ -238,7 +240,8 @@ class QuizStudioTests(SimpleTestCase):
 
         from django.test import RequestFactory, override_settings
 
-        from extractor import surreal_db, view_common, views
+        from extractor import surreal_db, views
+        from extractor.views import view_common
 
         surreal_offline_store.offline_korda_exam_items.clear()
         rf = RequestFactory()
@@ -280,7 +283,8 @@ class QuizStudioTests(SimpleTestCase):
 
         from django.test import RequestFactory, override_settings
 
-        from extractor import surreal_db, view_common, views
+        from extractor import surreal_db, views
+        from extractor.views import view_common
 
         surreal_offline_store.offline_korda_exam_items.clear()
         surreal_offline_store.offline_korda_attempts.clear()

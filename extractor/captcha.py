@@ -1,7 +1,7 @@
 """Shared CAPTCHA verification helpers.
 
 Leaf module with no extractor imports so both the auth backend
-(``extractor.auth``) and the auth views (``extractor.view_auth``) can use it
+(``extractor.auth``) and the auth views (``extractor.views.view_auth``) can use it
 without a view<->backend cycle.
 """
 

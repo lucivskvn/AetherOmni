@@ -10,7 +10,6 @@ from django.shortcuts import redirect
 from django.utils import timezone
 from django.views import View
 
-from extractor import view_common
 from extractor.export_generators import (
     generate_curated_csv_bundle,
     generate_curated_sqlite_bundle,
@@ -21,6 +20,7 @@ from extractor.export_generators import (
 from extractor.models import AuditAction
 from extractor.request_utils import get_client_ip
 from extractor.utils import HEADER_CACHE_PRIVATE_NO_TRANSFORM, HEADER_X_CONTENT_TYPE_OPTIONS
+from extractor.views import view_common
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 

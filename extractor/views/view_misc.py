@@ -6,8 +6,8 @@ from django.conf import settings
 from django.http import HttpResponse, JsonResponse
 from django.views.decorators.http import require_http_methods
 
-from extractor import view_common
 from extractor.context_processors import resolve_commit_sha, resolve_release_version
+from extractor.views import view_common
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 

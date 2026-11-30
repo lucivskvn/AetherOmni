@@ -165,7 +165,7 @@ class ViewsTestCase(TestCase):
         self.assertEqual(UserMemory.objects.count(), 0)
         self.assertEqual(MonthlySpendLog.objects.count(), 0)
 
-    @patch("extractor.view_rag.query_semantic_knowledge_rag")
+    @patch("extractor.views.view_rag.query_semantic_knowledge_rag")
     def test_document_rag_search_view_success(self, mock_rag):
         mock_rag.return_value = {"answer": "This is a mock search answer.", "sources": []}
         response = self.client.get(reverse("rag_search") + "?q=test-query")
@@ -182,7 +182,7 @@ class ViewsTestCase(TestCase):
         response = self.client.post(reverse("export_zip"))
         self.assertEqual(response.status_code, 302)
 
-    @patch("extractor.view_exports.generate_curated_zip_bundle")
+    @patch("extractor.views.view_exports.generate_curated_zip_bundle")
     def test_export_zip_view_success(self, mock_zip):
         from django.core.cache import cache
 
@@ -197,7 +197,7 @@ class ViewsTestCase(TestCase):
         response = self.client.post(reverse("export_sft_jsonl"))
         self.assertEqual(response.status_code, 302)
 
-    @patch("extractor.view_exports.generate_sft_jsonl_bundle")
+    @patch("extractor.views.view_exports.generate_sft_jsonl_bundle")
     def test_export_sft_jsonl_success(self, mock_jsonl):
         from django.core.cache import cache
 
@@ -208,7 +208,7 @@ class ViewsTestCase(TestCase):
         self.assertEqual(response["Content-Type"], "application/x-jsonlines")
         self.assertIn(b'{"prompt": "Q"', response.content)
 
-    @patch("extractor.view_exports.generate_sft_dataset_pairs")
+    @patch("extractor.views.view_exports.generate_sft_dataset_pairs")
     def test_sft_dataset_preview_success(self, mock_pairs):
         mock_pairs.return_value = [
             {"prompt": "Test Question", "completion": "Test Answer", "metadata": {"page_number": 1}}
@@ -220,7 +220,7 @@ class ViewsTestCase(TestCase):
         self.assertEqual(data["count"], 1)
         self.assertEqual(data["pairs"][0]["prompt"], "Test Question")
 
-    @patch("extractor.view_exports.generate_sft_dataset_pairs")
+    @patch("extractor.views.view_exports.generate_sft_dataset_pairs")
     def test_sft_dataset_preview_error(self, mock_pairs):
         mock_pairs.side_effect = ValueError("Document chunk not found")
         response = self.client.get(reverse("sft_dataset_preview", args=[self.doc.uuid]))
@@ -250,7 +250,7 @@ class ViewsTestCase(TestCase):
         response = self.client.post(reverse("upload_document"))
         self.assertEqual(response.status_code, 302)
 
-    @patch("extractor.view_upload.calculate_file_sha256")
+    @patch("extractor.views.view_upload.calculate_file_sha256")
     @patch("extractor.cloud_tasks.enqueue")
     def test_upload_view_post_success(self, mock_enqueue, mock_sha256):
         mock_sha256.return_value = "mock-hash-fresh-upload"
@@ -265,7 +265,7 @@ class ViewsTestCase(TestCase):
             self.assertEqual(new_doc.status, "PENDING")
             mock_enqueue.assert_called_once_with("process_document", {"document_id": new_doc.id})
 
-    @patch("extractor.view_upload.calculate_file_sha256")
+    @patch("extractor.views.view_upload.calculate_file_sha256")
     @patch("extractor.surreal_db.clone_chunks")
     @patch("extractor.cloud_tasks.enqueue")
     def test_upload_view_post_does_not_clone_an_unowned_duplicate(self, mock_enqueue, mock_clone_chunks, mock_sha256):
@@ -1105,7 +1105,7 @@ class StableSupabaseIdentityTestCase(TestCase):
             _parse_surreal_audit_details({"metadata": '{"details": "Serialized event"}'}), "Serialized event"
         )
 
-    @patch("extractor.view_common._build_users_map")
+    @patch("extractor.views.view_common._build_users_map")
     @patch("extractor.surreal_db._run")
     @patch("extractor.surreal_db._first_result")
     @patch("extractor.surreal_db.get_document")
@@ -1157,7 +1157,7 @@ class DeploymentControllerViewTestCase(TestCase):
 
     def setUp(self):
         # The deployment console caches GCP reads for ~60s; reset between tests.
-        from extractor import view_deployment
+        from extractor.views import view_deployment
 
         view_deployment._GCP_CONSOLE_CACHE.clear()
         self.admin = User.objects.create_superuser(username="depadmin", password="password123")
@@ -1834,7 +1834,7 @@ class BulkDocumentActionTestCase(TestCase):
         # Verify they are deleted from DB
         self.assertEqual(SourceDocument.objects.filter(id__in=[self.doc1.id, self.doc2.id]).count(), 0)
 
-    @patch("extractor.view_documents._delete_single_document", side_effect=[RuntimeError("storage unavailable"), None])
+    @patch("extractor.views.view_documents._delete_single_document", side_effect=[RuntimeError("storage unavailable"), None])
     def test_bulk_delete_continues_after_individual_failure(self, mock_delete):
         self.client.force_login(self.user)
 
@@ -1922,7 +1922,7 @@ class CoreDesignHardeningTests(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertFalse(hasattr(SystemSettings.get_settings(), "openrouter_api_key"))
 
-    @patch("extractor.view_rag.query_semantic_knowledge_rag")
+    @patch("extractor.views.view_rag.query_semantic_knowledge_rag")
     def test_document_rag_search_view_with_document_ids(self, mock_rag):
         mock_rag.return_value = {"answer": "this is filtered answer", "sources": []}
         response = self.client.get(reverse("rag_search") + "?q=filtered-query&document_ids=5,12")
@@ -1931,7 +1931,7 @@ class CoreDesignHardeningTests(TestCase):
             "filtered-query", document_ids=[5, 12], top_k=5, user=self.user, actor_id=str(self.user.id)
         )
 
-    @patch("extractor.view_rag.query_semantic_knowledge_rag")
+    @patch("extractor.views.view_rag.query_semantic_knowledge_rag")
     def test_document_rag_search_view_bounds_query_and_document_ids(self, mock_rag):
         mock_rag.return_value = {"answer": "bounded", "sources": []}
         many_ids = ",".join(str(i) for i in range(200))
@@ -2516,7 +2516,7 @@ class ViewsExceptionPathsTestCase(TestCase):
         data = response.json()
         self.assertIn("Cannot cancel document in terminal state", data.get("error", ""))
 
-    @patch("extractor.view_documents.broadcast_status_change")
+    @patch("extractor.views.view_documents.broadcast_status_change")
     def test_document_cancel_inflight_success(self, mock_broadcast):
         """Verify DocumentCancelView cancels an in-flight extracting document."""
         user = User.objects.create_user(username="cancel_inflight_tester", password="Password123!")
@@ -2666,7 +2666,7 @@ class DashboardFilterRobustnessTest(TestCase):
     def test_filter_dashboard_docs_tolerates_non_string_fields(self):
         from types import SimpleNamespace
 
-        from extractor.view_dashboard import _filter_dashboard_docs
+        from extractor.views.view_dashboard import _filter_dashboard_docs
 
         doc = SimpleNamespace(
             title="Report",
@@ -2689,11 +2689,11 @@ class AuthorizedWrappedDocTest(TestCase):
         from types import SimpleNamespace
         from unittest.mock import patch
 
-        from extractor import view_common
+        from extractor.views import view_common
 
         request = SimpleNamespace(user=SimpleNamespace(is_authenticated=True, is_staff=False, is_superuser=False, id=1))
         raw = {"doc_uuid": "doc-1", "uploaded_by_id": uploaded_by_id, "title": "Secret"}
-        with patch("extractor.view_common.surreal_db.get_document", return_value=raw):
+        with patch("extractor.views.view_common.surreal_db.get_document", return_value=raw):
             return view_common._get_authorized_wrapped_doc(request, "doc-1", allow_unowned=allow_unowned)
 
     def test_other_tenants_doc_is_not_treated_as_unowned(self):

@@ -14,10 +14,10 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.cache import never_cache
 
-from extractor import view_common
 from extractor.models import AuditAction
 from extractor.request_utils import get_client_ip
 from extractor.utils import KNATIVE_MIN_SCALE
+from extractor.views import view_common
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 

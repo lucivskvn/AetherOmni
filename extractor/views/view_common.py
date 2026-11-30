@@ -13,12 +13,12 @@ import logging
 from extractor import surreal_db
 from extractor.request_utils import get_client_ip
 from extractor.utils import ISO_8601_FORMAT as ISO_8601_FORMAT, format_datetime as format_datetime
-from extractor.view_authz import (  # noqa: F401
+from extractor.views.view_authz import (  # noqa: F401
     _get_authorized_wrapped_doc,
     _is_doc_owner_or_staff,
     get_request_actor_id,
 )
-from extractor.view_doc_projection import (  # noqa: F401
+from extractor.views.view_doc_projection import (  # noqa: F401
     _build_synthetic_surreal_doc,
     _build_users_map,
     _doc_owner_id,
@@ -28,12 +28,12 @@ from extractor.view_doc_projection import (  # noqa: F401
     _render_sanitized_markdown,
     _wrap_surreal_doc,
 )
-from extractor.view_guards import (  # noqa: F401
+from extractor.views.view_guards import (  # noqa: F401
     _enforce_distributed_rate_limit,
     _is_budget_exceeded,
     _safe_metadata_source_link,
 )
-from extractor.view_json import (  # noqa: F401
+from extractor.views.view_json import (  # noqa: F401
     ERR_BUDGET_EXCEEDED,
     ERR_INVALID_JSON_PAYLOAD,
     ERR_RATE_LIMIT,

@@ -13,7 +13,7 @@ import logging
 from django.conf import settings
 
 from extractor import surreal_db
-from extractor.view_doc_projection import _build_users_map, _wrap_surreal_doc
+from extractor.views.view_doc_projection import _build_users_map, _wrap_surreal_doc
 
 logger = logging.getLogger("extractor.views")
 

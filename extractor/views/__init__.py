@@ -3,8 +3,8 @@ from __future__ import annotations
 from django.db import transaction  # noqa: F401
 
 from extractor import surreal_db  # noqa: F401
-from extractor.view_admin import SaveSettingsView
-from extractor.view_audit import (
+from extractor.views.view_admin import SaveSettingsView
+from extractor.views.view_audit import (
     AUDIT_ACTION_ALIASES,
     AUDIT_ACTION_CHOICES,
     AuditLogListView,
@@ -17,7 +17,7 @@ from extractor.view_audit import (
     _parse_surreal_audit_log,
     normalize_audit_action,
 )
-from extractor.view_auth import (
+from extractor.views.view_auth import (
     TEMPLATE_FORGOT_PASSWORD,
     TEMPLATE_REGISTER,
     SupabaseSessionExchangeView,
@@ -32,7 +32,7 @@ from extractor.view_auth import (
     register_view,
     reset_password_confirm_view,
 )
-from extractor.view_common import (
+from extractor.views.view_common import (
     DOCUMENT_NOT_FOUND_MSG,
     ERR_INVALID_JSON_PAYLOAD,
     ERR_RATE_LIMIT,
@@ -62,7 +62,7 @@ from extractor.view_common import (
     get_request_actor_id,
     parse_datetime,
 )
-from extractor.view_dashboard import (
+from extractor.views.view_dashboard import (
     SNAPSHOT_CAPPED,
     DashboardView,
     DocumentStatusAPIView,
@@ -71,8 +71,8 @@ from extractor.view_dashboard import (
     _get_dashboard_stats,
     _sort_dashboard_docs,
 )
-from extractor.view_deployment import DeploymentControllerView, _resolve_worker_config
-from extractor.view_documents import (
+from extractor.views.view_deployment import DeploymentControllerView, _resolve_worker_config
+from extractor.views.view_documents import (
     CANCEL_PERM_DENIED_MSG,
     DOCUMENT_CANCEL_FAILURE_MSG,
     DOCUMENT_DELETE_FAILURE_MSG,
@@ -98,7 +98,7 @@ from extractor.view_documents import (
     _handle_bulk_restart,
     _restart_single_document,
 )
-from extractor.view_exports import (
+from extractor.views.view_exports import (
     EXPORT_FAILURE_MSG,
     EXPORT_RATE_LIMIT_MSG,
     SFT_PREVIEW_RATE_LIMIT_MSG,
@@ -110,12 +110,12 @@ from extractor.view_exports import (
     _check_sft_preview_rate_limit,
     _reserve_export_rate_limit,
 )
-from extractor.view_misc import (
+from extractor.views.view_misc import (
     favicon_view,
     release_metadata_view,
     sentry_debug_view,
 )
-from extractor.view_quiz import (
+from extractor.views.view_quiz import (
     CONTENT_DISPOSITION_ATTACHMENT,
     CrystalSynthesizeAPIView,
     MarkdownCompileAPIView,
@@ -130,12 +130,12 @@ from extractor.view_quiz import (
     _parse_crystal_synth_payload,
     _serve_markdown_download,
 )
-from extractor.view_rag import (
+from extractor.views.view_rag import (
     RAG_RATE_LIMIT_MSG,
     DocumentRAGSearchView,
     StreamQueryRAGView,
 )
-from extractor.view_upload import (
+from extractor.views.view_upload import (
     ALLOWED_UPLOAD_EXTENSIONS,
     UploadView,
     _clone_deduplicated_doc,

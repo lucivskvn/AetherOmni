@@ -7,9 +7,9 @@ from django.contrib.auth.mixins import LoginRequiredMixin
 from django.http import JsonResponse, StreamingHttpResponse
 from django.views import View
 
-from extractor import view_common
 from extractor.file_markup import render_markdown_to_html
 from extractor.rag import query_semantic_knowledge_rag
+from extractor.views import view_common
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 

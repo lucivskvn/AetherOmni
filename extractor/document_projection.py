@@ -16,7 +16,7 @@ from typing import Any
 
 from django.core.exceptions import ValidationError
 
-from extractor.view_json import parse_datetime
+from extractor.views.view_json import parse_datetime
 
 logger = logging.getLogger("extractor.views")
 
