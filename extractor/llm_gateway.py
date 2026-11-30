@@ -516,7 +516,7 @@ def _try_direct_gemini_models(
                     e,
                 )
                 continue
-            raise e
+            raise
     return None, last_error
 
 
@@ -988,11 +988,10 @@ def execute_with_backoff(func: Any, *args: Any, max_retries: int = 5, initial_de
             if is_quota_cap_error(e):
                 # Daily/billing quota exhaustion is not transient; sleeping and
                 # retrying only burns the task deadline.
-                raise e
+                raise
             is_rate_limit = is_rate_limit_error(e)
             if attempt == max_retries or not is_rate_limit:
-                raise e
-
+                raise
             # Try to extract the exact retry delay from the API error response
             suggested_delay = extract_retry_delay(e)
             if suggested_delay is not None:
@@ -1171,7 +1170,7 @@ def _attempt_generate_content(
                 f"[Gateway WARNING] Model '{attempt_model}' failed: {e}. Cascading to next available stable model..."
             )
             raise CascadableModelError(e) from e
-        raise e
+        raise
 
 
 def execute_generate_content_with_fallback(
@@ -1212,8 +1211,7 @@ def execute_generate_content_with_fallback(
             last_error = exc.__cause__
         except Exception as exc:
             last_error = exc
-            raise exc
-
+            raise
     # If AI Studio is rate limited or exhausted, try Vertex AI fallback
     if ai_studio_rate_limited or (isinstance(last_error, Exception) and is_rate_limit_error(last_error)):
         logger.warning("[Gateway] Attempting Vertex AI fallback due to AI Studio rate limits or resource exhaustion...")
@@ -1305,7 +1303,7 @@ def _run_ocr_with_upload(client: Any, file_path: str, model_name: str, ocr_promp
                 return _run_ocr_vertex(vertex_client, file_path, model_name, ocr_prompt)
         except Exception as v_err:
             logger.warning("[OCR Stage 1] Vertex AI direct fallback also encountered: %s", v_err)
-        raise e
+        raise
     finally:
         if file_ref:
             try:

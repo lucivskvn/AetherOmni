@@ -131,17 +131,16 @@ class ResilienceAndSafetyTestCase(TestCase):
         mock_file.name = "booklet.pdf"
 
         with patch.object(doc, "file", mock_file):
-            working_path, temp_local_path = _get_working_path(doc)
+            working_path = _get_working_path(doc)
 
-            self.assertIsNotNone(temp_local_path)
             self.assertTrue(os.path.exists(working_path))
             with open(working_path, "rb") as f:
                 content = f.read()
             self.assertEqual(content, b"Simulated PDF content stream")
 
             # Clean up temporary file
-            if temp_local_path and os.path.exists(temp_local_path):
-                os.unlink(temp_local_path)
+            if os.path.exists(working_path):
+                os.unlink(working_path)
 
     @patch("extractor.tasks.broadcast_status_change")
     @patch("extractor.tasks._acquire_stage1_raw_markdown")
@@ -305,7 +304,7 @@ class ResilienceAndSafetyTestCase(TestCase):
         )
 
         mock_prep.return_value = doc
-        mock_working.return_value = ("/tmp/breaker_booklet.pdf", None)  # nosec B108
+        mock_working.return_value = "/tmp/breaker_booklet.pdf"  # nosec B108
         mock_stage1.return_value = doc
 
         # Simulate budget check failure during mid-pipeline check before Stage 2

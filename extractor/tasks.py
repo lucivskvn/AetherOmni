@@ -313,15 +313,21 @@ def _prepare_document_for_processing(doc_uuid: str) -> dict | None:
     return doc
 
 
-def _get_working_path(doc_or_id: Any, download: bool = True) -> tuple[str, str]:
+def _get_working_path(doc_or_id: Any, download: bool = True) -> str:
     from django.conf import settings
 
     if getattr(settings, "SURREALDB_OFFLINE", False):
-        p = _get_working_path_offline(doc_or_id, download)
-        return p, p
-    else:
-        p = _get_working_path_surreal(doc_or_id, download)
-        return p, p
+        return _get_working_path_offline(doc_or_id, download)
+    return _get_working_path_surreal(doc_or_id, download)
+
+
+def _as_doc_dict(doc: Any) -> dict:
+    """Normalize a pipeline stage return value (model instance or dict) to a dict."""
+    if isinstance(doc, dict):
+        return doc
+    from extractor.surreal_db import _model_to_dict
+
+    return _model_to_dict(doc)
 
 
 def _resolve_offline_source_doc(doc_or_id: Any):
@@ -1294,10 +1300,7 @@ def _start_pipeline_heartbeat(doc_uuid: str) -> threading.Event:
 
 
 def _run_pipeline_stages(initial_doc: dict, working_path: str, doc_uuid: str) -> bool:
-    from extractor.surreal_db import _model_to_dict
-
-    if not isinstance(initial_doc, dict):
-        initial_doc = _model_to_dict(initial_doc)
+    initial_doc = _as_doc_dict(initial_doc)
 
     logger.info("[Worker] Running pipeline stages for document: %s", initial_doc.get("original_filename"))
 
@@ -1307,9 +1310,7 @@ def _run_pipeline_stages(initial_doc: dict, working_path: str, doc_uuid: str) ->
 
     # Stage 1
     try:
-        doc = _run_stage1(working_path, doc_uuid)
-        if not isinstance(doc, dict):
-            doc = _model_to_dict(doc)
+        doc = _as_doc_dict(_run_stage1(working_path, doc_uuid))
     except Exception as exc:
         _handle_stage_failure(doc_uuid, "Stage 1", exc)
         return False
@@ -1328,9 +1329,7 @@ def _run_pipeline_stages(initial_doc: dict, working_path: str, doc_uuid: str) ->
 
     # Stage 2
     try:
-        doc = _run_stage2(doc.get("raw_markdown", ""), doc_uuid)
-        if not isinstance(doc, dict):
-            doc = _model_to_dict(doc)
+        doc = _as_doc_dict(_run_stage2(doc.get("raw_markdown", ""), doc_uuid))
     except Exception as exc:
         _handle_stage_failure(doc_uuid, "Stage 2", exc)
         return False
@@ -1349,8 +1348,7 @@ def _run_pipeline_stages(initial_doc: dict, working_path: str, doc_uuid: str) ->
         doc = _run_stage3(text_for_chunks, doc_uuid)
         if doc is None:
             return False
-        if not isinstance(doc, dict):
-            doc = _model_to_dict(doc)
+        doc = _as_doc_dict(doc)
 
         logger.info("[Worker] Pipeline completed successfully for UUID %s!", doc_uuid)
 
@@ -1395,8 +1393,7 @@ def process_document_task(payload: dict) -> None:
         heartbeat_stop = _start_pipeline_heartbeat(doc_uuid)
         temp_local_path = None
         try:
-            working_path = _get_working_path(doc)
-            temp_local_path = working_path[0] if isinstance(working_path, tuple) else working_path
+            temp_local_path = _get_working_path(doc)
             _run_pipeline_stages(doc, temp_local_path, doc_uuid)
         finally:
             heartbeat_stop.set()

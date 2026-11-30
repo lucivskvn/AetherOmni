@@ -590,12 +590,14 @@ def _first_result(results: Any) -> list[Any]:
     if isinstance(results, list):
         _check_surreal_error(results)
         if isinstance(results[0], dict) and "result" in results[0]:
-            return results[0].get("result", [])
+            val = results[0]["result"]
+            return val if isinstance(val, list) else ([val] if val is not None else [])
         return results
     if isinstance(results, dict):
         _check_surreal_error(results)
         if "result" in results:
-            return results.get("result", [])
+            val = results["result"]
+            return val if isinstance(val, list) else ([val] if val is not None else [])
         return [results]
     return []
 

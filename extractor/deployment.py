@@ -247,8 +247,8 @@ def get_service_config(service_name):
             logger.exception("GCP REST API describe HTTPError %d: %s for %s", he.code, body, safe_service)
             raise he
         except Exception as e:
-            logger.exception(f"GCP REST API describe failed for {safe_service}.")
-            raise e
+            logger.exception("GCP REST API describe failed for %s.", safe_service)
+            raise
     else:
         # Local development fallback using gcloud CLI
         try:
@@ -268,8 +268,8 @@ def get_service_config(service_name):
             output = subprocess.check_output(cmd, stderr=subprocess.STDOUT, env=_get_subprocess_env(), timeout=30)  # nosec B603
             return json.loads(output.decode("utf-8"))
         except Exception as e:
-            logger.warning(f"Local gcloud describe failed for {safe_service}: {e}")
-            raise e
+            logger.warning("Local gcloud describe failed for %s: %s", safe_service, e)
+            raise
 
 
 def _clean_read_only_metadata(service_json):
@@ -353,8 +353,8 @@ def update_service_scale(service_name, min_scale, max_scale):
             logger.exception("GCP REST API update HTTPError %d: %s for %s", he.code, body, safe_service)
             raise he
         except Exception as e:
-            logger.exception(f"GCP REST API update failed for {safe_service}.")
-            raise e
+            logger.exception("GCP REST API update failed for %s.", safe_service)
+            raise
     else:
         # Local development fallback using gcloud CLI
         try:
@@ -377,8 +377,8 @@ def update_service_scale(service_name, min_scale, max_scale):
             output = subprocess.check_output(cmd, stderr=subprocess.STDOUT, env=_get_subprocess_env(), timeout=30)  # nosec B603
             return {"status": "success", "output": output.decode("utf-8")}
         except Exception as e:
-            logger.exception(f"Local gcloud update failed for {safe_service}.")
-            raise e
+            logger.exception("Local gcloud update failed for %s.", safe_service)
+            raise
 
 
 def _parse_http_request_payload(entry):
