@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import uuid
 from decimal import Decimal
+from typing import Any
 
 from django.contrib.auth.models import User
 from django.db import models
@@ -28,12 +29,15 @@ class SafeVectorField(models.Field):
 class DocumentStatus(models.TextChoices):
     """Canonical document lifecycle statuses (SurrealDB + ORM share these values)."""
 
-    PENDING = "PENDING", "Queued"
-    EXTRACTING = "EXTRACTING", "OCR & Layout Analysis"
-    REFINING = "REFINING", "Semantic Curation"
-    EMBEDDING = "EMBEDDING", "Vector Indexing"
-    COMPLETED = "COMPLETED", "Completed"
-    FAILED = "FAILED", "Failed"
+    # Members are annotated Any because mypy (without django-stubs) infers the
+    # (value, label) tuple literal as tuple[str, str] rather than a TextChoices
+    # member; the annotation is erased at runtime and does not affect Django.
+    PENDING: Any = "PENDING", "Queued"
+    EXTRACTING: Any = "EXTRACTING", "OCR & Layout Analysis"
+    REFINING: Any = "REFINING", "Semantic Curation"
+    EMBEDDING: Any = "EMBEDDING", "Vector Indexing"
+    COMPLETED: Any = "COMPLETED", "Completed"
+    FAILED: Any = "FAILED", "Failed"
 
 
 class SourceDocument(models.Model):
