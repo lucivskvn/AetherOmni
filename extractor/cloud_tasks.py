@@ -114,7 +114,6 @@ def _enqueue_local(task_name: str, payload: dict) -> None:
 
     def _run() -> None:
         from extractor import surreal_db
-        from extractor.task_state import CLOUD_TASK_NAME
 
         task_identity = ""
         if task_name in {PROCESS_DOCUMENT_TASK, REEMBED_DOCUMENT_TASK}:
