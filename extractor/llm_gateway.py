@@ -147,7 +147,7 @@ def check_budget_and_api_limit() -> None:
         monthly_cap = Decimal(str(settings_obj.monthly_budget_usd))
     else:
         from extractor import surreal_db
-        from extractor.tasks import format_datetime
+        from extractor.utils import format_datetime
 
         # Fail closed: MonthlySpendLog.total_for_month treats a failed ledger
         # read as zero spend, which would silently bypass the monthly budget.

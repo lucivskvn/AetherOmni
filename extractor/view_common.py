@@ -13,19 +13,18 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.serializers.json import DjangoJSONEncoder
 from django.http import JsonResponse
-from django.utils import timezone
 from django.utils.safestring import mark_safe
 
 from extractor import surreal_db
 from extractor.utils import (
+    ISO_8601_FORMAT,
+    format_datetime as format_datetime,
     get_client_ip,
     render_markdown_to_html,
 )
 
 VIEWS_LOGGER_NAME = "extractor.views"
 logger = logging.getLogger(VIEWS_LOGGER_NAME)
-
-ISO_8601_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 DOCUMENT_NOT_FOUND_MSG = "Document not found."
 
@@ -68,14 +67,6 @@ def parse_datetime(val) -> datetime | None:
             pass
     logger.debug("[Time] Unparseable timestamp value: %r", val)
     return None
-
-
-def format_datetime(dt):
-    if dt is None:
-        return None
-    if dt.tzinfo is not None:
-        dt = dt.astimezone(timezone.UTC)
-    return dt.strftime(ISO_8601_FORMAT)
 
 
 def _extract_clean_doc_uuid(doc_or_id: Any) -> str:

@@ -7,6 +7,8 @@ from typing import Any
 
 import yaml
 
+from extractor.utils import format_datetime
+
 DEFAULT_MAX_WORDS_PER_BUNDLE = 450_000
 FIELD_SECTION_HEADING = "section_heading"
 
@@ -86,7 +88,7 @@ def _render_crystal_section(crystal: dict[str, Any]) -> str:
 def _render_bundle_header(bundle_title: str, part_index: int, doc_slugs: list[str]) -> str:
     frontmatter = {
         "title": f"{bundle_title} (Part {part_index})" if part_index > 1 else bundle_title,
-        "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "generated_at": format_datetime(datetime.now(UTC)),
         "schema": "korda-kb-v1",
         "sources": sorted(set(doc_slugs)),
     }
