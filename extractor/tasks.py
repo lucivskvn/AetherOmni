@@ -389,7 +389,7 @@ def _get_working_path_surreal(doc_or_id: Any, download: bool) -> str:
     import os
     import urllib.parse
 
-    from extractor.file_utils import _get_gcs_bucket
+    from extractor.gcs import get_gcs_bucket
 
     doc: dict[Any, Any] | None
     if isinstance(doc_or_id, dict):
@@ -409,7 +409,7 @@ def _get_working_path_surreal(doc_or_id: Any, download: bool) -> str:
     file_reference = str(doc.get("file") or "").strip()
     if not file_reference:
         raise ValueError(f"Document {doc_id} has no GCS file URI")
-    bucket = _get_gcs_bucket()
+    bucket = get_gcs_bucket()
     if file_reference.startswith("gs://"):
         parsed = urllib.parse.urlparse(file_reference)
         bucket_name = parsed.netloc

@@ -163,7 +163,7 @@ class ResilienceAndSafetyTestCase(TestCase):
         self.assertEqual(mock_bcast.call_args.args[1], "REFINING")
         self.assertIsNotNone(result)
 
-    @patch("extractor.file_utils._get_gcs_bucket")
+    @patch("extractor.gcs.get_gcs_bucket")
     @patch("extractor.tasks.surreal_db.get_document")
     def test_get_working_path_surreal_accepts_django_storage_object_key(self, mock_get_document, mock_get_bucket):
         from extractor.tasks import _get_working_path_surreal

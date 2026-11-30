@@ -52,18 +52,16 @@ KEY_CSRF_TRUSTED_ORIGINS = "csrf_trusted_origins"
 KNATIVE_MIN_SCALE = "autoscaling.knative.dev/minScale"
 KNATIVE_MAX_SCALE = "autoscaling.knative.dev/maxScale"
 
-# ── Re-exports from file_utils.py ─────────────────────────────────────────────
+# ── Re-exports from file satellites ───────────────────────────────────────────
+from extractor.currency import format_localized_cost, get_locale_currency_details
 from extractor.file_utils import (
     calculate_file_sha256,
     clean_html_content,
-    format_localized_cost,
     generate_curated_csv_bundle,
     generate_curated_sqlite_bundle,
     generate_curated_zip_bundle,
     generate_sft_dataset_pairs,
     generate_sft_jsonl_bundle,
-    get_client_ip,
-    get_locale_currency_details,
     process_csv_local,
     process_excel_local,
     process_json_local,
@@ -100,6 +98,7 @@ from extractor.rag import (
     generate_surreal_embeddings,
     query_semantic_knowledge_rag,
 )
+from extractor.request_utils import get_client_ip
 
 # ── Dual-Write Audit Log Helper ──────────────────────────────────────────────
 
