@@ -10,6 +10,8 @@ import re
 import uuid
 from typing import Any
 
+from django.conf import settings
+
 from extractor import compiler, llm_gateway, surreal_db
 
 logger = logging.getLogger(__name__)
@@ -125,7 +127,7 @@ def generate_and_persist_quiz(
     if client is None:
         raise RuntimeError(llm_gateway.VAL_ERROR_UNAVAILABLE)
 
-    model_name = llm_gateway.MODEL_TIER_PRO if diff == "Hard" else llm_gateway.MODEL_TIER_LITE
+    model_name = settings.GEMINI_MODEL_PRO if diff == "Hard" else settings.GEMINI_MODEL_LITE
     context_json = _project_crystals_for_prompt(crystals)
     clean_weights = _sanitize_blueprint_weights(blueprint_weights)
     weights_note = f" Blueprint weights: {json.dumps(clean_weights)}." if clean_weights else ""

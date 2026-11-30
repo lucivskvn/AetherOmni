@@ -1928,10 +1928,6 @@ def _record_vision_ocr_spend(model_used: str, response: Any) -> None:
         logger.warning("[Vision OCR] Failed to record spend: %s", exc)
 
 
-MODEL_TIER_LITE = os.getenv("GEMINI_MODEL_LITE", "gemini-2.5-flash-lite")
-MODEL_TIER_PRO = os.getenv("GEMINI_MODEL_PRO", "gemini-2.5-flash")
-
-
 def _get_vertex_client():
     client, is_vertex = _init_ocr_client()
     if not is_vertex:
@@ -2005,7 +2001,7 @@ def extract_anchors_from_gcs_uri(
     if client is None:
         raise RuntimeError(VAL_ERROR_UNAVAILABLE)
 
-    model_name = MODEL_TIER_PRO if dense_mode else MODEL_TIER_LITE
+    model_name = settings.GEMINI_MODEL_PRO if dense_mode else settings.GEMINI_MODEL_LITE
     prompt = (
         "Extract verbatim factual quotes from this asset. For every anchor return JSON: "
         '{"title": str, "anchors": [{"quote": str, "page_num": int|null, '

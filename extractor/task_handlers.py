@@ -503,7 +503,7 @@ def _digitalize_gcs_object(payload: dict, bucket_name: str, object_name: str) ->
         gcs_uri=meta["gcs_uri"], mime_type=meta["mime_type"], doc_slug=meta["doc_slug"]
     )
     _record_korda_spend(
-        str(extracted.get("model_used") or llm_gateway.MODEL_TIER_LITE),
+        str(extracted.get("model_used") or settings.GEMINI_MODEL_LITE),
         int(extracted.get("input_tokens") or 0),
         int(extracted.get("output_tokens") or 0),
     )
