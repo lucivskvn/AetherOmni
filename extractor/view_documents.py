@@ -16,11 +16,10 @@ from django.views.decorators.cache import never_cache
 
 from extractor import surreal_db, view_common
 from extractor.models import AuditAction
-from extractor.task_state import CANCEL_REQUESTED, PENDING_OPERATION
+from extractor.task_state import CANCEL_REQUESTED, PENDING_OPERATION, PROCESS_DOCUMENT_TASK, REEMBED_DOCUMENT_TASK
 from extractor.utils import (
     APPLICATION_JSON,
     HEADER_X_REQUESTED_WITH,
-    REEMBED_DOCUMENT_TASK,
     VALUE_XML_HTTP_REQUEST,
     broadcast_status_change,
     format_localized_cost,
@@ -470,9 +469,7 @@ def _is_doc_owner_or_staff(doc: dict, request: Any) -> bool:
 def _enqueue_restarted_document(doc: dict, doc_uuid: str, cloud_tasks: Any, *, reembed_only: bool = False) -> None:
     from django.conf import settings
 
-    from extractor.utils import REEMBED_DOCUMENT_TASK
-
-    task_name = REEMBED_DOCUMENT_TASK if reembed_only else "process_document"
+    task_name = REEMBED_DOCUMENT_TASK if reembed_only else PROCESS_DOCUMENT_TASK
     if getattr(settings, "SURREALDB_OFFLINE", False):
         doc_id = doc.get("id") if isinstance(doc, dict) else getattr(doc, "id", None)
         cloud_tasks.enqueue(task_name, {"document_id": doc_id})
@@ -835,9 +832,8 @@ class DocumentRetryView(LoginRequiredMixin, View):
         from django.conf import settings
 
         from extractor import cloud_tasks
-        from extractor.utils import REEMBED_DOCUMENT_TASK
 
-        task_name = REEMBED_DOCUMENT_TASK if reembed_only else "process_document"
+        task_name = REEMBED_DOCUMENT_TASK if reembed_only else PROCESS_DOCUMENT_TASK
         if getattr(settings, "SURREALDB_OFFLINE", False):
             doc_id = doc_wrapped.get("id") if isinstance(doc_wrapped, dict) else getattr(doc_wrapped, "id", None)
             cloud_tasks.enqueue(task_name, {"document_id": doc_id})

@@ -32,6 +32,8 @@ import httpx
 from django.conf import settings
 from django.utils import timezone
 
+from extractor.task_state import PROCESS_DOCUMENT_TASK, REEMBED_DOCUMENT_TASK  # noqa: F401
+
 logger = logging.getLogger(__name__)
 
 MODEL_GEMINI_FLASH_LITE = "gemini-2.5-flash-lite"
@@ -55,8 +57,7 @@ PREFIX_GOOGLE = "google/"
 # Shared Constants to avoid SonarQube Duplication smell
 APPLICATION_JSON = "application/json"
 KNATIVE_MIN_SCALE = "autoscaling.knative.dev/minScale"
-PROCESS_DOCUMENT_TASK = "extractor.tasks.process_document_task"
-REEMBED_DOCUMENT_TASK = "reembed_document"
+
 
 # Google GenAI imports
 try:

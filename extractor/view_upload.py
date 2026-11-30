@@ -12,7 +12,7 @@ from django.views import View
 
 from extractor import surreal_db, view_common
 from extractor.models import AuditAction
-from extractor.task_state import PENDING_OPERATION
+from extractor.task_state import PENDING_OPERATION, PROCESS_DOCUMENT_TASK
 from extractor.utils import (
     VIDEO_FILE_EXTENSIONS,
     broadcast_status_change,
@@ -147,7 +147,7 @@ def _clone_deduplicated_doc(request, existing_doc, orig_name: str, file_hash: st
         logger.warning("[Upload] SurrealDB chunk clone failed for %s: %s", new_uuid, clone_err)
         try:
             from extractor import cloud_tasks
-            from extractor.utils import REEMBED_DOCUMENT_TASK
+            from extractor.task_state import REEMBED_DOCUMENT_TASK
 
             if getattr(settings, "SURREALDB_OFFLINE", False):
                 doc_id = doc.get("id") if isinstance(doc, dict) else getattr(doc, "id", None)
@@ -215,9 +215,9 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
 
     if getattr(settings, "SURREALDB_OFFLINE", False):
         doc_id = doc_ref.get("id") if isinstance(doc_ref, dict) else getattr(doc_ref, "id", None)
-        cloud_tasks.enqueue("process_document", {"document_id": doc_id})
+        cloud_tasks.enqueue(PROCESS_DOCUMENT_TASK, {"document_id": doc_id})
     else:
-        cloud_tasks.enqueue("process_document", {"document_uuid": doc_uuid})
+        cloud_tasks.enqueue(PROCESS_DOCUMENT_TASK, {"document_uuid": doc_uuid})
 
     # Reprocessing may change derived content; drop cached answers built on it.
     view_common._invalidate_doc_rag_caches(doc_uuid, actor_id)
@@ -274,9 +274,9 @@ def _create_fresh_uploaded_doc(request, uploaded_file, file_hash: str) -> dict[s
 
         if getattr(settings, "SURREALDB_OFFLINE", False):
             doc_id = doc.get("id") if isinstance(doc, dict) else getattr(doc, "id", None)
-            cloud_tasks.enqueue("process_document", {"document_id": doc_id})
+            cloud_tasks.enqueue(PROCESS_DOCUMENT_TASK, {"document_id": doc_id})
         else:
-            cloud_tasks.enqueue("process_document", {"document_uuid": new_uuid})
+            cloud_tasks.enqueue(PROCESS_DOCUMENT_TASK, {"document_uuid": new_uuid})
     except Exception:
         if doc_created:
             # Remove the Surreal record too — otherwise the reaper picks up a

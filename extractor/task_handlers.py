@@ -28,7 +28,7 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
-from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME
+from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, PROCESS_DOCUMENT_TASK
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +66,7 @@ def _register():
 
                 _TASK_REGISTRY.update(
                     {
-                        "process_document": tasks.process_document_task,
+                        PROCESS_DOCUMENT_TASK: tasks.process_document_task,
                         "reembed_document": tasks.reembed_edited_document_task,
                         "cleanup_expired_documents": tasks.cleanup_expired_documents_task,
                         "reap_stale_tasks": tasks.reap_stale_tasks,
@@ -84,9 +84,9 @@ def get_task_registry() -> dict[str, Callable]:
 
 def _document_task_identity(task_name: str, payload: dict) -> str:
     """Return a write-fence identity only for a task that owns one document."""
-    from extractor.utils import REEMBED_DOCUMENT_TASK
+    from extractor.task_state import REEMBED_DOCUMENT_TASK
 
-    if task_name in {"process_document", REEMBED_DOCUMENT_TASK}:
+    if task_name in {PROCESS_DOCUMENT_TASK, REEMBED_DOCUMENT_TASK}:
         return payload.get(CLOUD_TASK_NAME, "")
     return ""
 
@@ -122,9 +122,9 @@ def _has_active_document_claim(doc: dict, claimed_before=None) -> bool:
 
 def _confirm_document_outcome(task_name: str, payload: dict, delivery_started=None) -> None:
     """Do not acknowledge an unfinished delivery after a worker/storage failure."""
-    from extractor.utils import REEMBED_DOCUMENT_TASK
+    from extractor.task_state import REEMBED_DOCUMENT_TASK
 
-    if task_name not in {"process_document", REEMBED_DOCUMENT_TASK}:
+    if task_name not in {PROCESS_DOCUMENT_TASK, REEMBED_DOCUMENT_TASK}:
         return
     from extractor import surreal_db
 

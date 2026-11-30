@@ -21,7 +21,13 @@ from django.utils import timezone
 
 from extractor import surreal_db
 from extractor.models import AuditAction, SourceDocument
-from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, IN_FLIGHT_STATUSES, PENDING_OPERATION
+from extractor.task_state import (
+    CANCEL_REQUESTED,
+    CLOUD_TASK_NAME,
+    IN_FLIGHT_STATUSES,
+    PENDING_OPERATION,
+    PROCESS_DOCUMENT_TASK,
+)
 from extractor.utils import AuditEvent, broadcast_status_change, format_datetime, log_audit_event
 
 logger = logging.getLogger(__name__)
@@ -295,7 +301,7 @@ def _reap_single_stale_doc(doc: dict) -> bool:
     current_status = doc.get("status", "UNKNOWN")
 
     from extractor import cloud_tasks
-    from extractor.utils import REEMBED_DOCUMENT_TASK
+    from extractor.task_state import REEMBED_DOCUMENT_TASK
 
     # A PENDING document whose recorded Cloud Task still exists is genuinely
     # queued behind a busy worker, not dead — reaping it would burn retry
@@ -309,7 +315,7 @@ def _reap_single_stale_doc(doc: dict) -> bool:
     # re-run; re-enqueue the matching task type so a lost delivery cannot
     # overwrite user edits with fresh extraction (AUD-318).
     pending_operation = doc.get(PENDING_OPERATION) or ""
-    task_name = REEMBED_DOCUMENT_TASK if pending_operation == "reembed" else "process_document"
+    task_name = REEMBED_DOCUMENT_TASK if pending_operation == "reembed" else PROCESS_DOCUMENT_TASK
 
     # If document is stuck in PENDING or had a worker restart and has retries left, auto-re-enqueue it
     # only if the user has not explicitly requested cancellation.

@@ -7,6 +7,7 @@ from django.utils import timezone
 
 from extractor.cloud_tasks import enqueue
 from extractor.models import SourceDocument
+from extractor.task_state import PROCESS_DOCUMENT_TASK
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +50,7 @@ class Command(BaseCommand):
 
         for doc in doc_list:
             # Send to background worker queue with canonical task name and payload
-            enqueue("process_document", payload={"document_uuid": str(doc.uuid)})
+            enqueue(PROCESS_DOCUMENT_TASK, payload={"document_uuid": str(doc.uuid)})
             self.stdout.write(f"Re-queued document: {doc.uuid} ({doc.title})")
 
         self.stdout.write(self.style.SUCCESS(f"Successfully re-queued {count} documents for metadata backfill."))

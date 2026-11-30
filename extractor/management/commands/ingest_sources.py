@@ -10,6 +10,7 @@ from django.utils import timezone
 
 from extractor import cloud_tasks
 from extractor.models import SourceDocument
+from extractor.task_state import PROCESS_DOCUMENT_TASK
 from extractor.tasks import process_document_task
 from extractor.utils import BudgetExceededException, calculate_file_sha256, check_budget_and_api_limit
 
@@ -213,5 +214,5 @@ class Command(BaseCommand):
                 self.stdout.write(self.style.ERROR(f"   - [FAILED] Error: {doc.error_message or 'Unknown error'}\n"))
         else:
             self.stdout.write("   - Queueing asynchronous background task...")
-            transaction.on_commit(lambda d_id=doc.id: cloud_tasks.enqueue("process_document", {"document_id": d_id}))
+            transaction.on_commit(lambda d_id=doc.id: cloud_tasks.enqueue(PROCESS_DOCUMENT_TASK, {"document_id": d_id}))
             self.stdout.write(self.style.SUCCESS("   - [QUEUED] Task dispatched to Cloud Tasks.\n"))
