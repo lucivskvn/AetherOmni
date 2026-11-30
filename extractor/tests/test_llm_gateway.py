@@ -32,9 +32,9 @@ class LLMGatewayTestCase(TestCase):
     def setUp(self):
         # The pricing-fetch negative-cache timestamp is module-global; reset it
         # so each test observes a clean fetch backoff window.
-        import extractor.llm_gateway as llm_gateway
+        import extractor.llm_pricing as llm_pricing
 
-        llm_gateway._pricing_fetch_failed_at = 0.0
+        llm_pricing._pricing_fetch_failed_at = 0.0
 
     def test_unified_response_properties(self):
         resp = UnifiedResponse(
