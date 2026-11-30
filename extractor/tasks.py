@@ -42,6 +42,7 @@ from extractor.utils import (
     broadcast_status_change,
     check_budget_and_api_limit,
     chunk_document_semantically,
+    format_datetime,
     generate_surreal_embeddings,
     log_audit_event,
     process_csv_local,
@@ -52,14 +53,6 @@ from extractor.utils import (
     run_stage1_multimodal_ocr,
     run_stage2_editorial_refinement,
 )
-
-
-def format_datetime(dt):
-    if dt is None:
-        return None
-    if dt.tzinfo is not None:
-        dt = dt.astimezone(UTC)
-    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _count_pages_pass1(working_path, chunk_size, overlap, pages_pattern, parent_pattern):

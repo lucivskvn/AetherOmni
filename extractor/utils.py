@@ -20,9 +20,21 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import UTC
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+ISO_8601_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def format_datetime(dt) -> str | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(UTC)
+    return dt.strftime(ISO_8601_FORMAT)
+
 
 # ── URL and Route Constants ───────────────────────────────────────────────────
 ROUTE_PW_CHANGE_DONE = "password_change_done"
