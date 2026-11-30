@@ -28,6 +28,13 @@ from typing import Any, cast
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from surrealdb import AsyncSurreal
+from surrealdb.connections.async_embedded import AsyncEmbeddedSurrealConnection
+from surrealdb.connections.async_http import AsyncHttpSurrealConnection
+from surrealdb.connections.async_ws import AsyncWsSurrealConnection
+
+# AsyncSurreal() is a factory returning one of these connection types; annotate
+# parameters with the union, not the factory function.
+_SurrealConnection = AsyncEmbeddedSurrealConnection | AsyncWsSurrealConnection | AsyncHttpSurrealConnection
 
 from extractor.document_record import DocumentRecord, SystemSettingsRecord
 from extractor.surreal_offline_store import (  # noqa: F401
@@ -245,7 +252,7 @@ def _extract_doc_count(count_res: Any) -> int:
     return 0
 
 
-async def _probe_namespaces(db: AsyncSurreal, namespaces: list[str], db_name: str) -> str | None:
+async def _probe_namespaces(db: _SurrealConnection, namespaces: list[str], db_name: str) -> str | None:
     for ns in namespaces:
         try:
             await db.use(ns, db_name)
@@ -274,7 +281,7 @@ def _prioritize_namespaces(namespaces: list[str]) -> list[str]:
     return res
 
 
-async def _perform_ns_detection(db: AsyncSurreal, db_name: str, fallback_ns: str) -> str:
+async def _perform_ns_detection(db: _SurrealConnection, db_name: str, fallback_ns: str) -> str:
     root_info_res = await db.query("INFO FOR ROOT;")
     namespaces = _prioritize_namespaces(_extract_namespaces(root_info_res))
     if not namespaces:
@@ -330,6 +337,7 @@ async def _detect_active_namespace(url: str, auth: dict, db_name: str) -> str:
                 )
                 _detected_ns = fallback_ns
                 return _detected_ns
+    return _detected_ns or fallback_ns
 
 
 def _get_surreal_ns_db() -> tuple[str, str]:
@@ -436,7 +444,7 @@ def _submit_to_rpc_loop(coro, timeout: float | None = None):
         raise RuntimeError("SurrealDB RPC timed out; retry later.") from exc
 
 
-def _connection_is_open(db: AsyncSurreal) -> bool:
+def _connection_is_open(db: _SurrealConnection) -> bool:
     """Best-effort liveness probe for the shared WebSocket connection."""
     socket = getattr(db, "socket", None)
     if socket is None:
@@ -488,7 +496,7 @@ async def _ensure_shared_db(url: str, auth: dict):
         return db
 
 
-async def _use_ns_db_if_needed(db: AsyncSurreal, ns: str, db_name: str) -> None:
+async def _use_ns_db_if_needed(db: _SurrealConnection, ns: str, db_name: str) -> None:
     """Issue USE only when the session namespace/database actually changes."""
     global _RPC_DB_NS, _RPC_DB_NAME
     if ns == _RPC_DB_NS and db_name == _RPC_DB_NAME:
