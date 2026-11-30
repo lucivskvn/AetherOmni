@@ -60,7 +60,7 @@ class LLMGatewayTestCase(TestCase):
         self.assertGreater(cost, Decimal("0"))
         self.assertIsInstance(cost, Decimal)
 
-    @patch("extractor.llm_gateway.fetch_realtime_model_pricing")
+    @patch("extractor.llm_pricing.fetch_realtime_model_pricing")
     def test_resolve_pricing_never_binds_paid_model_to_free_variant(self, mock_fetch):
         from extractor.llm_gateway import resolve_realtime_pricing
 
@@ -72,7 +72,7 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(prompt_rate, Decimal("0.000001"))
         self.assertEqual(completion_rate, Decimal("0.000002"))
 
-    @patch("extractor.llm_gateway.fetch_realtime_model_pricing")
+    @patch("extractor.llm_pricing.fetch_realtime_model_pricing")
     def test_resolve_pricing_prefers_most_specific_soft_match(self, mock_fetch):
         from extractor.llm_gateway import resolve_realtime_pricing
 
@@ -189,7 +189,7 @@ class LLMGatewayTestCase(TestCase):
         with self.assertRaises(BudgetExceededException):
             check_budget_and_api_limit()
 
-    @patch("extractor.llm_gateway._get_cached_realtime_pricing", return_value=None)
+    @patch("extractor.llm_pricing._get_cached_realtime_pricing", return_value=None)
     @patch("extractor.llm_gateway.httpx.get")
     def test_fetch_realtime_model_pricing_success(self, mock_httpx_get, mock_get_cached):
         mock_response = MagicMock()
@@ -217,7 +217,7 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(pricing["google/gemini-2.5-flash"]["prompt"], Decimal("0.00000015"))
         self.assertEqual(pricing["google/gemini-2.5-flash"]["completion"], Decimal("0.00000060"))
 
-    @patch("extractor.llm_gateway._get_cached_realtime_pricing")
+    @patch("extractor.llm_pricing._get_cached_realtime_pricing")
     @patch("extractor.llm_gateway.httpx.get")
     def test_fetch_realtime_model_pricing_cached(self, mock_httpx_get, mock_get_cached):
         cached_data = {"test-model": {"prompt": Decimal("0.001"), "completion": Decimal("0.002")}}
@@ -229,7 +229,7 @@ class LLMGatewayTestCase(TestCase):
         mock_httpx_get.assert_not_called()
         self.assertEqual(pricing, cached_data)
 
-    @patch("extractor.llm_gateway._get_cached_realtime_pricing", return_value=None)
+    @patch("extractor.llm_pricing._get_cached_realtime_pricing", return_value=None)
     @patch("extractor.llm_gateway.httpx.get", side_effect=httpx.HTTPError("Request failed"))
     def test_fetch_realtime_model_pricing_http_error(self, mock_httpx_get, mock_get_cached):
         pricing = fetch_realtime_model_pricing()
@@ -317,7 +317,7 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(chunks, ["chunk"])
         mock_add_cost.assert_not_called()
 
-    @patch("extractor.llm_gateway.resolve_realtime_pricing", return_value=None)
+    @patch("extractor.llm_pricing.resolve_realtime_pricing", return_value=None)
     def test_openrouter_cost_free_suffix_only(self, _mock_pricing):
         """Only genuine OpenRouter free markers yield $0; 'free' substrings in paid
         slugs must still bill so the monthly budget ledger stays honest."""
@@ -394,7 +394,7 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(_estimate_embedding_tokens([]), 0)
         self.assertEqual(_estimate_embedding_tokens(["", None]), 0)
 
-    @patch("extractor.llm_gateway.resolve_realtime_pricing", return_value=None)
+    @patch("extractor.llm_pricing.resolve_realtime_pricing", return_value=None)
     def test_calculate_embedding_cost_static_fallback(self, _mock_pricing):
         # 1M estimated tokens at the default $0.15/1M rate.
         cost = calculate_embedding_cost("text-embedding-004", 1_000_000)

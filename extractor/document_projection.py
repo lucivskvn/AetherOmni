@@ -146,6 +146,27 @@ def _build_synthetic_surreal_doc(d: dict, users_map: dict | None = None) -> Simp
     return doc_obj
 
 
+def resolve_user_by_id(uploaded_by_id: Any) -> Any | None:
+    """
+    Safely resolve a Django User instance from uploaded_by_id.
+
+    Only numeric Django integer PKs resolve; Supabase Auth subject UUIDs
+    intentionally return None. Callers that key persistent records by the
+    request actor (e.g. user memories) rely on this — resolving UUIDs here
+    would silently re-key those records.
+    """
+    if not uploaded_by_id:
+        return None
+    from django.contrib.auth import get_user_model
+
+    user_model = get_user_model()
+    # Try integer lookup if uploaded_by_id is numeric
+    val_str = str(uploaded_by_id).strip()
+    if val_str.isdigit():
+        return user_model.objects.filter(id=int(val_str)).first()
+    return None
+
+
 def _doc_owner_id(doc: Any) -> str | None:
     """Return the uploaded_by_id owner key from a raw dict or wrapped document."""
     if isinstance(doc, dict):

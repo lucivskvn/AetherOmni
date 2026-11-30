@@ -5,10 +5,9 @@ Expired-document cleanup, stale-task reaping, and user-memory
 distillation split out of ``tasks.py`` (the ingestion pipeline module).
 Cycle-prone shared infrastructure (``surreal_db``, models, task-state
 constants, ``utils``) is imported at top level because this satellite sits
-below ``tasks.py`` in the import graph; only ``extractor.tasks`` itself is
-resolved through a function-level import at call time to reach
-``tasks._resolve_user_by_id`` without a module cycle. ``tasks.py``
-re-exports this module's task entry points for the task registry.
+below ``tasks.py`` in the import graph; shared user resolution comes from
+the ``document_projection`` leaf, so this module no longer imports
+``extractor.tasks`` at all and the former facade cycle is gone.
 """
 
 from __future__ import annotations
@@ -20,6 +19,7 @@ from django.core.files.storage import default_storage
 from django.utils import timezone
 
 from extractor import surreal_db
+from extractor.document_projection import resolve_user_by_id
 from extractor.models import AuditAction, SourceDocument
 from extractor.task_state import (
     CANCEL_REQUESTED,
@@ -80,8 +80,6 @@ def _abort_inflight_expired_doc(doc: dict, doc_uuid: str, surreal_db) -> None:
 
 def _cleanup_single_expired_doc(doc: dict, hash_counts: dict, surreal_db) -> bool:
     """Purge one expired document and retain its record if storage deletion fails."""
-    from extractor import tasks
-
     file_hash = doc.get("file_hash")
     doc_uuid = doc.get("doc_uuid")
     file_rel_path = doc.get("file", "")
@@ -117,7 +115,7 @@ def _cleanup_single_expired_doc(doc: dict, hash_counts: dict, surreal_db) -> boo
     # record a DELETE event for a document that survived a failed delete and
     # then duplicate the row on the next sweep.
     uploaded_by_id = doc.get("uploaded_by_id")
-    user = tasks._resolve_user_by_id(uploaded_by_id)
+    user = resolve_user_by_id(uploaded_by_id)
     log_audit_event(
         AuditEvent(
             action=AuditAction.DELETE,
@@ -382,8 +380,6 @@ def _reap_auto_retry(doc: dict, doc_uuid: str, task_name: str, retry_count: int,
 
 def _reap_mark_failed(doc: dict, doc_uuid: str, current_status: str) -> bool:
     """Mark a stale doc FAILED after max retries and emit audit + broadcast."""
-    from extractor import tasks
-
     failed = surreal_db.update_document_if_status(
         doc_uuid,
         {
@@ -405,7 +401,7 @@ def _reap_mark_failed(doc: dict, doc_uuid: str, current_status: str) -> bool:
     logger.warning("[Reaper] Reaped stale document task %s (was %s, max retries reached).", doc_uuid, current_status)
 
     uploaded_by_id = doc.get("uploaded_by_id")
-    user = tasks._resolve_user_by_id(uploaded_by_id)
+    user = resolve_user_by_id(uploaded_by_id)
 
     log_audit_event(
         AuditEvent(
@@ -498,8 +494,6 @@ def store_user_memory_task(payload: dict) -> None:
     Cloud Tasks receiver: Distill a user preference statement, generate its embedding,
     and index it in SurrealDB.
     """
-    from extractor import tasks
-
     user_id = payload.get("user_id")
     raw_text = str(payload.get("text") or "").strip()[:1000]
     if not user_id or not raw_text:
@@ -513,7 +507,7 @@ def store_user_memory_task(payload: dict) -> None:
     )
     from extractor.rag import generate_surreal_embeddings
 
-    user = tasks._resolve_user_by_id(user_id)
+    user = resolve_user_by_id(user_id)
     # In production, user_id is the persistent Supabase Auth subject UUID.
     # Preserve it directly as effective_user_id to maintain tenant isolation across nodes.
     effective_user_id = str(user_id) if user_id else "anonymous"

@@ -186,7 +186,7 @@ class ResilienceAndSafetyTestCase(TestCase):
     def test_reap_stale_tasks(self, mock_now, mock_enqueue):
         from datetime import datetime, timedelta
 
-        from extractor.tasks import reap_stale_tasks
+        from extractor.tasks_maintenance import reap_stale_tasks
 
         # Set base time to 2026-06-19 12:00:00 UTC
         base_time = datetime(2026, 6, 19, 12, 0, 0, tzinfo=UTC)
@@ -360,7 +360,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
     def test_cleanup_expired_documents(self, mock_save, mock_exists, mock_delete, mock_purge_cache, mock_delete_chunks):
         from django.utils import timezone
 
-        from extractor.tasks import cleanup_expired_documents_task
+        from extractor.tasks_maintenance import cleanup_expired_documents_task
 
         mock_save.side_effect = lambda name, content, max_length=None: name
         now = timezone.now()
@@ -583,7 +583,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
     @patch("extractor.surreal_db._run")
     @patch("extractor.surreal_db._first_result", return_value=None)
     def test_reap_stale_tasks_handles_none_result(self, mock_first_res, mock_run):
-        from extractor.tasks import reap_stale_tasks
+        from extractor.tasks_maintenance import reap_stale_tasks
 
         with self.settings(SURREALDB_OFFLINE=False):
             reaped = reap_stale_tasks()

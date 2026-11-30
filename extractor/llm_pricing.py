@@ -2,9 +2,9 @@
 KORDA LLM Pricing & Cost Accounting
 
 Realtime pricing fetch/resolve and token-cost calculation split out of
-``llm_gateway.py``. Intra-module calls resolve through the
-``extractor.llm_gateway`` facade at call time so mock.patch targets keep
-working; provider transport modules (httpx/os/time) are shared imports.
+``llm_gateway.py`` which re-exports this module's public pricing API.
+Pricing helpers call each other directly; provider transport modules
+(httpx/os/time) are shared imports.
 """
 
 from __future__ import annotations
@@ -90,12 +90,11 @@ def fetch_realtime_model_pricing() -> dict[str, dict[str, Decimal]] | None:
     Fetches real-time model pricing from OpenRouter API and caches it for 24 hours.
     Returns a dictionary mapping lowercased model IDs/names to prompt/completion Decimal rates per token.
     """
-    from extractor import llm_gateway
 
     global _pricing_fetch_failed_at
     from django.core.cache import cache
 
-    cached = llm_gateway._get_cached_realtime_pricing(cache)
+    cached = _get_cached_realtime_pricing(cache)
     if cached:
         return cached
 
@@ -110,7 +109,7 @@ def fetch_realtime_model_pricing() -> dict[str, dict[str, Decimal]] | None:
         }
         response = httpx.get("https://openrouter.ai/api/v1/models", headers=headers, timeout=5.0, verify=True)
         if response.status_code == 200:
-            pricing_map = llm_gateway._parse_openrouter_pricing_response(response.json())
+            pricing_map = _parse_openrouter_pricing_response(response.json())
             try:
                 from extractor import surreal_db
 
@@ -138,10 +137,9 @@ def resolve_realtime_pricing(model_name: str) -> tuple[Decimal, Decimal] | None:
     Looks up prompt and completion rates per token for the given model_name
     using the cached real-time pricing data.
     """
-    from extractor import llm_gateway
 
     try:
-        pricing_map = llm_gateway.fetch_realtime_model_pricing()
+        pricing_map = fetch_realtime_model_pricing()
         if not pricing_map:
             return None
 
@@ -159,7 +157,7 @@ def resolve_realtime_pricing(model_name: str) -> tuple[Decimal, Decimal] | None:
 
         # 3. Soft match on the model tail (e.g. "gemini-3.5-flash" matching
         # "google/gemini-3.1-flash-lite").
-        soft = llm_gateway._soft_match_pricing(model_name, pricing_map)
+        soft = _soft_match_pricing(model_name, pricing_map)
         if soft is not None:
             return soft
     except (KeyError, ValueError, TypeError, AttributeError) as e:
@@ -219,10 +217,9 @@ def _estimate_embedding_tokens(contents: Any) -> int:
 
 def calculate_embedding_cost(model_name: str, input_tokens: int) -> Decimal:
     """Cost for embedding calls: realtime pricing first, static per-1M fallback."""
-    from extractor import llm_gateway
 
     input_tokens = max(0, int(input_tokens))
-    rt_pricing = llm_gateway.resolve_realtime_pricing(model_name)
+    rt_pricing = resolve_realtime_pricing(model_name)
     if rt_pricing:
         prompt_rate, _completion_rate = rt_pricing
         return Decimal(input_tokens) * prompt_rate
@@ -231,15 +228,14 @@ def calculate_embedding_cost(model_name: str, input_tokens: int) -> Decimal:
 
 def _record_embedding_spend(model_name: str, contents: Any) -> None:
     """Ledger estimated embedding spend; never breaks the caller."""
-    from extractor import llm_gateway
 
     try:
-        est_tokens = llm_gateway._estimate_embedding_tokens(contents)
+        est_tokens = _estimate_embedding_tokens(contents)
         if est_tokens <= 0:
             return
         from extractor.models import MonthlySpendLog
 
-        cost = llm_gateway.calculate_embedding_cost(model_name, est_tokens)
+        cost = calculate_embedding_cost(model_name, est_tokens)
         if not MonthlySpendLog.add_cost(datetime.now(UTC), cost, in_tok=est_tokens, out_tok=0):
             logger.warning("[Embed Gateway] Spend ledger write returned False.")
     except Exception as exc:
@@ -247,19 +243,18 @@ def _record_embedding_spend(model_name: str, contents: Any) -> None:
 
 
 def calculate_gemini_cost(model_name: str, input_tokens: int, output_tokens: int) -> Decimal:
-    from extractor import llm_gateway
 
     model_name = model_name.lower().strip()
     input_tokens = max(0, int(input_tokens))
     output_tokens = max(0, int(output_tokens))
 
-    rt_pricing = llm_gateway.resolve_realtime_pricing(model_name)
+    rt_pricing = resolve_realtime_pricing(model_name)
     if rt_pricing:
         prompt_rate, completion_rate = rt_pricing
         return (Decimal(input_tokens) * prompt_rate) + (Decimal(output_tokens) * completion_rate)
 
     if "embedding" in model_name or "embed" in model_name:
-        return llm_gateway.calculate_embedding_cost(model_name, input_tokens)
+        return calculate_embedding_cost(model_name, input_tokens)
     if "lite" in model_name:
         in_rate = Decimal("0.25")
         out_rate = Decimal("1.50")
@@ -280,7 +275,6 @@ def calculate_openrouter_cost(model_name: str, input_tokens: int, output_tokens:
     Precise cost calculator for OpenRouter models. Returns $0.00 for :free models.
     Uses real-time rates resolved dynamically, falling back to static tiers if offline.
     """
-    from extractor import llm_gateway
 
     model_name = model_name.lower().strip()
     input_tokens = max(0, int(input_tokens))
@@ -294,7 +288,7 @@ def calculate_openrouter_cost(model_name: str, input_tokens: int, output_tokens:
         return Decimal("0.0")
 
     # Try resolving real-time pricing first
-    rt_pricing = llm_gateway.resolve_realtime_pricing(model_name)
+    rt_pricing = resolve_realtime_pricing(model_name)
     if rt_pricing:
         prompt_rate, completion_rate = rt_pricing
         return (Decimal(input_tokens) * prompt_rate) + (Decimal(output_tokens) * completion_rate)

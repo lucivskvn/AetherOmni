@@ -452,7 +452,7 @@ class DurableDeliveryTests(SimpleTestCase):
         self, mock_add_memory, mock_embeddings, mock_gen, mock_init_client
     ):
         from extractor.llm_gateway import MODEL_GEMINI_FLASH_LITE
-        from extractor.tasks import store_user_memory_task
+        from extractor.tasks_maintenance import store_user_memory_task
 
         mock_gen_response = MagicMock()
         mock_gen_response.text = "User prefers detailed summaries."
@@ -475,7 +475,7 @@ class DurableDeliveryTests(SimpleTestCase):
         self, mock_add_memory, mock_embeddings, mock_gen, mock_init_client, mock_record_spend
     ):
         """google-genai can return response.text=None; spend is still recorded and nothing is indexed."""
-        from extractor.tasks import store_user_memory_task
+        from extractor.tasks_maintenance import store_user_memory_task
 
         mock_gen_response = MagicMock()
         mock_gen_response.text = None

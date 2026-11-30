@@ -36,6 +36,7 @@ _MAX_SIG_LEN = 255
 
 from extractor import surreal_db
 from extractor.document_chunking import build_chunk_payload
+from extractor.document_projection import resolve_user_by_id
 from extractor.models import AuditAction
 from extractor.utils import (
     VIDEO_FILE_EXTENSIONS,
@@ -170,27 +171,6 @@ def _truncate(value: str | None, max_len: int) -> str:
     return value[:max_len]
 
 
-def _resolve_user_by_id(uploaded_by_id: Any) -> Any | None:
-    """
-    Safely resolve a Django User instance from uploaded_by_id.
-
-    Only numeric Django integer PKs resolve; Supabase Auth subject UUIDs
-    intentionally return None. Callers that key persistent records by the
-    request actor (e.g. user memories) rely on this — resolving UUIDs here
-    would silently re-key those records.
-    """
-    if not uploaded_by_id:
-        return None
-    from django.contrib.auth import get_user_model
-
-    user_model = get_user_model()
-    # Try integer lookup if uploaded_by_id is numeric
-    val_str = str(uploaded_by_id).strip()
-    if val_str.isdigit():
-        return user_model.objects.filter(id=int(val_str)).first()
-    return None
-
-
 def _fail_document(doc_uuid: str, error_message: str, details: str, log_audit: bool = True) -> None:
     """
     Handles pipeline failures atomically: sets status=FAILED, saves error log,
@@ -219,7 +199,7 @@ def _fail_document(doc_uuid: str, error_message: str, details: str, log_audit: b
 
     if log_audit:
         uploaded_by_id = doc.get("uploaded_by_id")
-        user = _resolve_user_by_id(uploaded_by_id)
+        user = resolve_user_by_id(uploaded_by_id)
         log_audit_event(
             AuditEvent(
                 action=AuditAction.EXTRACTION_FAILED,
@@ -294,7 +274,7 @@ def _prepare_document_for_processing(doc_uuid: str) -> dict | None:
         return None
 
     uploaded_by_id = doc.get("uploaded_by_id")
-    user = _resolve_user_by_id(uploaded_by_id)
+    user = resolve_user_by_id(uploaded_by_id)
 
     log_audit_event(
         AuditEvent(
@@ -1330,7 +1310,7 @@ def _run_pipeline_stages(initial_doc: dict, working_path: str, doc_uuid: str) ->
         logger.info("[Worker] Pipeline completed successfully for UUID %s!", doc_uuid)
 
         uploaded_by_id = doc.get("uploaded_by_id")
-        user = _resolve_user_by_id(uploaded_by_id)
+        user = resolve_user_by_id(uploaded_by_id)
 
         log_audit_event(
             AuditEvent(
@@ -1491,7 +1471,7 @@ def reembed_edited_document_task(payload: dict) -> None:
         )
         logger.info("[Worker] Re-embedding successful for Document UUID: %s!", doc_uuid)
         uploaded_by_id = doc.get("uploaded_by_id")
-        user = _resolve_user_by_id(uploaded_by_id)
+        user = resolve_user_by_id(uploaded_by_id)
         log_audit_event(
             AuditEvent(
                 action=AuditAction.DOCUMENT_EDITED,
@@ -1541,10 +1521,3 @@ def _handle_reembed_failure(doc_uuid, doc, exc, prior_status, chunks_replaced) -
             details=f"Re-embedding failed: {exc!s}",
             log_audit=True,
         )
-
-
-from extractor.tasks_maintenance import (  # noqa: F401
-    cleanup_expired_documents_task,
-    reap_stale_tasks,
-    store_user_memory_task,
-)
