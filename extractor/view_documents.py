@@ -200,7 +200,6 @@ class DocumentSaveView(LoginRequiredMixin, View):
 
 def _finalize_document_save(request, doc_uuid, doc_wrapped) -> None:
     """Invalidate caches, enqueue the re-embed, broadcast, audit, and confirm a save."""
-    from django.conf import settings
 
     from extractor import cloud_tasks
 
@@ -208,11 +207,7 @@ def _finalize_document_save(request, doc_uuid, doc_wrapped) -> None:
     view_common._invalidate_doc_rag_caches(str(doc_uuid), view_common.get_request_actor_id(request))
 
     # Re-embed after edit to keep SurrealDB HNSW memory in sync with editor changes
-    if getattr(settings, "SURREALDB_OFFLINE", False):
-        doc_id = doc_wrapped.get("id") if isinstance(doc_wrapped, dict) else getattr(doc_wrapped, "id", None)
-        cloud_tasks.enqueue(REEMBED_DOCUMENT_TASK, {"document_id": doc_id})
-    else:
-        cloud_tasks.enqueue(REEMBED_DOCUMENT_TASK, {"document_uuid": doc_uuid})
+    cloud_tasks.enqueue_document_task(REEMBED_DOCUMENT_TASK, doc_wrapped, doc_uuid)
     broadcast_status_change(str(doc_uuid), DocumentStatus.PENDING, owner_id=view_common._doc_owner_id(doc_wrapped))
 
     # Audit only after the re-embed enqueue succeeds; otherwise the audit
@@ -440,14 +435,9 @@ class DocumentPurgeAllView(LoginRequiredMixin, UserPassesTestMixin, View):
 
 
 def _enqueue_restarted_document(doc: dict, doc_uuid: str, cloud_tasks: Any, *, reembed_only: bool = False) -> None:
-    from django.conf import settings
 
     task_name = REEMBED_DOCUMENT_TASK if reembed_only else PROCESS_DOCUMENT_TASK
-    if getattr(settings, "SURREALDB_OFFLINE", False):
-        doc_id = doc.get("id") if isinstance(doc, dict) else getattr(doc, "id", None)
-        cloud_tasks.enqueue(task_name, {"document_id": doc_id})
-    else:
-        cloud_tasks.enqueue(task_name, {"document_uuid": doc_uuid})
+    cloud_tasks.enqueue_document_task(task_name, doc, doc_uuid)
     broadcast_status_change(doc_uuid, DocumentStatus.PENDING, owner_id=doc.get("uploaded_by_id"))
 
 
@@ -785,16 +775,11 @@ class DocumentRetryView(LoginRequiredMixin, View):
             document=doc_wrapped,
         )
 
-        from django.conf import settings
 
         from extractor import cloud_tasks
 
         task_name = REEMBED_DOCUMENT_TASK if reembed_only else PROCESS_DOCUMENT_TASK
-        if getattr(settings, "SURREALDB_OFFLINE", False):
-            doc_id = doc_wrapped.get("id") if isinstance(doc_wrapped, dict) else getattr(doc_wrapped, "id", None)
-            cloud_tasks.enqueue(task_name, {"document_id": doc_id})
-        else:
-            cloud_tasks.enqueue(task_name, {"document_uuid": str(doc_uuid)})
+        cloud_tasks.enqueue_document_task(task_name, doc_wrapped, str(doc_uuid))
 
         # Reprocessing may produce different refined content; drop cached
         # answers derived from the previous pipeline output.

@@ -94,6 +94,24 @@ def enqueue(task_name: str, payload: dict[str, Any], countdown: int = 0) -> None
         _enqueue_cloud(task_name, payload, safe_countdown)
 
 
+def enqueue_document_task(task_name: str, doc: Any, doc_uuid: str, countdown: int = 0) -> None:
+    """Enqueue a document pipeline task with the backend-appropriate payload key.
+
+    Offline mode keys deliveries by the Django row id; SurrealDB mode keys
+    them by document uuid. Centralizing the branch keeps the offline flag
+    out of view/task call sites.
+    """
+    if getattr(settings, "SURREALDB_OFFLINE", False):
+        doc_id = doc.get("id") if isinstance(doc, dict) else getattr(doc, "id", None)
+        payload = {"document_id": doc_id}
+    else:
+        payload = {"document_uuid": str(doc_uuid)}
+    if countdown:
+        enqueue(task_name, payload, countdown=countdown)
+    else:
+        enqueue(task_name, payload)
+
+
 # Test seam: tests inject handlers via patch.dict; production always falls
 # through to the real registry when empty.
 _LOCAL_TASK_REGISTRY: dict[str, Any] = {}

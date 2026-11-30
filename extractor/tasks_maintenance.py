@@ -354,12 +354,8 @@ def _reap_auto_retry(doc: dict, doc_uuid: str, task_name: str, retry_count: int,
         )
         return False
     try:
-        from django.conf import settings
 
-        if getattr(settings, "SURREALDB_OFFLINE", False):
-            cloud_tasks.enqueue(task_name, {"document_id": doc.get("id")})
-        else:
-            cloud_tasks.enqueue(task_name, {"document_uuid": doc_uuid})
+        cloud_tasks.enqueue_document_task(task_name, doc, doc_uuid)
         try:
             broadcast_status_change(str(doc_uuid), DocumentStatus.PENDING, owner_id=doc.get("uploaded_by_id"))
         except Exception as bcast_err:

@@ -147,11 +147,7 @@ def _clone_deduplicated_doc(request, existing_doc, orig_name: str, file_hash: st
             from extractor import cloud_tasks
             from extractor.task_state import REEMBED_DOCUMENT_TASK
 
-            if getattr(settings, "SURREALDB_OFFLINE", False):
-                doc_id = doc.get("id") if isinstance(doc, dict) else getattr(doc, "id", None)
-                cloud_tasks.enqueue(REEMBED_DOCUMENT_TASK, {"document_id": doc_id})
-            else:
-                cloud_tasks.enqueue(REEMBED_DOCUMENT_TASK, {"document_uuid": new_uuid})
+            cloud_tasks.enqueue_document_task(REEMBED_DOCUMENT_TASK, doc, new_uuid)
         except Exception as enqueue_err:
             logger.warning("[Upload] Failed to enqueue chunk-repair re-embed for %s: %s", new_uuid, enqueue_err)
 
@@ -211,11 +207,7 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
         ip=ip,
     )
 
-    if getattr(settings, "SURREALDB_OFFLINE", False):
-        doc_id = doc_ref.get("id") if isinstance(doc_ref, dict) else getattr(doc_ref, "id", None)
-        cloud_tasks.enqueue(PROCESS_DOCUMENT_TASK, {"document_id": doc_id})
-    else:
-        cloud_tasks.enqueue(PROCESS_DOCUMENT_TASK, {"document_uuid": doc_uuid})
+    cloud_tasks.enqueue_document_task(PROCESS_DOCUMENT_TASK, doc_ref, doc_uuid)
 
     # Reprocessing may change derived content; drop cached answers built on it.
     view_common._invalidate_doc_rag_caches(doc_uuid, actor_id)
@@ -270,11 +262,7 @@ def _create_fresh_uploaded_doc(request, uploaded_file, file_hash: str) -> dict[s
             ip=ip,
         )
 
-        if getattr(settings, "SURREALDB_OFFLINE", False):
-            doc_id = doc.get("id") if isinstance(doc, dict) else getattr(doc, "id", None)
-            cloud_tasks.enqueue(PROCESS_DOCUMENT_TASK, {"document_id": doc_id})
-        else:
-            cloud_tasks.enqueue(PROCESS_DOCUMENT_TASK, {"document_uuid": new_uuid})
+        cloud_tasks.enqueue_document_task(PROCESS_DOCUMENT_TASK, doc, new_uuid)
     except Exception:
         if doc_created:
             # Remove the Surreal record too — otherwise the reaper picks up a
