@@ -21,7 +21,7 @@ from extractor.document_projection import (  # noqa: F401
     _parse_user_query_ids,
     _wrap_surreal_doc,
 )
-from extractor.utils import render_markdown_to_html
+from extractor.file_markup import render_markdown_to_html
 
 
 def _render_sanitized_markdown(markdown_text: str) -> str:

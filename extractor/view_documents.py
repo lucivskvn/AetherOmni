@@ -15,17 +15,12 @@ from django.views import View
 from django.views.decorators.cache import never_cache
 
 from extractor import surreal_db, view_common
+from extractor.currency import format_localized_cost, get_locale_currency_details
+from extractor.llm_gateway import APPLICATION_JSON
 from extractor.models import AuditAction
+from extractor.request_utils import get_client_ip
 from extractor.task_state import CANCEL_REQUESTED, PENDING_OPERATION, PROCESS_DOCUMENT_TASK, REEMBED_DOCUMENT_TASK
-from extractor.utils import (
-    APPLICATION_JSON,
-    HEADER_X_REQUESTED_WITH,
-    VALUE_XML_HTTP_REQUEST,
-    broadcast_status_change,
-    format_localized_cost,
-    get_client_ip,
-    get_locale_currency_details,
-)
+from extractor.utils import HEADER_X_REQUESTED_WITH, VALUE_XML_HTTP_REQUEST, broadcast_status_change
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 

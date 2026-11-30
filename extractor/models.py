@@ -366,7 +366,7 @@ from django.dispatch import receiver
 def log_user_login(sender, request, user, **kwargs):
     ip = None
     if request:
-        from extractor.utils import get_client_ip
+        from extractor.request_utils import get_client_ip
 
         ip = get_client_ip(request)
     from extractor.utils import AuditEvent, log_audit_event
@@ -387,7 +387,7 @@ def log_user_logout(sender, request, user, **kwargs):
     if user:
         ip = None
         if request:
-            from extractor.utils import get_client_ip
+            from extractor.request_utils import get_client_ip
 
             ip = get_client_ip(request)
         from extractor.utils import AuditEvent, log_audit_event

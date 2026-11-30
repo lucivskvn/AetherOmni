@@ -11,20 +11,19 @@ try:
 except ImportError:
     pass
 
-from extractor.models import SourceDocument
-from extractor.utils import (
+from extractor.currency import format_localized_cost, get_locale_currency_details
+from extractor.document_chunking import chunk_document_semantically
+from extractor.file_ingest import (
     calculate_file_sha256,
-    calculate_gemini_cost,
-    chunk_document_semantically,
     convert_csv_local_to_markdown,
     convert_excel_local_to_markdown,
     convert_json_local_to_markdown,
     convert_pdf_local_to_markdown,
     convert_txt_local_to_markdown,
-    format_localized_cost,
-    get_locale_currency_details,
-    validate_url_scheme,
 )
+from extractor.llm_gateway import calculate_gemini_cost
+from extractor.models import SourceDocument
+from extractor.utils import validate_url_scheme
 
 
 class LocalParsersTestCase(TestCase):
@@ -292,7 +291,7 @@ class SurrealDBSearchTestCase(TestCase):
 
         # Run query with temporary GEMINI_API_KEY setting set
         with self.settings(GEMINI_API_KEY="mock-api-key"):
-            from extractor.utils import query_semantic_knowledge_rag
+            from extractor.rag import query_semantic_knowledge_rag
 
             results = query_semantic_knowledge_rag(
                 query="test query about islamic knowledge", document_ids=[doc.id], top_k=5
@@ -434,7 +433,7 @@ class ZipExportBundleTestCase(TestCase):
 
         from django.contrib.auth.models import User
 
-        from extractor.utils import generate_curated_zip_bundle
+        from extractor.export_generators import generate_curated_zip_bundle
 
         user = User.objects.create_user(username="testuser_zip", password="password")
 
@@ -488,7 +487,7 @@ class ZipExportBundleTestCase(TestCase):
     def test_zip_bundle_user_isolation(self):
         from django.contrib.auth.models import User
 
-        from extractor.utils import generate_curated_zip_bundle
+        from extractor.export_generators import generate_curated_zip_bundle
 
         user1 = User.objects.create_user(username="user1_zip", password="password")
         user2 = User.objects.create_user(username="user2_zip", password="password")
@@ -516,8 +515,8 @@ class ZipExportBundleTestCase(TestCase):
             generate_curated_zip_bundle([doc1.id], user=user2)
 
     def test_generate_sft_dataset_pairs_and_jsonl(self):
+        from extractor.export_generators import generate_sft_dataset_pairs, generate_sft_jsonl_bundle
         from extractor.models import SourceDocument
-        from extractor.utils import generate_sft_dataset_pairs, generate_sft_jsonl_bundle
 
         doc = SourceDocument.objects.create(
             original_filename="sft_test.txt",

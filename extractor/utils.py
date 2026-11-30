@@ -15,16 +15,14 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Compatibility facade for cross-cutting helpers plus audit logging.
+"""Owned helpers for cross-cutting concerns plus audit logging.
 
-Owned here: ``format_datetime``, route/header/knative constants,
+Owns ``format_datetime``, route/header/knative constants,
 ``AuditEvent``/``log_audit_event``/``broadcast_status_change``, and URL
-validation. Domain symbols are re-exported from their canonical satellite
-modules (``currency``, ``file_ingest``, ``file_markup``, ``export_generators``,
-``request_utils``, ``llm_gateway``, ``rag``) so ``extractor.utils.X`` and
-``mock.patch("extractor.utils.X")`` keep working for legacy call sites.
-New code should import from the satellite module directly — this module is
-not a second public API.
+validation. Domain symbols live in their canonical satellite modules
+(``currency``, ``file_ingest``, ``file_markup``, ``export_generators``,
+``request_utils``, ``llm_gateway``, ``rag``, ``document_chunking``,
+``task_state``) — import them from there, not through this module.
 """
 
 from __future__ import annotations
@@ -63,55 +61,9 @@ KEY_CSRF_TRUSTED_ORIGINS = "csrf_trusted_origins"
 KNATIVE_MIN_SCALE = "autoscaling.knative.dev/minScale"
 KNATIVE_MAX_SCALE = "autoscaling.knative.dev/maxScale"
 
-# ── Re-exports from file satellites (canonical modules, not the file_utils
-# facade, to avoid a facade-of-facades hop) ────────────────────────────────────
-from extractor.currency import format_localized_cost, get_locale_currency_details
-from extractor.export_generators import (
-    generate_curated_csv_bundle,
-    generate_curated_sqlite_bundle,
-    generate_curated_zip_bundle,
-    generate_sft_dataset_pairs,
-    generate_sft_jsonl_bundle,
-)
-from extractor.file_ingest import (
-    calculate_file_sha256,
-    convert_csv_local_to_markdown,
-    convert_excel_local_to_markdown,
-    convert_json_local_to_markdown,
-    convert_pdf_local_to_markdown,
-    convert_txt_local_to_markdown,
-)
-from extractor.file_markup import clean_html_content, render_markdown_to_html
-
-# ── Re-exports from llm_gateway.py ────────────────────────────────────────────
-from extractor.llm_gateway import (
-    APPLICATION_JSON,
-    GEMINI_API_KEY_ERROR,
-    MODEL_GEMINI_FLASH_LITE,
-    PREFIX_GOOGLE,
-    PROCESS_DOCUMENT_TASK,
-    REEMBED_DOCUMENT_TASK,
-    VIDEO_FILE_EXTENSIONS,
-    VIDEO_MIME_TYPES,
-    BudgetExceededException,
-    GeminiProcessingError,
-    UnifiedResponse,
-    calculate_gemini_cost,
-    calculate_openrouter_cost,
-    check_budget_and_api_limit,
-    execute_with_backoff,
-    generate_llm_content_unified,
-    run_stage1_multimodal_ocr,
-    run_stage2_editorial_refinement,
-)
-
-# ── Re-exports from rag.py ────────────────────────────────────────────────────
-from extractor.rag import (
-    chunk_document_semantically,
-    generate_surreal_embeddings,
-    query_semantic_knowledge_rag,
-)
-from extractor.request_utils import get_client_ip
+# APPLICATION_JSON is a genuine dependency of broadcast_status_change below;
+# every other satellite symbol moved to direct canonical imports at call sites.
+from extractor.llm_gateway import APPLICATION_JSON
 
 # ── Dual-Write Audit Log Helper ──────────────────────────────────────────────
 
@@ -297,47 +249,10 @@ def broadcast_status_change(doc_uuid: str, status: str, owner_id: str | None = N
 
 
 __all__ = [
-    "APPLICATION_JSON",
-    "GEMINI_API_KEY_ERROR",
     "KNATIVE_MAX_SCALE",
     "KNATIVE_MIN_SCALE",
-    "MODEL_GEMINI_FLASH_LITE",
-    "PREFIX_GOOGLE",
-    "PROCESS_DOCUMENT_TASK",
-    "REEMBED_DOCUMENT_TASK",
-    "VIDEO_FILE_EXTENSIONS",
-    "VIDEO_MIME_TYPES",
     "AuditEvent",
-    "BudgetExceededException",
-    "GeminiProcessingError",
-    "UnifiedResponse",
     "broadcast_status_change",
-    "calculate_file_sha256",
-    "calculate_gemini_cost",
-    "calculate_openrouter_cost",
-    "check_budget_and_api_limit",
-    "chunk_document_semantically",
-    "clean_html_content",
-    "convert_csv_local_to_markdown",
-    "convert_excel_local_to_markdown",
-    "convert_json_local_to_markdown",
-    "convert_pdf_local_to_markdown",
-    "convert_txt_local_to_markdown",
-    "execute_with_backoff",
-    "format_localized_cost",
-    "generate_curated_csv_bundle",
-    "generate_curated_sqlite_bundle",
-    "generate_curated_zip_bundle",
-    "generate_llm_content_unified",
-    "generate_sft_dataset_pairs",
-    "generate_sft_jsonl_bundle",
-    "generate_surreal_embeddings",
-    "get_client_ip",
-    "get_locale_currency_details",
     "log_audit_event",
-    "query_semantic_knowledge_rag",
-    "render_markdown_to_html",
-    "run_stage1_multimodal_ocr",
-    "run_stage2_editorial_refinement",
     "validate_url_scheme",
 ]

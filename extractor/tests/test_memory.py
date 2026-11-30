@@ -4,8 +4,7 @@ from unittest.mock import MagicMock, patch
 from django.test import TestCase
 
 from extractor.models import SourceDocument, SystemSettings
-from extractor.rag import is_preference_signal
-from extractor.utils import query_semantic_knowledge_rag
+from extractor.rag import is_preference_signal, query_semantic_knowledge_rag
 
 
 class MultiModelMemoryCachingTestCase(TestCase):
@@ -42,7 +41,7 @@ class MultiModelMemoryCachingTestCase(TestCase):
             mock_response,
         ]
 
-        from extractor.utils import generate_llm_content_unified
+        from extractor.llm_gateway import generate_llm_content_unified
 
         with self.assertLogs("extractor.llm_gateway", level="WARNING") as log_capture:
             result = generate_llm_content_unified(prompt="Hello", model_name="gemini-9.9-flash")
@@ -76,7 +75,7 @@ class MultiModelMemoryCachingTestCase(TestCase):
         mock_response.model_used = "openrouter/free"
         mock_openrouter.return_value = mock_response
 
-        from extractor.utils import generate_llm_content_unified
+        from extractor.llm_gateway import generate_llm_content_unified
 
         with self.assertLogs("extractor.llm_gateway", level="WARNING"):
             result = generate_llm_content_unified(prompt="Hello", model_name="gemini-3.1-flash-lite")

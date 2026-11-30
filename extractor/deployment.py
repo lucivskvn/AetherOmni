@@ -8,7 +8,8 @@ import subprocess  # nosec B404
 import sys
 import urllib.request
 
-from extractor.utils import APPLICATION_JSON, KNATIVE_MIN_SCALE, validate_url_scheme
+from extractor.llm_gateway import APPLICATION_JSON
+from extractor.utils import KNATIVE_MIN_SCALE, validate_url_scheme
 
 logger = logging.getLogger(__name__)
 

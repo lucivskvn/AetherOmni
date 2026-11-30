@@ -7,11 +7,8 @@ from urllib.parse import urlparse
 from django.conf import settings
 
 from extractor import surreal_db
-from extractor.utils import (
-    ISO_8601_FORMAT as ISO_8601_FORMAT,
-    format_datetime as format_datetime,
-    get_client_ip,
-)
+from extractor.request_utils import get_client_ip
+from extractor.utils import ISO_8601_FORMAT as ISO_8601_FORMAT, format_datetime as format_datetime
 from extractor.view_doc_projection import (  # noqa: F401
     _build_synthetic_surreal_doc,
     _build_users_map,

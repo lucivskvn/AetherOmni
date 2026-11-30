@@ -11,17 +11,16 @@ from django.utils import timezone
 from django.views import View
 
 from extractor import view_common
-from extractor.models import AuditAction
-from extractor.utils import (
-    HEADER_CACHE_PRIVATE_NO_TRANSFORM,
-    HEADER_X_CONTENT_TYPE_OPTIONS,
+from extractor.export_generators import (
     generate_curated_csv_bundle,
     generate_curated_sqlite_bundle,
     generate_curated_zip_bundle,
     generate_sft_dataset_pairs,
     generate_sft_jsonl_bundle,
-    get_client_ip,
 )
+from extractor.models import AuditAction
+from extractor.request_utils import get_client_ip
+from extractor.utils import HEADER_CACHE_PRIVATE_NO_TRANSFORM, HEADER_X_CONTENT_TYPE_OPTIONS
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 

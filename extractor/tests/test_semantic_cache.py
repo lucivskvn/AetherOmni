@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, patch
 from django.test import TestCase
 
 from extractor.models import SourceDocument
-from extractor.utils import query_semantic_knowledge_rag
+from extractor.rag import query_semantic_knowledge_rag
 
 
 class SemanticCacheTestCase(TestCase):

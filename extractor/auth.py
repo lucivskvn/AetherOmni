@@ -10,7 +10,7 @@ from django.contrib.auth.backends import ModelBackend
 from django.contrib.auth.models import User
 from django.http import HttpRequest
 
-from extractor.utils import APPLICATION_JSON
+from extractor.llm_gateway import APPLICATION_JSON
 
 logger = logging.getLogger(__name__)
 

@@ -18,10 +18,8 @@ from django.views.decorators.http import require_http_methods
 
 from extractor import view_common
 from extractor.captcha import verify_turnstile_token
-from extractor.utils import (
-    APPLICATION_JSON,
-    get_client_ip,
-)
+from extractor.llm_gateway import APPLICATION_JSON
+from extractor.request_utils import get_client_ip
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 

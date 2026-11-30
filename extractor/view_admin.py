@@ -19,11 +19,8 @@ from django.views.decorators.cache import never_cache
 
 from extractor import surreal_db, view_common
 from extractor.models import AuditAction, AuditLog
-from extractor.utils import (
-    KEY_CSRF_TRUSTED_ORIGINS,
-    KNATIVE_MIN_SCALE,
-    get_client_ip,
-)
+from extractor.request_utils import get_client_ip
+from extractor.utils import KEY_CSRF_TRUSTED_ORIGINS, KNATIVE_MIN_SCALE
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 

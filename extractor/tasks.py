@@ -35,26 +35,24 @@ _MAX_DOCTYPE_LEN = 100
 _MAX_SIG_LEN = 255
 
 from extractor import surreal_db
-from extractor.document_chunking import build_chunk_payload
+from extractor.document_chunking import build_chunk_payload, chunk_document_semantically
 from extractor.document_projection import resolve_user_by_id
-from extractor.models import AuditAction
-from extractor.utils import (
-    VIDEO_FILE_EXTENSIONS,
-    AuditEvent,
-    broadcast_status_change,
-    check_budget_and_api_limit,
-    chunk_document_semantically,
+from extractor.file_ingest import (
     convert_csv_local_to_markdown,
     convert_excel_local_to_markdown,
     convert_json_local_to_markdown,
     convert_pdf_local_to_markdown,
     convert_txt_local_to_markdown,
-    format_datetime,
-    generate_surreal_embeddings,
-    log_audit_event,
+)
+from extractor.llm_gateway import (
+    VIDEO_FILE_EXTENSIONS,
+    check_budget_and_api_limit,
     run_stage1_multimodal_ocr,
     run_stage2_editorial_refinement,
 )
+from extractor.models import AuditAction
+from extractor.rag import generate_surreal_embeddings
+from extractor.utils import AuditEvent, broadcast_status_change, format_datetime, log_audit_event
 
 
 def _count_pages_pass1(working_path, chunk_size, overlap, pages_pattern, parent_pattern):
