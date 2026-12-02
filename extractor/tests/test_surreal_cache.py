@@ -1,0 +1,136 @@
+"""Direct tests for extractor.surreal_cache RAG-cache and purge helpers."""
+
+from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
+
+from django.test import SimpleTestCase
+
+from extractor import surreal_cache
+
+
+class FindPurgeCountTests(SimpleTestCase):
+    def test_finds_n_in_nested_result(self):
+        res = [{"status": "OK", "result": [{"n": 7}]}]
+        self.assertEqual(surreal_cache._find_purge_count(res), 7)
+
+    def test_finds_n_deep_in_lists(self):
+        res = [[[{"other": 1}, {"n": 3}]]]
+        self.assertEqual(surreal_cache._find_purge_count(res), 3)
+
+    def test_missing_n_returns_none(self):
+        self.assertIsNone(surreal_cache._find_purge_count([{"status": "OK"}]))
+        self.assertIsNone(surreal_cache._find_purge_count("nope"))
+        self.assertIsNone(surreal_cache._find_purge_count(None))
+
+    def test_none_n_coerces_to_zero(self):
+        self.assertEqual(surreal_cache._find_purge_count({"n": None}), 0)
+
+
+class PurgeExpiredTableTests(SimpleTestCase):
+    def _run_result(self, n):
+        return [{"result": [{"n": n}]}]
+
+    @patch("extractor.surreal_db._check_surreal_error")
+    @patch("extractor.surreal_db._run")
+    def test_deletes_expired_and_returns_count(self, mock_run, _mock_check):
+        mock_run.return_value = self._run_result(4)
+        count = surreal_cache._purge_expired_table("rag_cache")
+        self.assertEqual(count, 4)
+        sql = mock_run.call_args[0][0]
+        self.assertIn("DELETE FROM rag_cache", sql)
+        self.assertIn("expires_at < time::now()", sql)
+        self.assertIn("BEGIN TRANSACTION", sql)
+        self.assertNotIn("IS NONE", sql)
+
+    @patch("extractor.surreal_db._check_surreal_error")
+    @patch("extractor.surreal_db._run")
+    def test_reap_null_adds_is_none_predicate(self, mock_run, _mock_check):
+        mock_run.return_value = self._run_result(2)
+        surreal_cache._purge_expired_table("rag_cache", reap_null_expires_at=True)
+        sql = mock_run.call_args[0][0]
+        self.assertIn("expires_at IS NONE", sql)
+
+    @patch("extractor.surreal_db._check_surreal_error")
+    @patch("extractor.surreal_db._run")
+    def test_missing_count_returns_zero(self, mock_run, _mock_check):
+        mock_run.return_value = [{"result": []}]
+        self.assertEqual(surreal_cache._purge_expired_table("rag_cache"), 0)
+
+    @patch("extractor.surreal_db._check_surreal_error")
+    @patch("extractor.surreal_db._run")
+    def test_purge_expired_rag_cache_reaps_nulls(self, mock_run, _mock_check):
+        mock_run.return_value = self._run_result(1)
+        surreal_cache.purge_expired_rag_cache()
+        sql = mock_run.call_args[0][0]
+        self.assertIn("DELETE FROM rag_cache", sql)
+        self.assertIn("expires_at IS NONE", sql)
+
+
+class RagCacheCrudTests(SimpleTestCase):
+    @patch("extractor.surreal_db._run")
+    def test_upsert_passes_all_fields(self, mock_run):
+        before = datetime.now(UTC)
+        surreal_cache.upsert_rag_cache("user-1", "query text", [0.1, 0.2], "answer", ["doc-a"], ttl_seconds=60)
+        sql, params = mock_run.call_args[0]
+        self.assertIn("INSERT INTO rag_cache", sql)
+        self.assertEqual(params["user_id"], "user-1")
+        self.assertEqual(params["query_text"], "query text")
+        self.assertEqual(params["query_embedding"], [0.1, 0.2])
+        self.assertEqual(params["answer_text"], "answer")
+        self.assertEqual(params["sources"], ["doc-a"])
+        expires = params["expires_at"]
+        self.assertIsInstance(expires, datetime)
+        self.assertGreaterEqual(expires, before + timedelta(seconds=55))
+        self.assertLessEqual(expires, datetime.now(UTC) + timedelta(seconds=65))
+
+    @patch("extractor.surreal_db._check_surreal_error")
+    @patch("extractor.surreal_db._run")
+    def test_purge_all_deletes_table(self, mock_run, _mock_check):
+        surreal_cache.purge_all_rag_cache()
+        mock_run.assert_called_once_with("DELETE FROM rag_cache;")
+
+    @patch("extractor.surreal_cache.is_offline", return_value=True)
+    @patch("extractor.surreal_db._run")
+    def test_delete_for_document_skipped_offline(self, mock_run, _mock_offline):
+        surreal_cache.delete_rag_cache_for_document("doc-1")
+        mock_run.assert_not_called()
+
+    @patch("extractor.surreal_cache.is_offline", return_value=False)
+    @patch("extractor.surreal_db._run")
+    def test_delete_for_document_scopes_sources(self, mock_run, _mock_offline):
+        surreal_cache.delete_rag_cache_for_document("doc-1")
+        sql, params = mock_run.call_args[0]
+        self.assertIn("INSIDE sources", sql)
+        self.assertEqual(params["doc_uuid"], "doc-1")
+
+
+class SearchRagCacheHnswTests(SimpleTestCase):
+    @patch("extractor.surreal_db._first_result")
+    @patch("extractor.surreal_db._run")
+    def test_filters_by_threshold(self, mock_run, mock_first):
+        mock_first.return_value = [
+            {"answer_text": "hit", "score": 0.05},
+            {"answer_text": "miss", "score": 0.9},
+        ]
+        results = surreal_cache.search_rag_cache_hnsw("user-1", [0.1] * 8, threshold=0.15)
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["answer_text"], "hit")
+        _, params = mock_run.call_args[0]
+        self.assertEqual(params["user_id"], "user-1")
+        self.assertEqual(params["limit"], 1)
+
+    @patch("extractor.surreal_db._first_result")
+    @patch("extractor.surreal_db._run")
+    def test_knn_k_clamped_by_limit(self, mock_run, mock_first):
+        mock_first.return_value = []
+        surreal_cache.search_rag_cache_hnsw("u", [0.0], limit=100)
+        sql = mock_run.call_args[0][0]
+        self.assertIn("<|50,40|>", sql)
+
+    @patch("extractor.surreal_db._first_result")
+    @patch("extractor.surreal_db._run")
+    def test_missing_score_defaults_high_and_is_filtered(self, mock_run, mock_first):
+        mock_first.return_value = [{"answer_text": "no-score"}]
+        results = surreal_cache.search_rag_cache_hnsw("u", [0.0], threshold=0.15)
+        # score defaults to 1.0 -> filtered out by threshold
+        self.assertEqual(results, [])
