@@ -1,16 +1,12 @@
 from __future__ import annotations
 
 import json
-import logging
-from datetime import UTC, datetime
 from typing import Any
 
 from django.core.serializers.json import DjangoJSONEncoder
 from django.http import JsonResponse
 
-from extractor.utils import ISO_8601_FORMAT
-
-logger = logging.getLogger(__package__)
+from extractor.utils import ISO_8601_FORMAT, parse_datetime  # noqa: F401
 
 
 class AetherJSONEncoder(DjangoJSONEncoder):
@@ -21,33 +17,6 @@ class AetherJSONEncoder(DjangoJSONEncoder):
             return super().default(obj)
         except TypeError:
             return str(obj)
-
-
-def parse_datetime(val) -> datetime | None:
-    """Parse a stored timestamp; returns None on missing/malformed input.
-
-    Callers must choose their own fallback — silently substituting "now" for a
-    corrupt timestamp misattributes spend months and expiry windows.
-    """
-    if not val:
-        return None
-    if isinstance(val, datetime):
-        return val
-    try:
-        return datetime.strptime(val, ISO_8601_FORMAT).replace(tzinfo=UTC)
-    except ValueError, TypeError:
-        try:
-            from django.utils.dateparse import parse_datetime as django_parse
-
-            parsed = django_parse(val)
-            if parsed:
-                if parsed.tzinfo is None:
-                    parsed = parsed.replace(tzinfo=UTC)
-                return parsed
-        except ValueError, TypeError, AttributeError:
-            pass
-    logger.debug("[Time] Unparseable timestamp value: %r", val)
-    return None
 
 
 ERR_INVALID_JSON_PAYLOAD = "Invalid JSON payload."

@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import UTC
+from datetime import UTC, datetime
 from typing import Any
 
 from extractor.surreal_offline_store import is_offline
@@ -45,6 +45,33 @@ def format_datetime(dt) -> str | None:
     if dt.tzinfo is not None:
         dt = dt.astimezone(UTC)
     return dt.strftime(ISO_8601_FORMAT)
+
+
+def parse_datetime(val) -> datetime | None:
+    """Parse a stored timestamp; returns None on missing/malformed input.
+
+    Callers must choose their own fallback — silently substituting "now" for a
+    corrupt timestamp misattributes spend months and expiry windows.
+    """
+    if not val:
+        return None
+    if isinstance(val, datetime):
+        return val
+    try:
+        return datetime.strptime(val, ISO_8601_FORMAT).replace(tzinfo=UTC)
+    except ValueError, TypeError:
+        try:
+            from django.utils.dateparse import parse_datetime as django_parse
+
+            parsed = django_parse(val)
+            if parsed:
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=UTC)
+                return parsed
+        except ValueError, TypeError, AttributeError:
+            pass
+    logger.debug("[Time] Unparseable timestamp value: %r", val)
+    return None
 
 
 # ── URL and Route Constants ───────────────────────────────────────────────────

@@ -1,0 +1,116 @@
+"""Direct tests for extractor.document_projection pure helpers."""
+
+from decimal import Decimal
+from types import SimpleNamespace
+
+from django.test import SimpleTestCase
+
+from extractor import document_projection
+
+
+class ExtractCleanDocUuidTests(SimpleTestCase):
+    def test_none_and_empty(self):
+        self.assertEqual(document_projection.extract_clean_doc_uuid(None), "")
+        self.assertEqual(document_projection.extract_clean_doc_uuid(""), "")
+
+    def test_prefixed_record_id_strips_table(self):
+        self.assertEqual(document_projection.extract_clean_doc_uuid("documents:abc-123"), "abc-123")
+
+    def test_dict_doc_uuid_preferred(self):
+        doc = {"doc_uuid": "uuid-1", "uuid": "uuid-2", "id": "3"}
+        self.assertEqual(document_projection.extract_clean_doc_uuid(doc), "uuid-1")
+
+    def test_dict_falls_back_to_uuid_then_id(self):
+        self.assertEqual(document_projection.extract_clean_doc_uuid({"uuid": "u-1"}), "u-1")
+        self.assertEqual(document_projection.extract_clean_doc_uuid({"id": "i-1"}), "i-1")
+
+    def test_object_with_uuid_attr(self):
+        obj = SimpleNamespace(uuid="obj-uuid")
+        self.assertEqual(document_projection.extract_clean_doc_uuid(obj), "obj-uuid")
+
+    def test_object_with_doc_uuid_attr(self):
+        obj = SimpleNamespace(doc_uuid="d-uuid")
+        self.assertEqual(document_projection.extract_clean_doc_uuid(obj), "d-uuid")
+
+    def test_plain_string_passthrough(self):
+        self.assertEqual(document_projection.extract_clean_doc_uuid("  plain-id  "), "plain-id")
+
+
+class ParseUserQueryIdsTests(SimpleTestCase):
+    def test_field_without_to_python_passes_strings(self):
+        result = document_projection.parse_user_query_ids({"1", "2"}, object())
+        self.assertCountEqual(result, ["1", "2"])
+
+    def test_field_with_to_python_coerces(self):
+        pk = SimpleNamespace(to_python=lambda s: int(s))
+        result = document_projection.parse_user_query_ids({"7", "9"}, pk)
+        self.assertCountEqual(result, [7, 9])
+
+    def test_coercion_failure_skips_id(self):
+        def bad_to_python(s):
+            raise ValueError("nope")
+
+        pk = SimpleNamespace(to_python=bad_to_python)
+        self.assertEqual(document_projection.parse_user_query_ids({"x"}, pk), [])
+
+
+class DocOwnerIdTests(SimpleTestCase):
+    def test_dict_owner_id(self):
+        self.assertEqual(document_projection.doc_owner_id({"uploaded_by_id": "u1"}), "u1")
+
+    def test_object_owner_id(self):
+        self.assertEqual(document_projection.doc_owner_id(SimpleNamespace(uploaded_by_id="u2")), "u2")
+
+    def test_missing_returns_none(self):
+        self.assertIsNone(document_projection.doc_owner_id({}))
+        self.assertIsNone(document_projection.doc_owner_id(SimpleNamespace()))
+
+
+class BuildSyntheticSurrealDocTests(SimpleTestCase):
+    def _doc(self, **overrides):
+        base = {"doc_uuid": "d-1", "status": "COMPLETED", "cost_usd": 1.5}
+        base.update(overrides)
+        return document_projection.build_synthetic_surreal_doc(base)
+
+    def test_uuid_fields_all_set(self):
+        doc = self._doc()
+        self.assertEqual(doc.doc_uuid, "d-1")
+        self.assertEqual(doc.uuid, "d-1")
+        self.assertEqual(doc.id, "d-1")
+
+    def test_cost_usd_is_decimal(self):
+        self.assertEqual(self._doc().cost_usd, Decimal("1.5"))
+
+    def test_missing_cost_defaults_zero(self):
+        doc = self._doc(cost_usd=None)
+        self.assertEqual(doc.cost_usd, Decimal("0"))
+
+    def test_missing_timestamps_get_epoch_sentinel(self):
+        doc = self._doc()
+        self.assertEqual(doc.created_at.year, 1970)
+        self.assertIsNone(doc.expires_at)
+
+    def test_status_display_uses_choices_map(self):
+        doc = self._doc(status="COMPLETED")
+        self.assertEqual(doc.get_status_display(), "Completed")
+
+    def test_unknown_status_display_titlecases(self):
+        doc = self._doc(status="WEIRD_STATE")
+        self.assertEqual(doc.get_status_display(), "Weird_State".title())
+
+    def test_uploaded_by_resolved_via_users_map(self):
+        user = SimpleNamespace(id=5)
+        doc = document_projection.build_synthetic_surreal_doc(
+            {"doc_uuid": "d-9", "uploaded_by_id": "5"}, users_map={"5": user}
+        )
+        self.assertIs(doc.uploaded_by, user)
+
+
+class ResolveUserByIdTests(SimpleTestCase):
+    def test_empty_returns_none(self):
+        self.assertIsNone(document_projection.resolve_user_by_id(None))
+        self.assertIsNone(document_projection.resolve_user_by_id(""))
+
+    def test_non_numeric_returns_none_without_db(self):
+        # Supabase subject UUIDs intentionally do not resolve to Django users.
+        self.assertIsNone(document_projection.resolve_user_by_id("a1b2c3d4-uuid"))
