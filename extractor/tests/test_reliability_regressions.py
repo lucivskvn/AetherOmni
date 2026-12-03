@@ -13,8 +13,9 @@ from django.urls import reverse
 from django.utils import timezone
 from google.api_core.exceptions import NotFound
 
-from extractor import cloud_tasks, surreal_db, surreal_documents, task_handlers
+from extractor import cloud_tasks, surreal_db, task_handlers
 from extractor.models import SourceDocument
+from extractor.surreal import surreal_documents
 from extractor.views import (
     DocumentDeleteView,
     DocumentRAGSearchView,

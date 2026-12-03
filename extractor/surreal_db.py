@@ -37,7 +37,7 @@ from surrealdb.connections.async_ws import AsyncWsSurrealConnection
 _SurrealConnection = AsyncEmbeddedSurrealConnection | AsyncWsSurrealConnection | AsyncHttpSurrealConnection
 
 from extractor.document_record import DocumentRecord, SystemSettingsRecord
-from extractor.surreal_offline_store import is_offline
+from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME
 
 logger = logging.getLogger(__name__)
@@ -46,7 +46,7 @@ document_task_name: ContextVar[str] = ContextVar("document_task_name", default="
 # ── Singleton connection pool ──────────────────────────────────────────────────
 # A single httpx.Client is shared across all threads (safe per httpx docs).
 # It maintains an internal connection pool, reusing TCP sockets on Keep-Alive.
-# Offline-mode backing stores live in extractor.surreal_offline_store;
+# Offline-mode backing stores live in extractor.surreal.surreal_offline_store;
 # this facade re-exports only the public surreal_* surface.
 
 
@@ -681,20 +681,20 @@ def check_health() -> bool:
 
 
 from extractor.data_lifecycle import purge_all  # noqa: F401
-from extractor.surreal_audit import (  # noqa: F401
+from extractor.surreal.surreal_audit import (  # noqa: F401
     deleted_document_spend_total,
     log_audit,
     monthly_spend_ledger_add,
     monthly_spend_ledger_total,
 )
-from extractor.surreal_cache import (  # noqa: F401
+from extractor.surreal.surreal_cache import (  # noqa: F401
     delete_rag_cache_for_document,
     purge_all_rag_cache,
     purge_expired_rag_cache,
     search_rag_cache_hnsw,
     upsert_rag_cache,
 )
-from extractor.surreal_chunks import (  # noqa: F401
+from extractor.surreal.surreal_chunks import (  # noqa: F401
     clone_chunks,
     count_document_chunks,
     count_documents_chunks,
@@ -707,7 +707,7 @@ from extractor.surreal_chunks import (  # noqa: F401
     search_chunks_bm25,
     search_chunks_hnsw,
 )
-from extractor.surreal_documents import (  # noqa: F401
+from extractor.surreal.surreal_documents import (  # noqa: F401
     claim_document_for_processing,
     claim_document_for_reembedding,
     count_documents_by_file_hash,
@@ -726,7 +726,7 @@ from extractor.surreal_documents import (  # noqa: F401
     update_document_cas,
     update_document_if_status,
 )
-from extractor.surreal_exam import (  # noqa: F401
+from extractor.surreal.surreal_exam import (  # noqa: F401
     FIELD_FSRS_DIFFICULTY,
     ExamAttempt,
     get_anchors_by_ids,
@@ -736,7 +736,7 @@ from extractor.surreal_exam import (  # noqa: F401
     save_exam_items,
     update_attempt_rating,
 )
-from extractor.surreal_kv import (  # noqa: F401
+from extractor.surreal.surreal_kv import (  # noqa: F401
     RAG_SEARCH_CACHE_PREFIX,
     kv_cache_add,
     kv_cache_delete,
@@ -745,14 +745,14 @@ from extractor.surreal_kv import (  # noqa: F401
     kv_cache_set,
     purge_expired_kv_cache,
 )
-from extractor.surreal_memory import (  # noqa: F401
+from extractor.surreal.surreal_memory import (  # noqa: F401
     add_user_memory,
     clear_user_memories,
     count_user_memories,
     purge_expired_user_memories,
     search_user_memories,
 )
-from extractor.surreal_provenance import (  # noqa: F401
+from extractor.surreal.surreal_provenance import (  # noqa: F401
     CrystalGrounding,
     SourceUpsert,
     create_anchors_with_provenance,
@@ -764,11 +764,11 @@ from extractor.surreal_provenance import (  # noqa: F401
     tombstone_source,
     upsert_source,
 )
-from extractor.surreal_rate_limit import (  # noqa: F401
+from extractor.surreal.surreal_rate_limit import (  # noqa: F401
     check_rate_limit_atomic,
     purge_expired_rate_limits,
 )
-from extractor.surreal_settings import (  # noqa: F401
+from extractor.surreal.surreal_settings import (  # noqa: F401
     get_system_settings,
     save_system_settings,
 )

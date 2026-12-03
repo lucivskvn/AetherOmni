@@ -35,7 +35,7 @@ from extractor.llm_gateway import enforce_monthly_budget
 from extractor.llm_stages import run_stage1_multimodal_ocr
 from extractor.models import AuditAction, DocumentStatus
 from extractor.rag_embeddings import generate_surreal_embeddings
-from extractor.surreal_offline_store import is_offline
+from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import IN_FLIGHT_STATUSES, PENDING_OPERATION, TaskPayload
 from extractor.tasks_parsing import (
     chunk_size_for_language,
@@ -429,8 +429,8 @@ def _save_stage1_offline(document_id, fallback_doc, stage1_result):
     """Persist Stage 1 output only while the locked offline row still belongs to this worker."""
     from django.db.models import F
 
-    from extractor import surreal_documents
     from extractor.models import SourceDocument
+    from extractor.surreal import surreal_documents
 
     raw_markdown, doc_type_detected, page_count_detected, stage1_cost, input_tokens, output_tokens = stage1_result
     try:

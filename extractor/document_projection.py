@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 from django.core.exceptions import ValidationError
 
 from extractor.document_record import DocumentRecord
-from extractor.surreal_offline_store import is_offline
+from extractor.surreal.surreal_offline_store import is_offline
 from extractor.utils import parse_datetime
 
 if TYPE_CHECKING:

@@ -36,7 +36,7 @@ from google.genai import types
 from google.genai.errors import APIError  # noqa: F401 - re-exported for view_quiz
 
 from extractor.request_utils import APPLICATION_JSON
-from extractor.surreal_offline_store import is_offline
+from extractor.surreal.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
 

@@ -15,8 +15,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from extractor import surreal_offline_store
-from extractor.surreal_offline_store import is_offline
+from extractor.surreal import surreal_offline_store
+from extractor.surreal.surreal_offline_store import is_offline
 
 _ANCHOR_ID_SAFE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,200}$")
 

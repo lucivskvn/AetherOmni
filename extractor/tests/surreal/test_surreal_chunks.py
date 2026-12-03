@@ -1,8 +1,8 @@
-"""Direct unit tests for extractor.surreal_chunks pure helpers and offline paths."""
+"""Direct unit tests for extractor.surreal.surreal_chunks pure helpers and offline paths."""
 
 from django.test import SimpleTestCase, override_settings
 
-from extractor import surreal_chunks, surreal_offline_store
+from extractor.surreal import surreal_chunks, surreal_offline_store
 
 
 class TransactionFlagTests(SimpleTestCase):

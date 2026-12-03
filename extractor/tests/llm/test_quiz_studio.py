@@ -3,7 +3,8 @@ from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
 
-from extractor import quiz_studio, surreal_offline_store
+from extractor import quiz_studio
+from extractor.surreal import surreal_offline_store
 
 
 class QuizStudioTests(SimpleTestCase):

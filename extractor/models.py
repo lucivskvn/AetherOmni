@@ -12,7 +12,7 @@ from django.db.models import JSONField
 from django.db.models.signals import post_delete, post_save, pre_delete
 from django.dispatch import receiver
 
-from extractor.surreal_offline_store import is_offline
+from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import (
     STATUS_COMPLETED,
     STATUS_EMBEDDING,

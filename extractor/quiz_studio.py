@@ -15,7 +15,7 @@ from typing import Any, cast
 from django.conf import settings
 
 from extractor import compiler, llm_gateway, llm_stages, surreal_db
-from extractor.surreal_exam import FIELD_DISTRACTOR_RATIONALES, ExamItemRecord, GeneratedExamItemRaw
+from extractor.surreal.surreal_exam import FIELD_DISTRACTOR_RATIONALES, ExamItemRecord, GeneratedExamItemRaw
 
 logger = logging.getLogger(__name__)
 

@@ -1,10 +1,10 @@
-"""Direct unit tests for extractor.surreal_settings."""
+"""Direct unit tests for extractor.surreal.surreal_settings."""
 
 from unittest.mock import patch
 
 from django.test import SimpleTestCase, TestCase, override_settings
 
-from extractor import surreal_settings
+from extractor.surreal import surreal_settings
 
 
 class AllowedSettingsKeysTests(SimpleTestCase):

@@ -10,9 +10,9 @@ import logging
 import re
 from typing import Any, cast
 
-from extractor import surreal_offline_store
 from extractor.document_record import ChunkRecord
-from extractor.surreal_offline_store import is_offline
+from extractor.surreal import surreal_offline_store
+from extractor.surreal.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
 

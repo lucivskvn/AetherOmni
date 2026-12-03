@@ -8,8 +8,8 @@ rather than a single domain — currently ``purge_all``, the user-triggered
 
 from __future__ import annotations
 
-from extractor import surreal_offline_store
-from extractor.surreal_offline_store import is_offline
+from extractor.surreal import surreal_offline_store
+from extractor.surreal.surreal_offline_store import is_offline
 
 
 def purge_all() -> None:
@@ -22,7 +22,8 @@ def purge_all() -> None:
     document_spend_reconciliations, audit_logs, system_settings, and kv_cache
     (which carries spend/settings state required for budget accounting).
     """
-    from extractor import surreal_audit, surreal_db
+    from extractor import surreal_db
+    from extractor.surreal import surreal_audit
 
     if is_offline():
         from extractor.models import SourceDocument

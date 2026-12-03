@@ -16,9 +16,9 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, cast
 
-from extractor import surreal_offline_store
 from extractor.document_record import DocumentRecord
-from extractor.surreal_offline_store import is_offline
+from extractor.surreal import surreal_offline_store
+from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, PENDING_OPERATION
 from extractor.tenant_scope import document_visibility_q, surreal_document_visibility_clause
 
@@ -1008,7 +1008,8 @@ def _delete_offline_document(doc_uuid: str) -> None:
 
 def delete_document(doc_uuid: str) -> None:
     """Delete document record and all associated chunks/cache entries."""
-    from extractor import surreal_audit, surreal_db
+    from extractor import surreal_db
+    from extractor.surreal import surreal_audit
 
     doc_uuid = str(doc_uuid)
 

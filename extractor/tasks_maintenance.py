@@ -22,7 +22,7 @@ from django.utils import timezone
 from extractor import surreal_db
 from extractor.document_projection import resolve_user_by_id
 from extractor.models import AuditAction, DocumentStatus, SourceDocument
-from extractor.surreal_offline_store import is_offline
+from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import (
     CANCEL_REQUESTED,
     CLOUD_TASK_NAME,

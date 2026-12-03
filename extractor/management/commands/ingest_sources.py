@@ -12,7 +12,7 @@ from extractor import cloud_tasks
 from extractor.file_ingest import calculate_file_sha256
 from extractor.llm_gateway import BudgetExceededException, enforce_monthly_budget
 from extractor.models import DocumentStatus, SourceDocument
-from extractor.surreal_offline_store import is_offline
+from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import PROCESS_DOCUMENT_TASK
 from extractor.tasks import process_document_task
 

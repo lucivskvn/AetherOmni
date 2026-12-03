@@ -4,7 +4,8 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 
 from django.test import TestCase, override_settings
 
-from extractor import surreal_audit, surreal_db, surreal_documents
+from extractor import surreal_db
+from extractor.surreal import surreal_audit, surreal_documents
 
 
 class SurrealDBClientTestCase(TestCase):
@@ -135,7 +136,7 @@ class SurrealDBClientTestCase(TestCase):
         mock_add_cost.assert_not_called()
 
     @patch("extractor.surreal_db.run")
-    @patch("extractor.surreal_audit._flush_document_cost", return_value=False)
+    @patch("extractor.surreal.surreal_audit._flush_document_cost", return_value=False)
     @patch("extractor.surreal_db.get_document", return_value={"cost_usd": 1.25, "created_at": "not-a-date"})
     def test_delete_document_proceeds_when_spend_cannot_flush_without_bricking(self, _mock_doc, _mock_flush, mock_run):
         # BUG-02: Deletion should not raise a hard RuntimeError that soft-bricks

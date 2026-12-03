@@ -1,4 +1,4 @@
-"""Unit tests for surreal_memory user-memory adapter."""
+"""Unit tests for extractor.surreal.surreal_memory user-memory adapter."""
 
 import hashlib
 import os
@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
-from extractor import surreal_memory
+from extractor.surreal import surreal_memory
 
 
 class MemoryTtlTests(SimpleTestCase):

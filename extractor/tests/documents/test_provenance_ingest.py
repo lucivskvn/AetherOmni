@@ -3,7 +3,8 @@ from unittest.mock import MagicMock, patch
 
 from django.test import RequestFactory, TestCase, override_settings
 
-from extractor import compiler, eventarc_gcs, llm_stages, rag, surreal_offline_store
+from extractor import compiler, eventarc_gcs, llm_stages, rag
+from extractor.surreal import surreal_offline_store
 
 
 class ProvenanceIngestTests(TestCase):

@@ -4,13 +4,7 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase, override_settings
 
-from extractor import (
-    surreal_audit,
-    surreal_exam,
-    surreal_offline_store,
-    surreal_provenance,
-    surreal_rate_limit,
-)
+from extractor.surreal import surreal_audit, surreal_exam, surreal_offline_store, surreal_provenance, surreal_rate_limit
 
 
 class RateLimitResultParsingTests(SimpleTestCase):

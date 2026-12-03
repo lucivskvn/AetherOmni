@@ -1,11 +1,11 @@
-"""Direct tests for extractor.surreal_cache RAG-cache and purge helpers."""
+"""Direct tests for extractor.surreal.surreal_cache RAG-cache and purge helpers."""
 
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
-from extractor import surreal_cache
+from extractor.surreal import surreal_cache
 
 
 class FindPurgeCountTests(SimpleTestCase):
@@ -89,13 +89,13 @@ class RagCacheCrudTests(SimpleTestCase):
         surreal_cache.purge_all_rag_cache()
         mock_run.assert_called_once_with("DELETE FROM rag_cache;")
 
-    @patch("extractor.surreal_cache.is_offline", return_value=True)
+    @patch("extractor.surreal.surreal_cache.is_offline", return_value=True)
     @patch("extractor.surreal_db.run")
     def test_delete_for_document_skipped_offline(self, mock_run, _mock_offline):
         surreal_cache.delete_rag_cache_for_document("doc-1")
         mock_run.assert_not_called()
 
-    @patch("extractor.surreal_cache.is_offline", return_value=False)
+    @patch("extractor.surreal.surreal_cache.is_offline", return_value=False)
     @patch("extractor.surreal_db.run")
     def test_delete_for_document_scopes_sources(self, mock_run, _mock_offline):
         surreal_cache.delete_rag_cache_for_document("doc-1")

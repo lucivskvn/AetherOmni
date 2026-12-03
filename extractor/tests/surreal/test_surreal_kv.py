@@ -1,11 +1,11 @@
-"""Direct tests for extractor.surreal_kv KV-cache adapter."""
+"""Direct tests for extractor.surreal.surreal_kv KV-cache adapter."""
 
 import json
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
-from extractor import surreal_kv
+from extractor.surreal import surreal_kv
 
 
 class KvCacheGetTests(SimpleTestCase):
@@ -114,6 +114,6 @@ class KvCacheDeleteTests(SimpleTestCase):
     def test_purge_delegates_to_shared_helper(self):
         # purge_expired_kv_cache delegates to surreal_cache's transactional
         # purge (NULL expires_at = permanent for kv_cache, no reap flag).
-        with patch("extractor.surreal_cache._purge_expired_table", return_value=3) as mock_cache_purge:
+        with patch("extractor.surreal.surreal_cache._purge_expired_table", return_value=3) as mock_cache_purge:
             self.assertEqual(surreal_kv.purge_expired_kv_cache(), 3)
             mock_cache_purge.assert_called_once_with("kv_cache")

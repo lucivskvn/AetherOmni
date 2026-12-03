@@ -18,7 +18,7 @@ from extractor import surreal_db
 from extractor.currency import format_localized_cost, get_locale_currency_details
 from extractor.models import AuditAction, DocumentStatus
 from extractor.request_utils import APPLICATION_JSON, get_client_ip, is_staff_or_admin
-from extractor.surreal_offline_store import is_offline
+from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import (
     CANCEL_REQUESTED,
     IN_FLIGHT_STATUSES,

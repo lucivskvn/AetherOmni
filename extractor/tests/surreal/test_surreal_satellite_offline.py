@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from django.test import SimpleTestCase, override_settings
 
-from extractor import surreal_db, surreal_offline_store
+from extractor import surreal_db
+from extractor.surreal import surreal_offline_store
 
 
 class OfflineSatelliteStoreTests(SimpleTestCase):

@@ -17,7 +17,7 @@ from django.views.decorators.cache import never_cache
 import extractor.views.view_common as view_common
 from extractor.models import AuditAction
 from extractor.request_utils import get_client_ip, is_staff_or_admin
-from extractor.surreal_offline_store import is_offline
+from extractor.surreal.surreal_offline_store import is_offline
 from extractor.utils import KNATIVE_MIN_SCALE
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)

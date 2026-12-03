@@ -136,6 +136,6 @@ def kv_cache_delete_pattern(prefix: str) -> None:
 
 def purge_expired_kv_cache() -> int:
     """Delete expired kv_cache rows (e.g. 24h RAG search cache); permanent entries are kept."""
-    from extractor import surreal_cache
+    from extractor.surreal import surreal_cache
 
     return surreal_cache._purge_expired_table("kv_cache")

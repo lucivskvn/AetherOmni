@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 from django.conf import settings
 
 from extractor.request_utils import is_staff_or_admin
-from extractor.surreal_offline_store import is_offline
+from extractor.surreal.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__package__)
 

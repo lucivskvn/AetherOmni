@@ -20,7 +20,7 @@ from extractor.export_generators import (
 )
 from extractor.models import AuditAction
 from extractor.request_utils import get_client_ip
-from extractor.surreal_offline_store import is_offline
+from extractor.surreal.surreal_offline_store import is_offline
 from extractor.utils import HEADER_CACHE_PRIVATE_NO_TRANSFORM, HEADER_X_CONTENT_TYPE_OPTIONS
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)

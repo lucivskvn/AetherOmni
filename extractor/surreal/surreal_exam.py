@@ -22,8 +22,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, TypedDict
 
-from extractor import surreal_offline_store
-from extractor.surreal_offline_store import is_offline
+from extractor.surreal import surreal_offline_store
+from extractor.surreal.surreal_offline_store import is_offline
 
 # ── KORDA Lane 2: Quiz Studio & FSRS Attempt Persistence ─────────────────────
 

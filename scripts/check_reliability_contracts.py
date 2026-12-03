@@ -153,11 +153,15 @@ def main() -> int:
     errors: list[str] = []
     try:
         settings = _read("core/settings.py")
+        extractor_dir = ROOT / "extractor"
         surreal = "\n".join(
             _read(path)
-            for path in sorted(str(path.relative_to(ROOT)) for path in (ROOT / "extractor").glob("surreal_*.py"))
+            for path in sorted(
+                str(path.relative_to(ROOT))
+                for pattern in ("surreal_*.py", "surreal/surreal_*.py")
+                for path in extractor_dir.glob(pattern)
+            )
         )
-        extractor_dir = ROOT / "extractor"
         exports = "\n".join(
             _read(path)
             for path in sorted(
