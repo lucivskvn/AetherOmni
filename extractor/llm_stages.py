@@ -4,9 +4,8 @@ Holds the multimodal OCR / editorial-refinement entry points, Vertex content
 preparation and fallback execution, anchor extraction, and query embeddings.
 Shared gateway primitives are reached through ``_llm`` module-attribute access
 so ``mock.patch("extractor.llm_gateway.<name>")`` targets keep intercepting
-calls at runtime. ``llm_gateway`` re-exports this module's public surface via
-module ``__getattr__`` (PEP 562), so ``extractor.llm_gateway.<name>`` lookups
-and ``from extractor.llm_gateway import <name>`` both keep working.
+calls at runtime. Callers import stage functions from this module directly;
+``llm_gateway`` no longer re-exports them.
 """
 
 from __future__ import annotations
@@ -68,7 +67,7 @@ def _prepare_vertex_contents(contents: list[Any], file_path_for_vertex: str | No
     if not file_path_for_vertex or not os.path.exists(file_path_for_vertex):
         return contents
 
-    mime_type = _llm._get_mime_type(file_path_for_vertex)
+    mime_type = _get_mime_type(file_path_for_vertex)
 
     try:
         with open(file_path_for_vertex, "rb") as f:
@@ -76,7 +75,7 @@ def _prepare_vertex_contents(contents: list[Any], file_path_for_vertex: str | No
 
         new_contents = []
         for item in contents:
-            if _llm._is_file_ref(item):
+            if _is_file_ref(item):
                 logger.info(
                     f"[Gateway] Replacing remote file reference '{getattr(item, 'name', '')}' with inline binary Part for Vertex AI fallback."
                 )
@@ -144,7 +143,7 @@ def _execute_vertex_fallback(fallback_list: list[str], config: Any, vertex_conte
 
         for attempt_model in fallback_list:
             try:
-                return _llm._attempt_vertex_model(
+                return _attempt_vertex_model(
                     region_client, region, attempt_model, vertex_contents, config
                 ), attempt_model
             except Exception as ve:
@@ -152,7 +151,7 @@ def _execute_vertex_fallback(fallback_list: list[str], config: Any, vertex_conte
                     # Every region/model shares the same project quota; stop the
                     # cascade instead of burning task deadline on doomed calls.
                     raise ve
-                _llm._log_vertex_model_failure(attempt_model, region, ve)
+                _log_vertex_model_failure(attempt_model, region, ve)
                 last_error = ve
 
     raise last_error or RuntimeError("All Vertex AI regions and models exhausted.")
@@ -186,7 +185,7 @@ def _attempt_generate_content(
             logger.warning(
                 f"[Gateway WARNING] Model '{attempt_model}' failed: {e}. Cascading to next available stable model..."
             )
-            raise _llm.CascadableModelError(e) from e
+            raise CascadableModelError(e) from e
         raise
 
 
@@ -219,7 +218,7 @@ def execute_generate_content_with_fallback(
 
     for attempt_model in fallback_list:
         try:
-            result = _llm._attempt_generate_content(client, attempt_model, contents, config)
+            result = _attempt_generate_content(client, attempt_model, contents, config)
             if result is None:
                 ai_studio_rate_limited = True
                 break
@@ -232,8 +231,8 @@ def execute_generate_content_with_fallback(
     # If AI Studio is rate limited or exhausted, try Vertex AI fallback
     if ai_studio_rate_limited or (isinstance(last_error, Exception) and _llm.is_rate_limit_error(last_error)):
         logger.warning("[Gateway] Attempting Vertex AI fallback due to AI Studio rate limits or resource exhaustion...")
-        vertex_contents = _llm._prepare_vertex_contents(contents, file_path_for_vertex)
-        return _llm._execute_vertex_fallback(fallback_list, config, vertex_contents)
+        vertex_contents = _prepare_vertex_contents(contents, file_path_for_vertex)
+        return _execute_vertex_fallback(fallback_list, config, vertex_contents)
 
     if last_error:
         raise last_error
@@ -263,15 +262,13 @@ def _init_ocr_client() -> tuple[Any, bool]:
 
 
 def _run_ocr_vertex(client: Any, file_path: str, model_name: str, ocr_prompt: str) -> tuple[Any, str]:
-    mime_type = _llm._get_mime_type(file_path)
+    mime_type = _get_mime_type(file_path)
 
     with open(file_path, "rb") as f:
         file_bytes = f.read()
 
     contents = [types.Part.from_bytes(data=file_bytes, mime_type=mime_type), ocr_prompt]
-    return _llm.execute_generate_content_with_fallback(
-        client, model_name, contents=contents, file_path_for_vertex=file_path
-    )
+    return execute_generate_content_with_fallback(client, model_name, contents=contents, file_path_for_vertex=file_path)
 
 
 def _poll_gemini_file(client: Any, file_ref: Any, file_path: str) -> Any:
@@ -300,15 +297,15 @@ def _run_ocr_with_upload(client: Any, file_path: str, model_name: str, ocr_promp
     file_ref = None
     try:
         logger.info("[OCR Stage 1] Uploading %s to Gemini Files API...", os.path.basename(file_path))
-        file_ref = client.files.upload(file=file_path, config={"mime_type": _llm._get_mime_type(file_path)})
+        file_ref = client.files.upload(file=file_path, config={"mime_type": _get_mime_type(file_path)})
 
         # Poll file processing status
         logger.info("[OCR Stage 1] Polling processing state for %s...", file_ref.name)
-        file_ref = _llm._poll_gemini_file(client, file_ref, file_path)
+        file_ref = _poll_gemini_file(client, file_ref, file_path)
 
         logger.info("[OCR Stage 1] File ready. Processing with %s...", model_name)
 
-        return _llm.execute_generate_content_with_fallback(
+        return execute_generate_content_with_fallback(
             client, model_name, contents=[file_ref, ocr_prompt], file_path_for_vertex=file_path
         )
     except Exception as e:
@@ -319,7 +316,7 @@ def _run_ocr_with_upload(client: Any, file_path: str, model_name: str, ocr_promp
         try:
             vertex_client = _llm.get_vertex_client()
             if vertex_client:
-                return _llm._run_ocr_vertex(vertex_client, file_path, model_name, ocr_prompt)
+                return _run_ocr_vertex(vertex_client, file_path, model_name, ocr_prompt)
         except Exception as v_err:
             logger.warning("[OCR Stage 1] Vertex AI direct fallback also encountered: %s", v_err)
         raise
@@ -345,7 +342,7 @@ def run_stage1_multimodal_ocr(file_path: str, model_name: str = _llm.MODEL_GEMIN
     if model_name == "auto":
         model_name = _llm.MODEL_GEMINI_FLASH_LITE
 
-    client, use_vertex_directly = _llm._init_ocr_client()
+    client, use_vertex_directly = _init_ocr_client()
 
     if file_path.lower().endswith(VIDEO_FILE_EXTENSIONS):
         ocr_prompt = """
@@ -384,9 +381,9 @@ def run_stage1_multimodal_ocr(file_path: str, model_name: str = _llm.MODEL_GEMIN
 
     if use_vertex_directly:
         logger.info("[OCR Stage 1/Vertex] Running OCR via Vertex AI (inline bytes)...")
-        response, actual_model = _llm._run_ocr_vertex(client, file_path, model_name, ocr_prompt)
+        response, actual_model = _run_ocr_vertex(client, file_path, model_name, ocr_prompt)
     else:
-        response, actual_model = _llm._run_ocr_with_upload(client, file_path, model_name, ocr_prompt)
+        response, actual_model = _run_ocr_with_upload(client, file_path, model_name, ocr_prompt)
 
     input_toks, output_toks = usage_token_counts(getattr(response, "usage_metadata", None))
     cost = calculate_gemini_cost(actual_model, input_toks, output_toks)
@@ -428,7 +425,7 @@ def run_stage2_editorial_refinement(raw_markdown: str, model_name: str = _llm.MO
     if model_name == "auto":
         model_name = _llm.MODEL_GEMINI_FLASH
 
-    client = _llm._init_refinement_client()
+    client = _init_refinement_client()
 
     refinement_prompt = """
     You are a Digital Preservation Librarian and Archival Scholar.
@@ -465,7 +462,7 @@ def run_stage2_editorial_refinement(raw_markdown: str, model_name: str = _llm.MO
     """
 
     # We wrap models call with robust model-fallback chain
-    response, actual_model = _llm.execute_generate_content_with_fallback(
+    response, actual_model = execute_generate_content_with_fallback(
         client, model_name, contents=[refinement_prompt, raw_markdown]
     )
 
@@ -496,13 +493,13 @@ def generate_multimodal_vision_ocr(
     if not image_bytes:
         return ""
     try:
-        client, _is_vertex = _llm._init_ocr_client()
+        client, _is_vertex = _init_ocr_client()
         if client:
             part = types.Part.from_bytes(data=image_bytes, mime_type=mime_type)
-            response, actual_model = _llm.execute_generate_content_with_fallback(
+            response, actual_model = execute_generate_content_with_fallback(
                 client, _llm.MODEL_GEMINI_FLASH, contents=[part, prompt]
             )
-            _llm._record_vision_ocr_spend(actual_model, response)
+            _record_vision_ocr_spend(actual_model, response)
             if response and response.text:
                 return response.text.strip()
     except Exception as exc:
@@ -527,7 +524,7 @@ def _record_vision_ocr_spend(model_used: str, response: Any) -> None:
 
 
 def _get_vertex_client():
-    client, is_vertex = _llm._init_ocr_client()
+    client, is_vertex = _init_ocr_client()
     if not is_vertex:
         return None
     return client
@@ -551,9 +548,9 @@ def _normalize_anchor_entry(raw_a: Any) -> dict[str, Any] | None:
     # Deterministic IDs are assigned downstream as {source_id}:v{ver}:{idx}.
     anc.pop("anchor_id", None)
     anc["quote"] = str(anc["quote"])
-    anc["page_num"] = _llm._coerce_optional_number(anc.get("page_num"), int)
-    anc["start_sec"] = _llm._coerce_optional_number(anc.get("start_sec"), float)
-    anc["end_sec"] = _llm._coerce_optional_number(anc.get("end_sec"), float)
+    anc["page_num"] = _coerce_optional_number(anc.get("page_num"), int)
+    anc["start_sec"] = _coerce_optional_number(anc.get("start_sec"), float)
+    anc["end_sec"] = _coerce_optional_number(anc.get("end_sec"), float)
     return anc
 
 
@@ -573,7 +570,7 @@ def _parse_anchor_extraction_response(
     raw_anchors = parsed.get("anchors")
     anchors: list[dict[str, Any]] = []
     if isinstance(raw_anchors, list):
-        anchors = [norm for raw_a in raw_anchors if (norm := _llm._normalize_anchor_entry(raw_a)) is not None]
+        anchors = [norm for raw_a in raw_anchors if (norm := _normalize_anchor_entry(raw_a)) is not None]
     usage = getattr(response, "usage_metadata", None)
     return {
         "title": str(parsed.get("title") or doc_slug or "Untitled"),
@@ -595,7 +592,7 @@ def extract_anchors_from_gcs_uri(
     if not str(gcs_uri).startswith("gs://"):
         raise ValueError("gcs_uri must be a valid gs:// URI.")
 
-    client = _llm._get_vertex_client()
+    client = _get_vertex_client()
     if client is None:
         raise RuntimeError(_llm.VAL_ERROR_UNAVAILABLE)
 
@@ -620,7 +617,7 @@ def extract_anchors_from_gcs_uri(
             config=types.GenerateContentConfig(**config_kwargs),
         )
     )
-    return _llm._parse_anchor_extraction_response(response, model_name, doc_slug, gcs_uri)
+    return _parse_anchor_extraction_response(response, model_name, doc_slug, gcs_uri)
 
 
 # HNSW vector indexes in schema.surql are fixed at 768 dimensions; an

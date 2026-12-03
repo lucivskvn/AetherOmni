@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, patch
 
 from django.test import RequestFactory, TestCase, override_settings
 
-from extractor import compiler, eventarc_gcs, llm_gateway, rag, surreal_offline_store
+from extractor import compiler, eventarc_gcs, llm_stages, rag, surreal_offline_store
 
 
 class ProvenanceIngestTests(TestCase):
@@ -33,10 +33,10 @@ class ProvenanceIngestTests(TestCase):
         mock_client.models.generate_content.return_value = mock_response
 
         with (
-            patch.object(llm_gateway, "_get_vertex_client", return_value=mock_client),
-            patch.object(llm_gateway.types.Part, "from_uri", return_value=mock_part) as mock_from_uri,
+            patch.object(llm_stages, "_get_vertex_client", return_value=mock_client),
+            patch.object(llm_stages.types.Part, "from_uri", return_value=mock_part) as mock_from_uri,
         ):
-            result = llm_gateway.extract_anchors_from_gcs_uri(
+            result = llm_stages.extract_anchors_from_gcs_uri(
                 "gs://proj-media-korda/raw/ephemeral/u1/doc/file.pdf",
                 "application/pdf",
                 dense_mode=False,
@@ -187,7 +187,7 @@ class ProvenanceIngestTests(TestCase):
             patch.object(eventarc_gcs, "verify_oidc_token", return_value=True) as mock_oidc,
             patch("extractor.surreal_db.upsert_source") as mock_upsert,
             patch(
-                "extractor.llm_gateway.extract_anchors_from_gcs_uri",
+                "extractor.llm_stages.extract_anchors_from_gcs_uri",
                 return_value={"title": "Arch Spec", "anchors": [{"quote": "Zero-copy URI."}]},
             ) as mock_extract,
             patch("extractor.surreal_db.create_anchors_with_provenance", return_value=1) as mock_create,
@@ -219,7 +219,7 @@ class ProvenanceIngestTests(TestCase):
 
         with (
             override_settings(DEBUG=True, GS_BUCKET_NAME="test-bucket"),
-            patch("extractor.llm_gateway.extract_anchors_from_gcs_uri", return_value={"anchors": []}),
+            patch("extractor.llm_stages.extract_anchors_from_gcs_uri", return_value={"anchors": []}),
             patch("extractor.surreal_db.upsert_source", return_value={"source_id": "user1:slug1"}),
         ):
             r1 = eventarc_gcs.EventarcGCSRawView.as_view()(
@@ -381,7 +381,7 @@ class ProvenanceIngestTests(TestCase):
             patch("extractor.llm_gateway.enforce_monthly_budget", return_value=None),
             patch("extractor.eventarc_gcs._record_korda_spend") as mock_spend,
             patch(
-                "extractor.llm_gateway.extract_anchors_from_gcs_uri",
+                "extractor.llm_stages.extract_anchors_from_gcs_uri",
                 return_value={
                     "anchors": [{"quote": "v1", "page_num": 1}],
                     "usage": {"input_tokens": 100, "output_tokens": 20, "cost_usd": 0.001},

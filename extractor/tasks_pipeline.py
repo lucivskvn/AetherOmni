@@ -21,7 +21,8 @@ from django.utils import timezone
 from extractor import surreal_db
 from extractor.document_chunking import build_chunk_payload, chunk_document_semantically
 from extractor.document_record import ChunkRecord, DocumentRecord
-from extractor.llm_gateway import enforce_monthly_budget, run_stage2_editorial_refinement
+from extractor.llm_gateway import enforce_monthly_budget
+from extractor.llm_stages import run_stage2_editorial_refinement
 from extractor.models import DocumentStatus
 from extractor.rag import generate_surreal_embeddings
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME

@@ -618,7 +618,7 @@ class VideoIngestionRoutingTestCase(TestCase):
             self.assertIn(ext, ALLOWED_UPLOAD_EXTENSIONS)
 
     def test_video_mime_types_resolve_for_gemini(self):
-        from extractor.llm_gateway import _get_mime_type
+        from extractor.llm_stages import _get_mime_type
 
         self.assertEqual(_get_mime_type("/tmp/clip.mp4"), "video/mp4")
         self.assertEqual(_get_mime_type("/tmp/clip.mov"), "video/quicktime")

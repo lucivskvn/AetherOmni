@@ -1126,11 +1126,11 @@ def strict_librarian_search(
     doc_slug: str | None = None,
 ) -> dict[str, Any]:
     """Zero-LLM Strict Librarian Mode: returns verbatim evidence + deterministic coordinates."""
-    from extractor import compiler, llm_gateway, surreal_db
+    from extractor import compiler, llm_stages, surreal_db
 
     if query_embedding is None:
         try:
-            query_embedding = llm_gateway.generate_query_embedding(query_text)
+            query_embedding = llm_stages.generate_query_embedding(query_text)
         except Exception:
             query_embedding = None
 

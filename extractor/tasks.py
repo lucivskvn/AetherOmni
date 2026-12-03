@@ -31,10 +31,8 @@ from extractor.file_ingest import (
     convert_pdf_local_to_markdown,
     convert_txt_local_to_markdown,
 )
-from extractor.llm_gateway import (
-    enforce_monthly_budget,
-    run_stage1_multimodal_ocr,
-)
+from extractor.llm_gateway import enforce_monthly_budget
+from extractor.llm_stages import run_stage1_multimodal_ocr
 from extractor.models import AuditAction, DocumentStatus
 from extractor.rag import generate_surreal_embeddings
 from extractor.surreal_offline_store import is_offline

@@ -65,13 +65,13 @@ def _parse_eventarc_payload(request) -> tuple[dict | None, str, JsonResponse | N
     return unwrapped, event_type, None
 
 
-def _attach_anchor_embeddings(anchors: list[dict], llm_gateway) -> None:
+def _attach_anchor_embeddings(anchors: list[dict], llm_stages) -> None:
     embedded = 0
     for anc in anchors:
         if embedded >= MAX_ANCHOR_EMBEDDINGS:
             break
         if isinstance(anc, dict) and not anc.get("embedding") and anc.get("quote"):
-            emb = llm_gateway.generate_query_embedding(str(anc["quote"]))
+            emb = llm_stages.generate_query_embedding(str(anc["quote"]))
             if emb:
                 anc["embedding"] = emb
                 embedded += 1
@@ -151,14 +151,14 @@ def _parse_gcs_event_fields(payload: dict, bucket_name: str, object_name: str) -
 
 def _digitalize_gcs_object(payload: dict, bucket_name: str, object_name: str) -> dict[str, Any]:
     """Upsert source metadata and extract verbatim anchors from a raw/ GCS object."""
-    from extractor import llm_gateway, surreal_db
+    from extractor import llm_gateway, llm_stages, surreal_db
 
     meta = _parse_gcs_event_fields(payload, bucket_name, object_name)
     # BudgetExceededException propagates to the view, which acknowledges the
     # event as deferred (2xx) instead of retrying a permanently-failing delivery.
     llm_gateway.enforce_monthly_budget()
 
-    extracted = llm_gateway.extract_anchors_from_gcs_uri(
+    extracted = llm_stages.extract_anchors_from_gcs_uri(
         gcs_uri=meta["gcs_uri"], mime_type=meta["mime_type"], doc_slug=meta["doc_slug"]
     )
     _record_korda_spend(
@@ -167,7 +167,7 @@ def _digitalize_gcs_object(payload: dict, bucket_name: str, object_name: str) ->
         int(extracted.get("output_tokens") or 0),
     )
     anchors = (extracted.get("anchors") or [])[:MAX_ANCHORS_PER_OBJECT]
-    _attach_anchor_embeddings(anchors, llm_gateway)
+    _attach_anchor_embeddings(anchors, llm_stages)
     version = surreal_db.get_next_source_version(meta["owner_id"], meta["doc_slug"])
 
     saved_source = surreal_db.upsert_source(

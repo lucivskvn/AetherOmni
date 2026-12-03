@@ -19,11 +19,11 @@ from extractor.llm_gateway import (
     extract_retry_delay,
     fetch_realtime_model_pricing,
     generate_llm_stream_unified,
-    generate_query_embedding,
     is_quota_cap_error,
     is_rate_limit_error,
     parse_refinement_output,
 )
+from extractor.llm_stages import generate_query_embedding
 
 
 class LLMGatewayTestCase(TestCase):

@@ -490,9 +490,9 @@ def store_user_memory_task(payload: TaskPayload) -> None:
         return
 
     from extractor import surreal_db
-    from extractor.llm_gateway import (
+    from extractor.llm_gateway import _resolve_model_name
+    from extractor.llm_stages import (
         _init_refinement_client,
-        _resolve_model_name,
         execute_generate_content_with_fallback,
     )
     from extractor.rag import generate_surreal_embeddings

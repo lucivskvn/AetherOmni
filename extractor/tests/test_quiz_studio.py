@@ -40,7 +40,7 @@ class QuizStudioTests(SimpleTestCase):
         mock_client.models.generate_content.return_value = mock_response
 
         with (
-            patch("extractor.llm_gateway._get_vertex_client", return_value=mock_client),
+            patch("extractor.llm_stages._get_vertex_client", return_value=mock_client),
             patch("extractor.surreal_db.save_exam_items", return_value=1) as mock_save,
         ):
             items = quiz_studio.generate_and_persist_quiz(

@@ -444,8 +444,8 @@ class DurableDeliveryTests(SimpleTestCase):
             self.assertFalse(_reap_single_stale_doc(doc))
         mock_enqueue.assert_not_called()
 
-    @patch("extractor.llm_gateway._init_refinement_client")
-    @patch("extractor.llm_gateway.execute_generate_content_with_fallback")
+    @patch("extractor.llm_stages._init_refinement_client")
+    @patch("extractor.llm_stages.execute_generate_content_with_fallback")
     @patch("extractor.rag.generate_surreal_embeddings")
     @patch("extractor.surreal_db.add_user_memory")
     def test_store_user_memory_uses_standard_model_constant(
@@ -467,8 +467,8 @@ class DurableDeliveryTests(SimpleTestCase):
         self.assertEqual(called_args[1], MODEL_GEMINI_FLASH_LITE)
 
     @patch("extractor.tasks_maintenance._record_memory_distill_spend")
-    @patch("extractor.llm_gateway._init_refinement_client")
-    @patch("extractor.llm_gateway.execute_generate_content_with_fallback")
+    @patch("extractor.llm_stages._init_refinement_client")
+    @patch("extractor.llm_stages.execute_generate_content_with_fallback")
     @patch("extractor.rag.generate_surreal_embeddings")
     @patch("extractor.surreal_db.add_user_memory")
     def test_store_user_memory_handles_missing_response_text(

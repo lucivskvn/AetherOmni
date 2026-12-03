@@ -703,7 +703,7 @@ class LLMGatewayVertexFallbackTestCase(TestCase):
     def test_execute_generate_content_with_fallback_cascades_to_vertex(
         self, mock_sleep, mock_get_vertex_client_for_location
     ):
-        from extractor.llm_gateway import execute_generate_content_with_fallback
+        from extractor.llm_stages import execute_generate_content_with_fallback
 
         # Mock AI Studio client to raise a 429 Rate Limit error
         mock_ai_studio_client = MagicMock()
@@ -732,7 +732,7 @@ class LLMGatewayVertexFallbackTestCase(TestCase):
     def test_execute_generate_content_with_fallback_translates_files_for_vertex(
         self, mock_sleep, mock_get_vertex_client_for_location
     ):
-        from extractor.llm_gateway import execute_generate_content_with_fallback
+        from extractor.llm_stages import execute_generate_content_with_fallback
 
         # Create a mock File object
         class File:
