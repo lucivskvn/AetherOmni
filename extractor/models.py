@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
@@ -332,7 +333,7 @@ class MonthlySpendLog(models.Model):
             return False
 
     @classmethod
-    def add_cost(cls, date, cost: Decimal, in_tok: int = 0, out_tok: int = 0) -> bool:
+    def add_cost(cls, date: datetime, cost: Decimal, in_tok: int = 0, out_tok: int = 0) -> bool:
         """Thread-safe upsert: add cost to the specified year/month bucket."""
 
         year, month = date.year, date.month

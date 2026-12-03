@@ -401,7 +401,7 @@ def _format_markdown_table_sheet(
 def _parse_excel_openpyxl(file_path: str) -> str | None:
     """Extracts tables from workbook using openpyxl."""
     try:
-        import openpyxl  # type: ignore[import-untyped]
+        import openpyxl
 
         with zipfile.ZipFile(file_path, "r") as zf:
             _validate_xlsx_archive(zf)
@@ -488,7 +488,7 @@ def _shared_string_item_text(si: Any) -> str:
 
 
 def _load_zipxml_shared_strings(zf: Any) -> list[str]:
-    import defusedxml.ElementTree as ET  # type: ignore[import-untyped]
+    import defusedxml.ElementTree as ET
 
     shared_strings: list[str] = []
     if "xl/sharedStrings.xml" in zf.namelist():
@@ -498,7 +498,7 @@ def _load_zipxml_shared_strings(zf: Any) -> list[str]:
 
 
 def _parse_zipxml_sheets(zf: Any, shared_strings: list[str]) -> list[str]:
-    import defusedxml.ElementTree as ET  # type: ignore[import-untyped]
+    import defusedxml.ElementTree as ET
 
     sheet_files = [n for n in zf.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")]
     sheets_md: list[str] = []

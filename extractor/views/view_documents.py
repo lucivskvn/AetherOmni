@@ -76,7 +76,7 @@ class DocumentDetailView(LoginRequiredMixin, View):
         parsed_yaml = {}
         if doc.yaml_metadata:
             try:
-                import yaml  # type: ignore[import-untyped]
+                import yaml
 
                 from extractor.tasks_parsing import sanitise_yaml_block
 

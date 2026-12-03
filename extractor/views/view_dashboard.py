@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.http import JsonResponse
@@ -16,6 +16,7 @@ from django.views.decorators.cache import never_cache
 import extractor.views.view_common as view_common
 from extractor import surreal_db
 from extractor.currency import format_localized_cost, get_locale_currency_details
+from extractor.document_record import DocumentRecord
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.tenant_scope import surreal_document_visibility_clause
@@ -136,7 +137,7 @@ def _get_dashboard_stats(request, document_limit: int | None = None):
     # Parse and wrap documents with scoped users_map
     user_ids = {d.get("uploaded_by_id") for d in raw_docs if d and d.get("uploaded_by_id")}
     users_map = view_common.build_users_map(user_ids, fallback_user=user)
-    docs = [view_common.wrap_surreal_doc(d, users_map) for d in raw_docs]
+    docs = [view_common.wrap_surreal_doc(cast(DocumentRecord, d), users_map) for d in raw_docs]
 
     # Unbounded aggregates: the display snapshot may be capped, but spend,
     # tokens, status counts, and pages must reflect every scoped document so
@@ -175,7 +176,7 @@ def _get_dashboard_stats(request, document_limit: int | None = None):
     total_tokens_spent = prompt_tokens + cand_tokens
 
     # Status stats — keys come from the canonical enum, not literal duplicates.
-    stats_dict = {status.value: agg["status_counts"].get(status.value, 0) for status in DocumentStatus}
+    stats_dict = {status: agg["status_counts"].get(status, 0) for status in DocumentStatus.values}
 
     # Total pages
     total_pages = agg["total_pages"]

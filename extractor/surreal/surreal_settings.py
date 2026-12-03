@@ -7,7 +7,8 @@ Split out of ``surreal_documents.py``; infrastructure resolves through
 from __future__ import annotations
 
 import logging
-from typing import cast
+from collections.abc import Mapping
+from typing import Any, cast
 
 from extractor.document_record import SystemSettingsRecord
 from extractor.surreal.surreal_offline_store import is_offline
@@ -73,7 +74,7 @@ ALLOWED_SETTINGS_KEYS = frozenset(
 )
 
 
-def save_system_settings(data: dict) -> SystemSettingsRecord:
+def save_system_settings(data: Mapping[str, Any]) -> SystemSettingsRecord:
     """Upsert system settings record in SurrealDB."""
 
     from extractor import surreal_db

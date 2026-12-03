@@ -286,7 +286,7 @@ def _handle_existing_doc_match(
     return None
 
 
-def _process_single_upload_file(request, uploaded_file, processed_hashes: set) -> dict[str, str]:
+def _process_single_upload_file(request, uploaded_file, processed_hashes: set[str]) -> dict[str, str]:
     orig_name = uploaded_file.name
     validation_error = _validate_upload_file(orig_name, uploaded_file.size)
     if validation_error:
@@ -351,7 +351,7 @@ class UploadView(LoginRequiredMixin, View):
         successful_uploads = []
         cached_uploads = []
         errors = []
-        processed_hashes = set()
+        processed_hashes: set[str] = set()
 
         for uploaded_file in uploaded_files:
             res = _process_single_upload_file(request, uploaded_file, processed_hashes)

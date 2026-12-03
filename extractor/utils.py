@@ -40,7 +40,7 @@ logger = logging.getLogger(__name__)
 ISO_8601_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 
-def format_datetime(dt) -> str | None:
+def format_datetime(dt: datetime | None) -> str | None:
     if dt is None:
         return None
     if dt.tzinfo is not None:
@@ -48,7 +48,7 @@ def format_datetime(dt) -> str | None:
     return dt.strftime(ISO_8601_FORMAT)
 
 
-def parse_datetime(val) -> datetime | None:
+def parse_datetime(val: Any) -> datetime | None:
     """Parse a stored timestamp; returns None on missing/malformed input.
 
     Callers must choose their own fallback — silently substituting "now" for a

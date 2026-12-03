@@ -23,7 +23,7 @@ import sys
 import threading
 from contextvars import ContextVar
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
@@ -39,6 +39,9 @@ _SurrealConnection = AsyncEmbeddedSurrealConnection | AsyncWsSurrealConnection |
 from extractor.document_record import DocumentRecord, SystemSettingsRecord
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME
+
+if TYPE_CHECKING:
+    from extractor.models import SourceDocument
 
 logger = logging.getLogger(__name__)
 document_task_name: ContextVar[str] = ContextVar("document_task_name", default="")
@@ -64,7 +67,7 @@ def parse_datetime_field(value: Any) -> datetime | str | int | float | None:
     return value
 
 
-def model_to_dict(doc) -> DocumentRecord:
+def model_to_dict(doc: SourceDocument | None) -> DocumentRecord:
     if not doc:
         return {}
     return cast(

@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, TypedDict
+from typing import Any, TypedDict, cast
 
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline
@@ -80,18 +80,21 @@ class ExamAttempt:
 
 
 def _normalize_exam_item_payload(item: ExamItemRecord) -> ExamItemRecord:
-    return {
-        "item_id": str(item["item_id"]),
-        "topic": str(item.get("topic") or ""),
-        "difficulty": str(item.get("difficulty") or "Medium"),
-        "item_format": str(item.get("item_format") or "MCQ"),
-        "stem": str(item.get("stem") or ""),
-        "choices": list(item.get("choices") or []),
-        "correct_answer": item.get("correct_answer"),
-        "hint": str(item.get("hint") or ""),
-        FIELD_DISTRACTOR_RATIONALES: item.get(FIELD_DISTRACTOR_RATIONALES) or {},
-        "anchor_ids": list(item.get("anchor_ids") or []),
-    }
+    return cast(
+        "ExamItemRecord",
+        {
+            "item_id": str(item["item_id"]),
+            "topic": str(item.get("topic") or ""),
+            "difficulty": str(item.get("difficulty") or "Medium"),
+            "item_format": str(item.get("item_format") or "MCQ"),
+            "stem": str(item.get("stem") or ""),
+            "choices": list(item.get("choices") or []),
+            "correct_answer": item.get("correct_answer"),
+            "hint": str(item.get("hint") or ""),
+            FIELD_DISTRACTOR_RATIONALES: item.get(FIELD_DISTRACTOR_RATIONALES) or {},
+            "anchor_ids": list(item.get("anchor_ids") or []),
+        },
+    )
 
 
 def save_exam_items(owner_id: str, items: list[ExamItemRecord], *, crystal_ids: list[str] | None = None) -> int:

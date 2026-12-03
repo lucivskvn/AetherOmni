@@ -249,7 +249,7 @@ def parse_yaml_metadata(
     default_doc_type: str | None,
 ) -> dict[str, Any]:
     """Parse YAML metadata block, fallback to defaults on error."""
-    import yaml  # type: ignore[import-untyped]
+    import yaml
 
     parsed = {
         "title": default_title,

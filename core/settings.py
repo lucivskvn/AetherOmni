@@ -554,9 +554,7 @@ VERTEX_API_KEY = os.getenv("VERTEX_API_KEY")
 # VERTEX_REGION_FALLBACK_CHAIN env var; defaults prioritize APAC latency,
 # EU GDPR hubs, then the low-carbon Canadian region.
 VERTEX_REGION_FALLBACK_CHAIN = [
-    region.strip()
-    for region in os.getenv("VERTEX_REGION_FALLBACK_CHAIN", "").split(",")
-    if region.strip()
+    region.strip() for region in os.getenv("VERTEX_REGION_FALLBACK_CHAIN", "").split(",") if region.strip()
 ] or [
     "asia-southeast1",  # SG: Singapore — primary APAC hub with full Gemini 2.5 Flash support
     "europe-west9",  # EU: Paris — GDPR compliant high-capacity hub

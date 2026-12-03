@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from types import SimpleNamespace
+from typing import Any
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
@@ -126,6 +127,7 @@ def _parse_surreal_audit_log(rl, users_map, docs_map=None):
     if not rl:
         return None
     ts = rl.get("timestamp")
+    ts_parsed: datetime.datetime | None
     if ts and isinstance(ts, str):
         import datetime
 
@@ -140,7 +142,14 @@ def _parse_surreal_audit_log(rl, users_map, docs_map=None):
     u = users_map.get(uid) if uid else None
 
     class DummyAuditLog:
-        pass
+        id: Any
+        user: Any
+        action: Any
+        document: Any
+        details: Any
+        ip_address: Any
+        created_at: Any
+        timestamp: Any
 
     a = DummyAuditLog()
     a.id = rl.get("id", "")

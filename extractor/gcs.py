@@ -29,7 +29,7 @@ from django.conf import settings
 
 def get_gcs_bucket():
     from django.core.exceptions import ImproperlyConfigured
-    from google.cloud import storage
+    from google.cloud import storage  # type: ignore[attr-defined]
 
     client = storage.Client()
     # DEBT-03 fix: never silently fall back to a hardcoded bucket name.

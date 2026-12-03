@@ -22,8 +22,8 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
-import bleach  # type: ignore[import-untyped]
-import markdown as md_lib  # type: ignore[import-untyped]
+import bleach
+import markdown as md_lib
 
 logger = logging.getLogger(__name__)
 

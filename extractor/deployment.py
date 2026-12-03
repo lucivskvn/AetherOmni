@@ -7,6 +7,7 @@ import re
 import subprocess  # nosec B404
 import sys
 import urllib.request
+from typing import Any
 
 from extractor.request_utils import APPLICATION_JSON
 from extractor.utils import KNATIVE_MIN_SCALE, validate_url_scheme
@@ -223,7 +224,7 @@ def get_gcp_access_token():
         return None
 
 
-def get_service_config(service_name: str) -> dict | None:
+def get_service_config(service_name: str) -> dict[str, Any] | None:
     """
     Fetches the active Knative service JSON configuration.
     Uses Google REST API in production or falls back to 'gcloud' CLI locally.
@@ -308,7 +309,7 @@ def _ensure_annotations_spec(service_json):
         return service_json["spec"]["template"]["metadata"]["annotations"]
 
 
-def update_service_scale(service_name: str, min_scale: int, max_scale: int) -> dict | None:
+def update_service_scale(service_name: str, min_scale: int, max_scale: int) -> dict[str, Any] | None:
     """
     Updates the scaling settings of a Cloud Run service (min and max scale).
     Uses GCP REST PUT API in production or falls back to local gcloud updates.

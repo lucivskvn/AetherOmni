@@ -397,10 +397,10 @@ echo -e "${GREEN}✓ HTML templates verified for SRI integrity compliance.${NC}"
 
 echo -e "\n${YELLOW}[Type & Data Flow] Performing Mypy Static Type & Data Flow Analysis...${NC}"
 if "$PYTHON_BIN" -m mypy --version &> /dev/null; then
-    "$PYTHON_BIN" -m mypy --ignore-missing-imports core/ extractor/
+    "$PYTHON_BIN" -m mypy core/ extractor/
     echo -e "${GREEN}✓ Static type definitions & data flow analysis passed cleanly (0 errors).${NC}"
 elif command -v mypy &> /dev/null; then
-    mypy --ignore-missing-imports core/ extractor/
+    mypy core/ extractor/
     echo -e "${GREEN}✓ Static type definitions & data flow analysis passed cleanly (0 errors).${NC}"
 else
     echo -e "${RED}✗ mypy is required for static type checking.${NC}" >&2
