@@ -138,7 +138,7 @@ def _load_db_origins_tuple() -> tuple[str, ...]:
     try:
         from extractor.models import SystemSettings
 
-        settings_obj = SystemSettings.get_settings()
+        settings_obj = SystemSettings.get_or_create_settings()
         return _parse_db_origins(settings_obj.csrf_trusted_origins)
     except (AttributeError, RuntimeError, ValueError) as db_err:
         logger.debug("[Middleware] Could not load CSRF trusted origins from DB: %s", db_err)

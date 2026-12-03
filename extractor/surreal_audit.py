@@ -58,7 +58,7 @@ def _record_document_spend(doc_uuid: str, spend_month: datetime, cost: float, in
 # work through these helpers would double-count budget spend.
 
 
-def monthly_spend_ledger_add(year: int, *, month: int, cost_usd: float, input_tokens: int, output_tokens: int) -> bool:
+def monthly_spend_ledger_add(year: int, month: int, *, cost_usd: float, input_tokens: int, output_tokens: int) -> bool:
     """Append one NON-DOCUMENT spend event to the monthly ledger (atomic INSERT, no read-modify-write)."""
     from extractor import surreal_db
 

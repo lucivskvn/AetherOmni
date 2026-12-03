@@ -677,7 +677,7 @@ def _recreate_and_embed_chunks(doc_uuid: str, doc: DocumentRecord, chunks: list[
     return existing_pages if existing_pages > 0 else len(chunks)
 
 
-def reembed_edited_document_task(payload: dict) -> None:
+def reembed_edited_document_task(payload: TaskPayload) -> None:
     """
     Lightweight task to re-chunk and re-embed a document after manual user edits.
     Explicitly purges old SurrealDB chunks before inserting new ones.

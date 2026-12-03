@@ -40,11 +40,11 @@ class SystemSettingsContextProcessorTestCase(TestCase):
     @override_settings(SUPABASE_URL="https://test-supabase-url.co", SUPABASE_PUBLIC_KEY="test-pub-key-123")
     def test_existing_settings_record(self):
         """
-        Verify that if a SystemSettings record already exists, get_settings() retrieves
+        Verify that if a SystemSettings record already exists, get_or_create_settings() retrieves
         it correctly, and any changes on the record are populated in the template context.
         """
         # Retrieve the singleton or create it, then update a field
-        settings_obj = SystemSettings.get_settings()
+        settings_obj = SystemSettings.get_or_create_settings()
         settings_obj.selected_model = "gemini-1.5-pro"
         settings_obj.save()
 

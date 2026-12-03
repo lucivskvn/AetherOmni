@@ -118,6 +118,8 @@ def _get_dashboard_stats(request, document_limit: int | None = None):
     Helper to calculate and format dashboard statistics, avoiding duplicate logic
     between DashboardView and DocumentStatusAPIView.
     """
+    from extractor.models import DocumentStatus
+
     currency_details = get_locale_currency_details(request)
     now = timezone.now()
     first_of_month = datetime(now.year, now.month, 1, tzinfo=UTC)
@@ -172,16 +174,8 @@ def _get_dashboard_stats(request, document_limit: int | None = None):
     cand_tokens = agg["total_out"]
     total_tokens_spent = prompt_tokens + cand_tokens
 
-    # Status stats
-    status_choices = [
-        ("PENDING", "Pending"),
-        ("EXTRACTING", "Extracting"),
-        ("REFINING", "Refining"),
-        ("EMBEDDING", "Embedding"),
-        ("COMPLETED", "Completed"),
-        ("FAILED", "Failed"),
-    ]
-    stats_dict = {choice[0]: agg["status_counts"].get(choice[0], 0) for choice in status_choices}
+    # Status stats — keys come from the canonical enum, not literal duplicates.
+    stats_dict = {status.value: agg["status_counts"].get(status.value, 0) for status in DocumentStatus}
 
     # Total pages
     total_pages = agg["total_pages"]

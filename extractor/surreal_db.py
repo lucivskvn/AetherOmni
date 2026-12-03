@@ -341,7 +341,7 @@ async def _detect_active_namespace(url: str, auth: dict, db_name: str) -> str:
                 )
                 _detected_ns = fallback_ns
                 return _detected_ns
-    return _detected_ns or fallback_ns
+    raise AssertionError("unreachable: namespace detection loop always returns")
 
 
 def _get_surreal_ns_db() -> tuple[str, str]:
@@ -610,7 +610,7 @@ def _first_result(results: Any) -> list[Any]:
         return []
     _check_surreal_error(results)
     if isinstance(results, list):
-        if results and isinstance(results[0], dict) and "result" in results[0]:
+        if isinstance(results[0], dict) and "result" in results[0]:
             return _as_result_list(_result_payload(results[0]))
         return results
     if isinstance(results, dict):

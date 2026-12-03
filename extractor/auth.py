@@ -218,9 +218,9 @@ class SupabaseAuthBackend(ModelBackend):
             logger.warning("[Auth] Supabase auth rejected: '%s' is not a valid email format.", target_email)
             return None
 
-        return self._do_supabase_auth(request, target_email, password, (supabase_url, supabase_key))
+        return self._exchange_supabase_credentials(request, target_email, password, (supabase_url, supabase_key))
 
-    def _do_supabase_auth(
+    def _exchange_supabase_credentials(
         self,
         request: HttpRequest | None,
         target_email: str,

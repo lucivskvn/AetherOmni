@@ -114,7 +114,7 @@ class LLMGatewayTestCase(TestCase):
 
     @patch("extractor.models.MonthlySpendLog.total_for_month", return_value=Decimal("1.00"))
     @patch("extractor.models.SourceDocument.objects.filter")
-    @patch("extractor.models.SystemSettings.get_settings")
+    @patch("extractor.models.SystemSettings.get_or_create_settings")
     @override_settings(SURREALDB_OFFLINE=True)
     def test_check_budget_under_limit(self, mock_settings, mock_filter, mock_spend):
         mock_settings_obj = MagicMock()
@@ -130,7 +130,7 @@ class LLMGatewayTestCase(TestCase):
 
     @patch("extractor.models.MonthlySpendLog.total_for_month", return_value=Decimal("5.00"))
     @patch("extractor.models.SourceDocument.objects.filter")
-    @patch("extractor.models.SystemSettings.get_settings")
+    @patch("extractor.models.SystemSettings.get_or_create_settings")
     @override_settings(SURREALDB_OFFLINE=True)
     def test_check_budget_exceeded(self, mock_settings, mock_filter, mock_spend):
         mock_settings_obj = MagicMock()
@@ -146,7 +146,7 @@ class LLMGatewayTestCase(TestCase):
 
     @patch("extractor.models.MonthlySpendLog.total_for_month", return_value=Decimal("4.00"))
     @patch("extractor.models.SourceDocument.objects.filter")
-    @patch("extractor.models.SystemSettings.get_settings")
+    @patch("extractor.models.SystemSettings.get_or_create_settings")
     @override_settings(SURREALDB_OFFLINE=True)
     def test_check_budget_exceeded_with_deleted_documents(self, mock_settings, mock_filter, mock_spend):
         """Test that spend from deleted documents (flushed to MonthlySpendLog) causes budget limit exception when combined with live spend."""

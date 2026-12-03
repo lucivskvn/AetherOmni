@@ -9,15 +9,20 @@ view_* modules. view_doc_projection re-exports these names for compatibility.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from django.core.exceptions import ValidationError
 
+from extractor.document_record import DocumentRecord
 from extractor.surreal_offline_store import is_offline
 from extractor.utils import parse_datetime
+
+if TYPE_CHECKING:
+    from extractor.models import SourceDocument
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +61,7 @@ def parse_user_query_ids(needed_ids: set[str], pk_field: Any) -> list[Any]:
     return query_ids
 
 
-def build_users_map(user_ids=None, fallback_user=None) -> dict[str, Any]:
+def build_users_map(user_ids: Iterable[Any] | None = None, fallback_user: Any = None) -> dict[str, Any]:
     """
     Build a mapping of {str(user_id): user_obj} targeting only requested user_ids
     instead of bulk-loading all users in the database.
@@ -89,7 +94,7 @@ def build_users_map(user_ids=None, fallback_user=None) -> dict[str, Any]:
     return users_map
 
 
-def get_offline_surreal_doc(doc_uuid: str | None):
+def get_offline_surreal_doc(doc_uuid: str | None) -> SourceDocument | None:
     from extractor.models import SourceDocument
 
     try:
@@ -99,7 +104,7 @@ def get_offline_surreal_doc(doc_uuid: str | None):
         return None
 
 
-def build_synthetic_surreal_doc(raw_doc: dict, users_map: dict | None = None) -> SimpleNamespace:
+def build_synthetic_surreal_doc(raw_doc: DocumentRecord, users_map: dict[str, Any] | None = None) -> SimpleNamespace:
     from extractor.models import SourceDocument
 
     doc_obj = SimpleNamespace()
@@ -175,7 +180,9 @@ def doc_owner_id(doc: Any) -> str | None:
     return getattr(doc, "uploaded_by_id", None)
 
 
-def wrap_surreal_doc(raw_doc, users_map=None):
+def wrap_surreal_doc(
+    raw_doc: DocumentRecord | None, users_map: dict[str, Any] | None = None
+) -> SourceDocument | SimpleNamespace | None:
     if not raw_doc:
         return None
 

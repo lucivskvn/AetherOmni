@@ -13,6 +13,14 @@ from django.db.models.signals import post_delete, post_save, pre_delete
 from django.dispatch import receiver
 
 from extractor.surreal_offline_store import is_offline
+from extractor.task_state import (
+    STATUS_COMPLETED,
+    STATUS_EMBEDDING,
+    STATUS_EXTRACTING,
+    STATUS_FAILED,
+    STATUS_PENDING,
+    STATUS_REFINING,
+)
 from extractor.utils import KEY_CSRF_TRUSTED_ORIGINS
 
 logger = logging.getLogger(__name__)
@@ -35,12 +43,12 @@ class DocumentStatus(models.TextChoices):
     # Members are annotated Any because mypy (without django-stubs) infers the
     # (value, label) tuple literal as tuple[str, str] rather than a TextChoices
     # member; the annotation is erased at runtime and does not affect Django.
-    PENDING: Any = "PENDING", "Queued"
-    EXTRACTING: Any = "EXTRACTING", "OCR & Layout Analysis"
-    REFINING: Any = "REFINING", "Semantic Curation"
-    EMBEDDING: Any = "EMBEDDING", "Vector Indexing"
-    COMPLETED: Any = "COMPLETED", "Completed"
-    FAILED: Any = "FAILED", "Failed"
+    PENDING: Any = STATUS_PENDING, "Queued"
+    EXTRACTING: Any = STATUS_EXTRACTING, "OCR & Layout Analysis"
+    REFINING: Any = STATUS_REFINING, "Semantic Curation"
+    EMBEDDING: Any = STATUS_EMBEDDING, "Vector Indexing"
+    COMPLETED: Any = STATUS_COMPLETED, "Completed"
+    FAILED: Any = STATUS_FAILED, "Failed"
 
 
 class SourceDocument(models.Model):
@@ -147,7 +155,7 @@ class SystemSettings(models.Model):
     )
 
     @classmethod
-    def get_settings(cls):
+    def get_or_create_settings(cls):
 
         if not is_offline():
             from decimal import Decimal
@@ -292,7 +300,7 @@ class MonthlySpendLog(models.Model):
         # Append-only ledger INSERT: concurrent spend events cannot lose
         # increments through a read-modify-write on a shared KV value.
         return surreal_db.monthly_spend_ledger_add(
-            year, month=month, cost_usd=float(cost), input_tokens=in_tok, output_tokens=out_tok
+            year, month, cost_usd=float(cost), input_tokens=in_tok, output_tokens=out_tok
         )
 
     @classmethod

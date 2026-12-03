@@ -30,7 +30,7 @@ def get_system_settings() -> SystemSettingsRecord:
     if is_offline():
         from extractor.models import SystemSettings
 
-        s = SystemSettings.get_settings()
+        s = SystemSettings.get_or_create_settings()
         return surreal_db._settings_to_dict(s)
 
     # Settings change rarely but are read on every page render; a short TTL
@@ -81,7 +81,7 @@ def save_system_settings(data: dict) -> SystemSettingsRecord:
     if is_offline():
         from extractor.models import SystemSettings
 
-        s = SystemSettings.get_settings()
+        s = SystemSettings.get_or_create_settings()
         for k, v in data.items():
             if hasattr(s, k) and k in ALLOWED_SETTINGS_KEYS:
                 setattr(s, k, v)

@@ -30,6 +30,7 @@ from extractor.task_state import (
     PENDING_OPERATION,
     PROCESS_DOCUMENT_TASK,
     REEMBED_DOCUMENT_TASK,
+    TaskPayload,
 )
 from extractor.utils import AuditEvent, broadcast_status_change, format_datetime, log_audit_event
 
@@ -192,7 +193,7 @@ def _fetch_stale_docs(stale_threshold, stale_threshold_str, surreal_db):
     )
 
 
-def cleanup_expired_documents_task(_payload: dict | None = None) -> None:
+def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:
     """
     Reference-counted document garbage disposal.
     Cascades SurrealDB chunk deletions on expiry.
@@ -429,7 +430,7 @@ def _reap_mark_failed(doc: dict, doc_uuid: str, current_status: str) -> bool:
     return True
 
 
-def reap_stale_tasks(_payload: dict | None = None) -> int:
+def reap_stale_tasks(_payload: TaskPayload | None = None) -> int:
     """
     Scans for documents stuck in PENDING, EXTRACTING, REFINING, or EMBEDDING for >5 minutes.
     Automatically re-enqueues them up to 3 times, or marks them FAILED if retries are exhausted.
@@ -478,7 +479,7 @@ def _record_memory_distill_spend(model_used: str, response: Any) -> None:
         logger.warning("[Memory Task] Failed to record distillation spend: %s", exc)
 
 
-def store_user_memory_task(payload: dict) -> None:
+def store_user_memory_task(payload: TaskPayload) -> None:
     """
     Cloud Tasks receiver: Distill a user preference statement, generate its embedding,
     and index it in SurrealDB.

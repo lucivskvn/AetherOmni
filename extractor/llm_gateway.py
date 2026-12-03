@@ -114,7 +114,7 @@ def enforce_monthly_budget() -> None:
         live_spent = SourceDocument.objects.filter(updated_at__gte=first_of_month).aggregate(
             total=models.Sum("cost_usd")
         )["total"] or Decimal("0.0")
-        settings_obj = SystemSettings.get_settings()
+        settings_obj = SystemSettings.get_or_create_settings()
         monthly_cap = Decimal(str(settings_obj.monthly_budget_usd))
     else:
         from extractor import surreal_db
@@ -374,7 +374,7 @@ def _resolve_model_name(model_name: str | None) -> str:
 
     if not model_name:
         try:
-            settings_obj = SystemSettings.get_settings()
+            settings_obj = SystemSettings.get_or_create_settings()
             model_name = settings_obj.selected_model
         except Exception:
             logger.warning("[Gateway] Failed to resolve configured model; falling back to 'auto'", exc_info=True)

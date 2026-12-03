@@ -26,7 +26,7 @@ class ViewsTestCase(TestCase):
         )
         self.client.force_login(self.user)
 
-        self.settings_obj = SystemSettings.get_settings()
+        self.settings_obj = SystemSettings.get_or_create_settings()
         self.doc = SourceDocument.objects.create(
             original_filename="sample_test.txt",
             file_hash="mock-hash-abc-views",
@@ -100,7 +100,7 @@ class ViewsTestCase(TestCase):
             },
         )
         self.assertEqual(response.status_code, 302)
-        settings_refreshed = SystemSettings.get_settings()
+        settings_refreshed = SystemSettings.get_or_create_settings()
         self.assertEqual(settings_refreshed.monthly_budget_usd, Decimal("25.50"))
         self.assertEqual(
             settings_refreshed.csrf_trusted_origins, "https://my-good-domain.com, https://my-second-domain.com"
@@ -110,7 +110,7 @@ class ViewsTestCase(TestCase):
         response = self.client.post(reverse("save_settings"), {"monthly_budget_usd": "-10.00"})
         self.assertEqual(response.status_code, 302)
         # Verify it didn't change to negative
-        settings_refreshed = SystemSettings.get_settings()
+        settings_refreshed = SystemSettings.get_or_create_settings()
         self.assertGreaterEqual(settings_refreshed.monthly_budget_usd, 0)
 
     def test_document_detail_view_get_success(self):
@@ -726,7 +726,7 @@ class DynamicCsrfMiddlewareTestCase(TestCase):
 
         try:
             # Configure database trusted origins
-            settings_obj = SystemSettings.get_settings()
+            settings_obj = SystemSettings.get_or_create_settings()
             settings_obj.csrf_trusted_origins = "https://db-configured-domain.com, http://another-db-domain.com"
             settings_obj.save()
 
@@ -747,7 +747,7 @@ class DynamicCsrfMiddlewareTestCase(TestCase):
         finally:
             # Restore original settings and clear database setting
             settings.CSRF_TRUSTED_ORIGINS = original_origins
-            settings_obj = SystemSettings.get_settings()
+            settings_obj = SystemSettings.get_or_create_settings()
             settings_obj.csrf_trusted_origins = ""
             settings_obj.save()
 
@@ -761,7 +761,7 @@ class DynamicCsrfMiddlewareTestCase(TestCase):
             DynamicCsrfTrustedOriginsMiddleware._last_query_time = 0.0
             DynamicCsrfTrustedOriginsMiddleware._db_allowed_hosts = set()
 
-            settings_obj = SystemSettings.get_settings()
+            settings_obj = SystemSettings.get_or_create_settings()
             settings_obj.csrf_trusted_origins = "https://temporary-domain.com"
             settings_obj.save()
 
@@ -781,7 +781,7 @@ class DynamicCsrfMiddlewareTestCase(TestCase):
             self.assertNotIn("temporary-domain.com", settings.ALLOWED_HOSTS)
         finally:
             settings.ALLOWED_HOSTS = original_hosts
-            settings_obj = SystemSettings.get_settings()
+            settings_obj = SystemSettings.get_or_create_settings()
             settings_obj.csrf_trusted_origins = ""
             settings_obj.save()
             DynamicCsrfTrustedOriginsMiddleware._db_allowed_hosts = set()
@@ -847,7 +847,7 @@ class DynamicCsrfMiddlewareTestCase(TestCase):
             DynamicCsrfTrustedOriginsMiddleware._db_origins_loaded = False
             DynamicCsrfTrustedOriginsMiddleware._last_query_time = 0.0
 
-            settings_obj = SystemSettings.get_settings()
+            settings_obj = SystemSettings.get_or_create_settings()
             settings_obj.csrf_trusted_origins = "https://initial-origin.com"
             settings_obj.save()
 
@@ -879,7 +879,7 @@ class DynamicCsrfMiddlewareTestCase(TestCase):
 
         finally:
             settings.CSRF_TRUSTED_ORIGINS = original_origins
-            settings_obj = SystemSettings.get_settings()
+            settings_obj = SystemSettings.get_or_create_settings()
             settings_obj.csrf_trusted_origins = ""
             settings_obj.save()
 
@@ -896,7 +896,7 @@ class DynamicCsrfMiddlewareTestCase(TestCase):
         request = factory.get("/")
         middleware = DynamicCsrfTrustedOriginsMiddleware(lambda req: "ok")
 
-        with patch("extractor.models.SystemSettings.get_settings", side_effect=RuntimeError("DB unreachable")):
+        with patch("extractor.models.SystemSettings.get_or_create_settings", side_effect=RuntimeError("DB unreachable")):
             response = middleware(request)
             self.assertEqual(response, "ok")
 
@@ -1903,7 +1903,7 @@ class CoreDesignHardeningTests(TestCase):
     def test_system_settings_has_no_persisted_provider_credential(self):
         field_names = {field.name for field in SystemSettings._meta.get_fields()}
         self.assertNotIn("openrouter_api_key", field_names)
-        settings_obj = SystemSettings.get_settings()
+        settings_obj = SystemSettings.get_or_create_settings()
         self.assertFalse(hasattr(settings_obj, "openrouter_api_key"))
         self.assertFalse(hasattr(settings_obj, "openrouter_api_key_masked"))
 
@@ -1923,7 +1923,7 @@ class CoreDesignHardeningTests(TestCase):
             },
         )
         self.assertEqual(response.status_code, 302)
-        self.assertFalse(hasattr(SystemSettings.get_settings(), "openrouter_api_key"))
+        self.assertFalse(hasattr(SystemSettings.get_or_create_settings(), "openrouter_api_key"))
 
     @patch("extractor.views.view_rag.query_semantic_knowledge_rag")
     def test_document_rag_search_view_with_document_ids(self, mock_rag):
@@ -2319,7 +2319,7 @@ class ViewsExceptionPathsTestCase(TestCase):
         )
         self.assertEqual(response.status_code, 302)
         # Verify invalid origin was rejected and settings remain default
-        settings_obj = SystemSettings.get_settings()
+        settings_obj = SystemSettings.get_or_create_settings()
         self.assertNotEqual(settings_obj.csrf_trusted_origins, "example.com, https://valid.com")
 
         # Valid HTTPS origins (multiline and comma-separated)
@@ -2333,7 +2333,7 @@ class ViewsExceptionPathsTestCase(TestCase):
             },
         )
         self.assertEqual(response.status_code, 302)
-        settings_obj = SystemSettings.get_settings()
+        settings_obj = SystemSettings.get_or_create_settings()
         self.assertEqual(
             settings_obj.csrf_trusted_origins,
             "https://example.com, https://localhost:3000\nhttps://sub.domain.org",
@@ -2353,7 +2353,7 @@ class ViewsExceptionPathsTestCase(TestCase):
                 },
             )
             self.assertEqual(response.status_code, 302)
-            self.assertNotEqual(SystemSettings.get_settings().csrf_trusted_origins, origin)
+            self.assertNotEqual(SystemSettings.get_or_create_settings().csrf_trusted_origins, origin)
 
     def test_staff_user_cannot_change_global_settings(self):
         user = User.objects.create_user(username="settings-staff", password="Password123!", is_staff=True)

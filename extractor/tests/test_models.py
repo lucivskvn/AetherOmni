@@ -41,7 +41,7 @@ class MonthlySpendLogTestCase(TestCase):
     def test_surreal_add_cost_appends_to_ledger(self, mock_add):
         with self.settings(SURREALDB_OFFLINE=False):
             self.assertTrue(MonthlySpendLog.add_cost(date(2026, 7, 15), Decimal("1.25"), 10, 20))
-        mock_add.assert_called_once_with(2026, month=7, cost_usd=1.25, input_tokens=10, output_tokens=20)
+        mock_add.assert_called_once_with(2026, 7, cost_usd=1.25, input_tokens=10, output_tokens=20)
 
     @override_settings(SURREALDB_OFFLINE=False)
     @patch.object(MonthlySpendLog, "add_cost")

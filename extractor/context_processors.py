@@ -93,7 +93,7 @@ def system_settings(request: HttpRequest) -> dict[str, Any]:
     """
     _ = request  # Intentional no-op to satisfy Django context processor signature and resolve SonarQube S1172
     return {
-        "system_settings": SystemSettings.get_settings(),
+        "system_settings": SystemSettings.get_or_create_settings(),
         "SUPABASE_URL": getattr(settings, "SUPABASE_URL", ""),
         "SUPABASE_PUBLIC_KEY": getattr(settings, "SUPABASE_PUBLIC_KEY", ""),
         "RELEASE_VERSION": resolve_release_version(),

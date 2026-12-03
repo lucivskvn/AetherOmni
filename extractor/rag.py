@@ -518,7 +518,7 @@ def _get_selected_rag_model() -> str:
     from extractor.models import SystemSettings
 
     try:
-        settings_obj = SystemSettings.get_settings()
+        settings_obj = SystemSettings.get_or_create_settings()
         return settings_obj.selected_model
     except Exception:
         logger.exception("[RAG Query] Unable to load selected RAG model; using automatic selection.")

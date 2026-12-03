@@ -25,7 +25,17 @@ PENDING_OPERATION = "pending_operation"
 
 # Document statuses that indicate pipeline work is still in flight; used by
 # failure paths and stale-task reaping to fence status-guarded updates.
-IN_FLIGHT_STATUSES = ["PENDING", "EXTRACTING", "REFINING", "EMBEDDING"]
+# Canonical document lifecycle status values. models.DocumentStatus reuses
+# these constants so the leaf-level IN_FLIGHT_STATUSES set and the Django
+# TextChoices share one source of truth without this module importing models.
+STATUS_PENDING = "PENDING"
+STATUS_EXTRACTING = "EXTRACTING"
+STATUS_REFINING = "REFINING"
+STATUS_EMBEDDING = "EMBEDDING"
+STATUS_COMPLETED = "COMPLETED"
+STATUS_FAILED = "FAILED"
+
+IN_FLIGHT_STATUSES = [STATUS_PENDING, STATUS_EXTRACTING, STATUS_REFINING, STATUS_EMBEDDING]
 
 # Cloud Tasks queue names for the document pipeline. Producers and consumers
 # must share these constants instead of raw literals so the wire vocabulary

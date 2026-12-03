@@ -123,7 +123,7 @@ def _apply_arabic_attributes(attrs):
     return attrs
 
 
-def parse_arabic_layout(html_content: str) -> str:
+def apply_arabic_layout(html_content: str) -> str:
     """
     Parses HTML content, detects block tags whose first strong alphabetical
     character is Arabic, and adds dir="rtl" class="arabic-text" to them.
@@ -159,7 +159,7 @@ def render_markdown_to_html(markdown_text: str) -> str:
     """
     html = md_lib.markdown(markdown_text, extensions=["tables", "fenced_code", "nl2br"])
     sanitized = clean_html_content(html)
-    return parse_arabic_layout(sanitized)
+    return apply_arabic_layout(sanitized)
 
 
 def _escape_yaml_val(val: Any) -> str:

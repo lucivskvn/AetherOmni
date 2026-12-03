@@ -36,7 +36,7 @@ def _is_budget_exceeded(user, actor_id: str | None = None) -> bool:
 
         from extractor.models import MonthlySpendLog, SystemSettings
 
-        settings_obj = SystemSettings.get_settings()
+        settings_obj = SystemSettings.get_or_create_settings()
         # `or` would treat a configured 0 cap as unset; only None defaults.
         raw_cap = settings_obj.monthly_budget_usd
         budget_cap = Decimal(str(10.0 if raw_cap is None else raw_cap))

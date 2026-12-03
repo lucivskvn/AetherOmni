@@ -704,10 +704,7 @@ class DocumentRetryView(LoginRequiredMixin, View):
     - Standard form POST requests receive a HTTP redirect to the dashboard view.
     """
 
-    def _handle_retry_permissions_and_limits(self, request, doc):
-        if not view_common._is_doc_owner_or_staff(doc, request):
-            return "Permission denied to retry this document.", 403
-
+    def _handle_retry_status_limits(self, doc):
         # Refuse to re-queue a document that is actively in mid-flight (EXTRACTING, REFINING, EMBEDDING)
         # to prevent two concurrent workers on the same document from racing.
         _ACTIVE_PROCESSING = {DocumentStatus.EXTRACTING, DocumentStatus.REFINING, DocumentStatus.EMBEDDING}
@@ -760,23 +757,22 @@ class DocumentRetryView(LoginRequiredMixin, View):
         return None
 
     def post(self, request, doc_uuid):
-        raw_doc = surreal_db.get_document(doc_uuid)
         is_ajax = (
             request.headers.get(HEADER_X_REQUESTED_WITH) == VALUE_XML_HTTP_REQUEST
             or request.headers.get("accept") == APPLICATION_JSON
         )
 
+        raw_doc, doc, is_authorized, users_map = view_common._get_authorized_wrapped_doc(request, doc_uuid)
         if not raw_doc:
             if is_ajax:
                 return JsonResponse({"error": view_common.DOCUMENT_NOT_FOUND_MSG}, status=404)
             messages.error(request, view_common.DOCUMENT_NOT_FOUND_MSG)
             return redirect("dashboard")
 
-        uid = raw_doc.get("uploaded_by_id")
-        users_map = view_common.build_users_map([uid], fallback_user=request.user)
-        doc = view_common.wrap_surreal_doc(raw_doc, users_map)
-
-        err_msg, status_code = self._handle_retry_permissions_and_limits(request, doc)
+        if not is_authorized:
+            err_msg, status_code = "Permission denied to retry this document.", 403
+        else:
+            err_msg, status_code = self._handle_retry_status_limits(doc)
         if err_msg:
             if is_ajax:
                 return JsonResponse({"error": err_msg}, status=status_code)

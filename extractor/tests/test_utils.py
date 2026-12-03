@@ -871,19 +871,19 @@ class UrlSchemeValidationTestCase(TestCase):
 class ArabicLayoutTestCase(TestCase):
     """Tests the Arabic and RTL typography layout parser."""
 
-    def test_parse_arabic_layout_detection(self):
-        from extractor.file_markup import parse_arabic_layout
+    def test_apply_arabic_layout_detection(self):
+        from extractor.file_markup import apply_arabic_layout
 
         arabic_html = "<p>مرحبا بكم في منصة إيثير أومني</p>"
-        result = parse_arabic_layout(arabic_html)
+        result = apply_arabic_layout(arabic_html)
         self.assertIn('dir="rtl"', result)
         self.assertIn('class="arabic-text"', result)
 
-    def test_parse_arabic_layout_latin_passthrough(self):
-        from extractor.file_markup import parse_arabic_layout
+    def test_apply_arabic_layout_latin_passthrough(self):
+        from extractor.file_markup import apply_arabic_layout
 
         english_html = "<p>Welcome to KORDA</p>"
-        result = parse_arabic_layout(english_html)
+        result = apply_arabic_layout(english_html)
         self.assertNotIn('dir="rtl"', result)
         self.assertNotIn('class="arabic-text"', result)
 

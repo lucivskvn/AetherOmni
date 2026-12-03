@@ -11,7 +11,7 @@ class MultiModelMemoryCachingTestCase(TestCase):
     """Verifies hybrid memory intent detection, fallback cascades, and SurrealDB RAG response caching."""
 
     def setUp(self):
-        self.settings_obj = SystemSettings.get_settings()
+        self.settings_obj = SystemSettings.get_or_create_settings()
         self.settings_obj.selected_model = "auto"
         self.settings_obj.save()
 

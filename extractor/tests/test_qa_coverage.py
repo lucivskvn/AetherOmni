@@ -17,7 +17,7 @@ class ContextProcessorsTestCase(TestCase):
         request = factory.get("/")
 
         # Ensure SystemSettings object is created
-        settings_obj = SystemSettings.get_settings()
+        settings_obj = SystemSettings.get_or_create_settings()
 
         context = system_settings(request)
         self.assertIn("system_settings", context)

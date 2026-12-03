@@ -280,10 +280,14 @@ def digitalize_gcs_object_task(task_payload: dict) -> None:
                 {"bucket": bucket_name, "name": object_name, "event": event},
                 countdown=DEFERRED_DIGITALIZATION_COUNTDOWN,
             )
-        except Exception as exc:
-            logger.warning(
-                "[EventarcGCSRaw] Failed to re-defer digitalization of gs://%s/%s: %s", bucket_name, object_name, exc
+        except Exception:
+            # Same contract as _defer_digitalization: a swallowed enqueue
+            # failure would ack this delivery and strand the object. Propagate
+            # so Cloud Tasks retries the deferred digitalization.
+            logger.exception(
+                "[EventarcGCSRaw] Failed to re-defer digitalization of gs://%s/%s", bucket_name, object_name
             )
+            raise
 
 
 def _digitalize_or_error_response(payload, bucket_name, object_name):

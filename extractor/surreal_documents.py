@@ -159,7 +159,14 @@ def _apply_expires_update(doc, v):
 
 def _apply_offline_doc_update(doc, data, user_model):
     for k, v in data.items():
-        if k == "uploaded_by_id":
+        # Match the Surreal leg: plain None values are ignored and CLEAR_FIELD
+        # is the explicit null marker.
+        if v is CLEAR_FIELD:
+            if hasattr(doc, k):
+                setattr(doc, k, None)
+        elif v is None:
+            continue
+        elif k == "uploaded_by_id":
             _apply_user_update(doc, v, user_model)
         elif k == "expires_at":
             _apply_expires_update(doc, v)
@@ -211,10 +218,20 @@ def _resolve_offline_owner_id(value, user_model):
 def _offline_update_values(data, user_model):
     from extractor.models import SourceDocument
 
-    valid_fields = {field.name for field in SourceDocument._meta.fields}
+    # field.attname exposes FK column names (uploaded_by_id) so the SurrealDB
+    # field vocabulary resolves to real Django update() kwargs; field.name
+    # alone yields 'uploaded_by' and would silently drop the owner update.
+    # Restrict to the shared SurrealDB writable vocabulary (mapped onto Django
+    # field/attnames) so both backends accept exactly the same key set.
+    valid_fields = (
+        ({field.name for field in SourceDocument._meta.fields} | {field.attname for field in SourceDocument._meta.fields})
+        & VALID_DOCUMENT_FIELDS
+    )
     values = {}
     for key, value in data.items():
-        if key not in valid_fields:
+        # Match the Surreal leg's `v is not None` filter: plain None values are
+        # ignored on both backends; CLEAR_FIELD is the explicit null marker.
+        if key not in valid_fields or value is None:
             continue
         if key == "uploaded_by_id":
             values[key] = _resolve_offline_owner_id(value, user_model)
@@ -453,7 +470,13 @@ def _cas_update_document_offline(
 
     values = _offline_update_values(data, get_user_model())
     if not values:
-        return None
+        # Empty effective payload: mirror the Surreal leg, which returns the
+        # current document (or None when missing) without applying a guard.
+        try:
+            doc = SourceDocument.objects.get(**lookup)
+        except SourceDocument.DoesNotExist:
+            return None
+        return surreal_db.model_to_dict(doc)
     values["updated_at"] = timezone.now()
 
     qs = SourceDocument.objects.filter(**lookup, status__in=list(allowed_statuses))
@@ -485,7 +508,7 @@ def _cas_update_document_surreal(
 
     payload = {k: v for k, v in data.items() if v is not None and k in VALID_DOCUMENT_FIELDS and k != "doc_uuid"}
     if not payload:
-        return surreal_db.get_document(doc_uuid) or {}
+        return surreal_db.get_document(doc_uuid)
 
     set_parts = []
     params: dict[str, Any] = {"doc_uuid": doc_uuid, "allowed_statuses": list(allowed_statuses)}
