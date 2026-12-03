@@ -42,15 +42,12 @@ from extractor.llm_gateway import (
 )
 from extractor.models import AuditAction, DocumentStatus
 from extractor.rag import generate_surreal_embeddings
-from extractor.tasks_parsing import (  # noqa: F401
+from extractor.tasks_parsing import (
     _chunk_size_for_language,
     _determine_actual_page_count,
     _extract_cached_ocr,
     _fallback_doc_type,
     _ocr_cache_key,
-    _parse_yaml_metadata,
-    _split_markdown_into_chunks,
-    sanitise_yaml_block,
 )
 from extractor.tasks_pipeline import (
     _check_pipeline_active,
