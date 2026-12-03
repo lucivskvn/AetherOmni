@@ -359,10 +359,9 @@ class DocumentPurgeAllView(LoginRequiredMixin, UserPassesTestMixin, View):
             doc_uuid = doc.get("doc_uuid") or doc.get("id")
             if not doc_uuid:
                 continue
-            from extractor.cloud_tasks import cancel_document_task
+            from extractor.cloud_tasks import abort_inflight_document
 
-            cancel_document_task(doc_uuid, surreal_db.get_document(doc_uuid) or doc)
-            broadcast_status_change(str(doc_uuid), DocumentStatus.FAILED, owner_id=doc.get("uploaded_by_id"))
+            abort_inflight_document(doc_uuid, doc, owner_id=doc.get("uploaded_by_id"))
 
     def post(self, request):
         # The RESET confirmation is enforced server-side; the template gate is
@@ -537,11 +536,9 @@ def _cleanup_file_storage(file_rel_path, shared_references: int, default_storage
 def _abort_inflight_processing(doc, doc_uuid, surreal_db) -> None:
     if getattr(doc, "status", None) in IN_FLIGHT_STATUSES:
         try:
-            from extractor.cloud_tasks import cancel_document_task
+            from extractor.cloud_tasks import abort_inflight_document
 
-            raw_surreal_doc = surreal_db.get_document(doc_uuid) if hasattr(surreal_db, "get_document") else {}
-            cancel_document_task(doc_uuid, raw_surreal_doc or {})
-            broadcast_status_change(str(doc_uuid), DocumentStatus.FAILED, owner_id=view_common.doc_owner_id(doc))
+            abort_inflight_document(doc_uuid, owner_id=view_common.doc_owner_id(doc))
         except Exception as abort_err:
             logger.debug("[Bulk Delete] Could not cancel in-flight doc %s: %s", doc_uuid, abort_err)
 

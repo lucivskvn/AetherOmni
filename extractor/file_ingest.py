@@ -324,16 +324,17 @@ def _decode_json_document(file_path: str) -> Any:
     Returns ``_EMPTY_JSON_DOCUMENT`` for empty files and raises ValueError
     when the payload is genuinely undecodable.
     """
+    last_error: Exception | None = None
     try:
         with open(file_path, encoding="utf-8") as f:
             return json.load(f)
-    except ValueError, RecursionError:
-        pass
+    except (ValueError, RecursionError) as e:
+        last_error = e
     try:
         with open(file_path, encoding="latin-1") as f:
             return json.load(f)
-    except Exception:
-        pass
+    except Exception as e:
+        last_error = e
     try:
         with open(file_path, "rb") as raw:
             if not raw.read().strip():
@@ -342,7 +343,7 @@ def _decode_json_document(file_path: str) -> Any:
         pass
     # A genuinely empty document keeps the placeholder contract; corrupt
     # JSON fails the task like the CSV decoder does.
-    raise ValueError("JSON document could not be decoded.")
+    raise ValueError("JSON document could not be decoded.") from last_error
 
 
 def convert_json_local_to_markdown(file_path: str) -> str:

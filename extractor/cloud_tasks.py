@@ -304,3 +304,19 @@ def cancel_document_task(doc_uuid: str, document: Mapping[str, Any]) -> None:
         raise RuntimeError(
             "Processing is marked stopped, but queue cleanup failed. Please retry cancellation."
         ) from exc
+
+
+def abort_inflight_document(
+    doc_uuid: str,
+    document: Mapping[str, Any] | None = None,
+    *,
+    owner_id: str | None = None,
+) -> None:
+    """Cancel queued work for an in-flight document and broadcast FAILED."""
+    from extractor import surreal_db
+    from extractor.models import DocumentStatus
+    from extractor.utils import broadcast_status_change
+
+    raw_document = surreal_db.get_document(doc_uuid) or dict(document or {})
+    cancel_document_task(doc_uuid, raw_document)
+    broadcast_status_change(str(doc_uuid), DocumentStatus.FAILED, owner_id=owner_id)

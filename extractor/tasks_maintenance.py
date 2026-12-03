@@ -71,11 +71,9 @@ def _delete_physical_file(doc_obj, file_rel_path, file_hash):
 def _abort_inflight_expired_doc(doc: dict, doc_uuid: str, surreal_db) -> None:
     if doc.get("status") in IN_FLIGHT_STATUSES:
         try:
-            from extractor.cloud_tasks import cancel_document_task
+            from extractor.cloud_tasks import abort_inflight_document
 
-            raw_surreal_doc = surreal_db.get_document(doc_uuid) if hasattr(surreal_db, "get_document") else {}
-            cancel_document_task(doc_uuid, raw_surreal_doc or doc)
-            broadcast_status_change(str(doc_uuid), DocumentStatus.FAILED, owner_id=doc.get("uploaded_by_id"))
+            abort_inflight_document(doc_uuid, doc, owner_id=doc.get("uploaded_by_id"))
         except Exception as abort_err:
             logger.debug("[Cron] Could not cancel in-flight expired doc %s: %s", doc_uuid, abort_err)
 

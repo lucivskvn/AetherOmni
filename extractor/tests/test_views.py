@@ -923,15 +923,14 @@ class DynamicCsrfMiddlewareTestCase(TestCase):
         logger.debug.assert_called_once_with("[Middleware] Could not parse host from origin")
 
     def test_csrf_middleware_is_loopback_variations(self):
-        """Verify _is_loopback handles empty, IPv6, and non-loopback inputs."""
-        from core.middleware import DynamicCsrfTrustedOriginsMiddleware
+        """Verify _is_loopback_origin handles empty, IPv6, and non-loopback inputs."""
+        from core.middleware import _is_loopback_origin
 
-        mw = DynamicCsrfTrustedOriginsMiddleware(lambda req: None)
-        self.assertFalse(mw._is_loopback(""))
-        self.assertFalse(mw._is_loopback("https://attacker.example.com"))
-        self.assertTrue(mw._is_loopback("localhost:8000"))
-        self.assertTrue(mw._is_loopback("127.0.0.1:8000"))
-        self.assertTrue(mw._is_loopback("http://[::1]:8000"))
+        self.assertFalse(_is_loopback_origin(""))
+        self.assertFalse(_is_loopback_origin("https://attacker.example.com"))
+        self.assertTrue(_is_loopback_origin("localhost:8000"))
+        self.assertTrue(_is_loopback_origin("127.0.0.1:8000"))
+        self.assertTrue(_is_loopback_origin("http://[::1]:8000"))
 
 
 class AuditLogTestCase(TestCase):

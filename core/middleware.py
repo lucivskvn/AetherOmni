@@ -162,9 +162,6 @@ class DynamicCsrfTrustedOriginsMiddleware:
     def __init__(self, get_response):
         self.get_response = get_response
 
-    def _is_loopback(self, origin_str: str) -> bool:
-        return _is_loopback_origin(origin_str)
-
     def __call__(self, request):
         # 1. Capture base static origins from settings if not already cached
         if DynamicCsrfTrustedOriginsMiddleware._base_origins is None:
@@ -238,7 +235,7 @@ class DynamicCsrfTrustedOriginsMiddleware:
                 settings.CSRF_TRUSTED_ORIGINS.append(host_origin)
 
     def _trust_origin_if_safe(self, origin):
-        if origin and (settings.DEBUG or self._is_loopback(origin)) and origin not in settings.CSRF_TRUSTED_ORIGINS:
+        if origin and (settings.DEBUG or _is_loopback_origin(origin)) and origin not in settings.CSRF_TRUSTED_ORIGINS:
             settings.CSRF_TRUSTED_ORIGINS.append(origin)
 
     def _request_host_is_loopback(self, request) -> bool:

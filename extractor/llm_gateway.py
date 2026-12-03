@@ -219,7 +219,7 @@ def _call_openrouter(prompt: str, system_instruction: str | None, model_name: st
 
     except Exception as e:
         logger.exception("[Gateway Error] OpenRouter request failed for %s.", model_name)
-        raise GeminiProcessingError(f"OpenRouter routing error: {e!s}")
+        raise GeminiProcessingError(f"OpenRouter routing error: {e!s}") from e
 
 
 def _try_vertex_fallback_chain(model_name, contents, config):
