@@ -28,7 +28,7 @@ ERR_BUDGET_EXCEEDED = "Monthly spend budget exceeded."
 MAX_JSON_BODY_BYTES = 1024 * 1024
 
 
-def _parse_json_dict_body(request) -> tuple[dict | None, JsonResponse | None]:
+def parse_json_dict_body(request) -> tuple[dict | None, JsonResponse | None]:
 
     content_length = request.META.get("CONTENT_LENGTH", "")
     if content_length.isdigit() and int(content_length) > MAX_JSON_BODY_BYTES:
@@ -51,7 +51,7 @@ def _parse_json_dict_body(request) -> tuple[dict | None, JsonResponse | None]:
     return body, None
 
 
-def _parse_positive_int(raw: Any, *, default: int = 5, min_val: int = 1, max_val: int = 30) -> int | None:
+def parse_positive_int(raw: Any, *, default: int = 5, min_val: int = 1, max_val: int = 30) -> int | None:
     if raw is None:
         return default
     if isinstance(raw, bool):

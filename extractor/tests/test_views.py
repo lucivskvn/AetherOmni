@@ -2156,23 +2156,23 @@ class ViewsExceptionPathsTestCase(TestCase):
     def test_parse_json_dict_body_chunked_over_limit(self):
         """Missing Content-Length (chunked) bodies are still bounded by the 1 MiB cap."""
         from extractor.views import MAX_JSON_BODY_BYTES
-        from extractor.views.view_common import _parse_json_dict_body
+        from extractor.views.view_common import parse_json_dict_body
 
         request = MagicMock()
         request.META = {"CONTENT_LENGTH": ""}
         request.read.return_value = b"x" * (MAX_JSON_BODY_BYTES + 1)
-        body, err = _parse_json_dict_body(request)
+        body, err = parse_json_dict_body(request)
         self.assertIsNone(body)
         self.assertEqual(err.status_code, 413)
 
     def test_parse_json_dict_body_chunked_valid(self):
         """Chunked bodies within the limit parse normally."""
-        from extractor.views.view_common import _parse_json_dict_body
+        from extractor.views.view_common import parse_json_dict_body
 
         request = MagicMock()
         request.META = {"CONTENT_LENGTH": ""}
         request.read.return_value = b'{"key": "value"}'
-        body, err = _parse_json_dict_body(request)
+        body, err = parse_json_dict_body(request)
         self.assertIsNone(err)
         self.assertEqual(body, {"key": "value"})
 
@@ -2698,7 +2698,7 @@ class AuthorizedWrappedDocTest(TestCase):
         request = SimpleNamespace(user=SimpleNamespace(is_authenticated=True, is_staff=False, is_superuser=False, id=1))
         raw = {"doc_uuid": "doc-1", "uploaded_by_id": uploaded_by_id, "title": "Secret"}
         with patch("extractor.views.view_common.surreal_db.get_document", return_value=raw):
-            return view_common._get_authorized_wrapped_doc(request, "doc-1", allow_unowned=allow_unowned)
+            return view_common.get_authorized_wrapped_doc(request, "doc-1", allow_unowned=allow_unowned)
 
     def test_other_tenants_doc_is_not_treated_as_unowned(self):
         """Regression: an owner id that cannot resolve to a Django user must NOT

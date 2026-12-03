@@ -129,7 +129,7 @@ class SaveSettingsView(LoginRequiredMixin, UserPassesTestMixin, View):
         except Exception as orm_err:
             logger.debug("[SaveSettings] SQLite settings sync skipped: %s", orm_err)
 
-        view_common._record_view_audit(
+        view_common.record_view_audit(
             request,
             AuditAction.SYSTEM_CONTROL,
             f"Updated system settings: Budget=${budget_val:.2f}, Model={selected_model}, Currency={currency}.",

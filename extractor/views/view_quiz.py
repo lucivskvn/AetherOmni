@@ -50,7 +50,7 @@ class StrictLibrarianAPIView(LoginRequiredMixin, View):
     def post(self, request):
         from extractor import rag
 
-        body, err = view_common._parse_json_dict_body(request)
+        body, err = view_common.parse_json_dict_body(request)
         if err is not None or body is None:
             return err
 
@@ -58,14 +58,14 @@ class StrictLibrarianAPIView(LoginRequiredMixin, View):
         if not query:
             return JsonResponse({"error": "Query is required."}, status=400)
 
-        limit = view_common._parse_positive_int(body.get("limit"), default=10, min_val=1, max_val=30)
+        limit = view_common.parse_positive_int(body.get("limit"), default=10, min_val=1, max_val=30)
         if limit is None:
             return JsonResponse({"error": "Invalid limit."}, status=400)
         doc_slug = str(body.get("doc_slug") or "").strip()[:120] or None
 
         actor_id = view_common.get_request_actor_id(request)
         rl_key = f"librarian:{actor_id}"
-        if not view_common._enforce_distributed_rate_limit(rl_key, rl_key, max_requests=30, window_seconds=60):
+        if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=30, window_seconds=60):
             return JsonResponse({"error": view_common.ERR_RATE_LIMIT}, status=429)
 
         try:
@@ -104,18 +104,18 @@ class QuizGenerateAPIView(LoginRequiredMixin, View):
     def post(self, request):
         from extractor import llm_gateway, quiz_studio
 
-        body, err = view_common._parse_json_dict_body(request)
+        body, err = view_common.parse_json_dict_body(request)
         if err is not None or body is None:
             return err
 
         actor_id = view_common.get_request_actor_id(request)
-        if view_common._is_budget_exceeded(request.user, actor_id):
+        if view_common.is_budget_exceeded(request.user, actor_id):
             return JsonResponse({"error": view_common.ERR_BUDGET_EXCEEDED}, status=402)
         rl_key = f"quiz_gen:{actor_id}"
-        if not view_common._enforce_distributed_rate_limit(rl_key, rl_key, max_requests=10, window_seconds=60):
+        if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=10, window_seconds=60):
             return JsonResponse({"error": view_common.ERR_RATE_LIMIT}, status=429)
 
-        count = view_common._parse_positive_int(body.get("count"), default=5, min_val=1, max_val=30)
+        count = view_common.parse_positive_int(body.get("count"), default=5, min_val=1, max_val=30)
         if count is None:
             return JsonResponse({"error": "Invalid count."}, status=400)
 
@@ -157,7 +157,7 @@ class QuizSubmitAPIView(LoginRequiredMixin, View):
     def post(self, request):
         from extractor import quiz_studio
 
-        body, err = view_common._parse_json_dict_body(request)
+        body, err = view_common.parse_json_dict_body(request)
         if err is not None or body is None:
             return err
         if not isinstance(body.get("answers"), dict):
@@ -165,7 +165,7 @@ class QuizSubmitAPIView(LoginRequiredMixin, View):
 
         actor_id = view_common.get_request_actor_id(request)
         rl_key = f"quiz_submit:{actor_id}"
-        if not view_common._enforce_distributed_rate_limit(rl_key, rl_key, max_requests=30, window_seconds=60):
+        if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=30, window_seconds=60):
             return JsonResponse({"error": view_common.ERR_RATE_LIMIT}, status=429)
 
         session_id = str(body.get("session_id") or "").strip()[:64] or uuid.uuid4().hex[:16]
@@ -209,18 +209,18 @@ class QuizRateAPIView(LoginRequiredMixin, View):
 
     def post(self, request):
 
-        body, err = view_common._parse_json_dict_body(request)
+        body, err = view_common.parse_json_dict_body(request)
         if err is not None or body is None:
             return err
 
         actor_id = view_common.get_request_actor_id(request)
         rl_key = f"quiz_rate:{actor_id}"
-        if not view_common._enforce_distributed_rate_limit(rl_key, rl_key, max_requests=60, window_seconds=60):
+        if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=60, window_seconds=60):
             return JsonResponse({"error": view_common.ERR_RATE_LIMIT}, status=429)
 
         session_id = str(body.get("session_id") or "").strip()[:64]
         item_id = str(body.get("item_id") or "").strip()[:64]
-        rating = view_common._parse_positive_int(body.get("rating"), default=3, min_val=1, max_val=4)
+        rating = view_common.parse_positive_int(body.get("rating"), default=3, min_val=1, max_val=4)
         if not session_id or not item_id or rating is None or body.get("rating") is None:
             return JsonResponse({"error": "session_id, item_id, and rating (1-4) are required."}, status=400)
 
@@ -247,7 +247,7 @@ class QuizExportMarkdownView(LoginRequiredMixin, View):
 
         actor_id = view_common.get_request_actor_id(request)
         rl_key = f"quiz_export:{actor_id}"
-        if not view_common._enforce_distributed_rate_limit(rl_key, rl_key, max_requests=20, window_seconds=60):
+        if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=20, window_seconds=60):
             return JsonResponse({"error": view_common.ERR_RATE_LIMIT}, status=429)
 
         include_answers = request.GET.get("answers", "1") != "0"
@@ -286,13 +286,13 @@ class CrystalSynthesizeAPIView(LoginRequiredMixin, View):
     """Synthesize and persist a verified Crystal grounded in existing Anchors."""
 
     def post(self, request):
-        body, err = view_common._parse_json_dict_body(request)
+        body, err = view_common.parse_json_dict_body(request)
         if err is not None or body is None:
             return err
 
         actor_id = view_common.get_request_actor_id(request)
         rl_key = f"crystal_synth:{actor_id}"
-        if not view_common._enforce_distributed_rate_limit(rl_key, rl_key, max_requests=20, window_seconds=60):
+        if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=20, window_seconds=60):
             return JsonResponse({"error": view_common.ERR_RATE_LIMIT}, status=429)
 
         parsed, parse_err = _parse_crystal_synth_payload(body)
@@ -343,7 +343,7 @@ class MarkdownCompileAPIView(LoginRequiredMixin, View):
 
         actor_id = view_common.get_request_actor_id(request)
         rl_key = f"compile_md:{actor_id}"
-        if not view_common._enforce_distributed_rate_limit(rl_key, rl_key, max_requests=20, window_seconds=60):
+        if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=20, window_seconds=60):
             return JsonResponse({"error": view_common.ERR_RATE_LIMIT}, status=429)
 
         doc_slug = (request.GET.get("doc_slug") or "").strip()[:120] or None

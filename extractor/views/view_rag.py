@@ -49,7 +49,7 @@ class DocumentRAGSearchView(LoginRequiredMixin, View):
         rl_key = f"rag_ratelimit_{view_common.get_request_actor_id(request)}"
         # Local (offline) key mirrors the Surreal key so dev/prod rate-limit
         # semantics match: search and stream get independent 10/min buckets (AUD-344).
-        if not view_common._enforce_distributed_rate_limit(
+        if not view_common.enforce_distributed_rate_limit(
             f"rag:{rl_key}", f"rag:{rl_key}", max_requests=10, window_seconds=60
         ):
             logger.warning("[RAGRateLimit] SurrealDB rate limit fallback error or limit exceeded for %s", rl_key)
@@ -58,7 +58,7 @@ class DocumentRAGSearchView(LoginRequiredMixin, View):
                 status=429,
             )
 
-        if view_common._is_budget_exceeded(request.user, view_common.get_request_actor_id(request)):
+        if view_common.is_budget_exceeded(request.user, view_common.get_request_actor_id(request)):
             return JsonResponse(
                 {"error": "Monthly AI budget has been reached. Intelligent search is paused until the budget resets."},
                 status=402,
@@ -116,7 +116,7 @@ class StreamQueryRAGView(LoginRequiredMixin, View):
 
     def _check_stream_limits(self, request, actor_id: str):
         rl_key = f"rag_ratelimit_{actor_id}"
-        if not view_common._enforce_distributed_rate_limit(
+        if not view_common.enforce_distributed_rate_limit(
             f"stream:{rl_key}", f"stream:{rl_key}", max_requests=10, window_seconds=60
         ):
             logger.warning("[RAGStreamRateLimit] SurrealDB rate limit fallback error or limit exceeded for %s", rl_key)
@@ -125,7 +125,7 @@ class StreamQueryRAGView(LoginRequiredMixin, View):
                 status=429,
             )
 
-        if view_common._is_budget_exceeded(request.user, actor_id):
+        if view_common.is_budget_exceeded(request.user, actor_id):
             return JsonResponse(
                 {"error": "Monthly AI budget has been reached. Intelligent search is paused until the budget resets."},
                 status=402,

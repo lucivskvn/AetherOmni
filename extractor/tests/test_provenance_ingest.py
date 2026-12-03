@@ -280,7 +280,7 @@ class ProvenanceIngestTests(TestCase):
                 owner_id="42",
                 anchors=[{"anchor_id": "a1", "quote": "Zero-copy GCS URI extraction", "page_num": 2}],
             )
-            with patch.object(view_common, "_enforce_distributed_rate_limit", return_value=True):
+            with patch.object(view_common, "enforce_distributed_rate_limit", return_value=True):
                 req_lib = rf.post(
                     "/api/v1/librarian/",
                     data=json.dumps({"query": "Zero-copy GCS"}),

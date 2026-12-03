@@ -132,7 +132,7 @@ def _clone_deduplicated_doc(request, existing_doc, orig_name: str, file_hash: st
         except Exception as enqueue_err:
             logger.warning("[Upload] Failed to enqueue chunk-repair re-embed for %s: %s", new_uuid, enqueue_err)
 
-    view_common._record_view_audit(
+    view_common.record_view_audit(
         request,
         AuditAction.UPLOAD_CACHED,
         f"File '{orig_name}' uploaded and instantly cached via de-duplication.",
@@ -180,7 +180,7 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
             "error": f"File '{orig_name}' changed state while retrying; refresh and try again.",
         }
 
-    view_common._record_view_audit(
+    view_common.record_view_audit(
         request,
         AuditAction.UPLOAD,
         f"File '{orig_name}' re-uploaded; resetting failed pipeline status and re-enqueuing.",
@@ -191,7 +191,7 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
     cloud_tasks.enqueue_document_task(PROCESS_DOCUMENT_TASK, doc_ref, doc_uuid)
 
     # Reprocessing may change derived content; drop cached answers built on it.
-    view_common._invalidate_doc_rag_caches(doc_uuid, actor_id)
+    view_common.invalidate_doc_rag_caches(doc_uuid, actor_id)
     broadcast_status_change(str(doc_uuid), DocumentStatus.PENDING, owner_id=actor_id)
     return {"status": "success", "name": f"{orig_name} (re-enqueued)"}
 
@@ -235,7 +235,7 @@ def _create_fresh_uploaded_doc(request, uploaded_file, file_hash: str) -> dict[s
         doc = surreal_db.create_document(data)
         doc_created = True
 
-        view_common._record_view_audit(
+        view_common.record_view_audit(
             request,
             AuditAction.UPLOAD,
             f"File '{orig_name}' uploaded successfully (size: {uploaded_file.size} bytes).",
@@ -335,12 +335,12 @@ class UploadView(LoginRequiredMixin, View):
         # files, so unbounded upload POSTs could flood storage and the task queue.
         actor_id = view_common.get_request_actor_id(request)
         rl_key = f"upload:{actor_id}"
-        if not view_common._enforce_distributed_rate_limit(rl_key, rl_key, max_requests=10, window_seconds=60):
+        if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=10, window_seconds=60):
             messages.error(request, view_common.ERR_RATE_LIMIT)
             return redirect("dashboard")
 
         # Budget pre-check: block new LLM processing when monthly budget is exhausted
-        if view_common._is_budget_exceeded(request.user, actor_id):
+        if view_common.is_budget_exceeded(request.user, actor_id):
             messages.error(
                 request,
                 "Monthly AI budget has been reached. New document processing is paused until the budget resets "

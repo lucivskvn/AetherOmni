@@ -84,9 +84,9 @@ def _reserve_export_rate_limit(request) -> bool:
     ip_key = f"export_ratelimit_{get_client_ip(request)}"
 
     if not getattr(settings, "DEBUG", False) and not is_offline():
-        return view_common._enforce_distributed_rate_limit(
+        return view_common.enforce_distributed_rate_limit(
             f"export:{user_key}", user_key, max_requests=1, window_seconds=60
-        ) and view_common._enforce_distributed_rate_limit(f"export:{ip_key}", ip_key, max_requests=1, window_seconds=60)
+        ) and view_common.enforce_distributed_rate_limit(f"export:{ip_key}", ip_key, max_requests=1, window_seconds=60)
 
     from django.core.cache import cache
 
@@ -150,7 +150,7 @@ class ExportZipView(LoginRequiredMixin, View):
             zip_data = generate_curated_zip_bundle(
                 document_ids, user=request.user, actor_id=view_common.get_request_actor_id(request)
             )
-            view_common._record_view_audit(
+            view_common.record_view_audit(
                 request,
                 AuditAction.EXPORT,
                 f"Exported {len(document_ids)} documents as ZIP bundle.",
@@ -173,7 +173,7 @@ class ExportZipView(LoginRequiredMixin, View):
 def _check_sft_preview_rate_limit(actor_id: str) -> JsonResponse | None:
     """Check SurrealDB (prod) or cache atomic sliding window for SFT preview endpoint."""
     rl_key = f"sft_preview_ratelimit_{actor_id}"
-    if not view_common._enforce_distributed_rate_limit(f"sft:{rl_key}", rl_key, max_requests=10, window_seconds=60):
+    if not view_common.enforce_distributed_rate_limit(f"sft:{rl_key}", rl_key, max_requests=10, window_seconds=60):
         logger.warning("[SFTPreviewRateLimit] SurrealDB rate limit fallback error or limit exceeded for %s", rl_key)
         return JsonResponse({"status": "error", "message": SFT_PREVIEW_RATE_LIMIT_MSG}, status=429)
     return None
@@ -192,7 +192,7 @@ class SFTDatasetPreviewView(LoginRequiredMixin, View):
         if rl_res:
             return rl_res
 
-        raw_doc, _doc, is_authorized, _ = view_common._get_authorized_wrapped_doc(request, doc_uuid_str)
+        raw_doc, _doc, is_authorized, _ = view_common.get_authorized_wrapped_doc(request, doc_uuid_str)
         if not raw_doc:
             return JsonResponse({"status": "error", "message": view_common.DOCUMENT_NOT_FOUND_MSG}, status=404)
         if not is_authorized:
@@ -248,7 +248,7 @@ class ExportSftJsonlView(LoginRequiredMixin, View):
                 user=request.user,
                 actor_id=view_common.get_request_actor_id(request),
             )
-            view_common._record_view_audit(
+            view_common.record_view_audit(
                 request,
                 AuditAction.EXPORT,
                 f"Exported {len(document_ids)} documents as SFT JSONL dataset.",
@@ -292,7 +292,7 @@ class ExportSqliteView(LoginRequiredMixin, View):
                 user=request.user,
                 actor_id=view_common.get_request_actor_id(request),
             )
-            view_common._record_view_audit(
+            view_common.record_view_audit(
                 request,
                 AuditAction.EXPORT,
                 f"Exported {len(document_ids)} documents as SQLite FTS5 database.",
@@ -336,7 +336,7 @@ class ExportCsvView(LoginRequiredMixin, View):
                 user=request.user,
                 actor_id=view_common.get_request_actor_id(request),
             )
-            view_common._record_view_audit(
+            view_common.record_view_audit(
                 request,
                 AuditAction.EXPORT,
                 f"Exported {len(document_ids)} documents as CSV summary.",

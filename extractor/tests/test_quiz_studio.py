@@ -171,13 +171,13 @@ class QuizStudioTests(SimpleTestCase):
             content_type="application/json",
         )
         req.user = SimpleNamespace(is_authenticated=True, id=1, username="u1")
-        with patch.object(view_common, "_is_budget_exceeded", return_value=True):
+        with patch.object(view_common, "is_budget_exceeded", return_value=True):
             resp = views.QuizGenerateAPIView.as_view()(req)
         self.assertEqual(resp.status_code, 402)
 
         with (
-            patch.object(view_common, "_is_budget_exceeded", return_value=False),
-            patch.object(view_common, "_enforce_distributed_rate_limit", return_value=False),
+            patch.object(view_common, "is_budget_exceeded", return_value=False),
+            patch.object(view_common, "enforce_distributed_rate_limit", return_value=False),
         ):
             resp2 = views.QuizGenerateAPIView.as_view()(req)
         self.assertEqual(resp2.status_code, 429)
@@ -201,8 +201,8 @@ class QuizStudioTests(SimpleTestCase):
         )
         bad_req.user = user
         with (
-            patch.object(view_common, "_is_budget_exceeded", return_value=False),
-            patch.object(view_common, "_enforce_distributed_rate_limit", return_value=True),
+            patch.object(view_common, "is_budget_exceeded", return_value=False),
+            patch.object(view_common, "enforce_distributed_rate_limit", return_value=True),
         ):
             bad_resp = views.QuizGenerateAPIView.as_view()(bad_req)
         self.assertEqual(bad_resp.status_code, 400)
@@ -227,8 +227,8 @@ class QuizStudioTests(SimpleTestCase):
         )
         unavail_req.user = user
         with (
-            patch.object(view_common, "_is_budget_exceeded", return_value=False),
-            patch.object(view_common, "_enforce_distributed_rate_limit", return_value=True),
+            patch.object(view_common, "is_budget_exceeded", return_value=False),
+            patch.object(view_common, "enforce_distributed_rate_limit", return_value=True),
             patch("extractor.quiz_studio.generate_and_persist_quiz", side_effect=ValueError("Vertex unavailable")),
         ):
             unavail_resp = views.QuizGenerateAPIView.as_view()(unavail_req)
@@ -270,7 +270,7 @@ class QuizStudioTests(SimpleTestCase):
                 content_type="application/json",
             )
             req.user = user
-            with patch.object(view_common, "_enforce_distributed_rate_limit", return_value=True):
+            with patch.object(view_common, "enforce_distributed_rate_limit", return_value=True):
                 resp = views.QuizSubmitAPIView.as_view()(req)
         self.assertEqual(resp.status_code, 200)
         data = json.loads(resp.content)
@@ -308,7 +308,7 @@ class QuizStudioTests(SimpleTestCase):
                     }
                 ],
             )
-            with patch.object(view_common, "_enforce_distributed_rate_limit", return_value=True):
+            with patch.object(view_common, "enforce_distributed_rate_limit", return_value=True):
                 req1 = rf.post(
                     "/api/v1/quiz/submit/",
                     data=json.dumps(

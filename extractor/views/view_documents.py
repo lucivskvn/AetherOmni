@@ -49,7 +49,7 @@ class DocumentDetailView(LoginRequiredMixin, View):
             raise Http404(view_common.DOCUMENT_NOT_FOUND_MSG)
 
         try:
-            raw_doc, doc, is_authorized, _ = view_common._get_authorized_wrapped_doc(
+            raw_doc, doc, is_authorized, _ = view_common.get_authorized_wrapped_doc(
                 request, doc_uuid, allow_unowned=True
             )
         except RuntimeError:
@@ -67,8 +67,8 @@ class DocumentDetailView(LoginRequiredMixin, View):
         currency_details = get_locale_currency_details(request)
 
         # Render markdown to HTML for presentation (sanitized via Bleach inside render_markdown_to_html)
-        rendered_raw = view_common._render_sanitized_markdown(doc.raw_markdown) if doc.raw_markdown else ""
-        rendered_refined = view_common._render_sanitized_markdown(doc.refined_markdown) if doc.refined_markdown else ""
+        rendered_raw = view_common.render_sanitized_markdown(doc.raw_markdown) if doc.raw_markdown else ""
+        rendered_refined = view_common.render_sanitized_markdown(doc.refined_markdown) if doc.refined_markdown else ""
 
         # Live cost localization formatting
         formatted_cost = format_localized_cost(doc.cost_usd, currency_details)
@@ -86,7 +86,7 @@ class DocumentDetailView(LoginRequiredMixin, View):
                     meta_raw = yaml.safe_load(sanitise_yaml_block(doc.yaml_metadata))
                 if isinstance(meta_raw, dict):
                     parsed_yaml = {str(k).strip().lower(): v for k, v in meta_raw.items()}
-                    parsed_yaml["source_link"] = view_common._safe_metadata_source_link(parsed_yaml.get("source_link"))
+                    parsed_yaml["source_link"] = view_common.safe_metadata_source_link(parsed_yaml.get("source_link"))
             except Exception as e:
                 logger.debug("[Detail View] Failed to parse document YAML metadata: %s", e)
 
@@ -138,7 +138,7 @@ class DocumentSaveView(LoginRequiredMixin, View):
             messages.error(request, view_common.DOCUMENT_NOT_FOUND_MSG)
             return redirect("dashboard")
 
-        raw_doc, _doc, is_authorized, users_map = view_common._get_authorized_wrapped_doc(request, doc_uuid)
+        raw_doc, _doc, is_authorized, users_map = view_common.get_authorized_wrapped_doc(request, doc_uuid)
         if not raw_doc:
             messages.error(request, view_common.DOCUMENT_NOT_FOUND_MSG)
             return redirect("dashboard")
@@ -163,7 +163,7 @@ class DocumentSaveView(LoginRequiredMixin, View):
         # Every save enqueues a re-embed Cloud Task; bound save frequency so
         # repeated edits cannot flood the queue with embedding spend.
         save_rl_key = f"doc_save:{view_common.get_request_actor_id(request)}"
-        if not view_common._enforce_distributed_rate_limit(
+        if not view_common.enforce_distributed_rate_limit(
             save_rl_key, save_rl_key, max_requests=30, window_seconds=60
         ):
             messages.error(request, view_common.ERR_RATE_LIMIT)
@@ -206,7 +206,7 @@ def _finalize_document_save(request, doc_uuid, doc_wrapped) -> None:
     from extractor import cloud_tasks
 
     # Invalidate cached RAG answers derived from the pre-edit content.
-    view_common._invalidate_doc_rag_caches(str(doc_uuid), view_common.get_request_actor_id(request))
+    view_common.invalidate_doc_rag_caches(str(doc_uuid), view_common.get_request_actor_id(request))
 
     # Re-embed after edit to keep SurrealDB HNSW memory in sync with editor changes
     cloud_tasks.enqueue_document_task(REEMBED_DOCUMENT_TASK, doc_wrapped, doc_uuid)
@@ -214,7 +214,7 @@ def _finalize_document_save(request, doc_uuid, doc_wrapped) -> None:
 
     # Audit only after the re-embed enqueue succeeds; otherwise the audit
     # row would claim "re-indexing queued" for a save whose enqueue failed.
-    view_common._record_view_audit(
+    view_common.record_view_audit(
         request,
         AuditAction.DOCUMENT_EDITED,
         f"Document '{doc_wrapped.original_filename}' content modified and re-embedding queued.",
@@ -266,7 +266,7 @@ class DocumentDeleteView(LoginRequiredMixin, View):
             request.headers.get(HEADER_X_REQUESTED_WITH) == VALUE_XML_HTTP_REQUEST
             or request.headers.get("accept") == APPLICATION_JSON
         )
-        raw_doc, doc, is_authorized, _ = view_common._get_authorized_wrapped_doc(request, doc_uuid)
+        raw_doc, doc, is_authorized, _ = view_common.get_authorized_wrapped_doc(request, doc_uuid)
         if not raw_doc:
             if is_ajax:
                 return JsonResponse({"error": view_common.DOCUMENT_NOT_FOUND_MSG}, status=404)
@@ -301,7 +301,7 @@ class DocumentDeleteView(LoginRequiredMixin, View):
             messages.error(request, DOCUMENT_DELETE_FAILURE_MSG)
             return redirect("dashboard")
 
-        view_common._record_view_audit(
+        view_common.record_view_audit(
             request,
             AuditAction.DELETE,
             f"Deleted document '{orig_name}' (Title: {doc.title}). Shared references remaining: {shared_references}.",
@@ -402,7 +402,7 @@ class DocumentPurgeAllView(LoginRequiredMixin, UserPassesTestMixin, View):
             )
             return redirect("dashboard")
 
-        view_common._record_view_audit(
+        view_common.record_view_audit(
             request,
             AuditAction.PURGE_ALL,
             f"Purged all documents and associated semantic memory vector embeddings. Count: {len(raw_docs)}.",
@@ -437,7 +437,7 @@ def _enqueue_restarted_document(doc: dict, doc_uuid: str, cloud_tasks: Any, *, r
 
 def _restart_single_document(doc, request, cloud_tasks):
     doc_uuid = view_common.extract_clean_doc_uuid(doc)
-    if not doc_uuid or not view_common._is_doc_owner_or_staff(doc, request):
+    if not doc_uuid or not view_common.is_doc_owner_or_staff(doc, request):
         return False
 
     status = doc.get("status")
@@ -480,9 +480,9 @@ def _restart_single_document(doc, request, cloud_tasks):
     _enqueue_restarted_document(doc, doc_uuid, cloud_tasks, reembed_only=pending_reembed)
     # Reprocessing may change refined content; drop cached answers derived
     # from the previous pipeline output for this document's owner.
-    view_common._invalidate_doc_rag_caches(str(doc_uuid), doc.get("uploaded_by_id"))
+    view_common.invalidate_doc_rag_caches(str(doc_uuid), doc.get("uploaded_by_id"))
     doc_title = doc.get("title") or doc.get("original_filename") or doc_uuid
-    view_common._record_view_audit(
+    view_common.record_view_audit(
         request,
         AuditAction.DOCUMENT_REQUEUED,
         f"User re-enqueued pipeline processing for document '{doc_title}'.",
@@ -563,7 +563,7 @@ def _delete_single_document(doc, hash_ref_counts, request, default_storage, surr
 
     _delete_db_record(doc, doc_uuid, surreal_db)
 
-    view_common._record_view_audit(
+    view_common.record_view_audit(
         request,
         AuditAction.DELETE,
         f"Bulk Deleted document '{orig_name}' (Title: {getattr(doc, 'title', orig_name)}). Shared references remaining: {shared_references}.",
@@ -611,7 +611,7 @@ def _get_surreal_docs_for_delete(request, document_ids, users_map=None):
         users_map = view_common.build_users_map(user_ids, fallback_user=request.user)
     docs = []
     for raw_doc in raw_docs:
-        if not view_common._is_doc_owner_or_staff(raw_doc, request):
+        if not view_common.is_doc_owner_or_staff(raw_doc, request):
             continue
         docs.append(view_common.wrap_surreal_doc(raw_doc, users_map))
     return docs
@@ -678,11 +678,11 @@ class BulkDocumentActionView(LoginRequiredMixin, View):
             return redirect("dashboard")
         if action == "restart":
             actor_id = view_common.get_request_actor_id(request)
-            if view_common._is_budget_exceeded(request.user, actor_id):
+            if view_common.is_budget_exceeded(request.user, actor_id):
                 messages.error(request, view_common.ERR_BUDGET_EXCEEDED)
                 return redirect("dashboard")
             rl_key = f"bulk_restart:{actor_id}"
-            if not view_common._enforce_distributed_rate_limit(rl_key, rl_key, max_requests=5, window_seconds=300):
+            if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=5, window_seconds=300):
                 messages.error(request, view_common.ERR_RATE_LIMIT)
                 return redirect("dashboard")
             _handle_bulk_restart(request, document_ids)
@@ -720,7 +720,7 @@ class DocumentRetryView(LoginRequiredMixin, View):
         return None, None
 
     def _requeue_document_task(self, doc_wrapped, doc_uuid, request, *, reembed_only: bool = False):
-        view_common._record_view_audit(
+        view_common.record_view_audit(
             request,
             AuditAction.DOCUMENT_REQUEUED,
             f"User re-enqueued pipeline processing for document '{doc_wrapped.title or doc_wrapped.original_filename}'.",
@@ -734,7 +734,7 @@ class DocumentRetryView(LoginRequiredMixin, View):
 
         # Reprocessing may produce different refined content; drop cached
         # answers derived from the previous pipeline output.
-        view_common._invalidate_doc_rag_caches(
+        view_common.invalidate_doc_rag_caches(
             str(doc_uuid),
             getattr(doc_wrapped, "uploaded_by_id", None) or view_common.get_request_actor_id(request),
         )
@@ -743,13 +743,13 @@ class DocumentRetryView(LoginRequiredMixin, View):
     def _requeue_spend_gate(request, is_ajax):
         """Budget + rate-limit gate for re-enqueueing the full pipeline."""
         actor_id = view_common.get_request_actor_id(request)
-        if view_common._is_budget_exceeded(request.user, actor_id):
+        if view_common.is_budget_exceeded(request.user, actor_id):
             if is_ajax:
                 return JsonResponse({"error": view_common.ERR_BUDGET_EXCEEDED}, status=402)
             messages.error(request, view_common.ERR_BUDGET_EXCEEDED)
             return redirect("dashboard")
         rl_key = f"doc_retry:{actor_id}"
-        if not view_common._enforce_distributed_rate_limit(rl_key, rl_key, max_requests=10, window_seconds=300):
+        if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=10, window_seconds=300):
             if is_ajax:
                 return JsonResponse({"error": view_common.ERR_RATE_LIMIT}, status=429)
             messages.error(request, view_common.ERR_RATE_LIMIT)
@@ -762,7 +762,7 @@ class DocumentRetryView(LoginRequiredMixin, View):
             or request.headers.get("accept") == APPLICATION_JSON
         )
 
-        raw_doc, doc, is_authorized, users_map = view_common._get_authorized_wrapped_doc(request, doc_uuid)
+        raw_doc, doc, is_authorized, users_map = view_common.get_authorized_wrapped_doc(request, doc_uuid)
         if not raw_doc:
             if is_ajax:
                 return JsonResponse({"error": view_common.DOCUMENT_NOT_FOUND_MSG}, status=404)
@@ -865,7 +865,7 @@ class DocumentCancelView(LoginRequiredMixin, View):
             request.headers.get(HEADER_X_REQUESTED_WITH) == VALUE_XML_HTTP_REQUEST
             or request.headers.get("accept") == APPLICATION_JSON
         )
-        raw_doc, doc, is_authorized, _ = view_common._get_authorized_wrapped_doc(request, doc_uuid)
+        raw_doc, doc, is_authorized, _ = view_common.get_authorized_wrapped_doc(request, doc_uuid)
         guard = _cancel_guard_response(request, raw_doc, doc, is_ajax, is_authorized=is_authorized)
         if guard is not None:
             return guard
@@ -882,7 +882,7 @@ class DocumentCancelView(LoginRequiredMixin, View):
             return redirect("dashboard")
         broadcast_status_change(str(doc_uuid), DocumentStatus.FAILED, owner_id=raw_doc.get("uploaded_by_id"))
 
-        view_common._record_view_audit(
+        view_common.record_view_audit(
             request,
             AuditAction.DOCUMENT_CANCELLED,
             f"User manually stopped curation for document '{doc.original_filename}'.",

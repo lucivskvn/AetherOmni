@@ -239,7 +239,7 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
             _GCP_CONSOLE_CACHE.pop(f"svc_cfg:{target_service}", None)
             _GCP_CONSOLE_CACHE.pop(f"svc_logs:{target_service}", None)
             messages.success(request, f"Successfully toggled scaling mode of {target_service} to {mode_display}!")
-            view_common._record_view_audit(
+            view_common.record_view_audit(
                 request,
                 AuditAction.SYSTEM_CONTROL,
                 f"Admins changed {target_service} to '{mode}' (minScale: {min_scale}, maxScale: {max_scale}).",

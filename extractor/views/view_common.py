@@ -14,24 +14,24 @@ from extractor import surreal_db
 from extractor.request_utils import get_client_ip
 from extractor.utils import ISO_8601_FORMAT as ISO_8601_FORMAT, format_datetime as format_datetime
 from extractor.views.view_authz import (  # noqa: F401
-    _get_authorized_wrapped_doc,
-    _is_doc_owner_or_staff,
+    get_authorized_wrapped_doc,
     get_request_actor_id,
+    is_doc_owner_or_staff,
 )
 from extractor.views.view_doc_projection import (  # noqa: F401
-    _render_sanitized_markdown,
     build_synthetic_surreal_doc,
     build_users_map,
     doc_owner_id,
     extract_clean_doc_uuid,
     get_offline_surreal_doc,
     parse_user_query_ids,
+    render_sanitized_markdown,
     wrap_surreal_doc,
 )
 from extractor.views.view_guards import (  # noqa: F401
-    _enforce_distributed_rate_limit,
-    _is_budget_exceeded,
-    _safe_metadata_source_link,
+    enforce_distributed_rate_limit,
+    is_budget_exceeded,
+    safe_metadata_source_link,
 )
 from extractor.views.view_json import (  # noqa: F401
     ERR_BUDGET_EXCEEDED,
@@ -40,9 +40,9 @@ from extractor.views.view_json import (  # noqa: F401
     ERR_SERVICE_UNAVAILABLE,
     MAX_JSON_BODY_BYTES,
     AetherJSONEncoder,
-    _parse_json_dict_body,
-    _parse_positive_int,
     parse_datetime,
+    parse_json_dict_body,
+    parse_positive_int,
 )
 
 VIEWS_LOGGER_NAME = "extractor.views"
@@ -54,7 +54,7 @@ ROUTE_DOCUMENT_DETAIL = "document_detail"
 ROUTE_DEPLOYMENT_CONTROLLER = "deployment_controller"
 
 
-def _invalidate_doc_rag_caches(doc_uuid: str, actor_id: str | None = None) -> None:
+def invalidate_doc_rag_caches(doc_uuid: str, actor_id: str | None = None) -> None:
     """Purge cached RAG answers derived from a document's prior content.
 
     Production document writes go through SurrealDB, so the Django post_save
@@ -70,7 +70,7 @@ def _invalidate_doc_rag_caches(doc_uuid: str, actor_id: str | None = None) -> No
         logger.warning("[RAGCache] Invalidation failed for %s: %s", doc_uuid, exc)
 
 
-def _record_view_audit(request, action, details: str, document=None, ip: str | None = None) -> None:
+def record_view_audit(request, action, details: str, document=None, ip: str | None = None) -> None:
     """Helper to record standardized view-level audit trail events without repetitive boilerplate."""
     from extractor.utils import AuditEvent, log_audit_event
 

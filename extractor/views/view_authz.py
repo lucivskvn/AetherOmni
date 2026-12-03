@@ -1,7 +1,7 @@
 """Request actor identity and document-authorization predicates.
 
 ``get_request_actor_id`` resolves the durable Supabase subject;
-``_is_doc_owner_or_staff`` / ``_get_authorized_wrapped_doc`` are the canonical
+``is_doc_owner_or_staff`` / ``get_authorized_wrapped_doc`` are the canonical
 document-ownership checks. Extracted from ``view_common``; that module
 re-exports these names so ``view_common.X`` call and patch sites keep working.
 """
@@ -33,7 +33,7 @@ def get_request_actor_id(request) -> str:
     return str(supabase_id or request.user.id)
 
 
-def _is_doc_owner_or_staff(doc, request) -> bool:
+def is_doc_owner_or_staff(doc, request) -> bool:
     """Canonical document-ownership predicate shared by all view paths.
 
     Accepts a raw SurrealDB dict or a wrapped document. Staff/superuser
@@ -56,7 +56,7 @@ def _is_doc_owner_or_staff(doc, request) -> bool:
     return uploaded_by is not None and uploaded_by == request.user
 
 
-def _get_authorized_wrapped_doc(request, doc_uuid, allow_unowned: bool = False):
+def get_authorized_wrapped_doc(request, doc_uuid, allow_unowned: bool = False):
     """
     Fetch a raw SurrealDB document by UUID, wrap it with Django user mappings,
     and verify user ownership / staff authorization.
@@ -75,5 +75,5 @@ def _get_authorized_wrapped_doc(request, doc_uuid, allow_unowned: bool = False):
     # user (e.g. another tenant's Supabase subject), which would otherwise
     # make allow_unowned=True grant access to every other user's document.
     is_unowned = not raw_doc.get("uploaded_by_id")
-    is_authorized = _is_doc_owner_or_staff(doc, request) or (allow_unowned and is_unowned)
+    is_authorized = is_doc_owner_or_staff(doc, request) or (allow_unowned and is_unowned)
     return raw_doc, doc, is_authorized, users_map

@@ -19,7 +19,7 @@ from extractor.surreal_offline_store import is_offline
 logger = logging.getLogger(__package__)
 
 
-def _is_budget_exceeded(user, actor_id: str | None = None) -> bool:
+def is_budget_exceeded(user, actor_id: str | None = None) -> bool:
     """
     Pre-flight budget gate mirroring the worker-side check in llm_gateway:
     live document spend + monthly spend ledger + deleted-document
@@ -88,7 +88,7 @@ def _is_budget_exceeded(user, actor_id: str | None = None) -> bool:
         return True
 
 
-def _enforce_distributed_rate_limit(
+def enforce_distributed_rate_limit(
     surreal_key: str,
     cache_key: str,
     max_requests: int,
@@ -139,7 +139,7 @@ def _enforce_distributed_rate_limit(
             return False
 
 
-def _safe_metadata_source_link(value: object) -> str:
+def safe_metadata_source_link(value: object) -> str:
     """Return only absolute HTTPS metadata links safe for a document anchor.
 
     Cleartext http:// and private/internal hosts are rejected: the value is

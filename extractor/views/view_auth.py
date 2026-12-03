@@ -153,7 +153,7 @@ def _register_supabase_user(
 def _auth_post_rate_limited(request, scope: str, max_requests: int = 5) -> bool:
     """Throttle anonymous credential endpoints by source IP (fails closed in production)."""
     key = f"{scope}:{get_client_ip(request)}"
-    return not view_common._enforce_distributed_rate_limit(key, key, max_requests=max_requests, window_seconds=60)
+    return not view_common.enforce_distributed_rate_limit(key, key, max_requests=max_requests, window_seconds=60)
 
 
 @require_http_methods(["GET", "POST"])
@@ -323,7 +323,7 @@ class SupabaseSessionExchangeView(View):
     def _rate_limited(self, request) -> bool:
         """Throttle anonymous token exchanges by source IP, failing closed in production."""
         key = f"supabase_session_exchange:{get_client_ip(request)}"
-        return not view_common._enforce_distributed_rate_limit(key, key, max_requests=10, window_seconds=60)
+        return not view_common.enforce_distributed_rate_limit(key, key, max_requests=10, window_seconds=60)
 
     def post(self, request):
         import urllib.request
@@ -335,7 +335,7 @@ class SupabaseSessionExchangeView(View):
         if self._rate_limited(request):
             return JsonResponse({"error": "Too many authentication attempts. Please wait and try again."}, status=429)
 
-        body, parse_err = view_common._parse_json_dict_body(request)
+        body, parse_err = view_common.parse_json_dict_body(request)
         if parse_err is not None:
             return parse_err
 

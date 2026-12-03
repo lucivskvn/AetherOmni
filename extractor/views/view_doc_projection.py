@@ -24,6 +24,6 @@ from extractor.document_projection import (  # noqa: F401
 from extractor.file_markup import render_markdown_to_html
 
 
-def _render_sanitized_markdown(markdown_text: str) -> str:
+def render_sanitized_markdown(markdown_text: str) -> str:
     """Render Markdown only after render_markdown_to_html applies HTML sanitization."""
     return mark_safe(render_markdown_to_html(markdown_text))  # nosec B308 B703 # nosem
