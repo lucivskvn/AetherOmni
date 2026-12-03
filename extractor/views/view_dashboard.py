@@ -17,6 +17,7 @@ import extractor.views.view_common as view_common
 from extractor import surreal_db
 from extractor.currency import format_localized_cost, get_locale_currency_details
 from extractor.surreal_offline_store import is_offline
+from extractor.tenant_scope import surreal_document_visibility_clause
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
@@ -41,14 +42,15 @@ def _get_unbounded_doc_aggregates(request, since: datetime | None = None) -> dic
 
 
 def _doc_aggregates_offline(actor_id: str | None, since: datetime | None) -> dict[str, Any]:
-    from django.db.models import Count, Q, Sum
+    from django.db.models import Count, Sum
 
     from extractor.models import DocumentStatus, SourceDocument
+    from extractor.tenant_scope import document_visibility_q
 
     qs = SourceDocument.objects.all()
     if actor_id:
         # Match list_document_statuses scoping: own docs plus unowned ones.
-        qs = qs.filter(Q(uploaded_by_id=actor_id) | Q(uploaded_by__isnull=True))
+        qs = qs.filter(document_visibility_q(actor_id))
     agg = qs.aggregate(
         total_cost=Sum("cost_usd"),
         total_in=Sum("input_tokens"),
@@ -69,7 +71,7 @@ def _doc_aggregates_offline(actor_id: str | None, since: datetime | None) -> dic
 
 def _doc_aggregates_surreal(actor_id: str | None, since: datetime | None) -> dict[str, Any]:
     # Match list_document_statuses scoping: own docs plus unowned ones.
-    scope = " WHERE (uploaded_by_id = $uid OR uploaded_by_id = NONE)" if actor_id else ""
+    scope = f" WHERE {surreal_document_visibility_clause('uid')}" if actor_id else ""
     params: dict[str, Any] = {"uid": actor_id} if actor_id else {}
     cost_sql = (
         "SELECT math::sum(cost_usd) AS total_cost, math::sum(input_tokens) AS tin, "  # noqa: S608 -- scope is a static clause; values are bound params

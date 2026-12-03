@@ -20,6 +20,7 @@ from extractor import surreal_offline_store
 from extractor.document_record import ChunkRecord, DocumentRecord, SystemSettingsRecord
 from extractor.surreal_offline_store import is_offline
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, PENDING_OPERATION
+from extractor.tenant_scope import document_visibility_q, surreal_document_visibility_clause
 
 logger = logging.getLogger(__name__)
 
@@ -729,9 +730,7 @@ def list_documents(user_id: str | None = None, limit: int | None = None) -> list
         from extractor.models import SourceDocument
 
         if user_id:
-            from django.db.models import Q
-
-            qs = SourceDocument.objects.filter(Q(uploaded_by_id=user_id) | Q(uploaded_by__isnull=True))
+            qs = SourceDocument.objects.filter(document_visibility_q(user_id))
         else:
             qs = SourceDocument.objects.all()
         if limit is not None:
@@ -742,14 +741,14 @@ def list_documents(user_id: str | None = None, limit: int | None = None) -> list
         if limit is not None:
             return surreal_db._first_result(
                 surreal_db._run(
-                    "SELECT * FROM documents WHERE uploaded_by_id = $user_id OR uploaded_by_id = NONE "
+                    f"SELECT * FROM documents WHERE {surreal_document_visibility_clause()} "  # nosec B608 # noqa: S608 -- static scope clause; values bound
                     "ORDER BY created_at DESC LIMIT $limit;",
                     {"user_id": str(user_id), "limit": max(1, int(limit))},
                 )
             )
         return surreal_db._first_result(
             surreal_db._run(
-                "SELECT * FROM documents WHERE uploaded_by_id = $user_id OR uploaded_by_id = NONE "
+                f"SELECT * FROM documents WHERE {surreal_document_visibility_clause()} "  # nosec B608 # noqa: S608 -- static scope clause; values bound
                 "ORDER BY created_at DESC;",
                 {"user_id": str(user_id)},
             )
@@ -794,9 +793,7 @@ def _offline_document_statuses(user_id: str | None, limit: int | None) -> list[d
     from extractor.models import SourceDocument
 
     if user_id:
-        from django.db.models import Q
-
-        qs = SourceDocument.objects.filter(Q(uploaded_by_id=user_id) | Q(uploaded_by__isnull=True))
+        qs = SourceDocument.objects.filter(document_visibility_q(user_id))
     else:
         qs = SourceDocument.objects.all()
     if limit is not None:
@@ -842,7 +839,7 @@ def list_document_statuses(user_id: str | None = None, limit: int | None = None)
 
     field_list = ", ".join(_STATUS_DOC_FIELDS)
     if user_id:
-        scope = "WHERE uploaded_by_id = $user_id OR uploaded_by_id = NONE "
+        scope = f"WHERE {surreal_document_visibility_clause()} "  # nosec B608
         params: dict[str, Any] = {"user_id": str(user_id)}
     else:
         scope = ""
