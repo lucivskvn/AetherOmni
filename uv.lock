@@ -990,6 +990,7 @@ dependencies = [
     { name = "sentry-sdk", extra = ["django"] },
     { name = "sqlparse" },
     { name = "surrealdb" },
+    { name = "websockets" },
     { name = "whitenoise" },
 ]
 
@@ -1033,6 +1034,7 @@ requires-dist = [
     { name = "sentry-sdk", extras = ["django"], specifier = "==2.22.0" },
     { name = "sqlparse", specifier = ">=0.5.5" },
     { name = "surrealdb", specifier = ">=2.0.0,<3.0.0" },
+    { name = "websockets", specifier = ">=16,<17" },
     { name = "whitenoise", specifier = ">=6.12.0" },
 ]
 provides-extras = ["dev", "parsers"]
