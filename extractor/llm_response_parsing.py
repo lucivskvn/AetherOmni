@@ -132,7 +132,7 @@ def _repair_and_parse_qa_json(raw_json_str: str) -> list[Any]:
     return _extract_balanced_qa_objects(raw)
 
 
-def _parse_refinement_output(full_output: str | None) -> tuple[str, str, list[Any]]:
+def parse_refinement_output(full_output: str | None) -> tuple[str, str, list[Any]]:
     """Parse Stage 2 LLM output into (refined_text, yaml_block, qa_list).
 
     Guards against None output which can occur when all model fallbacks are

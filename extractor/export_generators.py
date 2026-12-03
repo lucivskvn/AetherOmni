@@ -31,7 +31,7 @@ from typing import Any, NamedTuple
 from django.utils.text import slugify
 
 from extractor.document_record import ChunkRecord
-from extractor.file_markup import _build_yaml_frontmatter, _get_doc_field_str
+from extractor.file_markup import build_yaml_frontmatter, get_doc_field_str
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal_offline_store import is_offline
 
@@ -115,7 +115,7 @@ def _append_master_source_block(idx: int, doc: Any, doc_type: str, doc_markdown:
     flat_hash = " ".join(str(doc.file_hash or "").split())
 
     def _flat_doc_field(attr: str) -> str:
-        return " ".join(_get_doc_field_str(doc, attr).split())
+        return " ".join(get_doc_field_str(doc, attr).split())
 
     flat_publisher = _flat_doc_field("publisher")
     flat_year = _flat_doc_field("publication_year")
@@ -156,7 +156,7 @@ def _process_zip_doc(idx: int, doc: Any, ctx: ZipExportContext):
     base_slug = f"{index_prefix}_{doc_title_slug}"
 
     doc_markdown = doc.refined_markdown or doc.raw_markdown or "*Empty Document Content*"
-    frontmatter = _build_yaml_frontmatter(doc)
+    frontmatter = build_yaml_frontmatter(doc)
     full_content = frontmatter + doc_markdown
 
     # Primary single-copy standardized document output with collision deduplication
@@ -179,10 +179,10 @@ def _process_zip_doc(idx: int, doc: Any, ctx: ZipExportContext):
             "author": doc.author,
             "language": doc.language,
             "type": doc_type,
-            "publisher": _get_doc_field_str(doc, "publisher"),
-            "publication_year": _get_doc_field_str(doc, "publication_year"),
-            "doi": _get_doc_field_str(doc, "doi"),
-            "license_type": _get_doc_field_str(doc, "license_type"),
+            "publisher": get_doc_field_str(doc, "publisher"),
+            "publication_year": get_doc_field_str(doc, "publication_year"),
+            "doi": get_doc_field_str(doc, "doi"),
+            "license_type": get_doc_field_str(doc, "license_type"),
             "page_count": _safe_int(getattr(doc, "page_count", 1) or 1, 1),
             "cost_usd": _safe_float(getattr(doc, "cost_usd", 0.0) or 0.0),
             "hash": doc.file_hash,
@@ -447,10 +447,10 @@ def _collect_pairs_for_document(doc, limit: int, current_count: int) -> list[dic
         title=getattr(doc, "title", None) or "Document",
         author=getattr(doc, "author", None) or "Author",
         language=getattr(doc, "language", None) or "en",
-        publisher=_get_doc_field_str(doc, "publisher"),
-        publication_year=_get_doc_field_str(doc, "publication_year"),
-        doi=_get_doc_field_str(doc, "doi"),
-        license_type=_get_doc_field_str(doc, "license_type"),
+        publisher=get_doc_field_str(doc, "publisher"),
+        publication_year=get_doc_field_str(doc, "publication_year"),
+        doi=get_doc_field_str(doc, "doi"),
+        license_type=get_doc_field_str(doc, "license_type"),
     )
     doc_pairs: list[dict[str, Any]] = []
     chunks = _get_doc_chunks(doc, doc_uuid, limit)
@@ -565,9 +565,9 @@ def _init_sqlite_export_schema(cursor: Any) -> None:
 
 def _insert_sqlite_document(cursor: Any, doc: Any) -> str:
     doc_uuid = str(getattr(doc, "doc_uuid", None) or getattr(doc, "uuid", None) or doc.id)
-    title = _get_doc_field_str(doc, "title", "Untitled")
-    author = _get_doc_field_str(doc, "author", "Unknown")
-    created_at_val = _get_doc_field_str(doc, "created_at", datetime.now(UTC).isoformat())
+    title = get_doc_field_str(doc, "title", "Untitled")
+    author = get_doc_field_str(doc, "author", "Unknown")
+    created_at_val = get_doc_field_str(doc, "created_at", datetime.now(UTC).isoformat())
 
     cursor.execute(
         """
@@ -580,14 +580,14 @@ def _insert_sqlite_document(cursor: Any, doc: Any) -> str:
         (
             doc_uuid,
             title,
-            _get_doc_field_str(doc, "original_filename"),
+            get_doc_field_str(doc, "original_filename"),
             author,
-            _get_doc_field_str(doc, "language", "en"),
-            _get_doc_field_str(doc, "publisher"),
-            _get_doc_field_str(doc, "publication_year"),
-            _get_doc_field_str(doc, "doi"),
-            _get_doc_field_str(doc, "license_type"),
-            _get_doc_field_str(doc, "file_hash"),
+            get_doc_field_str(doc, "language", "en"),
+            get_doc_field_str(doc, "publisher"),
+            get_doc_field_str(doc, "publication_year"),
+            get_doc_field_str(doc, "doi"),
+            get_doc_field_str(doc, "license_type"),
+            get_doc_field_str(doc, "file_hash"),
             _safe_int(getattr(doc, "page_count", 1) or 1, 1),
             _safe_float(getattr(doc, "cost_usd", 0.0) or 0.0),
             created_at_val,
@@ -742,20 +742,20 @@ def _build_csv_row_for_doc(doc: Any) -> list[Any]:
     doc_uuid = str(getattr(doc, "doc_uuid", None) or getattr(doc, "uuid", None) or doc.id)
     raw_row = [
         doc_uuid,
-        _get_doc_field_str(doc, "title", "Untitled"),
-        _get_doc_field_str(doc, "author", "Unknown"),
-        _get_doc_field_str(doc, "language", "en"),
-        _get_doc_field_str(doc, "document_type", "PDF"),
-        _get_doc_field_str(doc, "publisher"),
-        _get_doc_field_str(doc, "publication_year"),
-        _get_doc_field_str(doc, "doi"),
-        _get_doc_field_str(doc, "license_type"),
-        _get_doc_field_str(doc, "file_hash"),
+        get_doc_field_str(doc, "title", "Untitled"),
+        get_doc_field_str(doc, "author", "Unknown"),
+        get_doc_field_str(doc, "language", "en"),
+        get_doc_field_str(doc, "document_type", "PDF"),
+        get_doc_field_str(doc, "publisher"),
+        get_doc_field_str(doc, "publication_year"),
+        get_doc_field_str(doc, "doi"),
+        get_doc_field_str(doc, "license_type"),
+        get_doc_field_str(doc, "file_hash"),
         _safe_int(getattr(doc, "page_count", 1) or 1, 1),
         _safe_float(getattr(doc, "cost_usd", 0.0) or 0.0),
         _safe_int(getattr(doc, "input_tokens", 0) or 0),
         _safe_int(getattr(doc, "output_tokens", 0) or 0),
-        _get_doc_field_str(doc, "created_at"),
+        get_doc_field_str(doc, "created_at"),
         _extract_doc_excerpt(doc),
     ]
     return [_sanitize_csv_cell(c) for c in raw_row]

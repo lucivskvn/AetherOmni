@@ -170,12 +170,12 @@ def _escape_yaml_val(val: Any) -> str:
     return s.replace("\\", "\\\\").replace('"', '\\"').replace("\t", "\\t").replace("\r", "\\r").replace("\n", "\\n")
 
 
-def _build_yaml_frontmatter(doc: Any) -> str:
+def build_yaml_frontmatter(doc: Any) -> str:
     """Build a YAML frontmatter header for export markdown files."""
-    publisher = _escape_yaml_val(_get_doc_field_str(doc, "publisher"))
-    publication_year = _escape_yaml_val(_get_doc_field_str(doc, "publication_year"))
-    doi = _escape_yaml_val(_get_doc_field_str(doc, "doi"))
-    license_type = _escape_yaml_val(_get_doc_field_str(doc, "license_type"))
+    publisher = _escape_yaml_val(get_doc_field_str(doc, "publisher"))
+    publication_year = _escape_yaml_val(get_doc_field_str(doc, "publication_year"))
+    doi = _escape_yaml_val(get_doc_field_str(doc, "doi"))
+    license_type = _escape_yaml_val(get_doc_field_str(doc, "license_type"))
     title = _escape_yaml_val(getattr(doc, "title", "") or "")
     author = _escape_yaml_val(getattr(doc, "author", "") or "")
     language = _escape_yaml_val(getattr(doc, "language", "") or "")
@@ -197,6 +197,6 @@ def _build_yaml_frontmatter(doc: Any) -> str:
     )
 
 
-def _get_doc_field_str(doc: Any, attr: str, default: str = "") -> str:
+def get_doc_field_str(doc: Any, attr: str, default: str = "") -> str:
     val = getattr(doc, attr, None)
     return str(val) if val is not None and val != "" else default

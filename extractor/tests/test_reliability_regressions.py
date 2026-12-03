@@ -62,7 +62,7 @@ class OfflineAtomicWriteTests(TransactionTestCase):
     def test_sqlite_lock_retry_is_bounded(self):
         operation = MagicMock(side_effect=[OperationalError("database is locked"), "saved"])
         with patch("time.sleep") as sleep:
-            self.assertEqual(surreal_documents._retry_sqlite_lock(operation), "saved")
+            self.assertEqual(surreal_documents.retry_sqlite_lock(operation), "saved")
         self.assertEqual(operation.call_count, 2)
         sleep.assert_called_once_with(0.05)
 

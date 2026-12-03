@@ -10,7 +10,6 @@ from extractor.llm_gateway import (
     UnifiedResponse,
     _call_openrouter,
     _estimate_embedding_tokens,
-    _parse_refinement_output,
     calculate_embedding_cost,
     calculate_gemini_cost,
     calculate_openrouter_cost,
@@ -23,6 +22,7 @@ from extractor.llm_gateway import (
     generate_query_embedding,
     is_quota_cap_error,
     is_rate_limit_error,
+    parse_refinement_output,
 )
 
 
@@ -104,7 +104,7 @@ class LLMGatewayTestCase(TestCase):
         self.assertIsNone(extract_retry_delay(err_no_delay))
 
     def test_refinement_output_removes_complete_markdown_heading_before_qa_block(self):
-        refined_text, yaml_block, qa_list = _parse_refinement_output(
+        refined_text, yaml_block, qa_list = parse_refinement_output(
             'Introduction\n# Model-generated heading\nDetails\n```json\n[{"question": "Q", "answer": "A"}]\n```'
         )
 

@@ -26,7 +26,7 @@ from google.genai.errors import APIError  # noqa: F401
 from extractor import llm_gateway as _llm
 from extractor.file_ingest import VIDEO_FILE_EXTENSIONS
 from extractor.llm_pricing import calculate_gemini_cost, usage_token_counts
-from extractor.llm_response_parsing import _parse_refinement_output
+from extractor.llm_response_parsing import parse_refinement_output
 
 logger = logging.getLogger(__name__)
 
@@ -472,7 +472,7 @@ def run_stage2_editorial_refinement(raw_markdown: str, model_name: str = _llm.MO
     input_toks, output_toks = usage_token_counts(getattr(response, "usage_metadata", None))
     cost = calculate_gemini_cost(actual_model, input_toks, output_toks)
 
-    refined_markdown, yaml_metadata, qa_dataset = _parse_refinement_output(response.text)
+    refined_markdown, yaml_metadata, qa_dataset = parse_refinement_output(response.text)
 
     return {
         "refined_markdown": refined_markdown,

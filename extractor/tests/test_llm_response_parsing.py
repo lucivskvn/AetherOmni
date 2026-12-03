@@ -96,16 +96,16 @@ class RepairAndParseQaJsonTests(SimpleTestCase):
 
 class ParseRefinementOutputTests(SimpleTestCase):
     def test_none_output(self):
-        text, yaml_block, qa = lrp._parse_refinement_output(None)
+        text, yaml_block, qa = lrp.parse_refinement_output(None)
         self.assertEqual((text, yaml_block, qa), ("", "", []))
 
     def test_empty_output(self):
-        text, yaml_block, qa = lrp._parse_refinement_output("")
+        text, yaml_block, qa = lrp.parse_refinement_output("")
         self.assertEqual((text, yaml_block, qa), ("", "", []))
 
     def test_full_pipeline_yaml_and_qa(self):
         raw = '---\ntitle: Doc\n---\nRefined body.\n```json\n[{"question": "Q1", "answer": "A1"}]\n```\n'
-        text, yaml_block, qa = lrp._parse_refinement_output(raw)
+        text, yaml_block, qa = lrp.parse_refinement_output(raw)
         self.assertIn("title: Doc", yaml_block)
         self.assertIn("Refined body.", text)
         self.assertEqual(len(qa), 1)
@@ -113,18 +113,18 @@ class ParseRefinementOutputTests(SimpleTestCase):
 
     def test_json_block_removed_from_text(self):
         raw = 'Body.\n```json\n[{"question": "Q", "answer": "A"}]\n```\n'
-        text, _, qa = lrp._parse_refinement_output(raw)
+        text, _, qa = lrp.parse_refinement_output(raw)
         self.assertNotIn("question", text)
         self.assertEqual(len(qa), 1)
 
     def test_trailing_backticks_stripped(self):
         # Stray fence fragments around the body are trimmed; a *complete*
         # fenced block is instead parsed as a YAML block by _parse_yaml_block.
-        text, _, _ = lrp._parse_refinement_output("``Body text``")
+        text, _, _ = lrp.parse_refinement_output("``Body text``")
         self.assertEqual(text, "Body text")
 
     def test_comment_lines_before_json_stripped(self):
         raw = 'Body line.\n# a comment\n```json\n[{"question": "Q", "answer": "A"}]\n```'
-        text, _, qa = lrp._parse_refinement_output(raw)
+        text, _, qa = lrp.parse_refinement_output(raw)
         self.assertNotIn("# a comment", text)
         self.assertEqual(len(qa), 1)

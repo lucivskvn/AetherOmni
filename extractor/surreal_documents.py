@@ -174,7 +174,7 @@ def _apply_offline_doc_update(doc, data, user_model):
             setattr(doc, k, v)
 
 
-def _offline_document_lookup(doc_uuid):
+def offline_document_lookup(doc_uuid):
     import uuid
 
     try:
@@ -184,7 +184,7 @@ def _offline_document_lookup(doc_uuid):
         return {"id": int(doc_uuid)}
 
 
-def _retry_sqlite_lock(operation):
+def retry_sqlite_lock(operation):
     """Retry only transient SQLite lock errors with a small bounded backoff."""
     import time
 
@@ -263,7 +263,7 @@ def _update_document_worker_offline(source_document, lookup, data, user_model, e
             return {}
         return surreal_db.model_to_dict(source_document.objects.get(**lookup))
 
-    return _retry_sqlite_lock(conditional_update)
+    return retry_sqlite_lock(conditional_update)
 
 
 def _update_document_offline(doc_uuid, data) -> DocumentRecord:
@@ -275,7 +275,7 @@ def _update_document_offline(doc_uuid, data) -> DocumentRecord:
 
     user_model = get_user_model()
     try:
-        lookup = _offline_document_lookup(doc_uuid)
+        lookup = offline_document_lookup(doc_uuid)
     except ValueError:
         return {}
 
@@ -353,7 +353,7 @@ def touch_document(doc_uuid: str, *, expected_task: str = "") -> bool:
         from extractor.models import SourceDocument
 
         try:
-            lookup = _offline_document_lookup(doc_uuid)
+            lookup = offline_document_lookup(doc_uuid)
         except TypeError, ValueError:
             return False
         qs = SourceDocument.objects.filter(**lookup)
@@ -378,7 +378,7 @@ def _conditional_update_document_offline(doc_uuid, data, allowed_statuses) -> Do
     from extractor.models import SourceDocument
 
     try:
-        lookup = _offline_document_lookup(doc_uuid)
+        lookup = offline_document_lookup(doc_uuid)
     except TypeError, ValueError:
         return None
 
@@ -463,7 +463,7 @@ def _cas_update_document_offline(
     from extractor.models import SourceDocument
 
     try:
-        lookup = _offline_document_lookup(doc_uuid)
+        lookup = offline_document_lookup(doc_uuid)
     except TypeError, ValueError:
         return None
 

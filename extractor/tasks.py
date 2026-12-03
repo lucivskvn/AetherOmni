@@ -436,7 +436,7 @@ def _save_stage1_offline(document_id, fallback_doc, stage1_result):
 
     raw_markdown, doc_type_detected, page_count_detected, stage1_cost, input_tokens, output_tokens = stage1_result
     try:
-        lookup = surreal_documents._offline_document_lookup(document_id)
+        lookup = surreal_documents.offline_document_lookup(document_id)
     except ValueError:
         return fallback_doc, False
 
@@ -459,7 +459,7 @@ def _save_stage1_offline(document_id, fallback_doc, stage1_result):
             return fallback_doc, False
         return SourceDocument.objects.get(**lookup), True
 
-    return surreal_documents._retry_sqlite_lock(conditional_update)
+    return surreal_documents.retry_sqlite_lock(conditional_update)
 
 
 def _run_stage1(working_path: str, document_id: str | int) -> Any:
