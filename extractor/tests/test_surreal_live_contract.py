@@ -111,8 +111,7 @@ class SurrealLiveContractTests(SimpleTestCase):
         super().tearDownClass()
 
     def setUp(self) -> None:
-        sdb._detected_url = None
-        sdb._detected_ns = None
+        sdb._reset_detected_config()
         self.owner_a = f"owner-a-{uuid.uuid4().hex[:8]}"
         self.owner_b = f"owner-b-{uuid.uuid4().hex[:8]}"
 

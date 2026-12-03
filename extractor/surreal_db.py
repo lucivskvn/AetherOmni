@@ -130,6 +130,18 @@ _detected_url: str | None = None
 _detected_ns: str | None = None
 
 
+def _reset_detected_config() -> None:
+    """Clear memoized SurrealDB URL/namespace detection.
+
+    Test hook: detection caches its result for the process lifetime, so
+    suites that change SURREAL_URL/SURREAL_NS between cases must reset it
+    instead of poking the private globals directly.
+    """
+    global _detected_url, _detected_ns
+    _detected_url = None
+    _detected_ns = None
+
+
 def _probe_local_surreal_urls(local_urls: list[str]) -> str | None:
     import httpx
 

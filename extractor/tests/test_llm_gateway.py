@@ -39,9 +39,9 @@ class LLMGatewayTestCase(TestCase):
     def test_unified_response_properties(self):
         resp = UnifiedResponse(
             text="Hello World",
-            in_toks=100,
-            out_toks=50,
-            cost_val=Decimal("0.0015"),
+            input_tokens=100,
+            output_tokens=50,
+            cost_usd=Decimal("0.0015"),
             model_used="gemini-2.5-flash",
         )
         self.assertEqual(resp.input_tokens, 100)

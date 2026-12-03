@@ -26,7 +26,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 from django.conf import settings
@@ -72,22 +72,10 @@ class UnifiedResponse:
     """Unified response wrapper returned by all LLM gateway functions."""
 
     text: str
-    in_toks: int
-    out_toks: int
-    cost_val: Decimal
+    input_tokens: int
+    output_tokens: int
+    cost_usd: Decimal
     model_used: str
-
-    @property
-    def input_tokens(self) -> int:
-        return self.in_toks
-
-    @property
-    def output_tokens(self) -> int:
-        return self.out_toks
-
-    @property
-    def cost_usd(self) -> Decimal:
-        return self.cost_val
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -97,9 +85,6 @@ class UnifiedResponse:
             "cost_usd": self.cost_usd,
             "model_used": self.model_used,
         }
-
-    def __getitem__(self, key: str) -> Any:
-        return getattr(self, key)
 
 
 class BudgetExceededException(Exception):
@@ -1017,6 +1002,37 @@ from extractor.llm_response_parsing import (  # noqa: F401
 # Names re-exported from llm_stages on first access (PEP 562). Keeps
 # ``llm_gateway.<name>`` attribute lookups and ``from ... import`` working
 # without a circular top-level import.
+if TYPE_CHECKING:
+    from extractor.llm_stages import (
+        _VERTEX_NOT_FOUND_SIGNALS as _VERTEX_NOT_FOUND_SIGNALS,
+        EMBEDDING_DIMENSION as EMBEDDING_DIMENSION,
+        CascadableModelError as CascadableModelError,
+        _attempt_generate_content as _attempt_generate_content,
+        _attempt_vertex_model as _attempt_vertex_model,
+        _coerce_optional_number as _coerce_optional_number,
+        _execute_vertex_fallback as _execute_vertex_fallback,
+        _get_mime_type as _get_mime_type,
+        _get_vertex_client as _get_vertex_client,
+        _init_ocr_client as _init_ocr_client,
+        _init_refinement_client as _init_refinement_client,
+        _is_file_ref as _is_file_ref,
+        _log_vertex_model_failure as _log_vertex_model_failure,
+        _normalize_anchor_entry as _normalize_anchor_entry,
+        _parse_anchor_extraction_response as _parse_anchor_extraction_response,
+        _poll_gemini_file as _poll_gemini_file,
+        _prepare_vertex_contents as _prepare_vertex_contents,
+        _record_vision_ocr_spend as _record_vision_ocr_spend,
+        _run_ocr_vertex as _run_ocr_vertex,
+        _run_ocr_with_upload as _run_ocr_with_upload,
+        execute_generate_content_with_fallback as execute_generate_content_with_fallback,
+        extract_anchors_from_gcs_uri as extract_anchors_from_gcs_uri,
+        generate_multimodal_vision_ocr as generate_multimodal_vision_ocr,
+        generate_query_embedding as generate_query_embedding,
+        run_stage1_multimodal_ocr as run_stage1_multimodal_ocr,
+        run_stage2_editorial_refinement as run_stage2_editorial_refinement,
+    )
+
+
 _STAGE_EXPORTS = frozenset(
     {
         "CascadableModelError",

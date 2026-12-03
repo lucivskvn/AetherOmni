@@ -124,7 +124,11 @@ def _parse_gcs_event_fields(payload: dict, bucket_name: str, object_name: str) -
     # metadata is caller-influenced and must not override it (AUD-281).
     path_owner = parts[2] if len(parts) >= 5 else ""
     owner_id = str(path_owner or metadata.get("owner_id") or "system").strip() or "system"
-    doc_slug = str(metadata.get("doc_slug") or (parts[3] if len(parts) >= 5 else object_name)).strip() or object_name
+    # doc_slug follows the same rule as owner_id: the server-controlled path
+    # segment wins over caller-influenced object metadata.
+    doc_slug = (
+        str((parts[3] if len(parts) >= 5 else "") or metadata.get("doc_slug") or object_name).strip() or object_name
+    )
     source_id = _namespaced_source_id(metadata.get("source_id"), owner_id, doc_slug)
     title = str(metadata.get("title") or (parts[-1] if parts else "") or doc_slug)
     # Validate cheap fields before any LLM spend: malformed values would fail

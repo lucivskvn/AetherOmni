@@ -26,7 +26,7 @@ import zipfile
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from io import BytesIO
-from typing import Any
+from typing import Any, NamedTuple
 
 from django.utils.text import slugify
 
@@ -336,9 +336,20 @@ def generate_curated_zip_bundle(
     return zip_buffer.getvalue()
 
 
-def _build_sft_pair(
-    doc_info: tuple[str, str, str, str, str, str, str, str], chunk_item: ChunkRecord
-) -> dict[str, Any] | None:
+class _SftDocInfo(NamedTuple):
+    """Document metadata carried into each SFT training pair."""
+
+    doc_uuid: str
+    title: str
+    author: str
+    language: str
+    publisher: str
+    publication_year: str
+    doi: str
+    license_type: str
+
+
+def _build_sft_pair(doc_info: _SftDocInfo, chunk_item: ChunkRecord) -> dict[str, Any] | None:
     doc_uuid, title, author, language, publisher, publication_year, doi, license_type = doc_info
     chunk_content = str(chunk_item.get("content") or "")
     if not chunk_content.strip():
@@ -431,15 +442,15 @@ def _iter_all_doc_chunks(doc: Any, doc_uuid: str):
 def _collect_pairs_for_document(doc, limit: int, current_count: int) -> list[dict[str, Any]]:
     """Helper to retrieve chunks and build SFT pairs for a single document."""
     doc_uuid = str(getattr(doc, "doc_uuid", None) or getattr(doc, "uuid", None) or doc.id)
-    doc_info = (
-        doc_uuid,
-        getattr(doc, "title", None) or "Document",
-        getattr(doc, "author", None) or "Author",
-        getattr(doc, "language", None) or "en",
-        _get_doc_field_str(doc, "publisher"),
-        _get_doc_field_str(doc, "publication_year"),
-        _get_doc_field_str(doc, "doi"),
-        _get_doc_field_str(doc, "license_type"),
+    doc_info = _SftDocInfo(
+        doc_uuid=doc_uuid,
+        title=getattr(doc, "title", None) or "Document",
+        author=getattr(doc, "author", None) or "Author",
+        language=getattr(doc, "language", None) or "en",
+        publisher=_get_doc_field_str(doc, "publisher"),
+        publication_year=_get_doc_field_str(doc, "publication_year"),
+        doi=_get_doc_field_str(doc, "doi"),
+        license_type=_get_doc_field_str(doc, "license_type"),
     )
     doc_pairs: list[dict[str, Any]] = []
     chunks = _get_doc_chunks(doc, doc_uuid, limit)

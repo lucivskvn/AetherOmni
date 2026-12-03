@@ -28,7 +28,6 @@ from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
 from extractor.document_record import DocumentRecord
-from extractor.eventarc_gcs import digitalize_gcs_object_task
 from extractor.task_state import (
     CANCEL_REQUESTED,
     CLEANUP_EXPIRED_DOCUMENTS_TASK,
@@ -73,7 +72,10 @@ def _register():
     if not _TASK_REGISTRY:
         with _REGISTRY_LOCK:
             if not _TASK_REGISTRY:
+                # Lazy import: eventarc_gcs lazily imports this module for
+                # verify_oidc_token, so a top-level edge here would cycle.
                 from extractor import tasks, tasks_maintenance
+                from extractor.eventarc_gcs import digitalize_gcs_object_task
 
                 _TASK_REGISTRY.update(
                     {
