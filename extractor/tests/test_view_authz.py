@@ -9,13 +9,12 @@ from extractor.views import view_authz
 
 
 def _request(*, is_staff=False, is_superuser=False, is_authenticated=True, user_id=7, session=None):
-    user = SimpleNamespace(
-        is_staff=is_staff,
-        is_superuser=is_superuser,
-        is_authenticated=is_authenticated,
-        id=user_id,
-        pk=user_id,
-    )
+    user = SimpleNamespace()
+    user.is_staff = is_staff
+    user.is_superuser = is_superuser
+    user.is_authenticated = is_authenticated
+    user.id = user_id
+    user.pk = user_id
     return SimpleNamespace(user=user, session=session or {})
 
 
