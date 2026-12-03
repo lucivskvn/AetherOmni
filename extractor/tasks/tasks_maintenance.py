@@ -72,7 +72,7 @@ def _delete_physical_file(doc_obj, file_rel_path, file_hash):
 def _abort_inflight_expired_doc(doc: dict, doc_uuid: str, surreal_db) -> None:
     if doc.get("status") in IN_FLIGHT_STATUSES:
         try:
-            from extractor.cloud_tasks import abort_inflight_document
+            from extractor.tasks.cloud_tasks import abort_inflight_document
 
             abort_inflight_document(doc_uuid, doc, owner_id=doc.get("uploaded_by_id"), db=surreal_db)
         except Exception as abort_err:
@@ -310,7 +310,7 @@ def _reap_single_stale_doc(doc: dict) -> bool:
     retry_count = doc.get("retry_count", 0)
     current_status = doc.get("status", "UNKNOWN")
 
-    from extractor import cloud_tasks
+    from extractor.tasks import cloud_tasks
 
     # A PENDING document whose recorded Cloud Task still exists is genuinely
     # queued behind a busy worker, not dead — reaping it would burn retry
@@ -336,7 +336,7 @@ def _reap_single_stale_doc(doc: dict) -> bool:
 
 def _reap_auto_retry(doc: dict, doc_uuid: str, task_name: str, retry_count: int, current_status: str) -> bool:
     """CAS-claim a stale doc back to PENDING and re-enqueue its task."""
-    from extractor import cloud_tasks
+    from extractor.tasks import cloud_tasks
 
     logger.info(
         "[Reaper] Document %s was stuck in '%s' (attempt %s/3). Auto-re-enqueuing task...",

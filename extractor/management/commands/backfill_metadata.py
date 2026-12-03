@@ -5,10 +5,10 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db.models import Q
 from django.utils import timezone
 
-from extractor.cloud_tasks import enqueue
 from extractor.models import DocumentStatus, SourceDocument
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import PROCESS_DOCUMENT_TASK
+from extractor.tasks.cloud_tasks import enqueue
 
 logger = logging.getLogger(__name__)
 

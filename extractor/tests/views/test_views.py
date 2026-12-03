@@ -125,7 +125,7 @@ class ViewsTestCase(TestCase):
     def test_document_save_view_post_success(self):
         with (
             patch("django.db.transaction.on_commit", lambda f: f()),
-            patch("extractor.cloud_tasks.enqueue") as mock_enqueue,
+            patch("extractor.tasks.cloud_tasks.enqueue") as mock_enqueue,
         ):
             response = self.client.post(
                 reverse("save_document", args=[self.doc.uuid]),
@@ -252,7 +252,7 @@ class ViewsTestCase(TestCase):
         self.assertEqual(response.status_code, 302)
 
     @patch("extractor.views.view_upload.calculate_file_sha256")
-    @patch("extractor.cloud_tasks.enqueue")
+    @patch("extractor.tasks.cloud_tasks.enqueue")
     def test_upload_view_post_success(self, mock_enqueue, mock_sha256):
         mock_sha256.return_value = "mock-hash-fresh-upload"
         from django.core.files.uploadedfile import SimpleUploadedFile
@@ -268,7 +268,7 @@ class ViewsTestCase(TestCase):
 
     @patch("extractor.views.view_upload.calculate_file_sha256")
     @patch("extractor.surreal_db.clone_chunks")
-    @patch("extractor.cloud_tasks.enqueue")
+    @patch("extractor.tasks.cloud_tasks.enqueue")
     def test_upload_view_post_does_not_clone_an_unowned_duplicate(self, mock_enqueue, mock_clone_chunks, mock_sha256):
         existing_doc = SourceDocument.objects.create(
             original_filename="existing.txt",
@@ -552,7 +552,7 @@ class SecurityGatewayAndAuthTestCase(TestCase):
         # - Modifying own doc -> Allowed (302 to detail page)
         with (
             patch("django.db.transaction.on_commit", lambda f: f()),
-            patch("extractor.cloud_tasks.enqueue"),
+            patch("extractor.tasks.cloud_tasks.enqueue"),
         ):
             response = self.client.post(reverse("save_document", args=[my_doc.uuid]), {"refined_markdown": "edited"})
             self.assertEqual(response.status_code, 302)
@@ -569,7 +569,7 @@ class SecurityGatewayAndAuthTestCase(TestCase):
         self.assertEqual(response.status_code, 302)
 
         # - Retrying own doc -> Allowed (302 redirect to dashboard or JSON)
-        with patch("extractor.cloud_tasks.enqueue"):
+        with patch("extractor.tasks.cloud_tasks.enqueue"):
             response = self.client.post(reverse("retry_document", args=[my_doc.uuid]))
             self.assertEqual(response.status_code, 302)
 
@@ -1790,7 +1790,7 @@ class BulkDocumentActionTestCase(TestCase):
         messages_list = list(get_messages(response.wsgi_request))
         self.assertTrue(any("Invalid bulk action requested." in str(m) for m in messages_list))
 
-    @patch("extractor.cloud_tasks.enqueue")
+    @patch("extractor.tasks.cloud_tasks.enqueue")
     def test_bulk_restart(self, mock_enqueue):
         self.client.force_login(self.user)
 
@@ -2459,7 +2459,7 @@ class ViewsExceptionPathsTestCase(TestCase):
         self.assertIn("Hello", content)
         self.assertIn('"done": true', content)
 
-    @patch("extractor.cloud_tasks.enqueue")
+    @patch("extractor.tasks.cloud_tasks.enqueue")
     def test_document_retry_pending_document_succeeds(self, mock_enqueue):
         """Verify DocumentRetryView allows restarting documents stuck in PENDING status and resets retry_count."""
         user = User.objects.create_user(username="pending_retry_tester", password="Password123!")

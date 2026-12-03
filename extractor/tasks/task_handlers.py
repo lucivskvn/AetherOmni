@@ -73,8 +73,9 @@ def _register():
             if not _TASK_REGISTRY:
                 # Lazy import: registry is populated after apps are ready and
                 # keeps task modules out of this module's import graph.
-                from extractor import tasks, tasks_maintenance
+                from extractor import tasks
                 from extractor.eventarc_gcs import digitalize_gcs_object_task
+                from extractor.tasks import tasks_maintenance
 
                 _TASK_REGISTRY.update(
                     {

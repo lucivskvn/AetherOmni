@@ -119,7 +119,7 @@ def _enqueue_local(task_name: str, payload: dict) -> None:
         payload.setdefault(CLOUD_TASK_NAME, f"local-{uuid.uuid4().hex}")
         _persist_document_task(task_name, payload)
 
-    from extractor.task_handlers import get_task_registry
+    from extractor.tasks.task_handlers import get_task_registry
 
     task_registry = get_task_registry()
 

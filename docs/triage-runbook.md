@@ -59,7 +59,7 @@ Structured app logs carry `trace_id`, `doc_id`, `media_type`, `step`,
   assuming quota — `MONTHLY_BUDGET_USD` cap also produces budget-exceeded
   failures by design.
 - **504 / task timeout:** Cloud Tasks dispatch deadline is 1740s
-  (`extractor/cloud_tasks.py`) against a Cloud Run worker `timeout=1800s`.
+  (`extractor/tasks/cloud_tasks.py`) against a Cloud Run worker `timeout=1800s`.
   Pipelines past the ~25-minute heartbeat budget are treated as dead by the
   stale-task reaper — check `latency_ms` on the failing step and queue retry
   policy (`infra/pulumi/__main__.py` `QueueRetryConfigArgs`).

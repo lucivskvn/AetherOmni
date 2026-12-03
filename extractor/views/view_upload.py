@@ -125,8 +125,8 @@ def _clone_deduplicated_doc(request, existing_doc, orig_name: str, file_hash: st
         # leaving a silently RAG-invisible document.
         logger.warning("[Upload] SurrealDB chunk clone failed for %s: %s", new_uuid, clone_err)
         try:
-            from extractor import cloud_tasks
             from extractor.task_state import REEMBED_DOCUMENT_TASK
+            from extractor.tasks import cloud_tasks
 
             cloud_tasks.enqueue_document_task(REEMBED_DOCUMENT_TASK, doc, new_uuid)
         except Exception as enqueue_err:
@@ -145,7 +145,7 @@ def _clone_deduplicated_doc(request, existing_doc, orig_name: str, file_hash: st
 
 
 def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
-    from extractor import cloud_tasks
+    from extractor.tasks import cloud_tasks
 
     ip = get_client_ip(request)
     retry_cnt = existing_doc.retry_count if hasattr(existing_doc, "retry_count") else existing_doc.get("retry_count", 0)
@@ -202,7 +202,7 @@ def _create_fresh_uploaded_doc(request, uploaded_file, file_hash: str) -> dict[s
 
     from django.core.files.storage import default_storage
 
-    from extractor import cloud_tasks
+    from extractor.tasks import cloud_tasks
 
     orig_name = uploaded_file.name
     ip = get_client_ip(request)

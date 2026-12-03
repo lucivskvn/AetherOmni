@@ -437,7 +437,7 @@ class ProvenanceIngestTests(TestCase):
         }
         with (
             patch.object(eventarc_gcs, "_digitalize_gcs_object", side_effect=BudgetExceededException("cap")),
-            patch("extractor.cloud_tasks.enqueue") as mock_enqueue,
+            patch("extractor.tasks.cloud_tasks.enqueue") as mock_enqueue,
         ):
             eventarc_gcs.digitalize_gcs_object_task(task_payload)
         mock_enqueue.assert_called_once()

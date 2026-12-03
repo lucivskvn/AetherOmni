@@ -1,11 +1,11 @@
-"""Direct tests for extractor.tasks_parsing pure helpers."""
+"""Direct tests for extractor.tasks.tasks_parsing pure helpers."""
 
 from decimal import Decimal
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
-from extractor import tasks_parsing as tp
+from extractor.tasks import tasks_parsing as tp
 
 
 class CleanValTests(SimpleTestCase):

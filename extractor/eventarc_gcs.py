@@ -242,7 +242,7 @@ def _defer_digitalization(payload: dict, bucket_name: str, object_name: str) -> 
     if settings.DEBUG:
         return
     try:
-        from extractor import cloud_tasks
+        from extractor.tasks import cloud_tasks
 
         cloud_tasks.enqueue(
             DIGITALIZE_GCS_OBJECT_TASK,
@@ -273,7 +273,7 @@ def digitalize_gcs_object_task(task_payload: dict) -> None:
         if settings.DEBUG:
             return
         try:
-            from extractor import cloud_tasks
+            from extractor.tasks import cloud_tasks
 
             cloud_tasks.enqueue(
                 DIGITALIZE_GCS_OBJECT_TASK,

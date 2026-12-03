@@ -181,12 +181,12 @@ class ResilienceAndSafetyTestCase(TestCase):
         blob.download_to_filename.assert_called_once_with(temp_path)
         os.unlink(temp_path)
 
-    @patch("extractor.cloud_tasks.enqueue")
+    @patch("extractor.tasks.cloud_tasks.enqueue")
     @patch("django.utils.timezone.now")
     def test_reap_stale_tasks(self, mock_now, mock_enqueue):
         from datetime import datetime, timedelta
 
-        from extractor.tasks_maintenance import reap_stale_tasks
+        from extractor.tasks.tasks_maintenance import reap_stale_tasks
 
         # Set base time to 2026-06-19 12:00:00 UTC
         base_time = datetime(2026, 6, 19, 12, 0, 0, tzinfo=UTC)
@@ -227,7 +227,7 @@ class ResilienceAndSafetyTestCase(TestCase):
         self.assertIn("Task timed out or terminated unexpectedly", doc_failed_refreshed.error_message)
         self.assertEqual(doc_healthy_refreshed.status, "EXTRACTING")
 
-    @patch("extractor.cloud_tasks.enqueue")
+    @patch("extractor.tasks.cloud_tasks.enqueue")
     def test_document_retry_view(self, mock_enqueue):
         user = User.objects.create_user(username="retrytestuser", password="password123")
         self.client.force_login(user)
@@ -263,7 +263,7 @@ class ResilienceAndSafetyTestCase(TestCase):
 
         mock_enqueue.assert_called_once_with("process_document", {"document_id": doc.id})
 
-    @patch("extractor.cloud_tasks.enqueue")
+    @patch("extractor.tasks.cloud_tasks.enqueue")
     def test_document_retry_limit_exceeded(self, mock_enqueue):
         user = User.objects.create_user(username="retrytestuser2", password="password123")
         self.client.force_login(user)
@@ -321,7 +321,7 @@ class ResilienceAndSafetyTestCase(TestCase):
     def test_sanitise_yaml_block_escapes_backslashes(self):
         import yaml
 
-        from extractor.tasks_parsing import sanitise_yaml_block
+        from extractor.tasks.tasks_parsing import sanitise_yaml_block
 
         raw_yaml = "title: Introduction to \\theta calculus\nauthor: Dr. O'Connor\npath: C:\\data\\documents\n"
         sanitized = sanitise_yaml_block(raw_yaml)
@@ -335,11 +335,11 @@ class ResilienceAndSafetyTestCase(TestCase):
 class CleanupExpiredDocumentsTestCase(TestCase):
     """Verifies reference-counted document garbage disposal and query optimization."""
 
-    @patch("extractor.tasks_maintenance._resolve_local_doc_obj", return_value=None)
-    @patch("extractor.tasks_maintenance.default_storage.exists", return_value=True)
-    @patch("extractor.tasks_maintenance.default_storage.delete", side_effect=OSError("storage unavailable"))
+    @patch("extractor.tasks.tasks_maintenance._resolve_local_doc_obj", return_value=None)
+    @patch("extractor.tasks.tasks_maintenance.default_storage.exists", return_value=True)
+    @patch("extractor.tasks.tasks_maintenance.default_storage.delete", side_effect=OSError("storage unavailable"))
     def test_cleanup_retains_record_when_storage_delete_fails(self, _delete, _exists, _resolve):
-        from extractor.tasks_maintenance import _cleanup_single_expired_doc
+        from extractor.tasks.tasks_maintenance import _cleanup_single_expired_doc
 
         surreal = MagicMock()
         retained = _cleanup_single_expired_doc(
@@ -360,7 +360,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
     def test_cleanup_expired_documents(self, mock_save, mock_exists, mock_delete, mock_purge_cache, mock_delete_chunks):
         from django.utils import timezone
 
-        from extractor.tasks_maintenance import cleanup_expired_documents_task
+        from extractor.tasks.tasks_maintenance import cleanup_expired_documents_task
 
         mock_save.side_effect = lambda name, content, max_length=None: name
         now = timezone.now()
@@ -479,10 +479,10 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         mock_s2.assert_not_called()
         mock_s3.assert_not_called()
 
-    @patch("extractor.cloud_tasks.enqueue")
+    @patch("extractor.tasks.cloud_tasks.enqueue")
     @patch("extractor.surreal_db.update_document_if_status")
     def test_reap_single_stale_doc_skips_cancelled_doc(self, mock_update, mock_enqueue):
-        from extractor.tasks_maintenance import _reap_single_stale_doc
+        from extractor.tasks.tasks_maintenance import _reap_single_stale_doc
 
         mock_update.return_value = {"doc_uuid": "doc-cancelled-123", "status": "FAILED"}
         doc = {
@@ -509,14 +509,14 @@ class CleanupExpiredDocumentsTestCase(TestCase):
             allowed_statuses=["PENDING", "EXTRACTING", "REFINING", "EMBEDDING"],
         )
 
-    @patch("extractor.tasks_maintenance.log_audit_event")
-    @patch("extractor.tasks_maintenance._delete_physical_file", return_value=True)
+    @patch("extractor.tasks.tasks_maintenance.log_audit_event")
+    @patch("extractor.tasks.tasks_maintenance._delete_physical_file", return_value=True)
     @patch("extractor.surreal_db.delete_chunks")
     @patch("extractor.surreal_db.delete_document")
     def test_cleanup_single_expired_doc_passes_actor_id(
         self, mock_del_doc, mock_del_chunks, mock_del_file, mock_log_audit
     ):
-        from extractor.tasks_maintenance import _cleanup_single_expired_doc
+        from extractor.tasks.tasks_maintenance import _cleanup_single_expired_doc
 
         mock_db = MagicMock()
         doc = {
@@ -538,7 +538,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
     @patch("django.core.files.storage.default_storage.delete")
     @patch("django.core.files.storage.default_storage.exists", return_value=True)
     def test_delete_physical_file_sanitizes_paths(self, mock_exists, mock_delete):
-        from extractor.tasks_maintenance import _delete_physical_file
+        from extractor.tasks.tasks_maintenance import _delete_physical_file
 
         # Case 1: Empty or whitespace path without doc_obj should return True and not call storage.exists
         self.assertTrue(_delete_physical_file(None, "", "hash1"))
@@ -552,10 +552,10 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         mock_delete.assert_called_once_with("uploads/test.pdf")
 
     @patch("extractor.utils.broadcast_status_change")
-    @patch("extractor.tasks_maintenance.broadcast_status_change")
-    @patch("extractor.cloud_tasks.cancel_document_task")
-    @patch("extractor.tasks_maintenance.log_audit_event")
-    @patch("extractor.tasks_maintenance._delete_physical_file", return_value=True)
+    @patch("extractor.tasks.tasks_maintenance.broadcast_status_change")
+    @patch("extractor.tasks.cloud_tasks.cancel_document_task")
+    @patch("extractor.tasks.tasks_maintenance.log_audit_event")
+    @patch("extractor.tasks.tasks_maintenance._delete_physical_file", return_value=True)
     @patch("extractor.surreal_db.delete_chunks")
     @patch("extractor.surreal_db.delete_document")
     def test_cleanup_single_expired_doc_cancels_inflight_task(
@@ -568,7 +568,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         mock_bcast_maint,
         mock_bcast_utils,
     ):
-        from extractor.tasks_maintenance import _cleanup_single_expired_doc
+        from extractor.tasks.tasks_maintenance import _cleanup_single_expired_doc
 
         mock_db = MagicMock()
         mock_db.get_document.return_value = {"cloud_task_name": "task-abc"}
@@ -591,7 +591,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
     @patch("extractor.surreal_db.run")
     @patch("extractor.surreal_db.first_result", return_value=None)
     def test_reap_stale_tasks_handles_none_result(self, mock_first_res, mock_run):
-        from extractor.tasks_maintenance import reap_stale_tasks
+        from extractor.tasks.tasks_maintenance import reap_stale_tasks
 
         with self.settings(SURREALDB_OFFLINE=False):
             reaped = reap_stale_tasks()

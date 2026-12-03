@@ -13,9 +13,10 @@ from django.urls import reverse
 from django.utils import timezone
 from google.api_core.exceptions import NotFound
 
-from extractor import cloud_tasks, surreal_db, task_handlers
+from extractor import surreal_db
 from extractor.models import SourceDocument
 from extractor.surreal import surreal_documents
+from extractor.tasks import cloud_tasks, task_handlers
 from extractor.views import (
     DocumentDeleteView,
     DocumentRAGSearchView,
@@ -215,7 +216,7 @@ class DashboardReliabilityTests(TestCase):
         self.assertNotIn("Storage unavailable", response.json()["error"])
         self.assertTrue(SourceDocument.objects.filter(pk=doc.pk).exists())
 
-    @patch("extractor.cloud_tasks.cancel_document_task", side_effect=RuntimeError("Queue endpoint unavailable"))
+    @patch("extractor.tasks.cloud_tasks.cancel_document_task", side_effect=RuntimeError("Queue endpoint unavailable"))
     def test_cancel_error_does_not_expose_provider_detail(self, _cancel):
         doc = SourceDocument.objects.create(original_filename="cancel.txt", status="PENDING", uploaded_by=self.user)
         response = self.client.post(reverse("cancel_document", args=[doc.uuid]), HTTP_X_REQUESTED_WITH="XMLHttpRequest")
@@ -255,7 +256,7 @@ class DashboardReliabilityTests(TestCase):
         self.assertTrue(any("Preflight alert" in str(m) for m in messages))
 
     @override_settings(DEBUG=False)
-    @patch("extractor.cloud_tasks._get_tasks_client")
+    @patch("extractor.tasks.cloud_tasks._get_tasks_client")
     def test_cancel_persists_marker_and_deletes_queue_task(self, client):
         doc = SourceDocument.objects.create(
             original_filename="cancel.txt", status="PENDING", cloud_task_name="projects/test/tasks/task-1"
@@ -268,7 +269,7 @@ class DashboardReliabilityTests(TestCase):
         client.return_value.delete_task.assert_called_once_with(name=doc.cloud_task_name)
 
     @override_settings(DEBUG=False)
-    @patch("extractor.cloud_tasks._get_tasks_client")
+    @patch("extractor.tasks.cloud_tasks._get_tasks_client")
     def test_queue_cleanup_failure_remains_retryable(self, client):
         doc = SourceDocument.objects.create(original_filename="cancel.txt", cloud_task_name="task-1")
         client.return_value.delete_task.side_effect = RuntimeError("Queue unavailable")
@@ -321,7 +322,7 @@ class DurableDeliveryTests(SimpleTestCase):
         failure.assert_not_called()
 
     @override_settings(DEBUG=False, WORKER_URL="", APP_URL="https://web.example.test")
-    @patch("extractor.cloud_tasks.get_gcp_project_details", return_value={"project_id": "test"})
+    @patch("extractor.tasks.cloud_tasks.get_gcp_project_details", return_value={"project_id": "test"})
     def test_production_never_routes_tasks_to_web(self, _details):
         with self.assertRaisesRegex(RuntimeError, "worker URL"):
             cloud_tasks.enqueue("process_document", {"document_uuid": "doc-1"})
@@ -385,7 +386,7 @@ class DurableDeliveryTests(SimpleTestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("JSON object", json.loads(response.content)["error"])
 
-    @patch("extractor.cloud_tasks.cancel_document_task")
+    @patch("extractor.tasks.cloud_tasks.cancel_document_task")
     def test_bulk_delete_cancels_inflight_tasks(self, mock_cancel):
         from extractor.views.view_documents import _abort_inflight_processing
 
@@ -400,11 +401,11 @@ class DurableDeliveryTests(SimpleTestCase):
             mock_cancel.assert_called_once_with("doc-uuid-999", {"status": "EXTRACTING", "cloud_task_name": "task-abc"})
             mock_broadcast.assert_called_once_with("doc-uuid-999", "FAILED", owner_id="owner-42")
 
-    @patch("extractor.cloud_tasks.enqueue")
+    @patch("extractor.tasks.cloud_tasks.enqueue")
     @patch("extractor.surreal_db.update_document_if_status")
     def test_reaper_clears_cancel_requested_flag(self, mock_update, mock_enqueue):
         from extractor.task_state import CANCEL_REQUESTED
-        from extractor.tasks_maintenance import _reap_single_stale_doc
+        from extractor.tasks.tasks_maintenance import _reap_single_stale_doc
 
         mock_update.return_value = {"doc_uuid": "test-uuid-reap", "status": "PENDING"}
         doc = {
@@ -427,12 +428,12 @@ class DurableDeliveryTests(SimpleTestCase):
                 ["PENDING", "EXTRACTING", "REFINING", "EMBEDDING"],
             )
 
-    @patch("extractor.cloud_tasks.enqueue")
+    @patch("extractor.tasks.cloud_tasks.enqueue")
     @patch("extractor.surreal_db.update_document_if_status")
     def test_reaper_skips_reenqueue_when_document_changed_state(self, mock_update, mock_enqueue):
         """CAS guard: a worker that completed the doc after the scan must not
         be overwritten with PENDING or receive a duplicate processing task."""
-        from extractor.tasks_maintenance import _reap_single_stale_doc
+        from extractor.tasks.tasks_maintenance import _reap_single_stale_doc
 
         mock_update.return_value = None
         doc = {
@@ -453,7 +454,7 @@ class DurableDeliveryTests(SimpleTestCase):
         self, mock_add_memory, mock_embeddings, mock_gen, mock_init_client
     ):
         from extractor.llm_gateway import MODEL_GEMINI_FLASH_LITE
-        from extractor.tasks_maintenance import store_user_memory_task
+        from extractor.tasks.tasks_maintenance import store_user_memory_task
 
         mock_gen_response = MagicMock()
         mock_gen_response.text = "User prefers detailed summaries."
@@ -467,7 +468,7 @@ class DurableDeliveryTests(SimpleTestCase):
         # called_args: (client, model, contents=...)
         self.assertEqual(called_args[1], MODEL_GEMINI_FLASH_LITE)
 
-    @patch("extractor.tasks_maintenance._record_memory_distill_spend")
+    @patch("extractor.tasks.tasks_maintenance._record_memory_distill_spend")
     @patch("extractor.llm_stages._init_refinement_client")
     @patch("extractor.llm_stages.execute_generate_content_with_fallback")
     @patch("extractor.rag_embeddings.generate_surreal_embeddings")
@@ -476,7 +477,7 @@ class DurableDeliveryTests(SimpleTestCase):
         self, mock_add_memory, mock_embeddings, mock_gen, mock_init_client, mock_record_spend
     ):
         """google-genai can return response.text=None; spend is still recorded and nothing is indexed."""
-        from extractor.tasks_maintenance import store_user_memory_task
+        from extractor.tasks.tasks_maintenance import store_user_memory_task
 
         mock_gen_response = MagicMock()
         mock_gen_response.text = None

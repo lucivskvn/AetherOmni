@@ -320,7 +320,7 @@ class ProductionDeploymentContractTestCase(TestCase):
     @staticmethod
     def _name_value_pairs(tree: ast.AST) -> list[tuple[object, object]]:
         """(name, value) pairs from calls carrying both as constant kwargs."""
-        pairs = []
+        pairs: list[tuple[object, object]] = []
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue

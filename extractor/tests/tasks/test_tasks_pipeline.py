@@ -1,11 +1,11 @@
-"""Direct tests for extractor.tasks_pipeline pure helpers."""
+"""Direct tests for extractor.tasks.tasks_pipeline pure helpers."""
 
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
-from extractor import tasks_pipeline as tp
+from extractor.tasks import tasks_pipeline as tp
 
 
 class TruncateTests(SimpleTestCase):

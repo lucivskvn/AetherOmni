@@ -123,7 +123,7 @@ def _check_deployment_identity(errors: list[str], manifests: tuple[str, ...], cl
 def _check_task_authentication(errors: list[str], cloudbuild: str) -> None:
     _require(
         errors,
-        _read("extractor/cloud_tasks.py"),
+        _read("extractor/tasks/cloud_tasks.py"),
         ('"audience": service_url.rstrip("/")', "Cloud Tasks OIDC service account is not configured"),
         "Cloud Tasks requires an explicit signing identity and service-root audience.",
     )
@@ -192,7 +192,7 @@ def main() -> int:
         sonar_autoscan = _read(".sonarcloud.properties")
         tasks_source = "\n".join(
             _read(path)
-            for path in sorted(str(path.relative_to(ROOT)) for path in (ROOT / "extractor").glob("tasks*.py"))
+            for path in sorted(str(path.relative_to(ROOT)) for path in (ROOT / "extractor" / "tasks").glob("*.py"))
         )
     except OSError as exc:
         print(f"FAILED: {exc}", file=sys.stderr)

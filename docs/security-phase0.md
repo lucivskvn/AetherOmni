@@ -76,7 +76,7 @@ exists before building, using the same project-derived names as Pulumi.
 - `korda-worker`: **private** — deployed `--no-allow-unauthenticated`; invoked
   only via Cloud Tasks OIDC and Eventarc OIDC to `/internal/tasks/` and
   `/internal/events/gcs-raw/` (both CSRF-exempt but OIDC/token verified in
-  `extractor/task_handlers.py`).
+  `extractor/tasks/task_handlers.py`).
 - Both scale to zero (`min_instance_count=0`); the worker's memory floor
   (2Gi / pinned `GUNICORN_WORKERS`) is contract-checked in Pulumi, manifests,
   and Cloud Build flags.

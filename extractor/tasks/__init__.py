@@ -37,14 +37,14 @@ from extractor.models import AuditAction, DocumentStatus
 from extractor.rag_embeddings import generate_surreal_embeddings
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import IN_FLIGHT_STATUSES, PENDING_OPERATION, TaskPayload
-from extractor.tasks_parsing import (
+from extractor.tasks.tasks_parsing import (
     chunk_size_for_language,
     determine_actual_page_count,
     extract_cached_ocr,
     fallback_doc_type,
     ocr_cache_key,
 )
-from extractor.tasks_pipeline import (
+from extractor.tasks.tasks_pipeline import (
     check_pipeline_active,
     get_field_value,
     run_stage2,

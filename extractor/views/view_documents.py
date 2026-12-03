@@ -78,7 +78,7 @@ class DocumentDetailView(LoginRequiredMixin, View):
             try:
                 import yaml
 
-                from extractor.tasks_parsing import sanitise_yaml_block
+                from extractor.tasks.tasks_parsing import sanitise_yaml_block
 
                 try:
                     meta_raw = yaml.safe_load(doc.yaml_metadata)
@@ -201,7 +201,7 @@ class DocumentSaveView(LoginRequiredMixin, View):
 def _finalize_document_save(request, doc_uuid, doc_wrapped) -> None:
     """Invalidate caches, enqueue the re-embed, broadcast, audit, and confirm a save."""
 
-    from extractor import cloud_tasks
+    from extractor.tasks import cloud_tasks
 
     # Invalidate cached RAG answers derived from the pre-edit content.
     view_common.invalidate_doc_rag_caches(str(doc_uuid), view_common.get_request_actor_id(request))
@@ -254,7 +254,7 @@ class DocumentDeleteView(LoginRequiredMixin, View):
     def _abort_active_processing(doc, doc_uuid) -> None:
         if getattr(doc, "status", None) not in IN_FLIGHT_STATUSES:
             return
-        from extractor.cloud_tasks import cancel_document_task
+        from extractor.tasks.cloud_tasks import cancel_document_task
 
         cancel_document_task(doc_uuid, surreal_db.get_document(doc_uuid) or {})
         broadcast_status_change(str(doc_uuid), DocumentStatus.FAILED, owner_id=view_common.doc_owner_id(doc))
@@ -357,7 +357,7 @@ class DocumentPurgeAllView(LoginRequiredMixin, UserPassesTestMixin, View):
             doc_uuid = doc.get("doc_uuid") or doc.get("id")
             if not doc_uuid:
                 continue
-            from extractor.cloud_tasks import abort_inflight_document
+            from extractor.tasks.cloud_tasks import abort_inflight_document
 
             abort_inflight_document(doc_uuid, doc, owner_id=doc.get("uploaded_by_id"))
 
@@ -490,7 +490,7 @@ def _restart_single_document(doc, request, cloud_tasks):
 
 def _handle_bulk_restart(request, document_ids):
 
-    from extractor import cloud_tasks
+    from extractor.tasks import cloud_tasks
 
     restarted_count = 0
     failed_count = 0
@@ -534,7 +534,7 @@ def _cleanup_file_storage(file_rel_path, shared_references: int, default_storage
 def _abort_inflight_processing(doc, doc_uuid, surreal_db) -> None:
     if getattr(doc, "status", None) in IN_FLIGHT_STATUSES:
         try:
-            from extractor.cloud_tasks import abort_inflight_document
+            from extractor.tasks.cloud_tasks import abort_inflight_document
 
             abort_inflight_document(doc_uuid, owner_id=view_common.doc_owner_id(doc), db=surreal_db)
         except Exception as abort_err:
@@ -725,7 +725,7 @@ class DocumentRetryView(LoginRequiredMixin, View):
             document=doc_wrapped,
         )
 
-        from extractor import cloud_tasks
+        from extractor.tasks import cloud_tasks
 
         task_name = REEMBED_DOCUMENT_TASK if reembed_only else PROCESS_DOCUMENT_TASK
         cloud_tasks.enqueue_document_task(task_name, doc_wrapped, str(doc_uuid))
@@ -868,7 +868,7 @@ class DocumentCancelView(LoginRequiredMixin, View):
         if guard is not None:
             return guard
 
-        from extractor.cloud_tasks import cancel_document_task
+        from extractor.tasks.cloud_tasks import cancel_document_task
 
         try:
             cancel_document_task(doc_uuid, raw_doc)

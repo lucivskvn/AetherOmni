@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, patch
 
 from django.test import TestCase
 
-from extractor import cloud_tasks
+from extractor.tasks import cloud_tasks
 
 
 class CloudTasksTestCase(TestCase):
@@ -12,20 +12,22 @@ class CloudTasksTestCase(TestCase):
     falls back to local execution/emulator when necessary, and handles routing.
     """
 
-    @patch("extractor.cloud_tasks.logger")
+    @patch("extractor.tasks.cloud_tasks.logger")
     def test_enqueue_local_thread_fallback(self, mock_logger):
         from extractor.models import SourceDocument
 
         # We test that in local environment (where get_gcp_project_details returns None)
         # the task triggers execution inside a local Thread pool fallback
-        with self.settings(DEBUG=True), patch("extractor.cloud_tasks.get_gcp_project_details") as mock_details:
+        with self.settings(DEBUG=True), patch("extractor.tasks.cloud_tasks.get_gcp_project_details") as mock_details:
             mock_details.return_value = {"project_id": None, "region": "us-central1"}
 
             # Let's mock the actual target task runner in extractor.tasks
             # to verify it gets invoked inside the fallback thread
             mock_target = MagicMock()
             document = SourceDocument.objects.create(original_filename="local-queued.txt")
-            with patch("extractor.task_handlers.get_task_registry", return_value={"process_document": mock_target}):
+            with patch(
+                "extractor.tasks.task_handlers.get_task_registry", return_value={"process_document": mock_target}
+            ):
                 cloud_tasks.enqueue("process_document", {"document_id": document.id})
 
                 # Wait for local thread pool execution to complete (bounded poll,
@@ -43,8 +45,8 @@ class CloudTasksTestCase(TestCase):
                 document.refresh_from_db()
                 self.assertEqual(document.cloud_task_name, payload["cloud_task_name"])
 
-    @patch("extractor.cloud_tasks.get_gcp_project_details")
-    @patch("extractor.cloud_tasks.tasks_v2.CloudTasksClient")
+    @patch("extractor.tasks.cloud_tasks.get_gcp_project_details")
+    @patch("extractor.tasks.cloud_tasks.tasks_v2.CloudTasksClient")
     def test_enqueue_gcp_cloud_tasks_api(self, mock_client_class, mock_details):
         from extractor.models import SourceDocument
 
@@ -90,8 +92,8 @@ class CloudTasksTestCase(TestCase):
             document.refresh_from_db()
             self.assertEqual(document.cloud_task_name, task["name"])
 
-    @patch("extractor.cloud_tasks.get_gcp_project_details")
-    @patch("extractor.cloud_tasks.tasks_v2.CloudTasksClient")
+    @patch("extractor.tasks.cloud_tasks.get_gcp_project_details")
+    @patch("extractor.tasks.cloud_tasks.tasks_v2.CloudTasksClient")
     def test_maintenance_tasks_do_not_receive_document_task_identity(self, mock_client_class, mock_details):
         cloud_tasks._tasks_client = None
         self.addCleanup(setattr, cloud_tasks, "_tasks_client", None)
@@ -109,7 +111,7 @@ class CloudTasksTestCase(TestCase):
         payload = json.loads(task["http_request"]["body"])
         self.assertNotIn("cloud_task_name", payload)
 
-    @patch("extractor.cloud_tasks.get_gcp_project_details")
+    @patch("extractor.tasks.cloud_tasks.get_gcp_project_details")
     def test_enqueue_production_rejects_missing_worker_configuration(self, mock_details):
         mock_details.return_value = {"project_id": "my-gcp-project", "region": "asia-southeast1"}
 
@@ -119,9 +121,9 @@ class CloudTasksTestCase(TestCase):
         ):
             cloud_tasks.enqueue("process_document", {"document_id": 99})
 
-    @patch("extractor.cloud_tasks._persist_document_task")
-    @patch("extractor.cloud_tasks._get_tasks_client")
-    @patch("extractor.cloud_tasks.get_gcp_project_details")
+    @patch("extractor.tasks.cloud_tasks._persist_document_task")
+    @patch("extractor.tasks.cloud_tasks._get_tasks_client")
+    @patch("extractor.tasks.cloud_tasks.get_gcp_project_details")
     def test_missing_task_identity_fails_before_persistence_or_api_calls(self, mock_details, mock_client, mock_persist):
         mock_details.return_value = {"project_id": "my-gcp-project", "region": "asia-southeast1"}
         with (
