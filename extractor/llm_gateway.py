@@ -31,8 +31,11 @@ from typing import TYPE_CHECKING, Any
 import httpx
 from django.conf import settings
 from django.utils import timezone
+from google import genai
+from google.genai import types
+from google.genai.errors import APIError  # noqa: F401 - re-exported for view_quiz
 
-from extractor.file_ingest import VIDEO_FILE_EXTENSIONS  # noqa: F401
+from extractor.request_utils import APPLICATION_JSON
 from extractor.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
@@ -54,13 +57,6 @@ _NOT_FOUND = "not found"
 PREFIX_GOOGLE = "google/"
 
 # Shared Constants to avoid SonarQube Duplication smell
-# Google GenAI imports (google-genai is a required dependency)
-from google import genai
-from google.genai import types
-from google.genai.errors import APIError  # noqa: F401 - re-exported for view_quiz
-
-from extractor.request_utils import APPLICATION_JSON
-
 VAL_ERROR_UNAVAILABLE = "GEMINI_API_KEY is not configured and Vertex AI is unavailable."
 # Note: MODEL_GEMINI_FLASH is defined at module top (line ~37); not redefined here.
 MIME_PDF = "application/pdf"

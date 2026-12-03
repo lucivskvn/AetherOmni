@@ -6,6 +6,7 @@ import uuid
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.http import HttpResponse, JsonResponse
 from django.views import View
+from django.views.generic import TemplateView as _TemplateView
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
@@ -72,9 +73,6 @@ class StrictLibrarianAPIView(LoginRequiredMixin, View):
         except Exception as exc:
             logger.exception("[StrictLibrarian] Search failed for actor=%s: %s", actor_id, exc)
             return JsonResponse({"error": view_common.ERR_SERVICE_UNAVAILABLE}, status=503)
-
-
-from django.views.generic import TemplateView as _TemplateView
 
 
 class QuizStudioView(LoginRequiredMixin, _TemplateView):

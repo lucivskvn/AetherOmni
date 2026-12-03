@@ -46,8 +46,8 @@ document_task_name: ContextVar[str] = ContextVar("document_task_name", default="
 # ── Singleton connection pool ──────────────────────────────────────────────────
 # A single httpx.Client is shared across all threads (safe per httpx docs).
 # It maintains an internal connection pool, reusing TCP sockets on Keep-Alive.
-# Offline-mode backing stores are re-exported above under _offline_* names
-# for compatibility; the canonical owner is extractor.surreal_offline_store.
+# Offline-mode backing stores live in extractor.surreal_offline_store;
+# this facade re-exports only the public surreal_* surface.
 
 
 def _parse_datetime_field(value: Any) -> datetime | str | int | float | None:

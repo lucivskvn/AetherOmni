@@ -1,3 +1,6 @@
+import re
+import time
+
 from django import template
 
 register = template.Library()
@@ -280,9 +283,6 @@ def normalize_language(value: str) -> str:
     key = str(value).strip().lower()
     return _LANG_MAP.get(key, str(value).strip().title())
 
-
-import re
-import time
 
 _CACHE_BUST_VAL: str | None = None
 

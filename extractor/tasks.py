@@ -20,11 +20,6 @@ from typing import Any, cast
 from django.conf import settings
 from django.utils import timezone
 
-from extractor.surreal_offline_store import is_offline
-from extractor.task_state import IN_FLIGHT_STATUSES, PENDING_OPERATION, TaskPayload
-
-logger = logging.getLogger(__name__)
-
 from extractor import surreal_db
 from extractor.document_chunking import build_chunk_payload, chunk_document_semantically
 from extractor.document_projection import resolve_user_by_id
@@ -42,6 +37,8 @@ from extractor.llm_gateway import (
 )
 from extractor.models import AuditAction, DocumentStatus
 from extractor.rag import generate_surreal_embeddings
+from extractor.surreal_offline_store import is_offline
+from extractor.task_state import IN_FLIGHT_STATUSES, PENDING_OPERATION, TaskPayload
 from extractor.tasks_parsing import (
     _chunk_size_for_language,
     _determine_actual_page_count,
@@ -57,6 +54,8 @@ from extractor.tasks_pipeline import (
     _start_pipeline_heartbeat,
 )
 from extractor.utils import AuditEvent, broadcast_status_change, log_audit_event
+
+logger = logging.getLogger(__name__)
 
 
 def _fail_document(doc_uuid: str, error_message: str, details: str, log_audit: bool = True) -> None:

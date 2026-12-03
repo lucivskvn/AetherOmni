@@ -19,17 +19,16 @@ from datetime import UTC, datetime
 from typing import Any
 
 from django.conf import settings
+from google import genai
+from google.genai import types
+from google.genai.errors import APIError  # noqa: F401
 
 from extractor import llm_gateway as _llm
+from extractor.file_ingest import VIDEO_FILE_EXTENSIONS
 from extractor.llm_pricing import calculate_gemini_cost, usage_token_counts
 from extractor.llm_response_parsing import _parse_refinement_output
 
 logger = logging.getLogger(__name__)
-
-# Google GenAI imports (google-genai is a required dependency)
-from google import genai
-from google.genai import types
-from google.genai.errors import APIError  # noqa: F401
 
 
 def _get_mime_type(file_path: str) -> str:
@@ -348,7 +347,7 @@ def run_stage1_multimodal_ocr(file_path: str, model_name: str = _llm.MODEL_GEMIN
 
     client, use_vertex_directly = _llm._init_ocr_client()
 
-    if file_path.lower().endswith(_llm.VIDEO_FILE_EXTENSIONS):
+    if file_path.lower().endswith(VIDEO_FILE_EXTENSIONS):
         ocr_prompt = """
     You are an expert video transcription and lecture indexing engine.
     Your task is to convert the attached video into clean, readable Markdown

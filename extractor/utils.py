@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from extractor.request_utils import APPLICATION_JSON
 from extractor.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
@@ -89,10 +90,6 @@ KEY_CSRF_TRUSTED_ORIGINS = "csrf_trusted_origins"
 # ── Knative scaling annotation constants ──────────────────────────────────────
 KNATIVE_MIN_SCALE = "autoscaling.knative.dev/minScale"
 KNATIVE_MAX_SCALE = "autoscaling.knative.dev/maxScale"
-
-# APPLICATION_JSON is a genuine dependency of broadcast_status_change below;
-# every other satellite symbol moved to direct canonical imports at call sites.
-from extractor.request_utils import APPLICATION_JSON
 
 # ── Dual-Write Audit Log Helper ──────────────────────────────────────────────
 

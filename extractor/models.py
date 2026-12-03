@@ -6,8 +6,11 @@ from decimal import Decimal
 from typing import Any
 
 from django.contrib.auth.models import User
+from django.contrib.auth.signals import user_logged_in, user_logged_out
 from django.db import models
 from django.db.models import JSONField
+from django.db.models.signals import post_delete, post_save, pre_delete
+from django.dispatch import receiver
 
 from extractor.surreal_offline_store import is_offline
 from extractor.utils import KEY_CSRF_TRUSTED_ORIGINS
@@ -363,8 +366,6 @@ class MonthlySpendLog(models.Model):
 
 
 # ── Signal Receivers for Auth Event Auditing ──────────────────────────────────
-from django.contrib.auth.signals import user_logged_in, user_logged_out
-from django.dispatch import receiver
 
 
 @receiver(user_logged_in)
@@ -409,7 +410,6 @@ def log_user_logout(sender, request, user, **kwargs):
 
 
 # ── Signal Receivers for SurrealDB RAG Cache Invalidation ────────────────────
-from django.db.models.signals import post_delete, post_save, pre_delete
 
 
 def purge_rag_cache():

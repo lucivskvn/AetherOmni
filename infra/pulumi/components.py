@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import pulumi
 import pulumi_gcp as gcp
 
@@ -97,9 +99,6 @@ class ComplianceBucket(pulumi.ComponentResource):
         self.name = self.bucket.name
         self.url = self.bucket.url
         self.register_outputs({"bucket_name": self.bucket.name, "bucket_url": self.bucket.url})
-
-
-from dataclasses import dataclass
 
 
 @dataclass(frozen=True)

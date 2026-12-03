@@ -538,7 +538,7 @@ def _abort_inflight_processing(doc, doc_uuid, surreal_db) -> None:
         try:
             from extractor.cloud_tasks import abort_inflight_document
 
-            abort_inflight_document(doc_uuid, owner_id=view_common.doc_owner_id(doc))
+            abort_inflight_document(doc_uuid, owner_id=view_common.doc_owner_id(doc), db=surreal_db)
         except Exception as abort_err:
             logger.debug("[Bulk Delete] Could not cancel in-flight doc %s: %s", doc_uuid, abort_err)
 

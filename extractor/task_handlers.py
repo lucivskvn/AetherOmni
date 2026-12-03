@@ -17,6 +17,8 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
+import threading
+from collections.abc import Callable
 from datetime import UTC, timedelta
 
 from django.conf import settings
@@ -58,9 +60,6 @@ GOOGLE_TASKS_IP_CIDRS = [
     "130.211.0.0/22",  # NOSONAR python:S1313 -- Google Cloud Load Balancers and internal egress
     "35.191.0.0/16",  # NOSONAR python:S1313 -- Google Cloud health check probes and internal CIDR
 ]
-
-import threading
-from collections.abc import Callable
 
 _TASK_REGISTRY: dict[str, Callable] = {}
 TASK_REGISTRY = _TASK_REGISTRY

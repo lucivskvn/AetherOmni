@@ -551,6 +551,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         mock_exists.assert_called_once_with("uploads/test.pdf")
         mock_delete.assert_called_once_with("uploads/test.pdf")
 
+    @patch("extractor.utils.broadcast_status_change")
     @patch("extractor.tasks_maintenance.broadcast_status_change")
     @patch("extractor.cloud_tasks.cancel_document_task")
     @patch("extractor.tasks_maintenance.log_audit_event")
@@ -558,7 +559,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
     @patch("extractor.surreal_db.delete_chunks")
     @patch("extractor.surreal_db.delete_document")
     def test_cleanup_single_expired_doc_cancels_inflight_task(
-        self, mock_del_doc, mock_del_chunks, mock_del_file, mock_log_audit, mock_cancel_task, mock_bcast
+        self, mock_del_doc, mock_del_chunks, mock_del_file, mock_log_audit, mock_cancel_task, mock_bcast_maint, mock_bcast_utils
     ):
         from extractor.tasks_maintenance import _cleanup_single_expired_doc
 
@@ -577,8 +578,8 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         cleaned = _cleanup_single_expired_doc(doc, hash_counts, mock_db)
         self.assertTrue(cleaned)
         mock_cancel_task.assert_called_once_with("doc-inflight-789", {"cloud_task_name": "task-abc"})
-        mock_bcast.assert_any_call("doc-inflight-789", "FAILED", owner_id="supabase-user-uuid-111")
-        mock_bcast.assert_any_call("doc-inflight-789", "DELETED", owner_id="supabase-user-uuid-111")
+        mock_bcast_utils.assert_any_call("doc-inflight-789", "FAILED", owner_id="supabase-user-uuid-111")
+        mock_bcast_maint.assert_any_call("doc-inflight-789", "DELETED", owner_id="supabase-user-uuid-111")
 
     @patch("extractor.surreal_db._run")
     @patch("extractor.surreal_db._first_result", return_value=None)

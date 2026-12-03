@@ -24,6 +24,7 @@ from typing import Any, cast
 from django.conf import settings
 from google.cloud import tasks_v2
 
+from extractor.deployment import get_gcp_project_details
 from extractor.document_record import DocumentRecord
 from extractor.surreal_offline_store import is_offline
 from extractor.task_state import (
@@ -35,8 +36,6 @@ from extractor.task_state import (
 
 logger = logging.getLogger(__name__)
 _LOG_FORMAT = "[CloudTasks] %s"
-
-from extractor.deployment import get_gcp_project_details
 
 # ── Production: Google Cloud Tasks client (lazy singleton) ────────────────────
 _tasks_client = None
@@ -311,12 +310,18 @@ def abort_inflight_document(
     document: Mapping[str, Any] | None = None,
     *,
     owner_id: str | None = None,
+    db: Any | None = None,
 ) -> None:
-    """Cancel queued work for an in-flight document and broadcast FAILED."""
+    """Cancel queued work for an in-flight document and broadcast FAILED.
+
+    ``db`` is the surreal_db module (or test double) used for the fresh
+    document fetch; it defaults to the real facade for production callers.
+    """
     from extractor import surreal_db
     from extractor.models import DocumentStatus
     from extractor.utils import broadcast_status_change
 
-    raw_document = surreal_db.get_document(doc_uuid) or dict(document or {})
+    store = db if db is not None else surreal_db
+    raw_document = store.get_document(doc_uuid) or dict(document or {})
     cancel_document_task(doc_uuid, raw_document)
     broadcast_status_change(str(doc_uuid), DocumentStatus.FAILED, owner_id=owner_id)

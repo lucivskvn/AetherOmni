@@ -73,7 +73,7 @@ def _abort_inflight_expired_doc(doc: dict, doc_uuid: str, surreal_db) -> None:
         try:
             from extractor.cloud_tasks import abort_inflight_document
 
-            abort_inflight_document(doc_uuid, doc, owner_id=doc.get("uploaded_by_id"))
+            abort_inflight_document(doc_uuid, doc, owner_id=doc.get("uploaded_by_id"), db=surreal_db)
         except Exception as abort_err:
             logger.debug("[Cron] Could not cancel in-flight expired doc %s: %s", doc_uuid, abort_err)
 
