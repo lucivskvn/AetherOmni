@@ -1,0 +1,108 @@
+"""Direct unit tests for extractor.surreal_chunks pure helpers and offline paths."""
+
+from django.test import SimpleTestCase, override_settings
+
+from extractor import surreal_chunks, surreal_offline_store
+
+
+class TransactionFlagTests(SimpleTestCase):
+    def test_bool_passthrough(self):
+        self.assertTrue(surreal_chunks._transaction_flag(True))
+        self.assertFalse(surreal_chunks._transaction_flag(False))
+
+    def test_dict_result_bool(self):
+        self.assertTrue(surreal_chunks._transaction_flag([{"result": True}]))
+        self.assertFalse(surreal_chunks._transaction_flag([{"status": "OK", "result": False}]))
+
+    def test_dict_return_list_bool(self):
+        self.assertTrue(surreal_chunks._transaction_flag([{"RETURN": [True]}]))
+
+    def test_no_flag_returns_false(self):
+        self.assertFalse(surreal_chunks._transaction_flag([{"result": "rows"}]))
+        self.assertFalse(surreal_chunks._transaction_flag(None))
+
+
+class ParseChunkCountsTests(SimpleTestCase):
+    def test_counts_and_defaults(self):
+        out = surreal_chunks._parse_chunk_counts(
+            [{"doc_uuid": "a", "n": 3}, {"doc_uuid": "b", "n": 1}, {"n": 9}], ["a", "b", "c"]
+        )
+        self.assertEqual(out, {"a": 3, "b": 1, "c": 0})
+
+
+class Bm25TermTests(SimpleTestCase):
+    def test_terms_split_and_dedupe(self):
+        terms = surreal_chunks._bm25_query_terms("The the Quick, brown fox!")
+        self.assertEqual(terms, ["The", "Quick", "brown", "fox"])
+
+    def test_short_tokens_dropped_and_max_terms(self):
+        terms = surreal_chunks._bm25_query_terms("a bb cc dd ee ff gg hh ii jj", max_terms=3)
+        self.assertEqual(terms, ["bb", "cc", "dd"])
+
+    def test_empty_query(self):
+        self.assertEqual(surreal_chunks._bm25_query_terms("   "), [])
+
+
+class RankBm25RowsTests(SimpleTestCase):
+    def test_ranks_by_term_coverage(self):
+        rows = [
+            {"content": "alpha only"},
+            {"content": "alpha beta gamma"},
+            {"content": "unrelated"},
+        ]
+        out = surreal_chunks._rank_bm25_rows(rows, ["alpha", "beta"], limit=2)
+        self.assertEqual(out[0]["content"], "alpha beta gamma")
+        self.assertEqual(len(out), 2)
+
+    def test_no_terms_preserves_order(self):
+        rows = [{"content": "x"}, {"content": "y"}]
+        self.assertEqual(surreal_chunks._rank_bm25_rows(rows, [], limit=1), rows[:1])
+
+
+class ValidEmbeddingDimTests(SimpleTestCase):
+    def test_accepts_768_list(self):
+        self.assertTrue(surreal_chunks._valid_embedding_dim([0.0] * 768))
+
+    def test_rejects_wrong_dim_and_non_list(self):
+        self.assertFalse(surreal_chunks._valid_embedding_dim([0.0] * 767))
+        self.assertFalse(surreal_chunks._valid_embedding_dim("embedding"))
+        self.assertFalse(surreal_chunks._valid_embedding_dim([]))
+
+
+@override_settings(SURREALDB_OFFLINE=True)
+class OfflineChunkStoreTests(SimpleTestCase):
+    def setUp(self):
+        surreal_offline_store.offline_chunks.clear()
+
+    def tearDown(self):
+        surreal_offline_store.offline_chunks.clear()
+
+    def test_offline_chunk_roundtrip(self):
+        payloads = [{"doc_uuid": "d1", "chunk_index": 0, "content": "hello"}]
+        surreal_chunks.recreate_chunks("d1", payloads)
+        self.assertEqual(len(surreal_chunks.get_document_chunks("d1")), 1)
+        self.assertEqual(surreal_chunks.count_document_chunks("d1"), 1)
+
+    def test_offline_delete_chunks(self):
+        surreal_chunks.recreate_chunks("d1", [{"doc_uuid": "d1", "chunk_index": 0, "content": "x"}])
+        surreal_chunks.delete_chunks("d1")
+        self.assertEqual(surreal_chunks.count_document_chunks("d1"), 0)
+
+    def test_offline_clone_chunks(self):
+        surreal_chunks.recreate_chunks("src", [{"doc_uuid": "src", "chunk_index": 0, "content": "x"}])
+        surreal_chunks.clone_chunks("src", "dst")
+        cloned = surreal_chunks.get_document_all_chunks("dst")
+        self.assertEqual(len(cloned), 1)
+        self.assertEqual(cloned[0]["doc_uuid"], "dst")
+
+    def test_offline_bm25_search(self):
+        surreal_chunks.recreate_chunks(
+            "d1",
+            [
+                {"doc_uuid": "d1", "chunk_index": 0, "content": "alpha beta content"},
+                {"doc_uuid": "d1", "chunk_index": 1, "content": "gamma delta"},
+            ],
+        )
+        results = surreal_chunks.search_chunks_bm25("alpha beta", limit=5)
+        self.assertTrue(results)
+        self.assertEqual(results[0]["content"], "alpha beta content")
