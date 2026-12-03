@@ -119,7 +119,7 @@ class Command(BaseCommand):
 
     def _find_files(self, sources_dir):
         """Scan for supported document files."""
-        from extractor.views import ALLOWED_UPLOAD_EXTENSIONS
+        from extractor.file_ingest import ALLOWED_UPLOAD_EXTENSIONS
 
         supported_extensions = {f".{ext}" for ext in ALLOWED_UPLOAD_EXTENSIONS}
         files_to_ingest = []

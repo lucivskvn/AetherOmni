@@ -45,6 +45,36 @@ _LOCAL_MAX_MARKDOWN_BYTES: int = 16 * 1024 * 1024
 _EMPTY_JSON_DOCUMENT = object()
 _LOCAL_MAX_PDF_PAGES: int = 600
 
+# Canonical video upload extensions (dotted, lowercase). Single source of truth:
+# upload allowlist, task routing, and MIME mapping all derive from this so the
+# sets cannot drift apart.
+VIDEO_FILE_EXTENSIONS: tuple[str, ...] = (".mp4", ".mov", ".m4v", ".webm")
+
+# NOTE: ".zip" is intentionally absent — validate_zip()/safe_extract() below are
+# currently unwired helpers. If ZIP upload is ever added, both guards MUST be
+# applied at extraction time (AUD-380).
+ALLOWED_UPLOAD_EXTENSIONS = {
+    "pdf",
+    "png",
+    "jpg",
+    "jpeg",
+    "webp",
+    "gif",
+    "tiff",
+    "heic",
+    "heif",
+    "csv",
+    "txt",
+    "md",
+    "markdown",
+    "json",
+    "docx",
+    "doc",
+    "xlsx",
+    "xls",
+    *(ext.lstrip(".") for ext in VIDEO_FILE_EXTENSIONS),
+}
+
 
 def _verify_actual_uncompressed_size(zf: zipfile.ZipFile, limit: int, label: str) -> None:
     """Stream-decompress every member and enforce the limit on REAL bytes.

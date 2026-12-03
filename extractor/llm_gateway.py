@@ -31,6 +31,7 @@ import httpx
 from django.conf import settings
 from django.utils import timezone
 
+from extractor.file_ingest import VIDEO_FILE_EXTENSIONS  # noqa: F401
 from extractor.surreal_offline_store import is_offline
 from extractor.task_state import PROCESS_DOCUMENT_TASK, REEMBED_DOCUMENT_TASK  # noqa: F401
 
@@ -40,10 +41,8 @@ MODEL_GEMINI_FLASH_LITE = "gemini-2.5-flash-lite"
 MODEL_GEMINI_FLASH = "gemini-2.5-flash"
 MODEL_GEMINI_PRO = "gemini-2.5-pro"
 
-# Canonical video upload extensions (dotted, lowercase) and their Gemini MIME types.
-# Single source of truth: views.py allowlist, tasks.py routing, and MIME mapping
-# all derive from this so the sets cannot drift apart.
-VIDEO_FILE_EXTENSIONS: tuple[str, ...] = (".mp4", ".mov", ".m4v", ".webm")
+# Canonical video extensions live in file_ingest (re-exported above); their
+# Gemini MIME types stay here with the LLM routing that consumes them.
 VIDEO_MIME_TYPES: dict[str, str] = {
     ".mp4": "video/mp4",
     ".mov": "video/quicktime",

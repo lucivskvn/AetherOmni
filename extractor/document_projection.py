@@ -19,7 +19,7 @@ from django.core.exceptions import ValidationError
 from extractor.surreal_offline_store import is_offline
 from extractor.utils import parse_datetime
 
-logger = logging.getLogger("extractor.views")
+logger = logging.getLogger(__name__)
 
 
 def extract_clean_doc_uuid(doc_or_id: Any) -> str:

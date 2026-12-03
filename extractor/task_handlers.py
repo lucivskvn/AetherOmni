@@ -73,7 +73,7 @@ def _register():
                 _TASK_REGISTRY.update(
                     {
                         PROCESS_DOCUMENT_TASK: tasks.process_document_task,
-                        "reembed_document": tasks.reembed_edited_document_task,
+                        REEMBED_DOCUMENT_TASK: tasks.reembed_edited_document_task,
                         "cleanup_expired_documents": tasks_maintenance.cleanup_expired_documents_task,
                         "reap_stale_tasks": tasks_maintenance.reap_stale_tasks,
                         "store_user_memory": tasks_maintenance.store_user_memory_task,

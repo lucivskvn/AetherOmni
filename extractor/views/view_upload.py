@@ -14,8 +14,11 @@ from django.views import View
 import extractor.views.view_common as view_common
 from extractor import surreal_db
 from extractor.document_record import DocumentRecord
-from extractor.file_ingest import calculate_file_sha256
-from extractor.llm_gateway import VIDEO_FILE_EXTENSIONS
+from extractor.file_ingest import (
+    ALLOWED_UPLOAD_EXTENSIONS,
+    VIDEO_FILE_EXTENSIONS,
+    calculate_file_sha256,
+)
 from extractor.models import AuditAction, DocumentStatus
 from extractor.request_utils import get_client_ip
 from extractor.task_state import IN_FLIGHT_STATUSES, PENDING_OPERATION, PROCESS_DOCUMENT_TASK
@@ -26,31 +29,6 @@ logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 # Aggregate batch cap: Cloud Run rejects requests over ~32MB before Django
 # runs, so an unbounded multi-file POST surfaces as an opaque platform 413.
 MAX_UPLOAD_BATCH_SIZE = 20
-
-# NOTE: ".zip" is intentionally absent — validate_zip()/safe_extract() in
-# file_ingest.py are currently unwired helpers. If ZIP upload is ever added,
-# both guards MUST be applied at extraction time (AUD-380).
-ALLOWED_UPLOAD_EXTENSIONS = {
-    "pdf",
-    "png",
-    "jpg",
-    "jpeg",
-    "webp",
-    "gif",
-    "tiff",
-    "heic",
-    "heif",
-    "csv",
-    "txt",
-    "md",
-    "markdown",
-    "json",
-    "docx",
-    "doc",
-    "xlsx",
-    "xls",
-    *(ext.lstrip(".") for ext in VIDEO_FILE_EXTENSIONS),
-}
 
 
 def _upload_title_from_filename(orig_name: str) -> str:
