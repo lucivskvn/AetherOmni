@@ -304,9 +304,7 @@ class TaskHandlersTestCase(TestCase):
             task_handlers.TASK_REGISTRY.pop("failing_task", None)
 
     def test_expand_audiences(self):
-        audiences = oidc._expand_audiences(
-            ["https://example.com/tasks/test", "https://example.com/tasks/test/"]
-        )
+        audiences = oidc._expand_audiences(["https://example.com/tasks/test", "https://example.com/tasks/test/"])
         self.assertIn("https://example.com/tasks/test", audiences)
         self.assertIn("https://example.com/tasks/test/", audiences)
 

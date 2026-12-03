@@ -50,7 +50,7 @@ def upsert_rag_cache(
         "  expires_at: $expires_at"
         "};"
     )
-    surreal_db._run(
+    surreal_db.run(
         sql,
         {
             "user_id": user_id,
@@ -83,8 +83,8 @@ def search_rag_cache_hnsw(
             "LIMIT $limit;",
         ]
     )
-    results = surreal_db._first_result(
-        surreal_db._run(
+    results = surreal_db.first_result(
+        surreal_db.run(
             sql,
             {
                 "user_id": user_id,
@@ -111,7 +111,7 @@ def purge_all_rag_cache() -> None:
     """Delete all entries from rag_cache table."""
     from extractor import surreal_db
 
-    surreal_db._run("DELETE FROM rag_cache;")
+    surreal_db.run("DELETE FROM rag_cache;")
 
 
 def _purge_expired_table(table: str, *, reap_null_expires_at: bool = False) -> int:
@@ -138,8 +138,8 @@ def _purge_expired_table(table: str, *, reap_null_expires_at: bool = False) -> i
         "RETURN $c;"
         "COMMIT TRANSACTION;"
     )
-    res = surreal_db._run(sql)
-    surreal_db._check_surreal_error(res)
+    res = surreal_db.run(sql)
+    surreal_db.check_surreal_error(res)
     found = _find_purge_count(res)
     return found if found is not None else 0
 
@@ -171,4 +171,4 @@ def delete_rag_cache_for_document(doc_uuid: str) -> None:
 
     if is_offline():
         return
-    surreal_db._run("DELETE FROM rag_cache WHERE $doc_uuid INSIDE sources;", {"doc_uuid": str(doc_uuid)})
+    surreal_db.run("DELETE FROM rag_cache WHERE $doc_uuid INSIDE sources;", {"doc_uuid": str(doc_uuid)})

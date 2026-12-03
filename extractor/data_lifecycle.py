@@ -34,7 +34,7 @@ def purge_all() -> None:
     documents = surreal_db.list_documents()
     if not all(surreal_audit._flush_document_cost(document) for document in documents):
         raise RuntimeError("Document costs could not be recorded; purge aborted.")
-    surreal_db._run(
+    surreal_db.run(
         "DELETE FROM documents; DELETE FROM chunks; DELETE FROM rag_cache; DELETE FROM user_memories; "
         "DELETE FROM source; DELETE FROM anchor; DELETE FROM anchored_in; "
         "DELETE FROM crystal; DELETE FROM grounded_in; "

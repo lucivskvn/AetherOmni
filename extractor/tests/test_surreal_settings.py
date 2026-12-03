@@ -24,7 +24,7 @@ class OfflineSettingsTests(TestCase):
         self.assertIsInstance(result, dict)
 
     def test_save_filters_disallowed_keys(self):
-        with patch("extractor.surreal_db._settings_to_dict", side_effect=lambda s: {"saved": True}):
+        with patch("extractor.surreal_db.settings_to_dict", side_effect=lambda s: {"saved": True}):
             result = surreal_settings.save_system_settings(
                 {"monthly_budget_usd": 42.0, "openrouter_api_key": "should-be-dropped"}
             )
@@ -38,7 +38,7 @@ class OnlineSettingsCacheTests(SimpleTestCase):
 
         cache.set(surreal_settings._SYSTEM_SETTINGS_CACHE_KEY, {"monthly_budget_usd": 5.0}, 30)
         try:
-            with patch("extractor.surreal_db._run") as mock_run:
+            with patch("extractor.surreal_db.run") as mock_run:
                 result = surreal_settings.get_system_settings()
             mock_run.assert_not_called()
             self.assertEqual(result["monthly_budget_usd"], 5.0)
@@ -51,8 +51,8 @@ class OnlineSettingsCacheTests(SimpleTestCase):
         cache.set(surreal_settings._SYSTEM_SETTINGS_CACHE_KEY, {"stale": True}, 30)
         try:
             with (
-                patch("extractor.surreal_db._run", return_value=[[{"monthly_budget_usd": 9.0}]]),
-                patch("extractor.surreal_db._first_result", side_effect=lambda r: r[0]),
+                patch("extractor.surreal_db.run", return_value=[[{"monthly_budget_usd": 9.0}]]),
+                patch("extractor.surreal_db.first_result", side_effect=lambda r: r[0]),
             ):
                 surreal_settings.save_system_settings({"monthly_budget_usd": 9.0})
             self.assertIsNone(cache.get(surreal_settings._SYSTEM_SETTINGS_CACHE_KEY))

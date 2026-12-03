@@ -52,8 +52,8 @@ class RateLimitResultParsingTests(SimpleTestCase):
 class MonthlySpendLedgerTests(SimpleTestCase):
     def test_monthly_spend_ledger_total_empty_result(self):
         with (
-            patch("extractor.surreal_db._run", return_value=[]),
-            patch("extractor.surreal_db._first_result", return_value=[]),
+            patch("extractor.surreal_db.run", return_value=[]),
+            patch("extractor.surreal_db.first_result", return_value=[]),
         ):
             self.assertEqual(
                 surreal_audit.monthly_spend_ledger_total(2026, 1),
@@ -63,8 +63,8 @@ class MonthlySpendLedgerTests(SimpleTestCase):
     def test_monthly_spend_ledger_total_sums_row(self):
         row = {"cost_usd": 1.5, "input_tokens": 100, "output_tokens": 50}
         with (
-            patch("extractor.surreal_db._run", return_value=[{"result": [row]}]),
-            patch("extractor.surreal_db._first_result", return_value=[row]),
+            patch("extractor.surreal_db.run", return_value=[{"result": [row]}]),
+            patch("extractor.surreal_db.first_result", return_value=[row]),
         ):
             self.assertEqual(
                 surreal_audit.monthly_spend_ledger_total(2026, 1),
@@ -72,11 +72,11 @@ class MonthlySpendLedgerTests(SimpleTestCase):
             )
 
     def test_monthly_spend_ledger_total_run_failure_returns_none(self):
-        with patch("extractor.surreal_db._run", side_effect=RuntimeError("db down")):
+        with patch("extractor.surreal_db.run", side_effect=RuntimeError("db down")):
             self.assertIsNone(surreal_audit.monthly_spend_ledger_total(2026, 1))
 
     def test_monthly_spend_ledger_add_coerces_params(self):
-        with patch("extractor.surreal_db._run", return_value=[{"result": []}]) as mock_run:
+        with patch("extractor.surreal_db.run", return_value=[{"result": []}]) as mock_run:
             self.assertTrue(
                 surreal_audit.monthly_spend_ledger_add(
                     "2026", month="1", cost_usd="2.5", input_tokens="10", output_tokens="20"
@@ -90,7 +90,7 @@ class MonthlySpendLedgerTests(SimpleTestCase):
         self.assertEqual(params["output_tokens"], 20)
 
     def test_monthly_spend_ledger_add_failure_returns_false(self):
-        with patch("extractor.surreal_db._run", side_effect=RuntimeError("db down")):
+        with patch("extractor.surreal_db.run", side_effect=RuntimeError("db down")):
             self.assertFalse(
                 surreal_audit.monthly_spend_ledger_add(2026, month=1, cost_usd=1.0, input_tokens=1, output_tokens=1)
             )

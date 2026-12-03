@@ -240,7 +240,7 @@ class AuditLog(models.Model):
         ordering = ["-created_at"]
 
     # SEC-06 fix: expose `timestamp` as a property alias for `created_at` so that
-    # _audit_log_to_dict() serialising key "timestamp" does not cause AttributeError
+    # audit_log_to_dict() serialising key "timestamp" does not cause AttributeError
     # in consumers. The underlying DB column remains `created_at`.
     @property
     def timestamp(self):
@@ -483,8 +483,8 @@ def _delete_orphaned_document_blob(instance) -> None:
                 SourceDocument.objects.filter(file_hash=instance.file_hash).exclude(pk=instance.pk).exists()
             )
         else:
-            rows = surreal_db._first_result(
-                surreal_db._run(
+            rows = surreal_db.first_result(
+                surreal_db.run(
                     "SELECT count() AS n FROM documents WHERE file_hash = $h AND doc_uuid != $u GROUP ALL;",
                     {"h": instance.file_hash, "u": str(instance.uuid)},
                 )

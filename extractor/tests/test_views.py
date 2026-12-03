@@ -896,7 +896,9 @@ class DynamicCsrfMiddlewareTestCase(TestCase):
         request = factory.get("/")
         middleware = DynamicCsrfTrustedOriginsMiddleware(lambda req: "ok")
 
-        with patch("extractor.models.SystemSettings.get_or_create_settings", side_effect=RuntimeError("DB unreachable")):
+        with patch(
+            "extractor.models.SystemSettings.get_or_create_settings", side_effect=RuntimeError("DB unreachable")
+        ):
             response = middleware(request)
             self.assertEqual(response, "ok")
 
@@ -1106,8 +1108,8 @@ class StableSupabaseIdentityTestCase(TestCase):
         )
 
     @patch("extractor.views.view_common.build_users_map")
-    @patch("extractor.surreal_db._run")
-    @patch("extractor.surreal_db._first_result")
+    @patch("extractor.surreal_db.run")
+    @patch("extractor.surreal_db.first_result")
     @patch("extractor.surreal_db.get_document")
     @patch("extractor.surreal_db.get_documents")
     def test_surreal_audit_logs_batch_fetches_documents(

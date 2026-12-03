@@ -162,7 +162,7 @@ def _fetch_expired_docs_offline(now, surreal_db):
 
 def _fetch_expired_docs_surreal(now_str, surreal_db):
     expired_sql = "SELECT * FROM documents WHERE expires_at <= <datetime> $now;"
-    expired_docs = surreal_db._first_result(surreal_db._run(expired_sql, {"now": now_str}))
+    expired_docs = surreal_db.first_result(surreal_db.run(expired_sql, {"now": now_str}))
 
     if not expired_docs:
         return [], {}
@@ -173,7 +173,7 @@ def _fetch_expired_docs_surreal(now_str, surreal_db):
         count_sql = (
             "SELECT file_hash, count() AS n FROM documents WHERE file_hash IN $expired_hashes GROUP BY file_hash;"
         )
-        res = surreal_db._first_result(surreal_db._run(count_sql, {"expired_hashes": list(expired_hashes)}))
+        res = surreal_db.first_result(surreal_db.run(count_sql, {"expired_hashes": list(expired_hashes)}))
         if res:
             for row in res:
                 hash_counts[row.get("file_hash")] = row.get("n", 0)
@@ -188,8 +188,8 @@ def _fetch_stale_docs(stale_threshold, stale_threshold_str, surreal_db):
         stale_qs = SourceDocument.objects.filter(status__in=IN_FLIGHT_STATUSES, updated_at__lte=stale_threshold)
         return [surreal_db.model_to_dict(d) for d in stale_qs]
     stale_sql = "SELECT * FROM documents WHERE status INSIDE $states AND updated_at <= <datetime> $threshold;"
-    return surreal_db._first_result(
-        surreal_db._run(stale_sql, {"states": IN_FLIGHT_STATUSES, "threshold": stale_threshold_str})
+    return surreal_db.first_result(
+        surreal_db.run(stale_sql, {"states": IN_FLIGHT_STATUSES, "threshold": stale_threshold_str})
     )
 
 

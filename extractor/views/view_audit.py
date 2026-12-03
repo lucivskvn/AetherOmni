@@ -220,7 +220,7 @@ def _get_surreal_audit_logs(request, is_staff_or_superuser, action_filter, user_
     row_limit = 5000 if (action_filter or user_query or search_query) else 500
     sql += f" ORDER BY timestamp DESC LIMIT {row_limit};"
 
-    raw_logs = surreal_db._first_result(surreal_db._run(sql, params))
+    raw_logs = surreal_db.first_result(surreal_db.run(sql, params))
 
     user_ids = {rl.get("user_id") for rl in raw_logs if rl.get("user_id")}
     users_map = view_common.build_users_map(user_ids, fallback_user=request.user)

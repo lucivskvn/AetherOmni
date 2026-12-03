@@ -67,7 +67,7 @@ def check_rate_limit_atomic(key: str, max_requests: int, *, window_seconds: int 
         last_exc: Exception | None = None
         for _attempt in range(2):
             try:
-                res = surreal_db._run(sql, params)
+                res = surreal_db.run(sql, params)
                 decision = _parse_rate_limit_transaction_result(res, max_requests)
                 break
             except Exception as exc:
@@ -125,7 +125,7 @@ def _parse_rate_limit_transaction_result(res: Any, max_requests: int) -> bool | 
         if isinstance(stmt, bool):
             return stmt
         if isinstance(stmt, dict):
-            surreal_db._check_surreal_error(stmt)
+            surreal_db.check_surreal_error(stmt)
             result = stmt.get("result")
             if _is_bool_decision(result):
                 return _extract_stmt_decision(result, max_requests)

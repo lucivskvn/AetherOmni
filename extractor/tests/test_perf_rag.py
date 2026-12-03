@@ -6,7 +6,7 @@ from extractor.rag import ensure_document_chunks_loaded
 
 
 class RagPerformanceTestCase(TestCase):
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.run")
     def test_ensure_chunks_loaded_single_uuid(self, mock_run):
         # 1. Single UUID (string) should query database once
         mock_run.return_value = [
@@ -17,7 +17,7 @@ class RagPerformanceTestCase(TestCase):
         ensure_document_chunks_loaded(doc_uuid)
         self.assertEqual(mock_run.call_count, 1)
 
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.run")
     def test_ensure_chunks_loaded_optimized_bulk(self, mock_run):
         # 2. Multiple UUIDs should query database exactly once (solving N+1!)
         mock_run.return_value = [

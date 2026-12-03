@@ -355,8 +355,8 @@ class DurableDeliveryTests(SimpleTestCase):
         )
 
     @override_settings(SURREALDB_OFFLINE=False)
-    @patch("extractor.surreal_db._first_result", return_value=[])
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.first_result", return_value=[])
+    @patch("extractor.surreal_db.run")
     def test_worker_writes_are_fenced_by_identity_and_cancellation(self, run, _result):
         token = surreal_db.document_task_name.set("task-1")
         try:

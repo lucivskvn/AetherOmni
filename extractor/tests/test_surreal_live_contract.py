@@ -120,7 +120,7 @@ class SurrealLiveContractTests(SimpleTestCase):
     def _insert(self, table: str, fields: dict) -> None:
         assignments = ", ".join(f"{k}: ${k}" for k in fields)
         sql = f"CREATE {table} CONTENT {{ {assignments} }};"
-        sdb._check_surreal_error(sdb._run(sql, fields))
+        sdb.check_surreal_error(sdb.run(sql, fields))
 
     def _create_source(self, source_id: str, owner_id: str) -> None:
         self._insert(
@@ -184,8 +184,8 @@ class SurrealLiveContractTests(SimpleTestCase):
         self._create_source(source_id, self.owner_a)
         self.assertFalse(sdb.tombstone_source(source_id, self.owner_b))
         self.assertTrue(sdb.tombstone_source(source_id, self.owner_a))
-        rows = sdb._first_result(
-            sdb._run("SELECT gcs_status, gcs_uri FROM source WHERE source_id = $sid;", {"sid": source_id})
+        rows = sdb.first_result(
+            sdb.run("SELECT gcs_status, gcs_uri FROM source WHERE source_id = $sid;", {"sid": source_id})
         )
         self.assertEqual(rows[0]["gcs_status"], "purged")
         self.assertEqual(rows[0]["gcs_uri"], "")
@@ -226,8 +226,8 @@ class SurrealLiveContractTests(SimpleTestCase):
             )
         )
         self.assertEqual(crystal["status"], "verified")
-        edges = sdb._first_result(
-            sdb._run(
+        edges = sdb.first_result(
+            sdb.run(
                 "SELECT out AS target FROM grounded_in WHERE in = type::record('crystal', $cid);",
                 {"cid": crystal_id},
             )
@@ -268,7 +268,7 @@ class SurrealLiveContractTests(SimpleTestCase):
         self.assertTrue(
             sdb.update_attempt_rating(session_id=session_id, item_id=item_id, owner_id=self.owner_a, rating=4)
         )
-        rows = sdb._first_result(sdb._run("SELECT rating FROM attempt WHERE attempt_id = $aid;", {"aid": attempt_id}))
+        rows = sdb.first_result(sdb.run("SELECT rating FROM attempt WHERE attempt_id = $aid;", {"aid": attempt_id}))
         self.assertEqual(rows[0]["rating"], 4)
 
     def test_get_anchors_by_ids_tenant_isolation(self) -> None:

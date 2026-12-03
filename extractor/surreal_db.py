@@ -50,7 +50,7 @@ document_task_name: ContextVar[str] = ContextVar("document_task_name", default="
 # this facade re-exports only the public surreal_* surface.
 
 
-def _parse_datetime_field(value: Any) -> datetime | str | int | float | None:
+def parse_datetime_field(value: Any) -> datetime | str | int | float | None:
     """Convert an ISO-8601 string to an aware datetime; return value unchanged if already datetime."""
     if isinstance(value, datetime):
         return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
@@ -101,7 +101,7 @@ def model_to_dict(doc) -> DocumentRecord:
     )
 
 
-def _settings_to_dict(settings_obj) -> SystemSettingsRecord:
+def settings_to_dict(settings_obj) -> SystemSettingsRecord:
     if not settings_obj:
         return {}
     return {
@@ -111,7 +111,7 @@ def _settings_to_dict(settings_obj) -> SystemSettingsRecord:
     }
 
 
-def _audit_log_to_dict(log) -> dict[str, Any]:
+def audit_log_to_dict(log) -> dict[str, Any]:
     if not log:
         return {}
     from extractor.utils import format_datetime
@@ -579,7 +579,7 @@ async def _async_run(sql: str, params: dict | None = None) -> list[dict]:
     raise RuntimeError(f"SurrealDB error after {_max_attempts} attempts: {last_exc}")
 
 
-def _run(sql: str, params: dict | None = None) -> list[dict]:
+def run(sql: str, params: dict | None = None) -> list[dict]:
 
     if is_offline():
         return [{"status": "OK", "result": []}]
@@ -587,10 +587,10 @@ def _run(sql: str, params: dict | None = None) -> list[dict]:
     return _submit_to_rpc_loop(_async_run(sql, params))
 
 
-def _check_surreal_error(obj: Any) -> None:
+def check_surreal_error(obj: Any) -> None:
     if isinstance(obj, list):
         for item in obj:
-            _check_surreal_error(item)
+            check_surreal_error(item)
         return
     if isinstance(obj, dict) and obj.get("status") == "ERR":
         detail = obj.get("detail") or obj.get("information") or "Unknown SurrealDB error"
@@ -605,10 +605,10 @@ def _as_result_list(val: Any) -> list[Any]:
     return val if isinstance(val, list) else ([val] if val is not None else [])
 
 
-def _first_result(results: Any) -> list[Any]:
+def first_result(results: Any) -> list[Any]:
     if not results:
         return []
-    _check_surreal_error(results)
+    check_surreal_error(results)
     if isinstance(results, list):
         if isinstance(results[0], dict) and "result" in results[0]:
             return _as_result_list(_result_payload(results[0]))
@@ -618,16 +618,16 @@ def _first_result(results: Any) -> list[Any]:
     return []
 
 
-def _last_non_null_result(results: Any) -> Any:
+def last_non_null_result(results: Any) -> Any:
     """Return the final non-None statement result from a multi-statement SurrealDB transaction."""
     if not results:
         return None
     if isinstance(results, dict):
-        _check_surreal_error(results)
+        check_surreal_error(results)
         return results.get("result") if "result" in results else results
     if not isinstance(results, list):
         return None
-    _check_surreal_error(results)
+    check_surreal_error(results)
     for item in reversed(results):
         val = item.get("result") if isinstance(item, dict) and "result" in item else item
         if val is not None:

@@ -79,8 +79,8 @@ class SurrealDBClientTestCase(TestCase):
         mock_surreal.assert_called_once()
 
     @override_settings(SURREALDB_OFFLINE=False)
-    @patch("extractor.surreal_db._run", side_effect=RuntimeError("database unavailable"))
-    def test_rate_limit_denies_when_surrealdb_is_unavailable(self, _run):
+    @patch("extractor.surreal_db.run", side_effect=RuntimeError("database unavailable"))
+    def test_rate_limit_denies_when_surrealdb_is_unavailable(self, run):
         self.assertFalse(surreal_db.check_rate_limit_atomic("user:123", max_requests=5))
 
     @override_settings(SURREALDB_OFFLINE=True)
@@ -112,7 +112,7 @@ class SurrealDBClientTestCase(TestCase):
         mock_add_cost.assert_called_once()
 
     @override_settings(SURREALDB_OFFLINE=False)
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.run")
     def test_online_cost_reconciliation_is_document_idempotent(self, mock_run):
         document = {
             "doc_uuid": "paid-document",
@@ -134,7 +134,7 @@ class SurrealDBClientTestCase(TestCase):
         self.assertFalse(surreal_audit._flush_document_cost({"created_at": 42, "cost_usd": 1.25}))
         mock_add_cost.assert_not_called()
 
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.run")
     @patch("extractor.surreal_audit._flush_document_cost", return_value=False)
     @patch("extractor.surreal_db.get_document", return_value={"cost_usd": 1.25, "created_at": "not-a-date"})
     def test_delete_document_proceeds_when_spend_cannot_flush_without_bricking(self, _mock_doc, _mock_flush, mock_run):
@@ -190,7 +190,7 @@ class SurrealDBClientTestCase(TestCase):
         self.assertEqual(results[0]["doc_uuid"], "00000000-0000-0000-0000-000000000000")
         mock_db.query_raw.assert_called_once()
 
-    @patch("extractor.surreal_db._run", return_value=[{"result": [{"memory_text": "prefers detail", "score": 0.1}]}])
+    @patch("extractor.surreal_db.run", return_value=[{"result": [{"memory_text": "prefers detail", "score": 0.1}]}])
     def test_search_user_memories_uses_knn_operator(self, mock_run):
         results = surreal_db.search_user_memories("user-1", [0.1] * 8, limit=5)
         sql = mock_run.call_args.args[0]
@@ -256,8 +256,8 @@ class SurrealDBClientTestCase(TestCase):
         self.assertIn("title", sql)
 
     @override_settings(DEBUG=True, SURREALDB_OFFLINE=False)
-    @patch("extractor.surreal_db._run", return_value=[{"result": [True]}])
-    def test_rate_limiting_flow(self, _run):
+    @patch("extractor.surreal_db.run", return_value=[{"result": [True]}])
+    def test_rate_limiting_flow(self, run):
 
         # First request allowed (initial entry created)
         allowed = surreal_db.check_rate_limit_atomic("user:123", max_requests=5)
@@ -265,7 +265,7 @@ class SurrealDBClientTestCase(TestCase):
 
     @override_settings(DEBUG=True, SURREALDB_OFFLINE=False)
     @patch(
-        "extractor.surreal_db._run",
+        "extractor.surreal_db.run",
         return_value=[
             {"status": "OK", "result": None},
             {"status": "OK", "result": None},
@@ -273,12 +273,12 @@ class SurrealDBClientTestCase(TestCase):
             {"status": "OK", "result": None},
         ],
     )
-    def test_rate_limiting_multi_statement_transaction(self, _run):
+    def test_rate_limiting_multi_statement_transaction(self, run):
         allowed = surreal_db.check_rate_limit_atomic("user:456", max_requests=10)
         self.assertTrue(allowed)
 
     @override_settings(SURREALDB_OFFLINE=False)
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.run")
     def test_purge_expired_kv_cache_counts_and_deletes_only_expired(self, mock_run):
         # AUD-375: count + delete now run in a single transaction.
         mock_run.return_value = [{"status": "OK", "result": [{"n": 7}]}]
@@ -292,7 +292,7 @@ class SurrealDBClientTestCase(TestCase):
         self.assertIn("DELETE FROM kv_cache", sql)
 
     @override_settings(SURREALDB_OFFLINE=False)
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.run")
     def test_purge_expired_rate_limits_counts_and_deletes_only_expired(self, mock_run):
         mock_run.return_value = [{"status": "OK", "result": [{"n": 3}]}]
 
@@ -395,7 +395,7 @@ class SurrealDBClientTestCase(TestCase):
 
         mock_surreal.side_effect = [mock_failing_db, mock_working_db]
 
-        res = surreal_db._run("SELECT * FROM test;")
+        res = surreal_db.run("SELECT * FROM test;")
         self.assertEqual(res, [{"result": [{"id": "1"}]}])
         self.assertEqual(mock_surreal.call_count, 2)
         mock_sleep.assert_called_once_with(1)
@@ -411,7 +411,7 @@ class SurrealDBClientTestCase(TestCase):
         mock_surreal.return_value = mock_failing_db
 
         with self.assertRaisesRegex(RuntimeError, "SurrealDB error after 3 attempts: TCP reset"):
-            surreal_db._run("SELECT * FROM test;")
+            surreal_db.run("SELECT * FROM test;")
 
         self.assertEqual(mock_surreal.call_count, 3)
         self.assertEqual(mock_sleep.call_count, 2)
@@ -421,7 +421,7 @@ class SurrealDBClientTestCase(TestCase):
     @patch("extractor.surreal_db.AsyncSurreal")
     def test_async_run_returns_every_statement_result(self, mock_surreal):
         """Regression: db.query() collapses to the first statement result,
-        hiding RETURN/COMMIT values inside transactions. _run must use
+        hiding RETURN/COMMIT values inside transactions. run must use
         query_raw so callers can read every per-statement result."""
         surreal_db._detected_ns = "korda"
         stmts = [
@@ -432,7 +432,7 @@ class SurrealDBClientTestCase(TestCase):
         mock_db = self._create_mock_db(stmts)
         mock_surreal.return_value = mock_db
 
-        res = surreal_db._run("BEGIN TRANSACTION; RETURN true; COMMIT TRANSACTION;")
+        res = surreal_db.run("BEGIN TRANSACTION; RETURN true; COMMIT TRANSACTION;")
 
         self.assertEqual(res, stmts)
         mock_db.query_raw.assert_called_once()
@@ -440,7 +440,7 @@ class SurrealDBClientTestCase(TestCase):
 
     @override_settings(SURREALDB_OFFLINE=False)
     @patch("extractor.surreal_db.recreate_chunks")
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.run")
     def test_clone_chunks_reads_one_source_generation(self, mock_run, recreate):
         # Clone uses a single atomic chunk read: paginated windows can straddle
         # a concurrent re-embed's delete+insert cycle and mix generations.
@@ -459,7 +459,7 @@ class SurrealDBClientTestCase(TestCase):
         self.assertEqual(cloned_chunks[-1]["chunk_index"], 500)
 
     @override_settings(SURREALDB_OFFLINE=False)
-    @patch("extractor.surreal_db._run", return_value=[{"result": []}])
+    @patch("extractor.surreal_db.run", return_value=[{"result": []}])
     def test_list_document_statuses_projects_light_fields(self, mock_run):
         self.assertEqual(surreal_db.list_document_statuses(user_id="user-1", limit=25), [])
         sql, params = mock_run.call_args.args

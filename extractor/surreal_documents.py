@@ -130,11 +130,11 @@ def create_document(data: dict) -> DocumentRecord:
     # as opaque strings, which would fail the schema's type-coercion check on INSERT.
     for dt_field in _DATETIME_FIELDS:
         if dt_field in payload:
-            payload[dt_field] = surreal_db._parse_datetime_field(payload[dt_field])
+            payload[dt_field] = surreal_db.parse_datetime_field(payload[dt_field])
     for k in payload:
         _validate_field_name(k)
     sql = "INSERT INTO documents $payload;"
-    rows = surreal_db._first_result(surreal_db._run(sql, {"payload": payload}))
+    rows = surreal_db.first_result(surreal_db.run(sql, {"payload": payload}))
     return rows[0] if rows else {}
 
 
@@ -224,9 +224,8 @@ def _offline_update_values(data, user_model):
     # Restrict to the shared SurrealDB writable vocabulary (mapped onto Django
     # field/attnames) so both backends accept exactly the same key set.
     valid_fields = (
-        ({field.name for field in SourceDocument._meta.fields} | {field.attname for field in SourceDocument._meta.fields})
-        & VALID_DOCUMENT_FIELDS
-    )
+        {field.name for field in SourceDocument._meta.fields} | {field.attname for field in SourceDocument._meta.fields}
+    ) & VALID_DOCUMENT_FIELDS
     values = {}
     for key, value in data.items():
         # Match the Surreal leg's `v is not None` filter: plain None values are
@@ -326,7 +325,7 @@ def _update_document_surreal(doc_uuid, data) -> DocumentRecord:
         condition = " AND cloud_task_name = $expected_task AND cancel_requested != true"
         params["expected_task"] = task_name
     sql = f"UPDATE documents SET {', '.join(set_parts)} WHERE doc_uuid = $doc_uuid{condition};"  # nosec B608 # noqa: S608
-    rows = surreal_db._first_result(surreal_db._run(sql, params))
+    rows = surreal_db.first_result(surreal_db.run(sql, params))
     return rows[0] if rows else {}
 
 
@@ -368,7 +367,7 @@ def touch_document(doc_uuid: str, *, expected_task: str = "") -> bool:
         condition = " AND cloud_task_name = $expected_task AND cancel_requested != true"
         params["expected_task"] = expected_task
     sql = f"UPDATE documents SET updated_at = time::now() WHERE doc_uuid = $doc_uuid{condition};"  # nosec B608 # noqa: S608
-    return bool(surreal_db._first_result(surreal_db._run(sql, params)))
+    return bool(surreal_db.first_result(surreal_db.run(sql, params)))
 
 
 def _conditional_update_document_offline(doc_uuid, data, allowed_statuses) -> DocumentRecord | None:
@@ -431,7 +430,7 @@ def _conditional_update_document_surreal(doc_uuid, data, allowed_statuses) -> Do
         conditions.append("cloud_task_name = $expected_task")
         params["expected_task"] = task_name
     sql = f"UPDATE documents SET {', '.join(set_parts)} WHERE {' AND '.join(conditions)} RETURN AFTER;"  # nosec B608 # noqa: S608
-    rows = surreal_db._first_result(surreal_db._run(sql, params))
+    rows = surreal_db.first_result(surreal_db.run(sql, params))
     return rows[0] if rows else None
 
 
@@ -539,7 +538,7 @@ def _cas_update_document_surreal(
         conditions.append("cloud_task_name = $expected_task AND cancel_requested != true")
         params["expected_task"] = task_name
     sql = f"UPDATE documents SET {', '.join(set_parts)} WHERE {' AND '.join(conditions)};"  # nosec B608 # noqa: S608
-    rows = surreal_db._first_result(surreal_db._run(sql, params))
+    rows = surreal_db.first_result(surreal_db.run(sql, params))
     return rows[0] if rows else None
 
 
@@ -613,7 +612,7 @@ def claim_document_for_processing(doc_uuid: str) -> DocumentRecord | None:
             "WHERE doc_uuid = $doc_uuid AND status = 'PENDING' "
             "AND cloud_task_name = $expected_task AND cancel_requested != true RETURN AFTER;"
         )
-    rows = surreal_db._first_result(surreal_db._run(sql, params))
+    rows = surreal_db.first_result(surreal_db.run(sql, params))
     return rows[0] if rows else None
 
 
@@ -651,7 +650,7 @@ def claim_document_for_reembedding(doc_uuid: str) -> DocumentRecord | None:
             "WHERE doc_uuid = $doc_uuid AND status IN $statuses AND cancel_requested != true RETURN AFTER;"
         )
         params = {"doc_uuid": doc_uuid, "statuses": statuses}
-    rows = surreal_db._first_result(surreal_db._run(sql, params))
+    rows = surreal_db.first_result(surreal_db.run(sql, params))
     return rows[0] if rows else None
 
 
@@ -677,8 +676,8 @@ def get_document(doc_uuid: str) -> DocumentRecord | None:
             return None
 
     sql = "SELECT * FROM documents WHERE doc_uuid = $doc_uuid;"
-    results = surreal_db._run(sql, {"doc_uuid": doc_uuid})
-    rows = surreal_db._first_result(results)
+    results = surreal_db.run(sql, {"doc_uuid": doc_uuid})
+    rows = surreal_db.first_result(results)
     return rows[0] if rows else None
 
 
@@ -740,8 +739,8 @@ def get_documents(doc_uuids: list[str]) -> list[DocumentRecord]:
 
     sql = "SELECT * FROM documents WHERE doc_uuid IN $doc_uuids;"
 
-    results = surreal_db._run(sql, {"doc_uuids": clean_uuids})
-    return surreal_db._first_result(results)
+    results = surreal_db.run(sql, {"doc_uuids": clean_uuids})
+    return surreal_db.first_result(results)
 
 
 def list_documents(user_id: str | None = None, limit: int | None = None) -> list[DocumentRecord]:
@@ -762,27 +761,27 @@ def list_documents(user_id: str | None = None, limit: int | None = None) -> list
 
     if user_id:
         if limit is not None:
-            return surreal_db._first_result(
-                surreal_db._run(
+            return surreal_db.first_result(
+                surreal_db.run(
                     f"SELECT * FROM documents WHERE {surreal_document_visibility_clause()} "  # nosec B608 # noqa: S608 -- static scope clause; values bound
                     "ORDER BY created_at DESC LIMIT $limit;",
                     {"user_id": str(user_id), "limit": max(1, int(limit))},
                 )
             )
-        return surreal_db._first_result(
-            surreal_db._run(
+        return surreal_db.first_result(
+            surreal_db.run(
                 f"SELECT * FROM documents WHERE {surreal_document_visibility_clause()} "  # nosec B608 # noqa: S608 -- static scope clause; values bound
                 "ORDER BY created_at DESC;",
                 {"user_id": str(user_id)},
             )
         )
     if limit is not None:
-        return surreal_db._first_result(
-            surreal_db._run(
+        return surreal_db.first_result(
+            surreal_db.run(
                 "SELECT * FROM documents ORDER BY created_at DESC LIMIT $limit;", {"limit": max(1, int(limit))}
             )
         )
-    return surreal_db._first_result(surreal_db._run("SELECT * FROM documents ORDER BY created_at DESC;"))
+    return surreal_db.first_result(surreal_db.run("SELECT * FROM documents ORDER BY created_at DESC;"))
 
 
 # Fields rendered by the dashboard/status snapshot views. Excludes the heavy
@@ -873,7 +872,7 @@ def list_document_statuses(user_id: str | None = None, limit: int | None = None)
         params["limit"] = max(1, int(limit))
     else:
         sql += ";"
-    return surreal_db._first_result(surreal_db._run(sql, params))
+    return surreal_db.first_result(surreal_db.run(sql, params))
 
 
 def get_user_total_spend(user_id: str | None = None, since: datetime | None = None) -> Decimal:
@@ -907,7 +906,7 @@ def get_user_total_spend(user_id: str | None = None, since: datetime | None = No
 
     where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
     sql = f"SELECT math::sum(cost_usd) AS total FROM documents{where_sql} GROUP ALL;"  # nosec B608 # noqa: S608
-    rows = surreal_db._first_result(surreal_db._run(sql, params))
+    rows = surreal_db.first_result(surreal_db.run(sql, params))
     if rows and isinstance(rows[0], dict):
         return Decimal(str(rows[0].get("total") or 0))
     return Decimal(0)
@@ -929,10 +928,10 @@ def get_document_by_hash(file_hash: str, user_id: str | None = None) -> Document
 
     if user_id:
         sql = "SELECT * FROM documents WHERE file_hash = $file_hash AND uploaded_by_id = $user_id LIMIT 1;"
-        rows = surreal_db._first_result(surreal_db._run(sql, {"file_hash": file_hash, "user_id": str(user_id)}))
+        rows = surreal_db.first_result(surreal_db.run(sql, {"file_hash": file_hash, "user_id": str(user_id)}))
     else:
         sql = "SELECT * FROM documents WHERE file_hash = $file_hash LIMIT 1;"
-        rows = surreal_db._first_result(surreal_db._run(sql, {"file_hash": file_hash}))
+        rows = surreal_db.first_result(surreal_db.run(sql, {"file_hash": file_hash}))
     return rows[0] if rows else None
 
 
@@ -957,7 +956,7 @@ def count_documents_with_hash_excluding(file_hash: str, exclude_doc_uuid: str) -
             return SourceDocument.objects.filter(file_hash=file_hash).exclude(uuid=str(exclude_doc_uuid)).count()
 
     sql = "SELECT doc_uuid FROM documents WHERE file_hash = $file_hash;"
-    rows = surreal_db._first_result(surreal_db._run(sql, {"file_hash": file_hash}))
+    rows = surreal_db.first_result(surreal_db.run(sql, {"file_hash": file_hash}))
     return len([r for r in rows if str(r.get("doc_uuid")) != str(exclude_doc_uuid)])
 
 
@@ -982,7 +981,7 @@ def count_documents_by_file_hash(file_hashes: list[str]) -> dict[str, int]:
         return {item["file_hash"]: item["n"] for item in counts}
 
     count_sql = "SELECT file_hash, count() AS n FROM documents WHERE file_hash IN $file_hashes GROUP BY file_hash;"
-    res = surreal_db._first_result(surreal_db._run(count_sql, {"file_hashes": hashes}))
+    res = surreal_db.first_result(surreal_db.run(count_sql, {"file_hashes": hashes}))
     return {r["file_hash"]: r.get("n", 0) for r in (res or []) if isinstance(r, dict) and "file_hash" in r}
 
 
@@ -1049,7 +1048,7 @@ def delete_document(doc_uuid: str) -> None:
         "DELETE FROM context_cache WHERE doc_uuid = $doc_uuid;"
         "COMMIT TRANSACTION;"
     )
-    surreal_db._run(sql, {"doc_uuid": doc_uuid})
+    surreal_db.run(sql, {"doc_uuid": doc_uuid})
 
 
 def delete_document_with_mirror(doc: Any, doc_uuid: str) -> None:

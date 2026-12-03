@@ -78,17 +78,17 @@ def _doc_aggregates_surreal(actor_id: str | None, since: datetime | None) -> dic
         "SELECT math::sum(cost_usd) AS total_cost, math::sum(input_tokens) AS tin, "  # noqa: S608 -- scope is a static clause; values are bound params
         f"math::sum(output_tokens) AS tout FROM documents{scope} GROUP ALL;"  # nosec B608
     )
-    cost_rows = surreal_db._first_result(surreal_db._run(cost_sql, params))
+    cost_rows = surreal_db.first_result(surreal_db.run(cost_sql, params))
     cost_row = cost_rows[0] if cost_rows and isinstance(cost_rows[0], dict) else {}
     monthly_cost = _surreal_monthly_cost(scope, params, since)
     page_sql = (
         "SELECT math::sum(page_count) AS tp FROM documents"  # noqa: S608 -- scope is a static clause; values are bound params
         f"{scope}{' AND' if scope else ' WHERE'} status = 'COMPLETED' GROUP ALL;"  # nosec B608
     )
-    page_rows = surreal_db._first_result(surreal_db._run(page_sql, params))
+    page_rows = surreal_db.first_result(surreal_db.run(page_sql, params))
     page_row = page_rows[0] if page_rows and isinstance(page_rows[0], dict) else {}
-    status_rows = surreal_db._first_result(
-        surreal_db._run(f"SELECT status, count() AS n FROM documents{scope} GROUP BY status;", params)  # nosec B608 # noqa: S608
+    status_rows = surreal_db.first_result(
+        surreal_db.run(f"SELECT status, count() AS n FROM documents{scope} GROUP BY status;", params)  # nosec B608 # noqa: S608
     )
     status_counts = {str(r.get("status")): int(r.get("n") or 0) for r in (status_rows or []) if isinstance(r, dict)}
     return {
@@ -108,7 +108,7 @@ def _surreal_monthly_cost(scope: str, params: dict, since: datetime | None) -> D
         "SELECT math::sum(cost_usd) AS mc FROM documents"  # noqa: S608 -- scope is a static clause; values are bound params
         f"{scope}{' AND' if scope else ' WHERE'} updated_at >= type::datetime($since) GROUP ALL;"  # nosec B608
     )
-    month_rows = surreal_db._first_result(surreal_db._run(month_sql, {**params, "since": since.isoformat()}))
+    month_rows = surreal_db.first_result(surreal_db.run(month_sql, {**params, "since": since.isoformat()}))
     month_row = month_rows[0] if month_rows and isinstance(month_rows[0], dict) else {}
     return Decimal(str(month_row.get("mc") or 0))
 

@@ -30,8 +30,8 @@ class PurgeExpiredTableTests(SimpleTestCase):
     def _run_result(self, n):
         return [{"result": [{"n": n}]}]
 
-    @patch("extractor.surreal_db._check_surreal_error")
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.check_surreal_error")
+    @patch("extractor.surreal_db.run")
     def test_deletes_expired_and_returns_count(self, mock_run, _mock_check):
         mock_run.return_value = self._run_result(4)
         count = surreal_cache._purge_expired_table("rag_cache")
@@ -42,22 +42,22 @@ class PurgeExpiredTableTests(SimpleTestCase):
         self.assertIn("BEGIN TRANSACTION", sql)
         self.assertNotIn("IS NONE", sql)
 
-    @patch("extractor.surreal_db._check_surreal_error")
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.check_surreal_error")
+    @patch("extractor.surreal_db.run")
     def test_reap_null_adds_is_none_predicate(self, mock_run, _mock_check):
         mock_run.return_value = self._run_result(2)
         surreal_cache._purge_expired_table("rag_cache", reap_null_expires_at=True)
         sql = mock_run.call_args[0][0]
         self.assertIn("expires_at IS NONE", sql)
 
-    @patch("extractor.surreal_db._check_surreal_error")
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.check_surreal_error")
+    @patch("extractor.surreal_db.run")
     def test_missing_count_returns_zero(self, mock_run, _mock_check):
         mock_run.return_value = [{"result": []}]
         self.assertEqual(surreal_cache._purge_expired_table("rag_cache"), 0)
 
-    @patch("extractor.surreal_db._check_surreal_error")
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.check_surreal_error")
+    @patch("extractor.surreal_db.run")
     def test_purge_expired_rag_cache_reaps_nulls(self, mock_run, _mock_check):
         mock_run.return_value = self._run_result(1)
         surreal_cache.purge_expired_rag_cache()
@@ -67,7 +67,7 @@ class PurgeExpiredTableTests(SimpleTestCase):
 
 
 class RagCacheCrudTests(SimpleTestCase):
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.run")
     def test_upsert_passes_all_fields(self, mock_run):
         before = datetime.now(UTC)
         surreal_cache.upsert_rag_cache("user-1", "query text", [0.1, 0.2], "answer", ["doc-a"], ttl_seconds=60)
@@ -83,20 +83,20 @@ class RagCacheCrudTests(SimpleTestCase):
         self.assertGreaterEqual(expires, before + timedelta(seconds=55))
         self.assertLessEqual(expires, datetime.now(UTC) + timedelta(seconds=65))
 
-    @patch("extractor.surreal_db._check_surreal_error")
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.check_surreal_error")
+    @patch("extractor.surreal_db.run")
     def test_purge_all_deletes_table(self, mock_run, _mock_check):
         surreal_cache.purge_all_rag_cache()
         mock_run.assert_called_once_with("DELETE FROM rag_cache;")
 
     @patch("extractor.surreal_cache.is_offline", return_value=True)
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.run")
     def test_delete_for_document_skipped_offline(self, mock_run, _mock_offline):
         surreal_cache.delete_rag_cache_for_document("doc-1")
         mock_run.assert_not_called()
 
     @patch("extractor.surreal_cache.is_offline", return_value=False)
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.run")
     def test_delete_for_document_scopes_sources(self, mock_run, _mock_offline):
         surreal_cache.delete_rag_cache_for_document("doc-1")
         sql, params = mock_run.call_args[0]
@@ -105,8 +105,8 @@ class RagCacheCrudTests(SimpleTestCase):
 
 
 class SearchRagCacheHnswTests(SimpleTestCase):
-    @patch("extractor.surreal_db._first_result")
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.first_result")
+    @patch("extractor.surreal_db.run")
     def test_filters_by_threshold(self, mock_run, mock_first):
         mock_first.return_value = [
             {"answer_text": "hit", "score": 0.05},
@@ -119,16 +119,16 @@ class SearchRagCacheHnswTests(SimpleTestCase):
         self.assertEqual(params["user_id"], "user-1")
         self.assertEqual(params["limit"], 1)
 
-    @patch("extractor.surreal_db._first_result")
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.first_result")
+    @patch("extractor.surreal_db.run")
     def test_knn_k_clamped_by_limit(self, mock_run, mock_first):
         mock_first.return_value = []
         surreal_cache.search_rag_cache_hnsw("u", [0.0], limit=100)
         sql = mock_run.call_args[0][0]
         self.assertIn("<|50,40|>", sql)
 
-    @patch("extractor.surreal_db._first_result")
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.first_result")
+    @patch("extractor.surreal_db.run")
     def test_missing_score_defaults_high_and_is_filtered(self, mock_run, mock_first):
         mock_first.return_value = [{"answer_text": "no-score"}]
         results = surreal_cache.search_rag_cache_hnsw("u", [0.0], threshold=0.15)

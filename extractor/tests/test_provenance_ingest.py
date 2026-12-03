@@ -237,9 +237,9 @@ class ProvenanceIngestTests(TestCase):
         from extractor import surreal_db
 
         with self.assertRaises(RuntimeError):
-            surreal_db._check_surreal_error([{"status": "OK", "result": None}, {"status": "ERR", "detail": "boom"}])
+            surreal_db.check_surreal_error([{"status": "OK", "result": None}, {"status": "ERR", "detail": "boom"}])
 
-        res = surreal_db._last_non_null_result(
+        res = surreal_db.last_non_null_result(
             [
                 {"status": "OK", "result": None},
                 {"status": "OK", "result": {"live_spent": 1.5, "cap": 10.0}},

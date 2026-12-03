@@ -559,7 +559,14 @@ class CleanupExpiredDocumentsTestCase(TestCase):
     @patch("extractor.surreal_db.delete_chunks")
     @patch("extractor.surreal_db.delete_document")
     def test_cleanup_single_expired_doc_cancels_inflight_task(
-        self, mock_del_doc, mock_del_chunks, mock_del_file, mock_log_audit, mock_cancel_task, mock_bcast_maint, mock_bcast_utils
+        self,
+        mock_del_doc,
+        mock_del_chunks,
+        mock_del_file,
+        mock_log_audit,
+        mock_cancel_task,
+        mock_bcast_maint,
+        mock_bcast_utils,
     ):
         from extractor.tasks_maintenance import _cleanup_single_expired_doc
 
@@ -581,8 +588,8 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         mock_bcast_utils.assert_any_call("doc-inflight-789", "FAILED", owner_id="supabase-user-uuid-111")
         mock_bcast_maint.assert_any_call("doc-inflight-789", "DELETED", owner_id="supabase-user-uuid-111")
 
-    @patch("extractor.surreal_db._run")
-    @patch("extractor.surreal_db._first_result", return_value=None)
+    @patch("extractor.surreal_db.run")
+    @patch("extractor.surreal_db.first_result", return_value=None)
     def test_reap_stale_tasks_handles_none_result(self, mock_first_res, mock_run):
         from extractor.tasks_maintenance import reap_stale_tasks
 

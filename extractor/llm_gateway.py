@@ -137,8 +137,8 @@ def enforce_monthly_budget() -> None:
         RETURN { live_spent: $spent, deleted_spent: $deleted_spent, cap: $cap };
         COMMIT TRANSACTION;
         """
-        res = surreal_db._last_non_null_result(
-            surreal_db._run(
+        res = surreal_db.last_non_null_result(
+            surreal_db.run(
                 transaction_sql,
                 {"first_of_month": format_datetime(first_of_month), "year": now.year, "month": now.month},
             )

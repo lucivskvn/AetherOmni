@@ -144,7 +144,7 @@ def save_exam_items(owner_id: str, items: list[ExamItemRecord], *, crystal_ids: 
     };
     COMMIT TRANSACTION;
     """
-    res = surreal_db._run(
+    res = surreal_db.run(
         sql,
         {
             "owner_id": str(owner_id),
@@ -152,7 +152,7 @@ def save_exam_items(owner_id: str, items: list[ExamItemRecord], *, crystal_ids: 
             "crystal_ids": unique_crystal_ids,
         },
     )
-    surreal_db._check_surreal_error(res)
+    surreal_db.check_surreal_error(res)
     return len(normalized)
 
 
@@ -195,13 +195,13 @@ def list_exam_items(
         f"SELECT * FROM exam_item WHERE owner_id = $owner_id{diff_clause}{due_clause} "  # nosec B608 # noqa: S608 -- static clauses
         "ORDER BY fsrs_due_at ASC LIMIT $limit;"
     )
-    rows = surreal_db._first_result(surreal_db._run(sql, params))
+    rows = surreal_db.first_result(surreal_db.run(sql, params))
     if not rows and due_only:
         fallback_sql = (
             f"SELECT * FROM exam_item WHERE owner_id = $owner_id{diff_clause} "  # nosec B608 # noqa: S608 -- static clause
             "ORDER BY fsrs_due_at ASC LIMIT $limit;"
         )
-        rows = surreal_db._first_result(surreal_db._run(fallback_sql, params))
+        rows = surreal_db.first_result(surreal_db.run(fallback_sql, params))
     return rows
 
 
@@ -219,7 +219,7 @@ def get_exam_items_by_ids(owner_id: str, item_ids: list[str]) -> list[dict[str, 
             if it.get("owner_id") == str(owner_id) and str(it.get("item_id")) in wanted
         ]
     sql = "SELECT * FROM exam_item WHERE owner_id = $owner_id AND item_id INSIDE $item_ids;"
-    return surreal_db._first_result(surreal_db._run(sql, {"owner_id": str(owner_id), "item_ids": list(wanted)}))
+    return surreal_db.first_result(surreal_db.run(sql, {"owner_id": str(owner_id), "item_ids": list(wanted)}))
 
 
 def _apply_offline_fsrs(
@@ -307,7 +307,7 @@ def record_attempt(attempt: ExamAttempt) -> bool:
     RETURN $owned_item != NONE AND $existing == NONE;
     COMMIT TRANSACTION;
     """
-    res = surreal_db._run(
+    res = surreal_db.run(
         sql,
         {
             "attempt_id": attempt_id,
@@ -319,8 +319,8 @@ def record_attempt(attempt: ExamAttempt) -> bool:
             "response_ms": safe_ms,
         },
     )
-    surreal_db._check_surreal_error(res)
-    return bool(surreal_db._last_non_null_result(res))
+    surreal_db.check_surreal_error(res)
+    return bool(surreal_db.last_non_null_result(res))
 
 
 def update_attempt_rating(*, session_id: str, item_id: str, owner_id: str, rating: int) -> dict[str, Any] | None:
@@ -356,7 +356,7 @@ def update_attempt_rating(*, session_id: str, item_id: str, owner_id: str, ratin
     UPDATE attempt SET rating = $rating
     WHERE session_id = $session_id AND item_id = $item_id AND owner_id = $owner_id RETURN AFTER;
     """
-    res = surreal_db._run(
+    res = surreal_db.run(
         sql,
         {
             "session_id": session_id,
@@ -365,8 +365,8 @@ def update_attempt_rating(*, session_id: str, item_id: str, owner_id: str, ratin
             "rating": safe_rating,
         },
     )
-    surreal_db._check_surreal_error(res)
-    rows = surreal_db._first_result(res)
+    surreal_db.check_surreal_error(res)
+    rows = surreal_db.first_result(res)
     return rows[0] if rows else None
 
 
@@ -397,7 +397,7 @@ def get_anchors_by_ids(anchor_ids: list[str], owner_id: str) -> dict[str, dict[s
     if is_offline():
         return _offline_get_anchors_by_ids(anchor_ids, owner_id)
     sql = "SELECT * FROM anchor WHERE owner_id = $owner_id AND anchor_id INSIDE $anchor_ids;"
-    rows = surreal_db._first_result(surreal_db._run(sql, {"owner_id": str(owner_id), "anchor_ids": list(anchor_ids)}))
+    rows = surreal_db.first_result(surreal_db.run(sql, {"owner_id": str(owner_id), "anchor_ids": list(anchor_ids)}))
     anchors_map = {str(r["anchor_id"]): r for r in rows if isinstance(r, dict) and r.get("anchor_id")}
     source_ids = list({str(r.get("source_id")) for r in anchors_map.values() if r.get("source_id")})
     if not source_ids:
@@ -406,7 +406,7 @@ def get_anchors_by_ids(anchor_ids: list[str], owner_id: str) -> dict[str, dict[s
         "SELECT source_id, gcs_uri, gcs_status, sha256, title AS source_title "
         "FROM source WHERE owner_id = $owner_id AND source_id INSIDE $source_ids;"
     )
-    src_rows = surreal_db._first_result(surreal_db._run(src_sql, {"owner_id": str(owner_id), "source_ids": source_ids}))
+    src_rows = surreal_db.first_result(surreal_db.run(src_sql, {"owner_id": str(owner_id), "source_ids": source_ids}))
     src_map = {str(s["source_id"]): s for s in src_rows if isinstance(s, dict) and s.get("source_id")}
     for anc in anchors_map.values():
         src = src_map.get(str(anc.get("source_id") or ""))

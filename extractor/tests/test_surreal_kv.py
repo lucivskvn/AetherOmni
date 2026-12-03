@@ -9,8 +9,8 @@ from extractor import surreal_kv
 
 
 class KvCacheGetTests(SimpleTestCase):
-    @patch("extractor.surreal_db._first_result")
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.first_result")
+    @patch("extractor.surreal_db.run")
     def test_hit_deserializes_json_string(self, mock_run, mock_first):
         mock_first.return_value = [{"cache_value": json.dumps({"a": 1})}]
         self.assertEqual(surreal_kv.kv_cache_get("k"), {"a": 1})
@@ -19,31 +19,31 @@ class KvCacheGetTests(SimpleTestCase):
         # Expiry predicate is part of the query contract.
         self.assertIn("expires_at > time::now()", mock_run.call_args[0][0])
 
-    @patch("extractor.surreal_db._first_result")
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.first_result")
+    @patch("extractor.surreal_db.run")
     def test_hit_passthrough_non_json_value(self, mock_run, mock_first):
         mock_first.return_value = [{"cache_value": "plain-string"}]
         self.assertEqual(surreal_kv.kv_cache_get("k"), "plain-string")
 
-    @patch("extractor.surreal_db._first_result")
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.first_result")
+    @patch("extractor.surreal_db.run")
     def test_val_fallback_key(self, mock_run, mock_first):
         mock_first.return_value = [{"val": 42}]
         self.assertEqual(surreal_kv.kv_cache_get("k"), 42)
 
-    @patch("extractor.surreal_db._first_result", return_value=[])
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.first_result", return_value=[])
+    @patch("extractor.surreal_db.run")
     def test_miss_returns_none(self, _mock_run, _mock_first):
         self.assertIsNone(surreal_kv.kv_cache_get("missing"))
 
-    @patch("extractor.surreal_db._first_result", return_value=[{}])
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.first_result", return_value=[{}])
+    @patch("extractor.surreal_db.run")
     def test_empty_row_returns_none(self, _mock_run, _mock_first):
         self.assertIsNone(surreal_kv.kv_cache_get("k"))
 
 
 class KvCacheSetTests(SimpleTestCase):
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.run")
     def test_ttl_produces_datetime_expiry(self, mock_run):
         surreal_kv.kv_cache_set("k", {"x": 1}, ttl_seconds=60)
         _, params = mock_run.call_args[0]
@@ -53,41 +53,41 @@ class KvCacheSetTests(SimpleTestCase):
         self.assertIn("DELETE FROM kv_cache", sql)
         self.assertIn("BEGIN TRANSACTION", sql)
 
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.run")
     def test_no_ttl_writes_none_expiry(self, mock_run):
         surreal_kv.kv_cache_set("k", "v")
         _, params = mock_run.call_args[0]
         self.assertIsNone(params["expires_at"])
 
-    @patch("extractor.surreal_db._run", side_effect=RuntimeError("db down"))
+    @patch("extractor.surreal_db.run", side_effect=RuntimeError("db down"))
     def test_failure_swallowed_best_effort(self, _mock_run):
         # AUD-373/AUD-328: cache writes degrade silently.
         surreal_kv.kv_cache_set("k", "v")
 
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.run")
     def test_non_serializable_value_swallowed(self, mock_run):
         surreal_kv.kv_cache_set("k", object())
         mock_run.assert_not_called()
 
 
 class KvCacheAddTests(SimpleTestCase):
-    @patch("extractor.surreal_db._run", return_value=[{"status": "OK"}])
+    @patch("extractor.surreal_db.run", return_value=[{"status": "OK"}])
     def test_insert_success_returns_true(self, _mock_run):
         self.assertTrue(surreal_kv.kv_cache_add("k", "v", ttl_seconds=10))
 
     @patch(
-        "extractor.surreal_db._run",
+        "extractor.surreal_db.run",
         return_value=[{"status": "ERR", "detail": "Database record already exists"}],
     )
     def test_duplicate_key_returns_false(self, _mock_run):
         self.assertFalse(surreal_kv.kv_cache_add("k", "v"))
 
-    @patch("extractor.surreal_db._run", return_value=[{"status": "ERR", "detail": "permission denied"}])
+    @patch("extractor.surreal_db.run", return_value=[{"status": "ERR", "detail": "permission denied"}])
     def test_non_duplicate_error_raises(self, _mock_run):
         with self.assertRaises(RuntimeError):
             surreal_kv.kv_cache_add("k", "v")
 
-    @patch("extractor.surreal_db._run", side_effect=ConnectionError("transport"))
+    @patch("extractor.surreal_db.run", side_effect=ConnectionError("transport"))
     def test_transport_error_propagates(self, _mock_run):
         # Callers apply their own fail-open policy — add() must not swallow.
         with self.assertRaises(ConnectionError):
@@ -95,16 +95,16 @@ class KvCacheAddTests(SimpleTestCase):
 
 
 class KvCacheDeleteTests(SimpleTestCase):
-    @patch("extractor.surreal_db._check_surreal_error")
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.check_surreal_error")
+    @patch("extractor.surreal_db.run")
     def test_delete_exact_key(self, mock_run, _mock_check):
         surreal_kv.kv_cache_delete("k1")
         sql, params = mock_run.call_args[0]
         self.assertIn("DELETE FROM kv_cache WHERE cache_key", sql)
         self.assertEqual(params["cache_key"], "k1")
 
-    @patch("extractor.surreal_db._check_surreal_error")
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.check_surreal_error")
+    @patch("extractor.surreal_db.run")
     def test_delete_pattern_uses_prefix(self, mock_run, _mock_check):
         surreal_kv.kv_cache_delete_pattern("rag_search_cache:")
         sql, params = mock_run.call_args[0]

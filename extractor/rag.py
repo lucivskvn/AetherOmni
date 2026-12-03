@@ -424,7 +424,7 @@ def _ensure_chunks_loaded(allowed_uuids):
             from extractor import surreal_db
 
             sql = "SELECT doc_uuid FROM documents WHERE status = 'COMPLETED';"
-            rows = surreal_db._first_result(surreal_db._run(sql))
+            rows = surreal_db.first_result(surreal_db.run(sql))
             all_uuids = [r["doc_uuid"] for r in rows if "doc_uuid" in r]
         ensure_document_chunks_loaded(all_uuids)
 
@@ -954,7 +954,7 @@ def _get_surreal_uuids(user, document_ids, actor_id: str | None = None):
     if where_clauses:
         sql += " WHERE " + " AND ".join(where_clauses)
 
-    rows = surreal_db._first_result(surreal_db._run(sql, params))
+    rows = surreal_db.first_result(surreal_db.run(sql, params))
     return [r.get("doc_uuid") for r in rows if isinstance(r, dict) and r.get("doc_uuid")]
 
 

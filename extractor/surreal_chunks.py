@@ -49,7 +49,7 @@ def _write_worker_chunks(doc_uuid: str, payloads: list[dict] | None = None) -> b
     else:
         mutation = _CHUNK_UPSERT_MUTATION
     sql = f"BEGIN TRANSACTION; LET $guard = array::len({exists}) > 0; IF $guard {{ {mutation} }} RETURN $guard; COMMIT TRANSACTION;"  # nosec B608
-    res = surreal_db._run(sql, params)
+    res = surreal_db.run(sql, params)
     return _transaction_flag(res)
 
 
@@ -84,8 +84,8 @@ def _write_unfenced_chunks(doc_uuid: str, payloads: list[dict] | None = None) ->
     else:
         mutation = _CHUNK_UPSERT_MUTATION
     sql = f"BEGIN TRANSACTION; LET $guard = array::len({exists}) > 0; IF $guard {{ {mutation} }} RETURN $guard; COMMIT TRANSACTION;"  # nosec B608
-    res = surreal_db._run(sql, params)
-    surreal_db._check_surreal_error(res)
+    res = surreal_db.run(sql, params)
+    surreal_db.check_surreal_error(res)
     guard_ok = _transaction_flag(res)
     if not guard_ok:
         logger.warning(
@@ -155,7 +155,7 @@ def recreate_chunks(doc_uuid: str, chunk_payloads: list[ChunkRecord]) -> None:
     if is_offline():
         surreal_offline_store.offline_chunks[doc_uuid] = payloads
         # Execute mock run if patched in tests
-        surreal_db._run("INSERT INTO chunks $payloads;", {"payloads": payloads})
+        surreal_db.run("INSERT INTO chunks $payloads;", {"payloads": payloads})
         return
 
     for chunk in payloads:
@@ -195,7 +195,7 @@ def delete_chunks(doc_uuid: str) -> None:
 
     if is_offline():
         surreal_offline_store.offline_chunks.pop(doc_uuid, None)
-        surreal_db._run("DELETE FROM chunks WHERE doc_uuid = $doc_uuid;", {"doc_uuid": doc_uuid})
+        surreal_db.run("DELETE FROM chunks WHERE doc_uuid = $doc_uuid;", {"doc_uuid": doc_uuid})
         return
 
     # Route through the shared dispatcher so the delete gets the same fencing
@@ -212,13 +212,13 @@ def count_document_chunks(doc_uuid: str) -> int:
 
     if is_offline():
         sql = "SELECT count() AS n FROM chunks WHERE doc_uuid = $doc_uuid GROUP ALL;"
-        results = surreal_db._first_result(surreal_db._run(sql, {"doc_uuid": doc_uuid}))
+        results = surreal_db.first_result(surreal_db.run(sql, {"doc_uuid": doc_uuid}))
         if results:
             return results[0].get("n", 0)
         return len(surreal_offline_store.offline_chunks.get(doc_uuid, []))
 
     sql = "SELECT count() AS n FROM chunks WHERE doc_uuid = $doc_uuid GROUP ALL;"
-    results = surreal_db._first_result(surreal_db._run(sql, {"doc_uuid": doc_uuid}))
+    results = surreal_db.first_result(surreal_db.run(sql, {"doc_uuid": doc_uuid}))
     if results:
         return results[0].get("n", 0)
     return 0
@@ -244,7 +244,7 @@ def count_documents_chunks(doc_uuids: list[str]) -> dict[str, int]:
 
     if is_offline():
         sql = "SELECT count() AS n, doc_uuid FROM chunks WHERE doc_uuid INSIDE $doc_uuids GROUP BY doc_uuid;"
-        results = surreal_db._first_result(surreal_db._run(sql, {"doc_uuids": doc_uuids}))
+        results = surreal_db.first_result(surreal_db.run(sql, {"doc_uuids": doc_uuids}))
         if results:
             return _parse_chunk_counts(results, doc_uuids)
         return {u: len(surreal_offline_store.offline_chunks.get(u, [])) for u in doc_uuids}
@@ -252,7 +252,7 @@ def count_documents_chunks(doc_uuids: list[str]) -> dict[str, int]:
     if not doc_uuids:
         return {}
     sql = "SELECT count() AS n, doc_uuid FROM chunks WHERE doc_uuid INSIDE $doc_uuids GROUP BY doc_uuid;"
-    results = surreal_db._first_result(surreal_db._run(sql, {"doc_uuids": doc_uuids}))
+    results = surreal_db.first_result(surreal_db.run(sql, {"doc_uuids": doc_uuids}))
     if results:
         return _parse_chunk_counts(results, doc_uuids)
     return dict.fromkeys(doc_uuids, 0)
@@ -268,7 +268,7 @@ def get_document_chunks(doc_uuid: str, limit: int = 100, start: int = 0) -> list
 
     if is_offline():
         sql = "SELECT * FROM chunks WHERE doc_uuid = $doc_uuid ORDER BY chunk_index ASC LIMIT $limit START $start;"
-        result = surreal_db._first_result(surreal_db._run(sql, {"doc_uuid": doc_uuid, "limit": limit, "start": start}))
+        result = surreal_db.first_result(surreal_db.run(sql, {"doc_uuid": doc_uuid, "limit": limit, "start": start}))
         if isinstance(result, list) and result:
             return result
         chunks = surreal_offline_store.offline_chunks.get(doc_uuid, [])
@@ -277,7 +277,7 @@ def get_document_chunks(doc_uuid: str, limit: int = 100, start: int = 0) -> list
         ]
 
     sql = "SELECT * FROM chunks WHERE doc_uuid = $doc_uuid ORDER BY chunk_index ASC LIMIT $limit START $start;"
-    result = surreal_db._first_result(surreal_db._run(sql, {"doc_uuid": doc_uuid, "limit": limit, "start": start}))
+    result = surreal_db.first_result(surreal_db.run(sql, {"doc_uuid": doc_uuid, "limit": limit, "start": start}))
     if isinstance(result, list):
         return result
     return []
@@ -297,14 +297,14 @@ def get_document_all_chunks(doc_uuid: str) -> list[ChunkRecord]:
 
     if is_offline():
         sql = "SELECT * FROM chunks WHERE doc_uuid = $doc_uuid ORDER BY chunk_index ASC;"
-        result = surreal_db._first_result(surreal_db._run(sql, {"doc_uuid": doc_uuid}))
+        result = surreal_db.first_result(surreal_db.run(sql, {"doc_uuid": doc_uuid}))
         if isinstance(result, list) and result:
             return result
         chunks = surreal_offline_store.offline_chunks.get(doc_uuid, [])
         return cast(list[ChunkRecord], sorted(chunks, key=lambda x: int(x.get("chunk_index", 0))))
 
     sql = "SELECT * FROM chunks WHERE doc_uuid = $doc_uuid ORDER BY chunk_index ASC;"
-    result = surreal_db._first_result(surreal_db._run(sql, {"doc_uuid": doc_uuid}))
+    result = surreal_db.first_result(surreal_db.run(sql, {"doc_uuid": doc_uuid}))
     if isinstance(result, list):
         return result
     return []
@@ -384,7 +384,7 @@ def search_chunks_hnsw(
             "LIMIT $limit;",
         ]
     )
-    return surreal_db._first_result(surreal_db._run(sql, params))
+    return surreal_db.first_result(surreal_db.run(sql, params))
 
 
 def _bm25_query_terms(query_text: str, max_terms: int = 8) -> list[str]:
@@ -473,7 +473,7 @@ def search_chunks_bm25(query_text: str, *, limit: int = 10, allowed_doc_uuids: l
         return _bm25_offline_chunks(query_text, terms, limit, allowed_doc_uuids)
 
     sql, params = _bm25_surreal_params(query_text, terms, limit, allowed_doc_uuids)
-    rows = surreal_db._first_result(surreal_db._run(sql, params))
+    rows = surreal_db.first_result(surreal_db.run(sql, params))
     return _rank_bm25_rows(rows if isinstance(rows, list) else [], terms, limit)
 
 
@@ -498,7 +498,7 @@ def find_chunk_embedding(text: str) -> list[float] | None:
     # embedding != NONE: a chunk row without an embedding must not shadow a
     # reusable one for identical content (AUD-372).
     sql = "SELECT embedding FROM chunks WHERE content = $text AND embedding != NONE LIMIT 1;"
-    results = surreal_db._first_result(surreal_db._run(sql, {"text": text}))
+    results = surreal_db.first_result(surreal_db.run(sql, {"text": text}))
     if results and isinstance(results[0], dict) and "embedding" in results[0]:
         emb = results[0]["embedding"]
         return emb if _valid_embedding_dim(emb) else None
@@ -518,7 +518,7 @@ def find_chunk_embeddings_batch(texts: list[str]) -> dict[str, list[float]]:
     if not unique_texts:
         return {}
     sql = "SELECT content, embedding FROM chunks WHERE content IN $texts AND embedding != NONE;"
-    results = surreal_db._first_result(surreal_db._run(sql, {"texts": unique_texts}))
+    results = surreal_db.first_result(surreal_db.run(sql, {"texts": unique_texts}))
     mapping: dict[str, list[float]] = {}
     if results and isinstance(results, list):
         for row in results:

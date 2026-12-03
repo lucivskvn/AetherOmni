@@ -163,9 +163,7 @@ class DocumentSaveView(LoginRequiredMixin, View):
         # Every save enqueues a re-embed Cloud Task; bound save frequency so
         # repeated edits cannot flood the queue with embedding spend.
         save_rl_key = f"doc_save:{view_common.get_request_actor_id(request)}"
-        if not view_common.enforce_distributed_rate_limit(
-            save_rl_key, save_rl_key, max_requests=30, window_seconds=60
-        ):
+        if not view_common.enforce_distributed_rate_limit(save_rl_key, save_rl_key, max_requests=30, window_seconds=60):
             messages.error(request, view_common.ERR_RATE_LIMIT)
             return redirect(view_common.ROUTE_DOCUMENT_DETAIL, doc_uuid=doc_uuid)
 

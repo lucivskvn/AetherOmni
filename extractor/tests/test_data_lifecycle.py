@@ -19,7 +19,7 @@ class PurgeAllOfflineTests(TestCase):
 
 class PurgeAllOnlineTests(SimpleTestCase):
     @patch("extractor.data_lifecycle.is_offline", return_value=False)
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.run")
     @patch("extractor.surreal_audit._flush_document_cost", return_value=True)
     @patch("extractor.surreal_db.list_documents", return_value=[{"id": "documents:1"}])
     def test_online_deletes_all_derived_tables(self, _mock_list, _mock_flush, mock_run, _mock_offline):
@@ -43,7 +43,7 @@ class PurgeAllOnlineTests(SimpleTestCase):
             self.assertNotIn(f"DELETE FROM {retained}", sql)  # noqa: S608 -- test assertion literal
 
     @patch("extractor.data_lifecycle.is_offline", return_value=False)
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.run")
     @patch("extractor.surreal_audit._flush_document_cost", return_value=False)
     @patch("extractor.surreal_db.list_documents", return_value=[{"id": "documents:1"}])
     def test_flush_failure_aborts_purge(self, _mock_list, _mock_flush, mock_run, _mock_offline):
@@ -52,7 +52,7 @@ class PurgeAllOnlineTests(SimpleTestCase):
         mock_run.assert_not_called()
 
     @patch("extractor.data_lifecycle.is_offline", return_value=False)
-    @patch("extractor.surreal_db._run")
+    @patch("extractor.surreal_db.run")
     @patch("extractor.surreal_db.list_documents", return_value=[])
     def test_empty_corpus_skips_flush_and_deletes(self, _mock_list, mock_run, _mock_offline):
         data_lifecycle.purge_all()

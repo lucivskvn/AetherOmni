@@ -52,7 +52,7 @@ def add_user_memory(user_id: str, memory_text: str, embedding: list[float]) -> N
         "  embedding = $embedding,"
         "  expires_at = $expires_at;"
     )
-    surreal_db._run(
+    surreal_db.run(
         sql,
         {
             "mem_key": mem_key,
@@ -80,8 +80,8 @@ def search_user_memories(user_id: str, query_embedding: list[float], *, limit: i
         "ORDER BY score ASC "
         "LIMIT $limit;"
     )
-    return surreal_db._first_result(
-        surreal_db._run(
+    return surreal_db.first_result(
+        surreal_db.run(
             sql,
             {
                 "user_id": user_id,
@@ -100,7 +100,7 @@ def count_user_memories(user_id: str) -> int:
         "SELECT count() AS n FROM user_memories "
         "WHERE user_id = $user_id AND expires_at != NONE AND expires_at > time::now() GROUP ALL;"
     )
-    results = surreal_db._first_result(surreal_db._run(sql, {"user_id": user_id}))
+    results = surreal_db.first_result(surreal_db.run(sql, {"user_id": user_id}))
     if results:
         return results[0].get("n", 0)
     return 0
@@ -111,7 +111,7 @@ def clear_user_memories(user_id: str) -> None:
     from extractor import surreal_db
 
     sql = "DELETE FROM user_memories WHERE user_id = $user_id;"
-    surreal_db._run(sql, {"user_id": user_id})
+    surreal_db.run(sql, {"user_id": user_id})
 
 
 def purge_expired_user_memories() -> int:
@@ -119,7 +119,7 @@ def purge_expired_user_memories() -> int:
     from extractor import surreal_db
 
     count_sql = "SELECT count() AS n FROM user_memories WHERE expires_at IS NONE OR expires_at < time::now() GROUP ALL;"
-    count_rows = surreal_db._first_result(surreal_db._run(count_sql))
+    count_rows = surreal_db.first_result(surreal_db.run(count_sql))
     count = count_rows[0].get("n", 0) if count_rows else 0
-    surreal_db._run("DELETE FROM user_memories WHERE expires_at IS NONE OR expires_at < time::now();")
+    surreal_db.run("DELETE FROM user_memories WHERE expires_at IS NONE OR expires_at < time::now();")
     return count

@@ -27,7 +27,7 @@ def kv_cache_get(key: str) -> Any | None:
         "SELECT cache_value FROM kv_cache "
         "WHERE cache_key = $cache_key AND (expires_at IS NONE OR expires_at > time::now());"
     )
-    rows = surreal_db._first_result(surreal_db._run(sql, {"cache_key": key}))
+    rows = surreal_db.first_result(surreal_db.run(sql, {"cache_key": key}))
     if rows:
         val_data = rows[0].get("cache_value") if "cache_value" in rows[0] else rows[0].get("val")
         if val_data is not None:
@@ -67,7 +67,7 @@ def kv_cache_set(key: str, value: Any, *, ttl_seconds: int | None = None) -> Non
         # json.dumps inside the try: a non-serializable value must degrade to
         # a skipped cache write, not propagate to callers (AUD-373).
         json_value = json.dumps(value)
-        surreal_db._run(
+        surreal_db.run(
             sql,
             {
                 "cache_key": key,
@@ -95,7 +95,7 @@ def kv_cache_add(key: str, value: Any, *, ttl_seconds: int | None = None) -> boo
     expires_at_val = datetime.now(UTC) + timedelta(seconds=ttl_seconds) if ttl_seconds is not None else None
     sql = "INSERT INTO kv_cache {  cache_key: $cache_key,  cache_value: $cache_value,  expires_at: $expires_at};"
     try:
-        res = surreal_db._run(
+        res = surreal_db.run(
             sql,
             {
                 "cache_key": key,
@@ -121,8 +121,8 @@ def kv_cache_delete(key: str) -> None:
     """Delete a single KV entry by exact key."""
     from extractor import surreal_db
 
-    res = surreal_db._run("DELETE FROM kv_cache WHERE cache_key = $cache_key;", {"cache_key": key})
-    surreal_db._check_surreal_error(res)
+    res = surreal_db.run("DELETE FROM kv_cache WHERE cache_key = $cache_key;", {"cache_key": key})
+    surreal_db.check_surreal_error(res)
 
 
 def kv_cache_delete_pattern(prefix: str) -> None:
@@ -130,8 +130,8 @@ def kv_cache_delete_pattern(prefix: str) -> None:
     from extractor import surreal_db
 
     sql = "DELETE FROM kv_cache WHERE string::starts_with(cache_key, $prefix);"
-    res = surreal_db._run(sql, {"prefix": prefix})
-    surreal_db._check_surreal_error(res)
+    res = surreal_db.run(sql, {"prefix": prefix})
+    surreal_db.check_surreal_error(res)
 
 
 def purge_expired_kv_cache() -> int:

@@ -33,7 +33,7 @@ def _record_document_spend(doc_uuid: str, spend_month: datetime, cost: float, in
         "}; }; COMMIT TRANSACTION;"
     )
     try:
-        surreal_db._run(
+        surreal_db.run(
             sql,
             {
                 "doc_uuid": doc_uuid,
@@ -68,7 +68,7 @@ def monthly_spend_ledger_add(year: int, month: int, *, cost_usd: float, input_to
         "input_tokens: $input_tokens, output_tokens: $output_tokens};"
     )
     try:
-        surreal_db._run(
+        surreal_db.run(
             sql,
             {
                 "year": int(year),
@@ -94,7 +94,7 @@ def monthly_spend_ledger_total(year: int, month: int) -> dict[str, float] | None
         "WHERE year = $year AND month = $month GROUP ALL;"
     )
     try:
-        rows = surreal_db._first_result(surreal_db._run(sql, {"year": int(year), "month": int(month)}))
+        rows = surreal_db.first_result(surreal_db.run(sql, {"year": int(year), "month": int(month)}))
     except Exception as exc:
         logger.error("[SurrealDB] Failed to read monthly spend ledger: %s", exc)
         return None
@@ -122,7 +122,7 @@ def deleted_document_spend_total(year: int, month: int) -> float | None:
         "WHERE year = $year AND month = $month GROUP ALL;"
     )
     try:
-        rows = surreal_db._first_result(surreal_db._run(sql, {"year": int(year), "month": int(month)}))
+        rows = surreal_db.first_result(surreal_db.run(sql, {"year": int(year), "month": int(month)}))
     except Exception as exc:
         logger.error("[SurrealDB] Failed to read deleted-document spend: %s", exc)
         return None
@@ -212,6 +212,6 @@ def log_audit(
         "};"
     )
     try:
-        surreal_db._run(sql, params)
+        surreal_db.run(sql, params)
     except Exception as exc:
         logger.error("[SurrealDB] Failed to write audit log for action=%s user=%s: %s", action, user_id, exc)

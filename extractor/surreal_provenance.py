@@ -4,7 +4,7 @@ KORDA SurrealDB Provenance & Anchor Retrieval Adapter
 Lane 1 functions split out of ``surreal_db.py``: source versioning,
 anchor persistence with provenance, hybrid (BM25 + HNSW RRF) anchor
 search, tombstoning, and crystal creation/listing. Infrastructure
-(``_run``, result helpers, offline ``_test_korda_*`` stores) is resolved
+(``run``, result helpers, offline ``_test_korda_*`` stores) is resolved
 through ``extractor.surreal_db`` at call time to preserve mock.patch
 semantics.
 """
@@ -68,7 +68,7 @@ def get_next_source_version(owner_id: str, doc_slug: str) -> int:
         "SELECT math::max(version) AS max_ver FROM source "
         "WHERE owner_id = $owner_id AND doc_slug = $doc_slug GROUP ALL;"
     )
-    rows = surreal_db._first_result(surreal_db._run(sql, {"owner_id": str(owner_id), "doc_slug": doc_slug}))
+    rows = surreal_db.first_result(surreal_db.run(sql, {"owner_id": str(owner_id), "doc_slug": doc_slug}))
     if rows and isinstance(rows[0], dict) and rows[0].get("max_ver") is not None:
         return int(rows[0]["max_ver"]) + 1
     return 1
@@ -146,7 +146,7 @@ def upsert_source(source: SourceUpsert) -> dict[str, Any]:
     RETURN $saved[0];
     COMMIT TRANSACTION;
     """
-    res = surreal_db._run(
+    res = surreal_db.run(
         sql,
         {
             "source_id": source_id,
@@ -160,8 +160,8 @@ def upsert_source(source: SourceUpsert) -> dict[str, Any]:
             "custom_time": custom_time,
         },
     )
-    surreal_db._check_surreal_error(res)
-    row = surreal_db._last_non_null_result(res)
+    surreal_db.check_surreal_error(res)
+    row = surreal_db.last_non_null_result(res)
     return row if isinstance(row, dict) else {"source_id": source_id}
 
 
@@ -277,7 +277,7 @@ def create_anchors_with_provenance(
     };
     COMMIT TRANSACTION;
     """
-    res = surreal_db._run(
+    res = surreal_db.run(
         sql,
         {
             "source_id": source_id,
@@ -287,7 +287,7 @@ def create_anchors_with_provenance(
             "anchors": payload_anchors,
         },
     )
-    surreal_db._check_surreal_error(res)
+    surreal_db.check_surreal_error(res)
     return len(payload_anchors)
 
 
@@ -339,7 +339,7 @@ def search_anchors_hybrid(
         ORDER BY bm25_score DESC
         LIMIT $limit;
         """  # nosec B608 # noqa: S608 -- static doc_filter clause
-        bm25_rows = surreal_db._first_result(surreal_db._run(bm25_sql, {**params, "query_text": query_text}))
+        bm25_rows = surreal_db.first_result(surreal_db.run(bm25_sql, {**params, "query_text": query_text}))
 
     hnsw_rows: list[dict[str, Any]] = []
     if query_embedding:
@@ -353,7 +353,7 @@ def search_anchors_hybrid(
         ORDER BY dist ASC
         LIMIT $limit;
         """  # nosec B608 # noqa: S608 -- hnsw_k is a bounded integer and doc_filter is static
-        hnsw_rows = surreal_db._first_result(surreal_db._run(hnsw_sql, {**params, "query_embedding": query_embedding}))
+        hnsw_rows = surreal_db.first_result(surreal_db.run(hnsw_sql, {**params, "query_embedding": query_embedding}))
 
     rrf_scores: dict[str, float] = {}
     records: dict[str, dict[str, Any]] = {}
@@ -394,9 +394,9 @@ def tombstone_source(source_id: str, owner_id: str) -> dict[str, Any] | None:
     UPDATE source SET gcs_status = "purged", gcs_uri = "", updated_at = time::now()
     WHERE source_id = $source_id AND owner_id = $owner_id RETURN AFTER;
     """
-    res = surreal_db._run(sql, {"source_id": source_id, "owner_id": str(owner_id)})
-    surreal_db._check_surreal_error(res)
-    rows = surreal_db._first_result(res)
+    res = surreal_db.run(sql, {"source_id": source_id, "owner_id": str(owner_id)})
+    surreal_db.check_surreal_error(res)
+    rows = surreal_db.first_result(res)
     return rows[0] if rows else None
 
 
@@ -462,7 +462,7 @@ def create_crystal_with_provenance(crystal: CrystalGrounding) -> dict[str, Any]:
     RETURN $created[0];
     COMMIT TRANSACTION;
     """
-    res = surreal_db._run(
+    res = surreal_db.run(
         sql,
         {
             "crystal_id": crystal_id,
@@ -475,8 +475,8 @@ def create_crystal_with_provenance(crystal: CrystalGrounding) -> dict[str, Any]:
             "anchor_ids": dedup_aids,
         },
     )
-    surreal_db._check_surreal_error(res)
-    last = surreal_db._last_non_null_result(res)
+    surreal_db.check_surreal_error(res)
+    last = surreal_db.last_non_null_result(res)
     if isinstance(last, dict):
         return last
     raise RuntimeError(f"Failed to persist crystal {crystal_id}")
@@ -516,7 +516,7 @@ def list_crystals_for_user(
         f"FROM crystal WHERE owner_id = $owner_id AND status = $status{slug_clause} "
         "ORDER BY updated_at DESC LIMIT $limit;"
     )
-    return surreal_db._first_result(surreal_db._run(sql, params))
+    return surreal_db.first_result(surreal_db.run(sql, params))
 
 
 def list_active_gcs_sources(limit: int = 100) -> list[dict[str, Any]]:
@@ -540,5 +540,5 @@ def list_active_gcs_sources(limit: int = 100) -> list[dict[str, Any]]:
         "WHERE gcs_status = 'active' AND gcs_uri != '' "
         "ORDER BY updated_at ASC LIMIT $limit;"
     )
-    rows = surreal_db._first_result(surreal_db._run(sql, {"limit": k_limit}))
+    rows = surreal_db.first_result(surreal_db.run(sql, {"limit": k_limit}))
     return [r for r in rows if isinstance(r, dict) and r.get("source_id")]

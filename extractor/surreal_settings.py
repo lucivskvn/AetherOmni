@@ -31,7 +31,7 @@ def get_system_settings() -> SystemSettingsRecord:
         from extractor.models import SystemSettings
 
         s = SystemSettings.get_or_create_settings()
-        return surreal_db._settings_to_dict(s)
+        return surreal_db.settings_to_dict(s)
 
     # Settings change rarely but are read on every page render; a short TTL
     # avoids one extra RPC per request. Enforcement paths (budget checks) read
@@ -45,14 +45,14 @@ def get_system_settings() -> SystemSettingsRecord:
         return cast(SystemSettingsRecord, dict(cached))
 
     sql = "SELECT * FROM system_settings:1;"
-    rows = surreal_db._first_result(surreal_db._run(sql))
+    rows = surreal_db.first_result(surreal_db.run(sql))
     if rows:
         result = rows[0]
     else:
         # Create default settings if empty. Provider credentials are deployment-managed.
         default_data = {"monthly_budget_usd": 10.0, "selected_model": "auto", "currency": "auto"}
-        rows = surreal_db._first_result(
-            surreal_db._run("UPSERT system_settings:1 CONTENT $data;", {"data": default_data})
+        rows = surreal_db.first_result(
+            surreal_db.run("UPSERT system_settings:1 CONTENT $data;", {"data": default_data})
         )
         result = rows[0] if rows else default_data
     # Cache a copy so caller-side mutation cannot poison the shared entry.
@@ -86,13 +86,13 @@ def save_system_settings(data: dict) -> SystemSettingsRecord:
             if hasattr(s, k) and k in ALLOWED_SETTINGS_KEYS:
                 setattr(s, k, v)
         s.save()
-        return surreal_db._settings_to_dict(s)
+        return surreal_db.settings_to_dict(s)
 
     payload = {k: v for k, v in data.items() if v is not None and k in ALLOWED_SETTINGS_KEYS}
     if "monthly_budget_usd" in payload:
         payload["monthly_budget_usd"] = float(payload["monthly_budget_usd"])
     sql = "UPSERT system_settings:1 MERGE $data;"
-    rows = surreal_db._first_result(surreal_db._run(sql, {"data": payload}))
+    rows = surreal_db.first_result(surreal_db.run(sql, {"data": payload}))
     from django.core.cache import cache
 
     cache.delete(_SYSTEM_SETTINGS_CACHE_KEY)
