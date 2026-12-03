@@ -12,6 +12,7 @@ import logging
 
 from extractor import surreal_db
 from extractor.document_projection import build_users_map, wrap_surreal_doc
+from extractor.request_utils import is_staff_or_admin
 from extractor.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__package__)
@@ -40,7 +41,7 @@ def _is_doc_owner_or_staff(doc, request) -> bool:
     (``get_request_actor_id``) or the local Django pk fallback, plus the
     resolved ``uploaded_by`` User object for wrapped docs.
     """
-    if request.user.is_staff or request.user.is_superuser:
+    if is_staff_or_admin(request.user):
         return True
     if isinstance(doc, dict):
         uploaded_by_id = doc.get("uploaded_by_id")

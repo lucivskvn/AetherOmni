@@ -15,6 +15,7 @@ from django.views import View
 import extractor.views.view_common as view_common
 from extractor import surreal_db
 from extractor.models import AuditAction, AuditLog
+from extractor.request_utils import is_staff_or_admin
 from extractor.surreal_offline_store import is_offline
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
@@ -253,7 +254,7 @@ class AuditLogListView(LoginRequiredMixin, View):
     """
 
     def get(self, request):
-        is_staff_or_superuser = request.user.is_superuser or request.user.is_staff
+        is_staff_or_superuser = is_staff_or_admin(request.user)
         action_filter = normalize_audit_action(request.GET.get("action", ""))
         if action_filter and action_filter not in dict(AUDIT_ACTION_CHOICES):
             action_filter = ""

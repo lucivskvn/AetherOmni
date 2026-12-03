@@ -77,3 +77,15 @@ def get_client_ip(request: Any) -> str:
         if not is_internal:
             return ip_str
     return parsed[-1][0]
+
+
+def is_staff_or_admin(user: Any) -> bool:
+    """True when the user holds staff or superuser privileges.
+
+    ``sync_supabase_user`` sets both flags identically, so the two are
+    treated as equivalent for read-scoping and non-destructive gates.
+    Destructive admin operations (settings save, deployment scaling,
+    purge-all, Sentry debug) keep their stricter superuser-only checks
+    deliberately — do not widen those to this predicate.
+    """
+    return bool(user and (getattr(user, "is_staff", False) or getattr(user, "is_superuser", False)))

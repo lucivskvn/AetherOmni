@@ -32,6 +32,7 @@ from django.utils.text import slugify
 
 from extractor.document_record import ChunkRecord
 from extractor.file_markup import _build_yaml_frontmatter, _get_doc_field_str
+from extractor.request_utils import is_staff_or_admin
 from extractor.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
@@ -211,7 +212,7 @@ def _get_offline_docs(document_ids, user):
                 continue
 
     docs = SourceDocument.objects.filter(Q(id__in=int_ids) | Q(uuid__in=uuid_strs), status=DocumentStatus.COMPLETED)
-    if user and not (user.is_staff or user.is_superuser):
+    if user and not is_staff_or_admin(user):
         docs = docs.filter(uploaded_by=user)
     return list(docs)
 
@@ -225,7 +226,7 @@ def _surreal_doc_to_export(raw_doc, user, actor_id: str | None, users_map):
 
     uploaded_by_id = raw_doc.get("uploaded_by_id")
     # Non-staff users can only export documents they own; unowned docs (uploaded_by_id is None) are excluded
-    if user and not (user.is_staff or user.is_superuser):
+    if user and not is_staff_or_admin(user):
         owner_id = actor_id or str(user.id)
         if not uploaded_by_id or uploaded_by_id != owner_id:
             return None

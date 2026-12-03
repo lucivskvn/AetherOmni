@@ -39,6 +39,7 @@ from extractor.llm_gateway import (
     generate_llm_stream_unified,
     record_unified_response_spend,
 )
+from extractor.request_utils import is_staff_or_admin
 from extractor.surreal_offline_store import is_offline
 from extractor.task_state import PENDING_OPERATION, REEMBED_DOCUMENT_TASK, STORE_USER_MEMORY_TASK
 
@@ -873,7 +874,7 @@ def _get_offline_uuids(user, document_ids):
 
     if not user or not user.is_authenticated:
         qs = SourceDocument.objects.filter(uploaded_by__isnull=True)
-    elif not (user.is_staff or user.is_superuser):
+    elif not is_staff_or_admin(user):
         qs = SourceDocument.objects.filter(Q(uploaded_by=user) | Q(uploaded_by__isnull=True))
     else:
         qs = SourceDocument.objects.all()
@@ -921,7 +922,7 @@ def _build_surreal_user_clause(user, actor_id: str | None) -> tuple[str | None, 
     """Build where clause and params for user tenant filtering."""
     if not user or not user.is_authenticated:
         return "uploaded_by_id = NONE", {}
-    if not (user.is_staff or user.is_superuser):
+    if not is_staff_or_admin(user):
         from extractor.tenant_scope import surreal_document_visibility_clause
 
         return surreal_document_visibility_clause(), {"user_id": actor_id or str(user.id)}
@@ -931,7 +932,7 @@ def _build_surreal_user_clause(user, actor_id: str | None) -> tuple[str | None, 
 def _get_surreal_uuids(user, document_ids, actor_id: str | None = None):
     from extractor import surreal_db
 
-    if user and (user.is_staff or user.is_superuser) and not document_ids:
+    if is_staff_or_admin(user) and not document_ids:
         return None
 
     where_clauses = []

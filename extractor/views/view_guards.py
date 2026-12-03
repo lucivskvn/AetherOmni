@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 
 from django.conf import settings
 
+from extractor.request_utils import is_staff_or_admin
 from extractor.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__package__)
@@ -26,7 +27,7 @@ def _is_budget_exceeded(user, actor_id: str | None = None) -> bool:
     Staff / superusers are never budget-gated. Fails closed in production.
     Returns True when the budget is exhausted.
     """
-    if user.is_staff or user.is_superuser:
+    if is_staff_or_admin(user):
         return False
     try:
         from decimal import Decimal

@@ -17,7 +17,7 @@ import extractor.views.view_common as view_common
 from extractor import surreal_db
 from extractor.currency import format_localized_cost, get_locale_currency_details
 from extractor.models import AuditAction, DocumentStatus
-from extractor.request_utils import APPLICATION_JSON, get_client_ip
+from extractor.request_utils import APPLICATION_JSON, get_client_ip, is_staff_or_admin
 from extractor.surreal_offline_store import is_offline
 from extractor.task_state import (
     CANCEL_REQUESTED,
@@ -601,7 +601,7 @@ def _get_offline_docs_for_delete(request, document_ids):
             continue
 
     qs = SourceDocument.objects.filter(Q(id__in=int_ids) | Q(uuid__in=uuid_strs))
-    if not (request.user.is_staff or request.user.is_superuser):
+    if not is_staff_or_admin(request.user):
         qs = qs.filter(uploaded_by=request.user)
     return list(qs)
 

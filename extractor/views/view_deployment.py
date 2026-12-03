@@ -16,7 +16,7 @@ from django.views.decorators.cache import never_cache
 
 import extractor.views.view_common as view_common
 from extractor.models import AuditAction
-from extractor.request_utils import get_client_ip
+from extractor.request_utils import get_client_ip, is_staff_or_admin
 from extractor.surreal_offline_store import is_offline
 from extractor.utils import KNATIVE_MIN_SCALE
 
@@ -74,7 +74,7 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
     """
 
     def test_func(self):
-        return self.request.user.is_superuser or self.request.user.is_staff
+        return is_staff_or_admin(self.request.user)
 
     def handle_no_permission(self):
         if self.request.user.is_authenticated:

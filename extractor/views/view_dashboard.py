@@ -16,6 +16,7 @@ from django.views.decorators.cache import never_cache
 import extractor.views.view_common as view_common
 from extractor import surreal_db
 from extractor.currency import format_localized_cost, get_locale_currency_details
+from extractor.request_utils import is_staff_or_admin
 from extractor.surreal_offline_store import is_offline
 from extractor.tenant_scope import surreal_document_visibility_clause
 
@@ -33,7 +34,7 @@ def _get_unbounded_doc_aggregates(request, since: datetime | None = None) -> dic
     """
 
     user = request.user
-    staff = bool(user.is_staff or user.is_superuser)
+    staff = is_staff_or_admin(user)
     actor_id = None if staff else view_common.get_request_actor_id(request)
 
     if is_offline():
@@ -122,7 +123,7 @@ def _get_dashboard_stats(request, document_limit: int | None = None):
     first_of_month = datetime(now.year, now.month, 1, tzinfo=UTC)
 
     user = request.user
-    if user.is_staff or user.is_superuser:
+    if is_staff_or_admin(user):
         raw_docs = surreal_db.list_document_statuses(limit=document_limit)
     else:
         raw_docs = surreal_db.list_document_statuses(view_common.get_request_actor_id(request), limit=document_limit)
