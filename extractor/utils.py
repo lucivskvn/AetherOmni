@@ -92,7 +92,7 @@ KNATIVE_MAX_SCALE = "autoscaling.knative.dev/maxScale"
 
 # APPLICATION_JSON is a genuine dependency of broadcast_status_change below;
 # every other satellite symbol moved to direct canonical imports at call sites.
-from extractor.llm_gateway import APPLICATION_JSON
+from extractor.request_utils import APPLICATION_JSON
 
 # ── Dual-Write Audit Log Helper ──────────────────────────────────────────────
 

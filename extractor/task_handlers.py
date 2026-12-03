@@ -28,10 +28,11 @@ from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
 from extractor.document_record import DocumentRecord
-from extractor.eventarc_gcs import EventarcGCSRawView, digitalize_gcs_object_task  # noqa: F401
+from extractor.eventarc_gcs import digitalize_gcs_object_task
 from extractor.task_state import (
     CANCEL_REQUESTED,
     CLOUD_TASK_NAME,
+    DOCUMENT_TASK_NAMES,
     ENV_CLOUD_TASKS_SA,
     PROCESS_DOCUMENT_TASK,
     REEMBED_DOCUMENT_TASK,
@@ -90,7 +91,7 @@ def get_task_registry() -> dict[str, Callable]:
 
 def _document_task_identity(task_name: str, payload: dict) -> str:
     """Return a write-fence identity only for a task that owns one document."""
-    if task_name in {PROCESS_DOCUMENT_TASK, REEMBED_DOCUMENT_TASK}:
+    if task_name in DOCUMENT_TASK_NAMES:
         return payload.get(CLOUD_TASK_NAME, "")
     return ""
 
@@ -126,7 +127,7 @@ def _has_active_document_claim(doc: DocumentRecord, claimed_before=None) -> bool
 
 def _confirm_document_outcome(task_name: str, payload: dict, delivery_started=None) -> None:
     """Do not acknowledge an unfinished delivery after a worker/storage failure."""
-    if task_name not in {PROCESS_DOCUMENT_TASK, REEMBED_DOCUMENT_TASK}:
+    if task_name not in DOCUMENT_TASK_NAMES:
         return
     from extractor import surreal_db
     from extractor.models import DocumentStatus

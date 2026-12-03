@@ -27,6 +27,8 @@ from __future__ import annotations
 import ipaddress
 from typing import Any
 
+APPLICATION_JSON = "application/json"
+
 
 def _is_internal_proxy_addr(addr: Any) -> bool:
     if addr.is_loopback or addr.is_link_local:

@@ -33,7 +33,6 @@ from django.utils import timezone
 
 from extractor.file_ingest import VIDEO_FILE_EXTENSIONS  # noqa: F401
 from extractor.surreal_offline_store import is_offline
-from extractor.task_state import PROCESS_DOCUMENT_TASK, REEMBED_DOCUMENT_TASK  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
@@ -54,22 +53,13 @@ _NOT_FOUND = "not found"
 PREFIX_GOOGLE = "google/"
 
 # Shared Constants to avoid SonarQube Duplication smell
-APPLICATION_JSON = "application/json"
-KNATIVE_MIN_SCALE = "autoscaling.knative.dev/minScale"
+# Google GenAI imports (google-genai is a required dependency)
+from google import genai
+from google.genai import types
+from google.genai.errors import APIError  # noqa: F401 - re-exported for view_quiz
 
+from extractor.request_utils import APPLICATION_JSON
 
-# Google GenAI imports
-try:
-    from google import genai
-    from google.genai import types
-    from google.genai.errors import APIError
-except ImportError:
-
-    class APIError(Exception):  # type: ignore[no-redef]
-        pass
-
-
-GEMINI_API_KEY_ERROR = "GEMINI_API_KEY is not configured."
 VAL_ERROR_UNAVAILABLE = "GEMINI_API_KEY is not configured and Vertex AI is unavailable."
 # Note: MODEL_GEMINI_FLASH is defined at module top (line ~37); not redefined here.
 MIME_PDF = "application/pdf"
@@ -405,6 +395,7 @@ def _resolve_model_name(model_name: str | None) -> str:
             settings_obj = SystemSettings.get_settings()
             model_name = settings_obj.selected_model
         except Exception:
+            logger.warning("[Gateway] Failed to resolve configured model; falling back to 'auto'", exc_info=True)
             model_name = "auto"
     else:
         model_name = str(model_name)
@@ -890,12 +881,6 @@ def get_vertex_client_for_location(location: str) -> Any | None:
     Initializes a Vertex AI GenAI client for the given GCP *location*.
     Returns None if the project cannot be resolved or initialization fails.
     """
-    try:
-        from google import genai
-    except ImportError:
-        logger.warning("[Gateway] google-genai package is not installed.")
-        return None
-
     project = (
         getattr(settings, "GCP_PROJECT", None)
         or os.getenv("GCP_PROJECT")

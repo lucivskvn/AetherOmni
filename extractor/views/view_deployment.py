@@ -236,7 +236,8 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
             if not get_service_config(target_service):
                 raise RuntimeError("Worker configuration is unavailable; scaling was not changed.")
             update_service_scale(target_service, min_scale, max_scale)
-            _GCP_CONSOLE_CACHE.pop(f"service_config:{target_service}", None)
+            _GCP_CONSOLE_CACHE.pop(f"svc_cfg:{target_service}", None)
+            _GCP_CONSOLE_CACHE.pop(f"svc_logs:{target_service}", None)
             messages.success(request, f"Successfully toggled scaling mode of {target_service} to {mode_display}!")
             view_common._record_view_audit(
                 request,

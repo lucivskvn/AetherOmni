@@ -16,9 +16,8 @@ from django.views.decorators.cache import never_cache
 import extractor.views.view_common as view_common
 from extractor import surreal_db
 from extractor.currency import format_localized_cost, get_locale_currency_details
-from extractor.llm_gateway import APPLICATION_JSON
 from extractor.models import AuditAction, DocumentStatus
-from extractor.request_utils import get_client_ip
+from extractor.request_utils import APPLICATION_JSON, get_client_ip
 from extractor.surreal_offline_store import is_offline
 from extractor.task_state import (
     CANCEL_REQUESTED,

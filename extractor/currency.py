@@ -19,8 +19,7 @@
 
 Split out of ``file_utils.py``: exchange-rate fetching with SurrealDB KV
 / Django cache fallback, Accept-Language currency detection, and USD→local
-price formatting. Import via ``extractor.currency``; ``file_utils`` and
-``utils`` re-export these names for backward compatibility.
+price formatting. Import via ``extractor.currency``.
 """
 
 from __future__ import annotations

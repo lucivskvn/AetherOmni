@@ -28,9 +28,8 @@ from extractor.surreal_offline_store import is_offline
 from extractor.task_state import (
     CANCEL_REQUESTED,
     CLOUD_TASK_NAME,
+    DOCUMENT_TASK_NAMES,
     IN_FLIGHT_STATUSES,
-    PROCESS_DOCUMENT_TASK,
-    REEMBED_DOCUMENT_TASK,
 )
 
 logger = logging.getLogger(__name__)
@@ -82,7 +81,7 @@ def enqueue(task_name: str, payload: dict[str, Any], countdown: int = 0) -> None
     # Enqueueing with a null/empty UUID wastes Cloud Tasks quota and causes
     # workers to log "missing document_uuid" and silently return.
 
-    if task_name in (PROCESS_DOCUMENT_TASK, REEMBED_DOCUMENT_TASK):
+    if task_name in DOCUMENT_TASK_NAMES:
         doc_ref = payload.get("document_uuid") or payload.get("document_id")
         if not doc_ref:
             raise ValueError(
@@ -124,7 +123,7 @@ def _enqueue_local(task_name: str, payload: dict) -> None:
     """Execute task in a daemon thread (local development fallback)."""
     logger.info("[CloudTasks/local] Spawning thread for task '%s'", task_name)
 
-    if task_name in {PROCESS_DOCUMENT_TASK, REEMBED_DOCUMENT_TASK}:
+    if task_name in DOCUMENT_TASK_NAMES:
         payload = dict(payload)
         payload.setdefault(CLOUD_TASK_NAME, f"local-{uuid.uuid4().hex}")
         _persist_document_task(task_name, payload)
@@ -137,7 +136,7 @@ def _enqueue_local(task_name: str, payload: dict) -> None:
         from extractor import surreal_db
 
         task_identity = ""
-        if task_name in {PROCESS_DOCUMENT_TASK, REEMBED_DOCUMENT_TASK}:
+        if task_name in DOCUMENT_TASK_NAMES:
             task_identity = payload.get(CLOUD_TASK_NAME, "")
         token = surreal_db.document_task_name.set(task_identity)
         try:
@@ -195,7 +194,7 @@ def _enqueue_cloud(task_name: str, payload: dict, countdown: int) -> None:
                 return str(obj)
 
     task_resource_name = f"{queue_path}/tasks/{uuid.uuid4().hex}"
-    if task_name in {PROCESS_DOCUMENT_TASK, REEMBED_DOCUMENT_TASK}:
+    if task_name in DOCUMENT_TASK_NAMES:
         payload = {**payload, CLOUD_TASK_NAME: task_resource_name}
     body = json.dumps(payload, cls=_CloudTasksEncoder).encode()
 
@@ -270,7 +269,7 @@ def document_task_still_queued(task_name: str | None) -> bool:
 def _persist_document_task(task_name: str, payload: dict) -> None:
     """Persist the name before dispatch, so a fast worker or cancellation sees it."""
 
-    if task_name not in {PROCESS_DOCUMENT_TASK, REEMBED_DOCUMENT_TASK}:
+    if task_name not in DOCUMENT_TASK_NAMES:
         return
     from extractor import surreal_db
 

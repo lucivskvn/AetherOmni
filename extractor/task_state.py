@@ -33,6 +33,10 @@ IN_FLIGHT_STATUSES = ["PENDING", "EXTRACTING", "REFINING", "EMBEDDING"]
 PROCESS_DOCUMENT_TASK = "process_document"
 REEMBED_DOCUMENT_TASK = "reembed_document"
 
+# Task names that route through the document pipeline (process + re-embed).
+# Fencing and dispatch logic must use this set instead of ad-hoc literals.
+DOCUMENT_TASK_NAMES = frozenset({PROCESS_DOCUMENT_TASK, REEMBED_DOCUMENT_TASK})
+
 # Service-account email allowed to invoke OIDC-verified internal endpoints
 # (Cloud Tasks workers and Eventarc receivers). Read from settings/env by the
 # OIDC verification helpers in task_handlers/eventarc_gcs.

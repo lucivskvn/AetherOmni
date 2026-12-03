@@ -36,7 +36,6 @@ from extractor.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
 
-APPLICATION_JSON = "application/json"
 NO_COMPLETED_DOCS_MSG = "No completed documents selected for export bundle."
 EXPORT_MAX_DOCUMENTS_LIMIT = 1000
 EXPORT_MAX_LIMIT_MSG = f"Export batch exceeds maximum document limit of {EXPORT_MAX_DOCUMENTS_LIMIT} items."

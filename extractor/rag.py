@@ -33,7 +33,6 @@ import re
 import uuid
 from typing import Any
 
-from extractor.document_chunking import chunk_document_semantically  # noqa: F401
 from extractor.llm_gateway import (
     generate_llm_content_unified,
     generate_llm_stream_unified,
@@ -43,8 +42,6 @@ from extractor.surreal_offline_store import is_offline
 from extractor.task_state import PENDING_OPERATION, REEMBED_DOCUMENT_TASK
 
 logger = logging.getLogger(__name__)
-
-GEMINI_API_KEY_ERROR = "GEMINI_API_KEY is not configured."
 
 
 def _fallback_batch_embeddings(batch: list[str], err: Exception, is_offline: bool) -> list[Any]:

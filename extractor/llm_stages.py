@@ -26,15 +26,10 @@ from extractor.llm_response_parsing import _parse_refinement_output
 
 logger = logging.getLogger(__name__)
 
-# Google GenAI imports
-try:
-    from google import genai
-    from google.genai import types
-    from google.genai.errors import APIError
-except ImportError:
-
-    class APIError(Exception):  # type: ignore[no-redef]
-        pass
+# Google GenAI imports (google-genai is a required dependency)
+from google import genai
+from google.genai import types
+from google.genai.errors import APIError  # noqa: F401
 
 
 def _get_mime_type(file_path: str) -> str:

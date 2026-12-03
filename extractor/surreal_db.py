@@ -37,15 +37,7 @@ from surrealdb.connections.async_ws import AsyncWsSurrealConnection
 _SurrealConnection = AsyncEmbeddedSurrealConnection | AsyncWsSurrealConnection | AsyncHttpSurrealConnection
 
 from extractor.document_record import DocumentRecord, SystemSettingsRecord
-from extractor.surreal_offline_store import (  # noqa: F401
-    is_offline,
-    offline_chunks as _offline_chunks,
-    offline_korda_anchors as _offline_korda_anchors,
-    offline_korda_attempts as _offline_attempts,
-    offline_korda_crystals as _offline_korda_crystals,
-    offline_korda_exam_items as _offline_korda_exam_items,
-    offline_korda_sources as _offline_korda_sources,
-)
+from extractor.surreal_offline_store import is_offline
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME
 
 logger = logging.getLogger(__name__)

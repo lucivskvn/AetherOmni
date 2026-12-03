@@ -11,8 +11,8 @@ from __future__ import annotations
 import logging
 
 from extractor import surreal_db
+from extractor.document_projection import build_users_map, wrap_surreal_doc
 from extractor.surreal_offline_store import is_offline
-from extractor.views.view_doc_projection import build_users_map, wrap_surreal_doc
 
 logger = logging.getLogger(__package__)
 
