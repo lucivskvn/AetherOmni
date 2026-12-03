@@ -19,8 +19,8 @@ from extractor.views import (
     DocumentDeleteView,
     DocumentRAGSearchView,
     SFTDatasetPreviewView,
-    _find_existing_doc_by_hash,
 )
+from extractor.views.view_upload import _find_existing_doc_by_hash
 
 
 @override_settings(SURREALDB_OFFLINE=True)
@@ -386,7 +386,7 @@ class DurableDeliveryTests(SimpleTestCase):
 
     @patch("extractor.cloud_tasks.cancel_document_task")
     def test_bulk_delete_cancels_inflight_tasks(self, mock_cancel):
-        from extractor.views import _abort_inflight_processing
+        from extractor.views.view_documents import _abort_inflight_processing
 
         mock_doc = MagicMock()
         mock_doc.status = "EXTRACTING"

@@ -1,33 +1,16 @@
 from __future__ import annotations
 
-from django.db import transaction  # noqa: F401
-
-from extractor import surreal_db  # noqa: F401
 from extractor.views.view_admin import SaveSettingsView
 from extractor.views.view_audit import (
     AUDIT_ACTION_ALIASES,
     AUDIT_ACTION_CHOICES,
     AuditLogListView,
-    _build_audit_docs_map,
-    _filter_audit_logs,
-    _get_offline_audit_logs,
-    _get_surreal_audit_document,
-    _get_surreal_audit_logs,
-    _parse_surreal_audit_details,
-    _parse_surreal_audit_log,
     normalize_audit_action,
 )
 from extractor.views.view_auth import (
     TEMPLATE_FORGOT_PASSWORD,
     TEMPLATE_REGISTER,
     SupabaseSessionExchangeView,
-    _call_supabase_auth_endpoint,
-    _email_validator,
-    _register_supabase_user,
-    _send_supabase_recovery,
-    _turnstile_token_error,
-    _validate_email_format,
-    _validate_registration_inputs,
     forgot_password_view,
     register_view,
     reset_password_confirm_view,
@@ -41,16 +24,6 @@ from extractor.views.view_common import (
     MAX_JSON_BODY_BYTES,
     ROUTE_DOCUMENT_DETAIL,
     AetherJSONEncoder,
-    _enforce_distributed_rate_limit,
-    _get_authorized_wrapped_doc,
-    _invalidate_doc_rag_caches,
-    _is_budget_exceeded,
-    _is_doc_owner_or_staff,
-    _parse_json_dict_body,
-    _parse_positive_int,
-    _record_view_audit,
-    _render_sanitized_markdown,
-    _safe_metadata_source_link,
     build_synthetic_surreal_doc,
     build_users_map,
     doc_owner_id,
@@ -66,12 +39,8 @@ from extractor.views.view_dashboard import (
     SNAPSHOT_CAPPED,
     DashboardView,
     DocumentStatusAPIView,
-    _document_status_display,
-    _filter_dashboard_docs,
-    _get_dashboard_stats,
-    _sort_dashboard_docs,
 )
-from extractor.views.view_deployment import DeploymentControllerView, _resolve_worker_config
+from extractor.views.view_deployment import DeploymentControllerView
 from extractor.views.view_documents import (
     CANCEL_PERM_DENIED_MSG,
     DOCUMENT_CANCEL_FAILURE_MSG,
@@ -83,20 +52,6 @@ from extractor.views.view_documents import (
     DocumentPurgeAllView,
     DocumentRetryView,
     DocumentSaveView,
-    _abort_inflight_processing,
-    _build_document_save_payload,
-    _cancel_guard_response,
-    _cleanup_file_storage,
-    _delete_db_record,
-    _delete_single_document,
-    _enqueue_restarted_document,
-    _get_docs_for_delete,
-    _get_hash_ref_counts,
-    _get_offline_docs_for_delete,
-    _get_surreal_docs_for_delete,
-    _handle_bulk_delete,
-    _handle_bulk_restart,
-    _restart_single_document,
 )
 from extractor.views.view_exports import (
     EXPORT_FAILURE_MSG,
@@ -107,8 +62,6 @@ from extractor.views.view_exports import (
     ExportSqliteView,
     ExportZipView,
     SFTDatasetPreviewView,
-    _check_sft_preview_rate_limit,
-    _reserve_export_rate_limit,
 )
 from extractor.views.view_misc import (
     favicon_view,
@@ -125,10 +78,6 @@ from extractor.views.view_quiz import (
     QuizStudioView,
     QuizSubmitAPIView,
     StrictLibrarianAPIView,
-    _apply_markdown_download_headers,
-    _load_quiz_crystals,
-    _parse_crystal_synth_payload,
-    _serve_markdown_download,
 )
 from extractor.views.view_rag import (
     RAG_RATE_LIMIT_MSG,
@@ -138,15 +87,6 @@ from extractor.views.view_rag import (
 from extractor.views.view_upload import (
     ALLOWED_UPLOAD_EXTENSIONS,
     UploadView,
-    _clone_deduplicated_doc,
-    _create_fresh_uploaded_doc,
-    _find_existing_doc_by_hash,
-    _get_dedup_field,
-    _handle_existing_doc_match,
-    _process_single_upload_file,
-    _retry_failed_doc,
-    _upload_title_from_filename,
-    _validate_upload_file,
 )
 
 __all__ = [

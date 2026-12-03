@@ -9,7 +9,8 @@ from django.urls import reverse
 
 from extractor.models import AuditAction, AuditLog, SourceDocument, SystemSettings
 from extractor.utils import AuditEvent, log_audit_event
-from extractor.views import _parse_surreal_audit_details, _parse_surreal_audit_log, get_request_actor_id
+from extractor.views import get_request_actor_id
+from extractor.views.view_audit import _parse_surreal_audit_details, _parse_surreal_audit_log
 
 
 class ViewsTestCase(TestCase):
@@ -62,7 +63,7 @@ class ViewsTestCase(TestCase):
         self.assertIn(pending_doc, docs)
 
     def test_upload_validation_rejects_filename_without_a_title(self):
-        from extractor.views import _validate_upload_file
+        from extractor.views.view_upload import _validate_upload_file
 
         result = _validate_upload_file("---.pdf", 1)
 
@@ -123,7 +124,7 @@ class ViewsTestCase(TestCase):
 
     def test_document_save_view_post_success(self):
         with (
-            patch("extractor.views.transaction.on_commit", lambda f: f()),
+            patch("django.db.transaction.on_commit", lambda f: f()),
             patch("extractor.cloud_tasks.enqueue") as mock_enqueue,
         ):
             response = self.client.post(
@@ -257,7 +258,7 @@ class ViewsTestCase(TestCase):
         from django.core.files.uploadedfile import SimpleUploadedFile
 
         uploaded_file = SimpleUploadedFile("new_file.txt", b"plain text content")
-        with patch("extractor.views.transaction.on_commit", lambda f: f()):
+        with patch("django.db.transaction.on_commit", lambda f: f()):
             response = self.client.post(reverse("upload_document"), {"file": uploaded_file})
             self.assertEqual(response.status_code, 302)
             new_doc = SourceDocument.objects.filter(file_hash="mock-hash-fresh-upload").first()
@@ -550,7 +551,7 @@ class SecurityGatewayAndAuthTestCase(TestCase):
 
         # - Modifying own doc -> Allowed (302 to detail page)
         with (
-            patch("extractor.views.transaction.on_commit", lambda f: f()),
+            patch("django.db.transaction.on_commit", lambda f: f()),
             patch("extractor.cloud_tasks.enqueue"),
         ):
             response = self.client.post(reverse("save_document", args=[my_doc.uuid]), {"refined_markdown": "edited"})
@@ -638,7 +639,7 @@ class SecurityGatewayAndAuthTestCase(TestCase):
 
     def test_clone_deduplicated_doc_legal_metadata_preservation(self):
         """Verify _clone_deduplicated_doc preserves publisher, publication_year, license_type, doi."""
-        from extractor.views import _clone_deduplicated_doc
+        from extractor.views.view_upload import _clone_deduplicated_doc
 
         user = User.objects.create_user(username="dedup_tester", password="Password123!")
         existing_doc = SourceDocument.objects.create(
@@ -1113,7 +1114,7 @@ class StableSupabaseIdentityTestCase(TestCase):
     def test_surreal_audit_logs_batch_fetches_documents(
         self, mock_get_docs, mock_get_doc, mock_first_result, mock_run, mock_users_map
     ):
-        from extractor.views import _get_surreal_audit_logs
+        from extractor.views.view_audit import _get_surreal_audit_logs
 
         user = User.objects.create_user(username="batch-audit-user", password="password123")
         request = RequestFactory().get("/")
@@ -1467,7 +1468,7 @@ class SecurityAuthTestCase(TestCase):
 
     @patch("urllib.request.urlopen")
     def test_registration_sends_captcha_in_gotrue_security_metadata(self, mock_urlopen):
-        from extractor.views import _register_supabase_user
+        from extractor.views.view_auth import _register_supabase_user
 
         mock_response = MagicMock()
         mock_response.__enter__.return_value = mock_response
@@ -1488,7 +1489,7 @@ class SecurityAuthTestCase(TestCase):
 
     @patch("urllib.request.urlopen")
     def test_recovery_sends_captcha_in_gotrue_security_metadata(self, mock_urlopen):
-        from extractor.views import _send_supabase_recovery
+        from extractor.views.view_auth import _send_supabase_recovery
 
         mock_response = MagicMock()
         mock_response.__enter__.return_value = mock_response
@@ -2155,7 +2156,8 @@ class ViewsExceptionPathsTestCase(TestCase):
 
     def test_parse_json_dict_body_chunked_over_limit(self):
         """Missing Content-Length (chunked) bodies are still bounded by the 1 MiB cap."""
-        from extractor.views import MAX_JSON_BODY_BYTES, _parse_json_dict_body
+        from extractor.views import MAX_JSON_BODY_BYTES
+        from extractor.views.view_common import _parse_json_dict_body
 
         request = MagicMock()
         request.META = {"CONTENT_LENGTH": ""}
@@ -2166,7 +2168,7 @@ class ViewsExceptionPathsTestCase(TestCase):
 
     def test_parse_json_dict_body_chunked_valid(self):
         """Chunked bodies within the limit parse normally."""
-        from extractor.views import _parse_json_dict_body
+        from extractor.views.view_common import _parse_json_dict_body
 
         request = MagicMock()
         request.META = {"CONTENT_LENGTH": ""}
@@ -2209,7 +2211,7 @@ class ViewsExceptionPathsTestCase(TestCase):
         import urllib.error
         from unittest.mock import patch
 
-        from extractor.views import _register_supabase_user
+        from extractor.views.view_auth import _register_supabase_user
 
         # Test HTTPError with JSON error body
         err_json = json.dumps({"msg": "User already registered"}).encode("utf-8")
@@ -2246,7 +2248,7 @@ class ViewsExceptionPathsTestCase(TestCase):
         import urllib.error
         from unittest.mock import patch
 
-        from extractor.views import _send_supabase_recovery
+        from extractor.views.view_auth import _send_supabase_recovery
 
         # Test HTTPError with JSON error body
         err_json = json.dumps({"error_description": "Rate limit exceeded"}).encode("utf-8")
@@ -2267,7 +2269,7 @@ class ViewsExceptionPathsTestCase(TestCase):
             self.assertIn("A network error occurred", msg)
 
     def test_multilabel_and_idna_email_validation(self):
-        from extractor.views import _validate_registration_inputs
+        from extractor.views.view_auth import _validate_registration_inputs
 
         valid_emails = [
             "user@mail.example.com",
@@ -2381,7 +2383,7 @@ class ViewsExceptionPathsTestCase(TestCase):
 
     def test_bulk_delete_with_uuid_strings_offline(self):
         """Verify bulk delete and _get_docs_for_delete handle string UUIDs in offline mode."""
-        from extractor.views import _get_docs_for_delete
+        from extractor.views.view_documents import _get_docs_for_delete
 
         user = User.objects.create_user(username="bulk_del_tester", password="Password123!")
         doc = SourceDocument.objects.create(
@@ -2403,7 +2405,7 @@ class ViewsExceptionPathsTestCase(TestCase):
         """Verify _filter_audit_logs correctly filters by document metadata (doi, publisher, year)."""
         from types import SimpleNamespace
 
-        from extractor.views import _filter_audit_logs
+        from extractor.views.view_audit import _filter_audit_logs
 
         doc = SimpleNamespace(
             original_filename="sample_paper.pdf",
@@ -2559,8 +2561,8 @@ class ViewsExceptionPathsTestCase(TestCase):
         response = self.client.post(reverse("purge_all_documents"))
         self.assertEqual(response.status_code, 403)
 
-    @patch("extractor.views.surreal_db.purge_all")
-    @patch("extractor.views.surreal_db.list_documents", return_value=[])
+    @patch("extractor.surreal_db.purge_all")
+    @patch("extractor.surreal_db.list_documents", return_value=[])
     def test_document_purge_all_allows_superuser(self, mock_list, mock_purge):
         """Verify DocumentPurgeAllView allows superusers to purge."""
         superuser = User.objects.create_superuser(
@@ -2573,8 +2575,8 @@ class ViewsExceptionPathsTestCase(TestCase):
         self.assertEqual(response.status_code, 302)
         mock_purge.assert_called_once()
 
-    @patch("extractor.views.surreal_db.purge_all")
-    @patch("extractor.views.surreal_db.list_documents", return_value=[])
+    @patch("extractor.surreal_db.purge_all")
+    @patch("extractor.surreal_db.list_documents", return_value=[])
     def test_document_purge_all_requires_server_side_reset_confirmation(self, mock_list, mock_purge):
         """A bare POST without the RESET confirmation must not wipe any data."""
         superuser = User.objects.create_superuser(
@@ -2652,7 +2654,7 @@ class ViewsExceptionPathsTestCase(TestCase):
 
     def test_surreal_audit_fallback_document_status_display(self):
         """Verify _get_surreal_audit_document returns fallback SimpleNamespace with get_status_display."""
-        from extractor.views import _get_surreal_audit_document
+        from extractor.views.view_audit import _get_surreal_audit_document
 
         raw_log = {"doc_uuid": "deleted-uuid-12345678"}
         with patch("extractor.surreal_db.get_document", return_value=None):

@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
 from extractor import surreal_db, views
+from extractor.views import view_exports
 
 
 class DistributedRateLimitAndSpendTestCase(SimpleTestCase):
@@ -31,7 +32,7 @@ class DistributedRateLimitAndSpendTestCase(SimpleTestCase):
         request.session = {}
 
         with patch("extractor.surreal_db.check_rate_limit_atomic", side_effect=RuntimeError("db down")):
-            allowed = views._reserve_export_rate_limit(request)
+            allowed = view_exports._reserve_export_rate_limit(request)
         self.assertFalse(allowed)
 
     @override_settings(SURREALDB_OFFLINE=False)
