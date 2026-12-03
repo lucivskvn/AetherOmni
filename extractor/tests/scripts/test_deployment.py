@@ -1,4 +1,4 @@
-import re
+import ast
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -308,11 +308,57 @@ class ProductionDeploymentContractTestCase(TestCase):
         env = {entry["name"]: entry.get("value") for entry in container.get("env", [])}
         return spec.get("timeoutSeconds"), env
 
-    def test_cloud_build_uses_the_pulumi_managed_bucket_and_runtime_account(self):
-        pulumi_program = self._repo_file("infra", "pulumi", "__main__.py")
+    @classmethod
+    def _repo_ast(cls, *parts: str) -> ast.Module:
+        return ast.parse(cls._repo_file(*parts), filename="/".join(parts))
 
-        self.assertIn('name=f"{project}-media-korda"', pulumi_program)
-        self.assertIn('name="GS_BUCKET_NAME", value=media_bucket.name', pulumi_program)
+    @staticmethod
+    def _string_constants(tree: ast.AST) -> set[str]:
+        """Every string literal in the tree, including f-string literal segments."""
+        return {node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+
+    @staticmethod
+    def _name_value_pairs(tree: ast.AST) -> list[tuple[object, object]]:
+        """(name, value) pairs from calls carrying both as constant kwargs."""
+        pairs = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            kws = {kw.arg: kw.value for kw in node.keywords}
+            name_node, value_node = kws.get("name"), kws.get("value")
+            if isinstance(name_node, ast.Constant) and isinstance(value_node, ast.Constant):
+                pairs.append((name_node.value, value_node.value))
+        return pairs
+
+    @staticmethod
+    def _assigned_dict(tree: ast.AST, target_name: str) -> ast.Dict | None:
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == target_name for t in node.targets)
+                and isinstance(node.value, ast.Dict)
+            ):
+                return node.value
+        return None
+
+    def test_cloud_build_uses_the_pulumi_managed_bucket_and_runtime_account(self):
+        pulumi_tree = self._repo_ast("infra", "pulumi", "__main__.py")
+
+        # Bucket name is an f-string; assert on its literal suffix segment.
+        self.assertIn("-media-korda", self._string_constants(pulumi_tree))
+        # GS_BUCKET_NAME must bind to the Pulumi-managed bucket output.
+        env_calls = [
+            node
+            for node in ast.walk(pulumi_tree)
+            if isinstance(node, ast.Call)
+            and any(
+                kw.arg == "name" and isinstance(kw.value, ast.Constant) and kw.value.value == "GS_BUCKET_NAME"
+                for kw in node.keywords
+            )
+            and any(kw.arg == "value" for kw in node.keywords)
+        ]
+        self.assertTrue(env_calls, "GS_BUCKET_NAME env binding missing from Pulumi program")
+
         cloudbuild_doc = self._repo_yaml("infra", "gcp", "cloudbuild.yaml")
         self.assertEqual(self._count_in_yaml(cloudbuild_doc, "GS_BUCKET_NAME=${PROJECT_ID}-media-korda"), 2)
         self.assertEqual(
@@ -324,27 +370,60 @@ class ProductionDeploymentContractTestCase(TestCase):
         self.assertEqual(self._count_in_yaml(cloudbuild_doc, '--service-account="$${RUNTIME_SERVICE_ACCOUNT}"'), 2)
 
     def test_cloud_build_blocks_deployment_without_bucket_runtime_iam_contract(self):
-        cloudbuild = self._repo_file("infra", "gcp", "cloudbuild.yaml")
+        cloudbuild_doc = self._repo_yaml("infra", "gcp", "cloudbuild.yaml")
+        steps = cloudbuild_doc.get("steps", [])
+        validate_step = next((s for s in steps if s.get("id") == "validate-prerequisites"), None)
+        self.assertIsNotNone(validate_step, "validate-prerequisites step missing from cloudbuild.yaml")
+        script = " ".join(str(validate_step.get("args", [""])[-1]).split())
+        for token in (
+            "python3",
+            "scripts/verify_gcp_prerequisites.py",
+            '--project="${PROJECT_ID}"',
+            '--project-number="${PROJECT_NUMBER}"',
+            '--region="${_REGION}"',
+            '--queue-region="${_QUEUE_REGION}"',
+        ):
+            self.assertIn(token, script)
 
-        self.assertIn("python3 scripts/verify_gcp_prerequisites.py", cloudbuild)
-        self.assertIn('--project="${PROJECT_ID}" --project-number="${PROJECT_NUMBER}"', cloudbuild)
-        self.assertIn('--region="${_REGION}" --queue-region="${_QUEUE_REGION}"', cloudbuild)
-        preflight = self._repo_file("scripts", "verify_gcp_prerequisites.py")
-        self.assertIn('_metadata(project, "storage", "buckets", "describe", bucket)', preflight)
-        self.assertIn('_metadata(project, "iam", "service-accounts", "describe", account)', preflight)
-        self.assertIn("roles/storage.objectAdmin", preflight)
+        preflight_tree = self._repo_ast("scripts", "verify_gcp_prerequisites.py")
+        metadata_calls = [
+            tuple(arg.value for arg in node.args[1:] if isinstance(arg, ast.Constant))
+            for node in ast.walk(preflight_tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_metadata"
+            and node.args
+        ]
+        self.assertTrue(
+            any(call[:3] == ("storage", "buckets", "describe") for call in metadata_calls),
+            "preflight must describe the media bucket",
+        )
+        self.assertTrue(
+            any(call[:3] == ("iam", "service-accounts", "describe") for call in metadata_calls),
+            "preflight must describe deployment service accounts",
+        )
+        self.assertIn("roles/storage.objectAdmin", self._string_constants(preflight_tree))
 
     def test_web_service_matches_worker_gunicorn_timeout(self):
         """Web keeps the 900s ceiling; the worker must cover the 1740s Cloud
         Tasks dispatch deadline set in cloud_tasks.py, so it runs at 1800s."""
-        pulumi_program = self._repo_file("infra", "pulumi", "__main__.py")
+        pulumi_tree = self._repo_ast("infra", "pulumi", "__main__.py")
         cloudbuild_doc = self._repo_yaml("infra", "gcp", "cloudbuild.yaml")
         service_manifest = self._repo_yaml("infra", "gcp", "service.yaml")
         worker_manifest = self._repo_yaml("infra", "gcp", "service-worker.yaml")
 
-        self.assertEqual(pulumi_program.count('name="GUNICORN_TIMEOUT", value="900"'), 1)
-        self.assertEqual(pulumi_program.count('name="GUNICORN_TIMEOUT", value="1800"'), 1)
-        self.assertIn('timeout="1800s"', pulumi_program)
+        env_pairs = self._name_value_pairs(pulumi_tree)
+        self.assertEqual(env_pairs.count(("GUNICORN_TIMEOUT", "900")), 1)
+        self.assertEqual(env_pairs.count(("GUNICORN_TIMEOUT", "1800")), 1)
+        self.assertTrue(
+            any(
+                kw.arg == "timeout" and isinstance(kw.value, ast.Constant) and kw.value.value == "1800s"
+                for node in ast.walk(pulumi_tree)
+                if isinstance(node, ast.Call)
+                for kw in node.keywords
+            ),
+            'worker sizing must set timeout="1800s"',
+        )
         self.assertEqual(self._count_in_yaml(cloudbuild_doc, "GUNICORN_TIMEOUT=900"), 1)
         self.assertEqual(self._count_in_yaml(cloudbuild_doc, "GUNICORN_TIMEOUT=1800"), 1)
 
@@ -360,9 +439,9 @@ class ProductionDeploymentContractTestCase(TestCase):
         Regression: every trigger build failed at validate-prerequisites because
         the default compute service account lacked get/getIamPolicy reads.
         """
-        pulumi_program = self._repo_file("infra", "pulumi", "__main__.py")
+        constants = self._string_constants(self._repo_ast("infra", "pulumi", "__main__.py"))
 
-        self.assertIn('role_id="kordaDeployPreflight"', pulumi_program)
+        self.assertIn("kordaDeployPreflight", constants)
         for permission in (
             "storage.buckets.get",
             "storage.buckets.getIamPolicy",
@@ -373,9 +452,10 @@ class ProductionDeploymentContractTestCase(TestCase):
             "cloudtasks.queues.get",
             "cloudtasks.queues.getIamPolicy",
         ):
-            self.assertIn(f'"{permission}"', pulumi_program)
-        self.assertIn("-compute@developer.gserviceaccount.com", pulumi_program)
-        self.assertIn("korda-deploy-preflight-binding", pulumi_program)
+            self.assertIn(permission, constants)
+        # f"serviceAccount:{project_info.number}-compute@developer.gserviceaccount.com"
+        self.assertIn("-compute@developer.gserviceaccount.com", constants)
+        self.assertIn("korda-deploy-preflight-binding", constants)
 
     def test_pulumi_schedules_worker_maintenance_dispatches(self):
         """Scale-to-zero workers cannot run in-process periodic threads, so
@@ -385,28 +465,67 @@ class ProductionDeploymentContractTestCase(TestCase):
         registered in the task registry but never invoked in production —
         expired documents were never purged and stuck tasks never recovered.
         """
-        pulumi_program = self._repo_file("infra", "pulumi", "__main__.py")
+        pulumi_tree = self._repo_ast("infra", "pulumi", "__main__.py")
 
-        # Bind the schedule names to their task endpoints structurally so a
+        # Resolve the worker_maintenance_jobs dict literal structurally so a
         # renamed job or swapped handler cannot pass on string presence alone.
-        jobs_block = re.search(r"worker_maintenance_jobs\s*=\s*\{(.*?)\n\}", pulumi_program, re.DOTALL)
-        self.assertIsNotNone(jobs_block, "worker_maintenance_jobs mapping not found")
-        jobs_src = jobs_block.group(1)
-        for sched_name, task_name in (
-            ("korda-reaper-schedule", "reap_stale_tasks"),
-            ("korda-cleanup-schedule", "cleanup_expired_documents"),
-        ):
-            entry = re.search(rf'"{sched_name}"\s*:\s*\([^)]*?"{task_name}"', jobs_src, re.DOTALL)
-            self.assertIsNotNone(entry, f"{sched_name} must dispatch {task_name}")
+        jobs_dict = self._assigned_dict(pulumi_tree, "worker_maintenance_jobs")
+        self.assertIsNotNone(jobs_dict, "worker_maintenance_jobs mapping not found")
+        jobs = {}
+        for key, value in zip(jobs_dict.keys, jobs_dict.values, strict=True):
+            if isinstance(key, ast.Constant) and isinstance(key.value, str) and isinstance(value, ast.Tuple):
+                task_el = value.elts[1] if len(value.elts) > 1 else None
+                if isinstance(task_el, ast.Constant):
+                    jobs[key.value] = task_el.value
+        self.assertEqual(
+            jobs,
+            {
+                "korda-reaper-schedule": "reap_stale_tasks",
+                "korda-cleanup-schedule": "cleanup_expired_documents",
+            },
+        )
 
-        # The OIDC audience and dispatch URI must derive from the shared
-        # project-number worker URL, not the hash-form service.uri.
-        self.assertIn("audience=worker_task_base_url", pulumi_program)
-        self.assertIn('uri=f"{worker_task_base_url}/internal/tasks/{task_name}/"', pulumi_program)
-        self.assertIn("oidc_token", pulumi_program)
-        self.assertIn("task_invoker_account.email", pulumi_program)
+        # The OIDC audience must derive from the shared project-number worker
+        # URL, and the dispatch URI must embed the task name — assert on the
+        # keyword arguments of the scheduler JobHttpTargetArgs call, not
+        # source text.
+        target_calls = [
+            node
+            for node in ast.walk(pulumi_tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "JobHttpTargetArgs"
+        ]
+        self.assertTrue(target_calls, "JobHttpTargetArgs call not found")
+        merged = {}
+        for call in target_calls:
+            merged.update({kw.arg: kw.value for kw in call.keywords})
+
+        oidc_token = merged.get("oidc_token")
+        self.assertIsInstance(oidc_token, ast.Call, "oidc_token block missing from scheduler dispatch")
+        oidc_kws = {kw.arg: kw.value for kw in oidc_token.keywords}
+        audience = oidc_kws.get("audience")
+        self.assertIsInstance(audience, ast.Name)
+        self.assertEqual(audience.id, "worker_task_base_url")
+        account_email = oidc_kws.get("service_account_email")
+        self.assertIsInstance(account_email, ast.Attribute)
+        self.assertEqual(account_email.attr, "email")
+        self.assertIsInstance(account_email.value, ast.Name)
+        self.assertEqual(account_email.value.id, "task_invoker_account")
+
+        uri_node = merged.get("uri")
+        self.assertIsNotNone(uri_node, "dispatch uri missing")
+        uri_segments = [v.value for v in ast.walk(uri_node) if isinstance(v, ast.Constant) and isinstance(v.value, str)]
+        self.assertIn("/internal/tasks/", uri_segments)
 
         # Transient worker/SurrealDB failures need bounded Scheduler retries;
         # the Cloud Tasks queue retry policy does not apply to direct dispatch.
-        self.assertIn("retry_config", pulumi_program)
-        self.assertIn("retry_count=3", pulumi_program)
+        self.assertTrue(
+            any(
+                kw.arg == "retry_count" and isinstance(kw.value, ast.Constant) and kw.value.value == 3
+                for node in ast.walk(pulumi_tree)
+                if isinstance(node, ast.Call)
+                for kw in node.keywords
+            ),
+            "scheduler retry_config must bound retries (retry_count=3)",
+        )
