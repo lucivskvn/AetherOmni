@@ -25,7 +25,7 @@ class IngestSourcesTestCase(TestCase):
             call_command("ingest_sources", sources_dir="/non-existent-dir-path")
 
     @patch("extractor.management.commands.ingest_sources.calculate_file_sha256")
-    @patch("extractor.management.commands.ingest_sources.check_budget_and_api_limit")
+    @patch("extractor.management.commands.ingest_sources.enforce_monthly_budget")
     @patch("extractor.management.commands.ingest_sources.cloud_tasks.enqueue")
     def test_ingest_fresh_file_async(self, mock_enqueue, mock_check_budget, mock_hash):
         mock_hash.return_value = "dummyhash123"
@@ -43,7 +43,7 @@ class IngestSourcesTestCase(TestCase):
         self.assertEqual(doc.original_filename, "booklet.pdf")
 
     @patch("extractor.management.commands.ingest_sources.calculate_file_sha256")
-    @patch("extractor.management.commands.ingest_sources.check_budget_and_api_limit")
+    @patch("extractor.management.commands.ingest_sources.enforce_monthly_budget")
     @patch("extractor.management.commands.ingest_sources.process_document_task")
     def test_ingest_fresh_file_sync(self, mock_process_task, mock_check_budget, mock_hash):
         mock_hash.return_value = "dummyhash456"
@@ -89,7 +89,7 @@ class IngestSourcesTestCase(TestCase):
         mock_clone_chunks.assert_called_once_with(str(existing_doc.uuid), str(new_doc.uuid))
 
     @patch("extractor.management.commands.ingest_sources.calculate_file_sha256")
-    @patch("extractor.management.commands.ingest_sources.check_budget_and_api_limit")
+    @patch("extractor.management.commands.ingest_sources.enforce_monthly_budget")
     @patch("extractor.management.commands.ingest_sources.cloud_tasks.enqueue")
     def test_ingest_force_mode_cleans_up_duplicates(self, mock_enqueue, mock_check_budget, mock_hash):
         mock_hash.return_value = "forcehash123"

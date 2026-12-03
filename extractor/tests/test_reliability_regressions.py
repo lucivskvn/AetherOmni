@@ -308,7 +308,7 @@ class DurableDeliveryTests(SimpleTestCase):
 
         with (
             patch.object(tasks, "_check_pipeline_active", return_value=True),
-            patch.object(tasks, "check_budget_and_api_limit"),
+            patch.object(tasks, "enforce_monthly_budget"),
             patch.object(tasks, "_run_stage1", return_value={}),
             patch.object(tasks, "_run_stage2", return_value={}),
             patch.object(tasks, "_run_stage3", return_value=None),

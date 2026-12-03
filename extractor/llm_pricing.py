@@ -202,10 +202,13 @@ def usage_token_counts(usage: Any) -> tuple[int, int]:
 # no usage_metadata, so spend is estimated from input size. Default rate covers
 # gemini-embedding-001 ($0.15/1M); text-embedding-004 is cheaper, so this errs
 # toward over-counting which is the safe direction for a budget cap.
-try:
-    _EMBEDDING_INPUT_COST_PER_1M = Decimal(os.getenv("GEMINI_EMBEDDING_COST_PER_1M", "0.15"))
-except Exception:
-    _EMBEDDING_INPUT_COST_PER_1M = Decimal("0.15")
+def _embedding_input_cost_per_1m() -> Decimal:
+    """Env-configurable embedding rate, read at call time so tests and
+    settings changes are not frozen by an import-time snapshot."""
+    try:
+        return Decimal(os.getenv("GEMINI_EMBEDDING_COST_PER_1M", "0.15"))
+    except Exception:
+        return Decimal("0.15")
 
 
 def _estimate_embedding_tokens(contents: Any) -> int:
@@ -223,7 +226,7 @@ def calculate_embedding_cost(model_name: str, input_tokens: int) -> Decimal:
     if rt_pricing:
         prompt_rate, _completion_rate = rt_pricing
         return Decimal(input_tokens) * prompt_rate
-    return Decimal(input_tokens) / Decimal(1000000) * _EMBEDDING_INPUT_COST_PER_1M
+    return Decimal(input_tokens) / Decimal(1000000) * _embedding_input_cost_per_1m()
 
 
 def _record_embedding_spend(model_name: str, contents: Any) -> None:

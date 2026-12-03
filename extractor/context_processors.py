@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import os
+from typing import Any
 
 from django.conf import settings
+from django.http import HttpRequest
 
 from extractor.models import SystemSettings
 
@@ -82,11 +84,6 @@ def resolve_commit_sha() -> str:
 
     git_dir = os.path.join(settings.BASE_DIR, ".git")
     return _read_git_head_sha(git_dir) or "unknown"
-
-
-from typing import Any
-
-from django.http import HttpRequest
 
 
 def system_settings(request: HttpRequest) -> dict[str, Any]:

@@ -22,6 +22,7 @@ import logging
 import os
 import re
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -109,7 +110,7 @@ class GeminiProcessingError(Exception):
     """Raised when the Gemini API processing or upload fails."""
 
 
-def check_budget_and_api_limit() -> None:
+def enforce_monthly_budget() -> None:
     """
     Sums the cost of all source documents processed in the current calendar month
     (including documents already deleted, via MonthlySpendLog) and raises an
@@ -761,7 +762,7 @@ def generate_llm_stream_unified(
     prompt: str,
     system_instruction: str | None = None,
     model_name: str | None = None,
-):
+) -> Iterator[str]:
     """
     Yields incremental text chunks from Google Gemini or OpenRouter in realtime.
     Falls back gracefully to non-streaming response if streaming fails or is unsupported.

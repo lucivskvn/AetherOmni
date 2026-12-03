@@ -37,7 +37,7 @@ from extractor.file_ingest import (
     convert_txt_local_to_markdown,
 )
 from extractor.llm_gateway import (
-    check_budget_and_api_limit,
+    enforce_monthly_budget,
     run_stage1_multimodal_ocr,
 )
 from extractor.models import AuditAction, DocumentStatus
@@ -132,7 +132,7 @@ def _handle_stage_failure(doc_uuid: str, stage_name: str, exception: Exception) 
 def _budget_gate(doc_uuid: str, stage: str) -> bool:
     """Fail the document if the monthly budget is breached before a pipeline stage."""
     try:
-        check_budget_and_api_limit()
+        enforce_monthly_budget()
     except Exception as budget_err:
         logger.warning("[Worker] Mid-pipeline budget limit breached before %s: %s", stage, budget_err)
         _fail_document(
@@ -155,7 +155,7 @@ def _prepare_document_for_processing(doc_uuid: str) -> DocumentRecord | None:
         return None
 
     try:
-        check_budget_and_api_limit()
+        enforce_monthly_budget()
     except Exception as budget_err:
         _fail_document(
             doc_uuid,
@@ -657,7 +657,7 @@ def _recreate_and_embed_chunks(doc_uuid: str, doc: DocumentRecord, chunks: list[
             raise _ChunkWriteFailedError(str(exc)) from exc
         return max(0, existing_pages)
 
-    check_budget_and_api_limit()
+    enforce_monthly_budget()
     if not _check_pipeline_active(doc_uuid):
         logger.info("[Worker] Document %s deleted during re-embedding, aborting.", doc_uuid)
         return -1
@@ -695,6 +695,9 @@ def reembed_edited_document_task(payload: dict) -> None:
         prior_doc = surreal_db.get_document(doc_uuid) or {}
         prior_status = prior_doc.get("status")
     except Exception:
+        logger.warning(
+            "[Worker] Failed to read prior status for re-embed of %s; continuing without it", doc_uuid, exc_info=True
+        )
         prior_status = None
     doc = _claim_for_reembedding(doc_uuid)
     if not doc:

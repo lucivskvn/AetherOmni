@@ -22,6 +22,7 @@ from collections.abc import Mapping
 from typing import Any, cast
 
 from django.conf import settings
+from google.cloud import tasks_v2
 
 from extractor.document_record import DocumentRecord
 from extractor.surreal_offline_store import is_offline
@@ -37,14 +38,7 @@ _LOG_FORMAT = "[CloudTasks] %s"
 
 from extractor.deployment import get_gcp_project_details
 
-try:
-    from google.cloud import tasks_v2
-except ImportError:
-    tasks_v2 = None  # type: ignore[assignment]
-
-
-# ── Production: Google Cloud Tasks client (lazy import) ───────────────────────
-# Only imported when DEBUG=False so local installs don't need the SDK.
+# ── Production: Google Cloud Tasks client (lazy singleton) ────────────────────
 _tasks_client = None
 _tasks_client_lock = threading.Lock()
 
@@ -55,8 +49,6 @@ def _get_tasks_client():
     if _tasks_client is None:
         with _tasks_client_lock:
             if _tasks_client is None:
-                from google.cloud import tasks_v2
-
                 _tasks_client = tasks_v2.CloudTasksClient()
     return _tasks_client
 

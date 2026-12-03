@@ -37,6 +37,14 @@ REEMBED_DOCUMENT_TASK = "reembed_document"
 # Fencing and dispatch logic must use this set instead of ad-hoc literals.
 DOCUMENT_TASK_NAMES = frozenset({PROCESS_DOCUMENT_TASK, REEMBED_DOCUMENT_TASK})
 
+# Maintenance/auxiliary task names dispatched via /internal/tasks/<name>/.
+# Pulumi scheduler jobs (infra/pulumi/__main__.py) carry the same literals in
+# the job URI — that file cannot import Django, so keep the two in sync.
+CLEANUP_EXPIRED_DOCUMENTS_TASK = "cleanup_expired_documents"
+REAP_STALE_TASKS_TASK = "reap_stale_tasks"
+STORE_USER_MEMORY_TASK = "store_user_memory"
+DIGITALIZE_GCS_OBJECT_TASK = "digitalize_gcs_object"
+
 # Service-account email allowed to invoke OIDC-verified internal endpoints
 # (Cloud Tasks workers and Eventarc receivers). Read from settings/env by the
 # OIDC verification helpers in task_handlers/eventarc_gcs.

@@ -612,10 +612,7 @@ def extract_anchors_from_gcs_uri(
         "response_mime_type": _llm.APPLICATION_JSON,
     }
     if not dense_mode and "gemini-3" in model_name and hasattr(types, "ThinkingConfig"):
-        thinking_val = getattr(types, "ThinkingLevel", None)
-        config_kwargs["thinking_config"] = types.ThinkingConfig(
-            thinking_level=thinking_val.MINIMAL if thinking_val else "MINIMAL"  # type: ignore[arg-type]
-        )
+        config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level=types.ThinkingLevel.MINIMAL)
 
     response = _llm.execute_with_backoff(
         lambda: client.models.generate_content(

@@ -31,6 +31,7 @@ import hashlib
 import logging
 import re
 import uuid
+from collections.abc import Iterator
 from typing import Any
 
 from extractor.llm_gateway import (
@@ -39,7 +40,7 @@ from extractor.llm_gateway import (
     record_unified_response_spend,
 )
 from extractor.surreal_offline_store import is_offline
-from extractor.task_state import PENDING_OPERATION, REEMBED_DOCUMENT_TASK
+from extractor.task_state import PENDING_OPERATION, REEMBED_DOCUMENT_TASK, STORE_USER_MEMORY_TASK
 
 logger = logging.getLogger(__name__)
 
@@ -508,7 +509,7 @@ def _enqueue_user_preference_memory(user: Any, actor_id: str | None, query_clean
         return
     try:
         mem_user_id = actor_id or str(user.id)
-        cloud_tasks.enqueue("store_user_memory", {"user_id": mem_user_id, "text": query_cleaned})
+        cloud_tasks.enqueue(STORE_USER_MEMORY_TASK, {"user_id": mem_user_id, "text": query_cleaned})
     except OSError, RuntimeError, ValueError:
         logger.debug("[Memory] Failed to enqueue memory task.")
 
@@ -809,7 +810,7 @@ def stream_query_rag(
     top_k: int = 5,
     user: Any = None,
     actor_id: str | None = None,
-):
+) -> Iterator[str]:
     """SSE wrapper that converts pre-stream failures into a client-visible error event."""
     import json
 

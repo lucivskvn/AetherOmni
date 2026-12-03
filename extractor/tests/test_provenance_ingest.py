@@ -378,7 +378,7 @@ class ProvenanceIngestTests(TestCase):
         }
         with (
             override_settings(SURREALDB_OFFLINE=True),
-            patch("extractor.llm_gateway.check_budget_and_api_limit", return_value=None),
+            patch("extractor.llm_gateway.enforce_monthly_budget", return_value=None),
             patch("extractor.eventarc_gcs._record_korda_spend") as mock_spend,
             patch(
                 "extractor.llm_gateway.extract_anchors_from_gcs_uri",
@@ -412,7 +412,7 @@ class ProvenanceIngestTests(TestCase):
         ).encode("utf-8")
         request = self.factory.post("/internal/events/gcs-raw/", data=payload, content_type="application/json")
         with patch(
-            "extractor.llm_gateway.check_budget_and_api_limit",
+            "extractor.llm_gateway.enforce_monthly_budget",
             side_effect=BudgetExceededException("cap reached"),
         ):
             resp = eventarc_gcs.EventarcGCSRawView.as_view()(request)

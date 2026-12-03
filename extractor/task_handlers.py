@@ -31,11 +31,15 @@ from extractor.document_record import DocumentRecord
 from extractor.eventarc_gcs import digitalize_gcs_object_task
 from extractor.task_state import (
     CANCEL_REQUESTED,
+    CLEANUP_EXPIRED_DOCUMENTS_TASK,
     CLOUD_TASK_NAME,
+    DIGITALIZE_GCS_OBJECT_TASK,
     DOCUMENT_TASK_NAMES,
     ENV_CLOUD_TASKS_SA,
     PROCESS_DOCUMENT_TASK,
+    REAP_STALE_TASKS_TASK,
     REEMBED_DOCUMENT_TASK,
+    STORE_USER_MEMORY_TASK,
 )
 
 logger = logging.getLogger(__name__)
@@ -75,10 +79,10 @@ def _register():
                     {
                         PROCESS_DOCUMENT_TASK: tasks.process_document_task,
                         REEMBED_DOCUMENT_TASK: tasks.reembed_edited_document_task,
-                        "cleanup_expired_documents": tasks_maintenance.cleanup_expired_documents_task,
-                        "reap_stale_tasks": tasks_maintenance.reap_stale_tasks,
-                        "store_user_memory": tasks_maintenance.store_user_memory_task,
-                        "digitalize_gcs_object": digitalize_gcs_object_task,
+                        CLEANUP_EXPIRED_DOCUMENTS_TASK: tasks_maintenance.cleanup_expired_documents_task,
+                        REAP_STALE_TASKS_TASK: tasks_maintenance.reap_stale_tasks,
+                        STORE_USER_MEMORY_TASK: tasks_maintenance.store_user_memory_task,
+                        DIGITALIZE_GCS_OBJECT_TASK: digitalize_gcs_object_task,
                     }
                 )
 

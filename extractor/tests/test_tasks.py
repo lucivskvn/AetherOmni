@@ -52,7 +52,7 @@ class ReembeddingTestCase(TestCase):
         event = mock_log_audit.call_args[0][0]
         self.assertEqual(event.action, "DOCUMENT_EDITED")
 
-    @patch("extractor.tasks.check_budget_and_api_limit")
+    @patch("extractor.tasks.enforce_monthly_budget")
     @patch("extractor.surreal_db.recreate_chunks")
     def test_reembed_edited_document_budget_exceeded(self, mock_recreate, mock_budget):
         from extractor.llm_gateway import BudgetExceededException
@@ -291,7 +291,7 @@ class ResilienceAndSafetyTestCase(TestCase):
         self.assertEqual(doc_refreshed.retry_count, 3)
         mock_enqueue.assert_not_called()
 
-    @patch("extractor.tasks.check_budget_and_api_limit")
+    @patch("extractor.tasks.enforce_monthly_budget")
     @patch("extractor.tasks._run_stage1")
     @patch("extractor.tasks._get_working_path")
     @patch("extractor.tasks._prepare_document_for_processing")
@@ -442,7 +442,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         # Confirm document 6 still exists.
         self.assertTrue(SourceDocument.objects.filter(id=doc6.id).exists())
 
-    @patch("extractor.tasks.check_budget_and_api_limit")
+    @patch("extractor.tasks.enforce_monthly_budget")
     @patch("extractor.surreal_db.claim_document_for_processing")
     def test_prepare_document_skips_unclaimed_when_budget_exceeded(self, mock_claim, mock_budget):
         from extractor.llm_gateway import BudgetExceededException

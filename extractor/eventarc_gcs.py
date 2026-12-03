@@ -23,7 +23,7 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
-from extractor.task_state import ENV_CLOUD_TASKS_SA
+from extractor.task_state import DIGITALIZE_GCS_OBJECT_TASK, ENV_CLOUD_TASKS_SA
 
 logger = logging.getLogger(__name__)
 
@@ -151,7 +151,7 @@ def _digitalize_gcs_object(payload: dict, bucket_name: str, object_name: str) ->
     meta = _parse_gcs_event_fields(payload, bucket_name, object_name)
     # BudgetExceededException propagates to the view, which acknowledges the
     # event as deferred (2xx) instead of retrying a permanently-failing delivery.
-    llm_gateway.check_budget_and_api_limit()
+    llm_gateway.enforce_monthly_budget()
 
     extracted = llm_gateway.extract_anchors_from_gcs_uri(
         gcs_uri=meta["gcs_uri"], mime_type=meta["mime_type"], doc_slug=meta["doc_slug"]
@@ -240,7 +240,7 @@ def _defer_digitalization(payload: dict, bucket_name: str, object_name: str) -> 
         from extractor import cloud_tasks
 
         cloud_tasks.enqueue(
-            "digitalize_gcs_object",
+            DIGITALIZE_GCS_OBJECT_TASK,
             {"bucket": bucket_name, "name": object_name, "event": payload},
             countdown=DEFERRED_DIGITALIZATION_COUNTDOWN,
         )
@@ -271,7 +271,7 @@ def digitalize_gcs_object_task(task_payload: dict) -> None:
             from extractor import cloud_tasks
 
             cloud_tasks.enqueue(
-                "digitalize_gcs_object",
+                DIGITALIZE_GCS_OBJECT_TASK,
                 {"bucket": bucket_name, "name": object_name, "event": event},
                 countdown=DEFERRED_DIGITALIZATION_COUNTDOWN,
             )

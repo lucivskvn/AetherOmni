@@ -20,8 +20,16 @@ def check_rate_limit_atomic(key: str, max_requests: int, window_seconds: int = 3
     """
     Atomic fixed-window rate limit checker in SurrealDB (window anchored at
     first request, not sliding). Every call records/consumes one request slot
-    in the same transaction before returning the decision: True if allowed,
-    False if the window's quota is already exhausted.
+    in the same transaction before returning the decision.
+
+    Returns True when the request is allowed and False when the window's
+    quota is already exhausted. Contract notes:
+
+    - Offline mode (``is_offline()``) returns True unconditionally; no
+      accounting is performed.
+    - Any backend error, indeterminate transaction result, or unexpected
+      response shape returns False (fail-closed): backend outages are
+      indistinguishable from quota exhaustion for callers.
     """
     from extractor import surreal_db
 

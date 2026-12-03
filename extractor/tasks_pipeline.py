@@ -21,7 +21,7 @@ from django.utils import timezone
 from extractor import surreal_db
 from extractor.document_chunking import build_chunk_payload, chunk_document_semantically
 from extractor.document_record import ChunkRecord, DocumentRecord
-from extractor.llm_gateway import check_budget_and_api_limit, run_stage2_editorial_refinement
+from extractor.llm_gateway import enforce_monthly_budget, run_stage2_editorial_refinement
 from extractor.models import DocumentStatus
 from extractor.rag import generate_surreal_embeddings
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME
@@ -149,7 +149,7 @@ def _execute_stage2_chunks_refinement(
         # refining (keeping raw chunk text) once the monthly budget is reached
         # or can no longer be verified, bounding per-document overshoot.
         try:
-            check_budget_and_api_limit()
+            enforce_monthly_budget()
         except (BudgetExceededException, RuntimeError) as budget_err:
             logger.warning(
                 "[Worker] Stage 2 budget gate halted refinement at chunk %d/%d: %s",

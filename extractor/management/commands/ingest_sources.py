@@ -10,7 +10,7 @@ from django.utils import timezone
 
 from extractor import cloud_tasks
 from extractor.file_ingest import calculate_file_sha256
-from extractor.llm_gateway import BudgetExceededException, check_budget_and_api_limit
+from extractor.llm_gateway import BudgetExceededException, enforce_monthly_budget
 from extractor.models import DocumentStatus, SourceDocument
 from extractor.surreal_offline_store import is_offline
 from extractor.task_state import PROCESS_DOCUMENT_TASK
@@ -95,7 +95,7 @@ class Command(BaseCommand):
             self.stdout.write("   - Status: Preparing fresh ingestion...")
 
             try:
-                check_budget_and_api_limit()
+                enforce_monthly_budget()
             except BudgetExceededException as budget_err:
                 self.stdout.write(
                     self.style.ERROR(f"   - [HALTED] Monthly budget limit reached. Cannot proceed: {budget_err}\n")

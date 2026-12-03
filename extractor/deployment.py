@@ -66,7 +66,7 @@ def _collect_annotations(config: dict) -> list[dict]:
     return ann_dicts
 
 
-def extract_knative_scaling(config, default_min, default_max):
+def extract_knative_scaling(config: dict | None, default_min: int, default_max: int) -> tuple[int, int]:
     """Safely extracts min and max scaling values from Knative configuration.
 
     Supports both Knative standards and GCP-native (run.googleapis.com) annotations
@@ -220,7 +220,7 @@ def get_gcp_access_token():
         return None
 
 
-def get_service_config(service_name):
+def get_service_config(service_name: str) -> dict | None:
     """
     Fetches the active Knative service JSON configuration.
     Uses Google REST API in production or falls back to 'gcloud' CLI locally.
@@ -305,7 +305,7 @@ def _ensure_annotations_spec(service_json):
         return service_json["spec"]["template"]["metadata"]["annotations"]
 
 
-def update_service_scale(service_name, min_scale, max_scale):
+def update_service_scale(service_name: str, min_scale: int, max_scale: int) -> dict | None:
     """
     Updates the scaling settings of a Cloud Run service (min and max scale).
     Uses GCP REST PUT API in production or falls back to local gcloud updates.
@@ -516,7 +516,7 @@ def _get_service_logs_local(service_name, project_id, region, limit):
         return _fallback_local_run_logs(safe_service, safe_region, safe_project, limit)
 
 
-def get_service_logs(service_name, limit=50):
+def get_service_logs(service_name: str, limit: int = 50) -> list[dict]:
     """
     Fetches the latest live logs from Google Cloud Logging API (production)
     or falls back to 'gcloud run services logs' (local).
@@ -542,7 +542,7 @@ def get_service_logs(service_name, limit=50):
         return _get_service_logs_local(service_name, project_id, region, limit)
 
 
-def run_qa_checks():
+def run_qa_checks() -> str:
     """
     Executes Ruff linting, formatting checks, and Django systems check
     within the workspace environment.
