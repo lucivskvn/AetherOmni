@@ -34,14 +34,14 @@ class GetSetValTests(SimpleTestCase):
     def test_dict_roundtrip(self):
         d = {}
         tp._set_val(d, "k", "v")
-        self.assertEqual(tp._get_val(d, "k"), "v")
-        self.assertEqual(tp._get_val(d, "missing", "dflt"), "dflt")
+        self.assertEqual(tp.get_field_value(d, "k"), "v")
+        self.assertEqual(tp.get_field_value(d, "missing", "dflt"), "dflt")
 
     def test_object_roundtrip(self):
         obj = SimpleNamespace()
         tp._set_val(obj, "k", "v")
-        self.assertEqual(tp._get_val(obj, "k"), "v")
-        self.assertEqual(tp._get_val(obj, "missing", "dflt"), "dflt")
+        self.assertEqual(tp.get_field_value(obj, "k"), "v")
+        self.assertEqual(tp.get_field_value(obj, "missing", "dflt"), "dflt")
 
 
 class ResolveDocTitleTests(SimpleTestCase):
@@ -141,7 +141,7 @@ class CheckPipelineActiveTests(SimpleTestCase):
         token = var.set(expected_task or "")
         try:
             with patch.object(surreal_db, "get_document", return_value=doc):
-                return tp._check_pipeline_active("doc-1"), CLOUD_TASK_NAME
+                return tp.check_pipeline_active("doc-1"), CLOUD_TASK_NAME
         finally:
             var.reset(token)
 
@@ -189,7 +189,7 @@ class HeartbeatTests(SimpleTestCase):
                 patch.object(tp, "_HEARTBEAT_INTERVAL_SECONDS", 0.01),
                 patch.object(surreal_db, "touch_document") as mock_touch,
             ):
-                stop = tp._start_pipeline_heartbeat("doc-1")
+                stop = tp.start_pipeline_heartbeat("doc-1")
                 time.sleep(0.05)
                 stop.set()
         finally:
@@ -211,7 +211,7 @@ class HeartbeatTests(SimpleTestCase):
                 patch.object(tp, "_HEARTBEAT_MAX_SECONDS", 0.0),
                 patch.object(surreal_db, "touch_document") as mock_touch,
             ):
-                stop = tp._start_pipeline_heartbeat("doc-1")
+                stop = tp.start_pipeline_heartbeat("doc-1")
                 time.sleep(0.05)
                 stop.set()
         finally:

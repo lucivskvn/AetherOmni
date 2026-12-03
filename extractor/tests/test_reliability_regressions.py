@@ -307,11 +307,11 @@ class DurableDeliveryTests(SimpleTestCase):
         from extractor import tasks
 
         with (
-            patch.object(tasks, "_check_pipeline_active", return_value=True),
+            patch.object(tasks, "check_pipeline_active", return_value=True),
             patch.object(tasks, "enforce_monthly_budget"),
             patch.object(tasks, "_run_stage1", return_value={}),
-            patch.object(tasks, "_run_stage2", return_value={}),
-            patch.object(tasks, "_run_stage3", return_value=None),
+            patch.object(tasks, "run_stage2", return_value={}),
+            patch.object(tasks, "run_stage3", return_value=None),
             patch.object(tasks, "log_audit_event") as audit,
             patch.object(tasks, "_handle_stage_failure") as failure,
         ):

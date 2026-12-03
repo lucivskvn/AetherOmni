@@ -92,7 +92,7 @@ def _count_pages_pass2(working_path, chunk_size, overlap):
     return 1
 
 
-def _determine_actual_page_count(working_path: str, doc_type: str) -> int:
+def determine_actual_page_count(working_path: str, doc_type: str) -> int:
     """Helper to parse the PDF file structures and extract page count using regex without loading the entire file into memory."""
     if doc_type == "VIDEO":
         return 0
@@ -125,7 +125,7 @@ def _determine_actual_page_count(working_path: str, doc_type: str) -> int:
         return 1
 
 
-def _fallback_doc_type(lower_name: str) -> str:
+def fallback_doc_type(lower_name: str) -> str:
     """Best-effort document type label when none was persisted."""
     if lower_name.endswith(".pdf"):
         return "PDF"
@@ -146,11 +146,11 @@ def _ocr_cache_owner(doc: Any) -> str:
     return str(owner) if owner else "unowned"
 
 
-def _ocr_cache_key(file_hash: str, doc: Any) -> str:
+def ocr_cache_key(file_hash: str, doc: Any) -> str:
     return f"ocr:{_ocr_cache_owner(doc)}:{file_hash}"
 
 
-def _extract_cached_ocr(
+def extract_cached_ocr(
     file_hash: str, working_path: str, lower_name: str, doc: Any = None
 ) -> tuple[str, str, int, Decimal, int, int] | None:
 
@@ -158,11 +158,11 @@ def _extract_cached_ocr(
 
     if doc is None:
         return None
-    cached_ocr = surreal_db.kv_cache_get(_ocr_cache_key(file_hash, doc)) if file_hash else None
+    cached_ocr = surreal_db.kv_cache_get(ocr_cache_key(file_hash, doc)) if file_hash else None
     if isinstance(cached_ocr, dict) and cached_ocr.get("raw_markdown"):
         logger.info("[Worker/Stage 1] Found cached OCR result in KV Cache for file_hash %s", file_hash)
-        doc_type = cached_ocr.get("document_type") or _fallback_doc_type(lower_name)
-        page_cnt = cached_ocr.get("page_count") or _determine_actual_page_count(working_path, doc_type)
+        doc_type = cached_ocr.get("document_type") or fallback_doc_type(lower_name)
+        page_cnt = cached_ocr.get("page_count") or determine_actual_page_count(working_path, doc_type)
         return cached_ocr["raw_markdown"], doc_type, page_cnt, Decimal("0.0"), 0, 0
     return None
 
@@ -241,7 +241,7 @@ def _extract_meta_dict(meta, default_title, default_author, default_lang, defaul
     }
 
 
-def _parse_yaml_metadata(
+def parse_yaml_metadata(
     yaml_metadata_block: str,
     default_title: str | None,
     default_author: str | None,
@@ -293,7 +293,7 @@ def _parse_yaml_metadata(
 _STAGE2_CHUNK_CHARS = 600_000
 
 
-def _chunk_size_for_language(lang: str) -> int:
+def chunk_size_for_language(lang: str) -> int:
     """Return the semantic-chunk size for a document language.
 
     Arabic script packs more tokens per character, so it uses smaller chunks.
@@ -308,7 +308,7 @@ def _chunk_size_for_language(lang: str) -> int:
     return 1200
 
 
-def _split_markdown_into_chunks(text: str, max_chars: int = _STAGE2_CHUNK_CHARS) -> list[str]:
+def split_markdown_into_chunks(text: str, max_chars: int = _STAGE2_CHUNK_CHARS) -> list[str]:
     """
     Splits large markdown text into chunks of at most *max_chars* characters,
     trying to break on heading boundaries (## or #) or blank lines rather than

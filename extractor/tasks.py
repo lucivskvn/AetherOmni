@@ -40,18 +40,18 @@ from extractor.rag import generate_surreal_embeddings
 from extractor.surreal_offline_store import is_offline
 from extractor.task_state import IN_FLIGHT_STATUSES, PENDING_OPERATION, TaskPayload
 from extractor.tasks_parsing import (
-    _chunk_size_for_language,
-    _determine_actual_page_count,
-    _extract_cached_ocr,
-    _fallback_doc_type,
-    _ocr_cache_key,
+    chunk_size_for_language,
+    determine_actual_page_count,
+    extract_cached_ocr,
+    fallback_doc_type,
+    ocr_cache_key,
 )
 from extractor.tasks_pipeline import (
-    _check_pipeline_active,
-    _get_val,
-    _run_stage2,
-    _run_stage3,
-    _start_pipeline_heartbeat,
+    check_pipeline_active,
+    get_field_value,
+    run_stage2,
+    run_stage3,
+    start_pipeline_heartbeat,
 )
 from extractor.utils import AuditEvent, broadcast_status_change, log_audit_event
 
@@ -336,11 +336,11 @@ def _extract_existing_raw(
     if len(existing_raw.strip()) > 20:
         logger.info("[Worker/Stage 1] Reusing existing raw_markdown for Document ID: %s", doc_id_display)
         doc_type = (doc.get("document_type") if isinstance(doc, dict) else getattr(doc, "document_type", None)) or (
-            _fallback_doc_type(lower_name)
+            fallback_doc_type(lower_name)
         )
         page_cnt = (
             doc.get("page_count") if isinstance(doc, dict) else getattr(doc, "page_count", 0)
-        ) or _determine_actual_page_count(working_path, doc_type)
+        ) or determine_actual_page_count(working_path, doc_type)
         return existing_raw, doc_type, page_cnt, Decimal("0.0"), 0, 0
     return None
 
@@ -352,7 +352,7 @@ def _get_existing_or_cached_markdown(
     if existing_res:
         return existing_res
 
-    cached_res = _extract_cached_ocr(file_hash, working_path, lower_name, doc)
+    cached_res = extract_cached_ocr(file_hash, working_path, lower_name, doc)
     if cached_res:
         return cached_res
     return None
@@ -371,19 +371,19 @@ def _acquire_stage1_raw_markdown(
 
     if lower_name.endswith((".txt", ".md", ".markdown")):
         raw_md = convert_txt_local_to_markdown(working_path)
-        return raw_md, "TXT", _determine_actual_page_count(working_path, "TXT"), Decimal("0.0"), 0, 0
+        return raw_md, "TXT", determine_actual_page_count(working_path, "TXT"), Decimal("0.0"), 0, 0
 
     if lower_name.endswith(".csv"):
         raw_md = convert_csv_local_to_markdown(working_path)
-        return raw_md, "CSV", _determine_actual_page_count(working_path, "CSV"), Decimal("0.0"), 0, 0
+        return raw_md, "CSV", determine_actual_page_count(working_path, "CSV"), Decimal("0.0"), 0, 0
 
     if lower_name.endswith((".xlsx", ".xls")):
         raw_md = convert_excel_local_to_markdown(working_path)
-        return raw_md, "EXCEL", _determine_actual_page_count(working_path, "EXCEL"), Decimal("0.0"), 0, 0
+        return raw_md, "EXCEL", determine_actual_page_count(working_path, "EXCEL"), Decimal("0.0"), 0, 0
 
     if lower_name.endswith(".json"):
         raw_md = convert_json_local_to_markdown(working_path)
-        return raw_md, "JSON", _determine_actual_page_count(working_path, "JSON"), Decimal("0.0"), 0, 0
+        return raw_md, "JSON", determine_actual_page_count(working_path, "JSON"), Decimal("0.0"), 0, 0
 
     if lower_name.endswith(".pdf"):
         # 1. Try zero-cost native digital text extraction first
@@ -397,7 +397,7 @@ def _acquire_stage1_raw_markdown(
             return local_pdf_text, "PDF", pdf_pages, Decimal("0.0"), 0, 0
 
     # Multimodal OCR fallback for scanned PDFs, images, and videos
-    doc_type = _fallback_doc_type(lower_name)
+    doc_type = fallback_doc_type(lower_name)
     if doc_type == "VIDEO":
         logger.info(
             "[Worker/Stage 1] Video ingestion for %s — token cost scales with duration; budget gate applies.",
@@ -409,11 +409,11 @@ def _acquire_stage1_raw_markdown(
         working_path, model_name=getattr(settings, "GEMINI_MODEL_BATCH", MODEL_GEMINI_FLASH_LITE)
     )
     raw_md = ocr_res["raw_markdown"]
-    page_cnt = _determine_actual_page_count(working_path, doc_type)
+    page_cnt = determine_actual_page_count(working_path, doc_type)
 
     if file_hash and raw_md:
         surreal_db.kv_cache_set(
-            _ocr_cache_key(file_hash, doc),
+            ocr_cache_key(file_hash, doc),
             {"raw_markdown": raw_md, "document_type": doc_type, "page_count": page_cnt},
         )
 
@@ -512,7 +512,7 @@ def _run_pipeline_stages(initial_doc: DocumentRecord, working_path: str, doc_uui
     logger.info("[Worker] Running pipeline stages for document: %s", initial_doc.get("original_filename"))
 
     # Pre-Stage 1 check
-    if not _check_pipeline_active(doc_uuid):
+    if not check_pipeline_active(doc_uuid):
         return False
 
     # Stage 1
@@ -523,7 +523,7 @@ def _run_pipeline_stages(initial_doc: DocumentRecord, working_path: str, doc_uui
         return False
 
     # Check cancellation before budget & Stage 2
-    if not _check_pipeline_active(doc_uuid):
+    if not check_pipeline_active(doc_uuid):
         return False
 
     # Mid-pipeline budget circuit breaker
@@ -531,18 +531,18 @@ def _run_pipeline_stages(initial_doc: DocumentRecord, working_path: str, doc_uui
         return False
 
     # Check cancellation before Stage 2
-    if not _check_pipeline_active(doc_uuid):
+    if not check_pipeline_active(doc_uuid):
         return False
 
     # Stage 2
     try:
-        doc = _as_doc_dict(_run_stage2(doc.get("raw_markdown", ""), doc_uuid))
+        doc = _as_doc_dict(run_stage2(doc.get("raw_markdown", ""), doc_uuid))
     except Exception as exc:
         _handle_stage_failure(doc_uuid, "Stage 2", exc)
         return False
 
     # Check cancellation before Stage 3
-    if not _check_pipeline_active(doc_uuid):
+    if not check_pipeline_active(doc_uuid):
         return False
 
     # Mid-pipeline budget circuit breaker before Stage 3 embedding
@@ -552,7 +552,7 @@ def _run_pipeline_stages(initial_doc: DocumentRecord, working_path: str, doc_uui
     # Stage 3
     try:
         text_for_chunks = doc.get("refined_markdown") or doc.get("raw_markdown", "")
-        stage3_doc = _run_stage3(text_for_chunks, doc_uuid)
+        stage3_doc = run_stage3(text_for_chunks, doc_uuid)
         if stage3_doc is None:
             return False
         doc = stage3_doc
@@ -598,7 +598,7 @@ def process_document_task(payload: TaskPayload) -> None:
         if not doc:
             return
 
-        heartbeat_stop = _start_pipeline_heartbeat(doc_uuid)
+        heartbeat_stop = start_pipeline_heartbeat(doc_uuid)
         temp_local_path = None
         try:
             temp_local_path = _get_working_path(doc)
@@ -643,7 +643,7 @@ def _recreate_and_embed_chunks(doc_uuid: str, doc: DocumentRecord, chunks: list[
     if not chunks:
         # Same cancellation fence as the non-empty path: legacy deliveries may
         # carry no cloud_task_name, so the delete must not run unfenced.
-        if not _check_pipeline_active(doc_uuid):
+        if not check_pipeline_active(doc_uuid):
             logger.info("[Worker] Document %s cancelled during re-embedding, aborting.", doc_uuid)
             return -1
         # Edited content may chunk to nothing (e.g. emptied document). Purge the
@@ -655,7 +655,7 @@ def _recreate_and_embed_chunks(doc_uuid: str, doc: DocumentRecord, chunks: list[
         return max(0, existing_pages)
 
     enforce_monthly_budget()
-    if not _check_pipeline_active(doc_uuid):
+    if not check_pipeline_active(doc_uuid):
         logger.info("[Worker] Document %s deleted during re-embedding, aborting.", doc_uuid)
         return -1
 
@@ -663,7 +663,7 @@ def _recreate_and_embed_chunks(doc_uuid: str, doc: DocumentRecord, chunks: list[
     # Re-check after the embedding call: the document may have been deleted or
     # cancelled while provider latency elapsed. Without this guard,
     # recreate_chunks would write orphaned vector chunks for a dead document.
-    if not _check_pipeline_active(doc_uuid):
+    if not check_pipeline_active(doc_uuid):
         logger.info("[Worker] Document %s deleted during re-embedding, aborting.", doc_uuid)
         return -1
     doc_language = doc.get("language") or ""
@@ -700,16 +700,16 @@ def reembed_edited_document_task(payload: TaskPayload) -> None:
     if not doc:
         return
 
-    heartbeat_stop = _start_pipeline_heartbeat(doc_uuid)
+    heartbeat_stop = start_pipeline_heartbeat(doc_uuid)
     chunks_replaced = False
     try:
         from extractor.llm_gateway import BudgetExceededException
 
         text_for_chunks = doc.get("refined_markdown") or doc.get("raw_markdown") or ""
-        chunk_size = _chunk_size_for_language(doc.get("language") or "")
+        chunk_size = chunk_size_for_language(doc.get("language") or "")
         chunks = chunk_document_semantically(text_for_chunks, max_chunk_size=chunk_size)
 
-        existing_pages = _get_val(doc, "page_count") or 0
+        existing_pages = get_field_value(doc, "page_count") or 0
         try:
             final_page_count = _recreate_and_embed_chunks(doc_uuid, doc, chunks, existing_pages)
         except _ChunkWriteFailedError:

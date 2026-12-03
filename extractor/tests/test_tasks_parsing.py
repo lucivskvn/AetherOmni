@@ -22,32 +22,32 @@ class CleanValTests(SimpleTestCase):
 
 class FallbackDocTypeTests(SimpleTestCase):
     def test_pdf(self):
-        self.assertEqual(tp._fallback_doc_type("report.pdf"), "PDF")
+        self.assertEqual(tp.fallback_doc_type("report.pdf"), "PDF")
 
     def test_video_extensions(self):
         # VIDEO_FILE_EXTENSIONS = (.mp4, .mov, .m4v, .webm); .mkv is not supported.
         for name in ("clip.mp4", "movie.mov", "talk.m4v", "clip.webm"):
-            self.assertEqual(tp._fallback_doc_type(name), "VIDEO", name)
-        self.assertEqual(tp._fallback_doc_type("movie.mkv"), "IMAGE")
+            self.assertEqual(tp.fallback_doc_type(name), "VIDEO", name)
+        self.assertEqual(tp.fallback_doc_type("movie.mkv"), "IMAGE")
 
     def test_default_image(self):
-        self.assertEqual(tp._fallback_doc_type("scan.png"), "IMAGE")
-        self.assertEqual(tp._fallback_doc_type("notes.txt"), "IMAGE")
+        self.assertEqual(tp.fallback_doc_type("scan.png"), "IMAGE")
+        self.assertEqual(tp.fallback_doc_type("notes.txt"), "IMAGE")
 
 
 class OcrCacheKeyTests(SimpleTestCase):
     def test_owner_from_dict(self):
-        self.assertEqual(tp._ocr_cache_key("h1", {"uploaded_by_id": 42}), "ocr:42:h1")
+        self.assertEqual(tp.ocr_cache_key("h1", {"uploaded_by_id": 42}), "ocr:42:h1")
 
     def test_owner_from_object(self):
         class Doc:
             uploaded_by_id = "u-9"
 
-        self.assertEqual(tp._ocr_cache_key("h1", Doc()), "ocr:u-9:h1")
+        self.assertEqual(tp.ocr_cache_key("h1", Doc()), "ocr:u-9:h1")
 
     def test_unowned_bucket(self):
-        self.assertEqual(tp._ocr_cache_key("h1", {}), "ocr:unowned:h1")
-        self.assertEqual(tp._ocr_cache_key("h1", None), "ocr:unowned:h1")
+        self.assertEqual(tp.ocr_cache_key("h1", {}), "ocr:unowned:h1")
+        self.assertEqual(tp.ocr_cache_key("h1", None), "ocr:unowned:h1")
 
 
 class SanitiseYamlBlockTests(SimpleTestCase):
@@ -95,37 +95,37 @@ class ParseYamlMetadataTests(SimpleTestCase):
         return ("DefTitle", "DefAuthor", "en", "PDF")
 
     def test_empty_block_returns_defaults(self):
-        parsed = tp._parse_yaml_metadata("", *self._defaults())
+        parsed = tp.parse_yaml_metadata("", *self._defaults())
         self.assertEqual(parsed["title"], "DefTitle")
         self.assertIsNone(parsed["isbn"])
 
     def test_valid_yaml_parsed(self):
-        parsed = tp._parse_yaml_metadata("title: Real Title\nauthor: Someone\n", *self._defaults())
+        parsed = tp.parse_yaml_metadata("title: Real Title\nauthor: Someone\n", *self._defaults())
         self.assertEqual(parsed["title"], "Real Title")
         self.assertEqual(parsed["author"], "Someone")
 
     def test_keys_normalized_lowercase(self):
-        parsed = tp._parse_yaml_metadata("TITLE: Upper Key\n", *self._defaults())
+        parsed = tp.parse_yaml_metadata("TITLE: Upper Key\n", *self._defaults())
         self.assertEqual(parsed["title"], "Upper Key")
 
     def test_sentinel_values_fall_back_to_defaults(self):
-        parsed = tp._parse_yaml_metadata("title: unknown\nauthor: N/A\n", *self._defaults())
+        parsed = tp.parse_yaml_metadata("title: unknown\nauthor: N/A\n", *self._defaults())
         self.assertEqual(parsed["title"], "DefTitle")
         self.assertEqual(parsed["author"], "DefAuthor")
 
     def test_non_dict_yaml_falls_back(self):
-        parsed = tp._parse_yaml_metadata("- just\n- a\n- list\n", *self._defaults())
+        parsed = tp.parse_yaml_metadata("- just\n- a\n- list\n", *self._defaults())
         self.assertEqual(parsed["title"], "DefTitle")
 
     def test_unparseable_yaml_falls_back_after_sanitise(self):
         # Tab-indented block scalar is a YAML scanner error that the
         # sanitiser cannot repair, so both attempts fail -> defaults.
-        parsed = tp._parse_yaml_metadata("title: ok\n\t- bad indent\n", *self._defaults())
+        parsed = tp.parse_yaml_metadata("title: ok\n\t- bad indent\n", *self._defaults())
         self.assertEqual(parsed["title"], "DefTitle")
 
     def test_optional_fields_extracted(self):
         raw = "isbn: 978-3-16\nlicense_type: CC-BY\ndoi: 10.1/x\n"
-        parsed = tp._parse_yaml_metadata(raw, *self._defaults())
+        parsed = tp.parse_yaml_metadata(raw, *self._defaults())
         self.assertEqual(parsed["isbn"], "978-3-16")
         self.assertEqual(parsed["license_type"], "CC-BY")
         self.assertEqual(parsed["doi"], "10.1/x")
@@ -134,44 +134,44 @@ class ParseYamlMetadataTests(SimpleTestCase):
 class ChunkSizeForLanguageTests(SimpleTestCase):
     def test_arabic_variants_get_small_chunks(self):
         for lang in ("ar", "ar-EG", "ARA", "arabic", "arb"):
-            self.assertEqual(tp._chunk_size_for_language(lang), 500, lang)
+            self.assertEqual(tp.chunk_size_for_language(lang), 500, lang)
 
     def test_marathi_not_misclassified_as_arabic(self):
         # Regression: bare "ar" substring check used to hit Marathi etc.
         for lang in ("mr", "hu", "ro"):
-            self.assertEqual(tp._chunk_size_for_language(lang), 1200, lang)
+            self.assertEqual(tp.chunk_size_for_language(lang), 1200, lang)
 
     def test_default_and_empty(self):
-        self.assertEqual(tp._chunk_size_for_language("en"), 1200)
-        self.assertEqual(tp._chunk_size_for_language(""), 1200)
-        self.assertEqual(tp._chunk_size_for_language(None), 1200)
+        self.assertEqual(tp.chunk_size_for_language("en"), 1200)
+        self.assertEqual(tp.chunk_size_for_language(""), 1200)
+        self.assertEqual(tp.chunk_size_for_language(None), 1200)
 
 
 class SplitMarkdownIntoChunksTests(SimpleTestCase):
     def test_short_text_single_chunk(self):
-        self.assertEqual(tp._split_markdown_into_chunks("short"), ["short"])
+        self.assertEqual(tp.split_markdown_into_chunks("short"), ["short"])
 
     def test_empty_text(self):
-        self.assertEqual(tp._split_markdown_into_chunks(""), [""])
+        self.assertEqual(tp.split_markdown_into_chunks(""), [""])
 
     def test_splits_on_heading_boundary(self):
         # Build text with a heading near the 80% mark of a small window.
         chunk = 200
         filler = "x" * 150
         text = filler + "\n## Section Two\n" + "y" * 100
-        chunks = tp._split_markdown_into_chunks(text, max_chars=chunk)
+        chunks = tp.split_markdown_into_chunks(text, max_chars=chunk)
         self.assertGreater(len(chunks), 1)
         self.assertTrue(any("## Section Two" in c for c in chunks))
 
     def test_no_boundary_falls_back_to_hard_split(self):
         text = "a" * 500  # no newlines at all
-        chunks = tp._split_markdown_into_chunks(text, max_chars=200)
+        chunks = tp.split_markdown_into_chunks(text, max_chars=200)
         self.assertEqual(len(chunks), 3)
         self.assertTrue(all(len(c) <= 200 for c in chunks))
 
     def test_respects_max_chars(self):
         text = ("word " * 100) + "\n\n" + ("more " * 100)
-        chunks = tp._split_markdown_into_chunks(text, max_chars=300)
+        chunks = tp.split_markdown_into_chunks(text, max_chars=300)
         for c in chunks:
             self.assertLessEqual(len(c), 300)
 
@@ -208,10 +208,10 @@ class ExtractCountFromPagesNodeTests(SimpleTestCase):
 
 class DetermineActualPageCountTests(SimpleTestCase):
     def test_video_returns_zero(self):
-        self.assertEqual(tp._determine_actual_page_count("/tmp/x.mp4", "VIDEO"), 0)
+        self.assertEqual(tp.determine_actual_page_count("/tmp/x.mp4", "VIDEO"), 0)
 
     def test_non_pdf_returns_one(self):
-        self.assertEqual(tp._determine_actual_page_count("/tmp/x.png", "IMAGE"), 1)
+        self.assertEqual(tp.determine_actual_page_count("/tmp/x.png", "IMAGE"), 1)
 
     def test_dummy_pdf_header_short_circuits(self):
         import tempfile
@@ -220,7 +220,7 @@ class DetermineActualPageCountTests(SimpleTestCase):
             f.write(b"%PDF-1.4 Dummy PDF Content rest")
             path = f.name
         try:
-            self.assertEqual(tp._determine_actual_page_count(path, "PDF"), 1)
+            self.assertEqual(tp.determine_actual_page_count(path, "PDF"), 1)
         finally:
             import os
 
@@ -234,7 +234,7 @@ class DetermineActualPageCountTests(SimpleTestCase):
             f.write(b"%PDF-1.4\n" + body)
             path = f.name
         try:
-            self.assertEqual(tp._determine_actual_page_count(path, "PDF"), 5)
+            self.assertEqual(tp.determine_actual_page_count(path, "PDF"), 5)
         finally:
             import os
 
@@ -244,12 +244,12 @@ class DetermineActualPageCountTests(SimpleTestCase):
 class ExtractCachedOcrTests(SimpleTestCase):
     @patch("extractor.surreal_db.kv_cache_get")
     def test_none_doc_returns_none(self, mock_get):
-        self.assertIsNone(tp._extract_cached_ocr("h", "/tmp/x", "x.pdf", doc=None))
+        self.assertIsNone(tp.extract_cached_ocr("h", "/tmp/x", "x.pdf", doc=None))
         mock_get.assert_not_called()
 
     @patch("extractor.surreal_db.kv_cache_get", return_value=None)
     def test_cache_miss_returns_none(self, _mock_get):
-        self.assertIsNone(tp._extract_cached_ocr("h", "/tmp/x", "x.pdf", doc={"uploaded_by_id": 1}))
+        self.assertIsNone(tp.extract_cached_ocr("h", "/tmp/x", "x.pdf", doc={"uploaded_by_id": 1}))
 
     @patch("extractor.surreal_db.kv_cache_get")
     def test_cache_hit_returns_tuple(self, mock_get):
@@ -258,7 +258,7 @@ class ExtractCachedOcrTests(SimpleTestCase):
             "document_type": "PDF",
             "page_count": 3,
         }
-        result = tp._extract_cached_ocr("h", "/tmp/x", "x.pdf", doc={"uploaded_by_id": 1})
+        result = tp.extract_cached_ocr("h", "/tmp/x", "x.pdf", doc={"uploaded_by_id": 1})
         self.assertIsNotNone(result)
         text, doc_type, page_cnt, cost, _it, _ot = result
         self.assertEqual(text, "# cached")
@@ -269,8 +269,8 @@ class ExtractCachedOcrTests(SimpleTestCase):
     @patch("extractor.surreal_db.kv_cache_get")
     def test_cache_hit_falls_back_doc_type_and_page_count(self, mock_get):
         mock_get.return_value = {"raw_markdown": "md"}
-        with patch.object(tp, "_determine_actual_page_count", return_value=9) as mock_pages:
-            result = tp._extract_cached_ocr("h", "/tmp/x.pdf", "x.pdf", doc={"uploaded_by_id": 1})
-        self.assertEqual(result[1], "PDF")  # _fallback_doc_type from .pdf
+        with patch.object(tp, "determine_actual_page_count", return_value=9) as mock_pages:
+            result = tp.extract_cached_ocr("h", "/tmp/x.pdf", "x.pdf", doc={"uploaded_by_id": 1})
+        self.assertEqual(result[1], "PDF")  # fallback_doc_type from .pdf
         self.assertEqual(result[2], 9)
         mock_pages.assert_called_once()

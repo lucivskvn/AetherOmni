@@ -295,7 +295,7 @@ class ResilienceAndSafetyTestCase(TestCase):
     @patch("extractor.tasks._run_stage1")
     @patch("extractor.tasks._get_working_path")
     @patch("extractor.tasks._prepare_document_for_processing")
-    @patch("extractor.tasks._run_stage2")
+    @patch("extractor.tasks.run_stage2")
     def test_mid_pipeline_budget_circuit_breaker(self, mock_stage2, mock_prep, mock_working, mock_stage1, mock_check):
         from extractor.tasks import process_document_task
 
@@ -458,8 +458,8 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         mock_budget.assert_not_called()
 
     @patch("extractor.tasks._run_stage1")
-    @patch("extractor.tasks._run_stage2")
-    @patch("extractor.tasks._run_stage3")
+    @patch("extractor.tasks.run_stage2")
+    @patch("extractor.tasks.run_stage3")
     @patch("extractor.surreal_db.get_document")
     def test_pipeline_aborts_when_cancelled_or_deleted(self, mock_get_doc, mock_s3, mock_s2, mock_s1):
         from extractor.tasks import _run_pipeline_stages
@@ -597,12 +597,12 @@ class VideoIngestionRoutingTestCase(TestCase):
     """Verifies video uploads route through the VIDEO document type and MIME map."""
 
     def test_fallback_doc_type_recognizes_video_extensions(self):
-        from extractor.tasks import _fallback_doc_type
+        from extractor.tasks import fallback_doc_type
 
         for ext in (".mp4", ".mov", ".m4v", ".webm"):
-            self.assertEqual(_fallback_doc_type(f"lecture{ext}"), "VIDEO")
-        self.assertEqual(_fallback_doc_type("paper.pdf"), "PDF")
-        self.assertEqual(_fallback_doc_type("photo.png"), "IMAGE")
+            self.assertEqual(fallback_doc_type(f"lecture{ext}"), "VIDEO")
+        self.assertEqual(fallback_doc_type("paper.pdf"), "PDF")
+        self.assertEqual(fallback_doc_type("photo.png"), "IMAGE")
 
     def test_upload_allowlist_accepts_video_extensions(self):
         from extractor.views import ALLOWED_UPLOAD_EXTENSIONS
