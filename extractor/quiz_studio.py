@@ -15,7 +15,7 @@ from typing import Any, cast
 from django.conf import settings
 
 from extractor import compiler, llm_gateway, llm_stages, surreal_db
-from extractor.surreal_exam import ExamItemRecord, GeneratedExamItemRaw
+from extractor.surreal_exam import FIELD_DISTRACTOR_RATIONALES, ExamItemRecord, GeneratedExamItemRaw
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +67,7 @@ def _normalize_generated_item(
         "choices": list(raw.get("choices") or []),
         "correct_answer": raw.get("correct_answer"),
         "hint": str(raw.get("hint") or ""),
-        "distractor_rationales": dict(raw.get("distractor_rationales") or {}),
+        FIELD_DISTRACTOR_RATIONALES: dict(raw.get(FIELD_DISTRACTOR_RATIONALES) or {}),
         "anchor_ids": anchor_ids,
     }
 
@@ -337,7 +337,7 @@ def _grade_single_item(
         "submitted": submitted,
         "correct_answer": expected,
         "is_correct": is_correct,
-        "distractor_rationales": item.get("distractor_rationales") or {},
+        FIELD_DISTRACTOR_RATIONALES: item.get(FIELD_DISTRACTOR_RATIONALES) or {},
         "evidence": evidence,
     }
 

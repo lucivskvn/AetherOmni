@@ -282,7 +282,7 @@ class ProductionDeploymentContractTestCase(TestCase):
 
     @staticmethod
     def _repo_file(*parts: str) -> str:
-        repo_root = Path(__file__).resolve().parents[2]
+        repo_root = Path(__file__).resolve().parents[3]
         return (repo_root.joinpath(*parts)).read_text(encoding="utf-8")
 
     @classmethod

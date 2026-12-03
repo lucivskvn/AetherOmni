@@ -78,8 +78,9 @@ class UpdateDocsTestCase(unittest.TestCase):
         self.assertTrue(changed)
         self.assertIn("new_content", new_text)
 
+    @patch("scripts.update_docs._atomic_write_text")
     @patch("scripts.update_docs.ROOT")
-    def test_update_readme(self, mock_root):
+    def test_update_readme(self, mock_root, mock_write):
         mock_file = MagicMock()
         mock_file.exists.return_value = True
         mock_file.read_text.return_value = (
@@ -115,8 +116,9 @@ class UpdateDocsTestCase(unittest.TestCase):
         changed = update_service_yamls(info)
         self.assertFalse(changed)
 
+    @patch("scripts.update_docs._atomic_write_text")
     @patch("scripts.update_docs.ROOT")
-    def test_update_service_yamls_restores_placeholder(self, mock_root):
+    def test_update_service_yamls_restores_placeholder(self, mock_root, mock_write):
         # Placeholder replaced with a hardcoded value — function writes it back,
         # but still returns False (excluded from the docs-changed list by design).
         mock_file = MagicMock()

@@ -28,6 +28,7 @@ from extractor.surreal_offline_store import is_offline
 # ── KORDA Lane 2: Quiz Studio & FSRS Attempt Persistence ─────────────────────
 
 FIELD_FSRS_DIFFICULTY = "fsrs_difficulty"
+FIELD_DISTRACTOR_RATIONALES = "distractor_rationales"
 
 
 class GeneratedExamItemRaw(TypedDict, total=False):
@@ -88,7 +89,7 @@ def _normalize_exam_item_payload(item: ExamItemRecord) -> ExamItemRecord:
         "choices": list(item.get("choices") or []),
         "correct_answer": item.get("correct_answer"),
         "hint": str(item.get("hint") or ""),
-        "distractor_rationales": item.get("distractor_rationales") or {},
+        FIELD_DISTRACTOR_RATIONALES: item.get(FIELD_DISTRACTOR_RATIONALES) or {},
         "anchor_ids": list(item.get("anchor_ids") or []),
     }
 

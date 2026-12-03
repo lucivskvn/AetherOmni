@@ -11,7 +11,7 @@ from unittest.mock import patch
 import httpx
 from django.test import SimpleTestCase
 
-SCRIPT_PATH = Path(__file__).resolve().parents[2] / "scripts" / "normalize_system_settings.py"
+SCRIPT_PATH = Path(__file__).resolve().parents[3] / "scripts" / "normalize_system_settings.py"
 SPEC = importlib.util.spec_from_file_location("normalize_system_settings", SCRIPT_PATH)
 if SPEC is None or SPEC.loader is None:
     raise RuntimeError("Could not load normalize_system_settings module.")

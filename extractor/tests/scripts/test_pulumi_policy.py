@@ -27,7 +27,7 @@ def _load_policy_module():
     stub.ResourceValidationArgs = object
     stub.ResourceValidationPolicy = _ResourceValidationPolicy
 
-    policy_path = Path(__file__).resolve().parents[2] / "infra" / "pulumi" / "policy" / "__main__.py"
+    policy_path = Path(__file__).resolve().parents[3] / "infra" / "pulumi" / "policy" / "__main__.py"
     spec = importlib.util.spec_from_file_location("korda_pulumi_policy", policy_path)
     mod = importlib.util.module_from_spec(spec)
     assert spec is not None
