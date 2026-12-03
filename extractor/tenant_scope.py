@@ -21,6 +21,16 @@ Single owner of the shared-corpus visibility rule: a non-staff user may see
 documents they own plus documents with no owner (``uploaded_by`` NULL /
 ``uploaded_by_id`` NONE). Private document deduplication is tenant-only and
 must NOT use this scope — see AGENTS.md.
+
+Tenant-identity naming convention: the Supabase Auth subject UUID is always
+the same value, but the Python parameter name follows the schema field it
+binds. ``user_id``/``owner_id`` kwargs feed SurrealQL ``$user_id`` /
+``$owner_id`` params and ``owner_id = $owner_id`` filters (and Django
+``uploaded_by_id`` in the offline leg), so they intentionally mirror schema
+column names. ``actor_id`` is reserved for the view/service boundary, where
+``get_request_actor_id`` resolves the request identity before it is passed
+down as ``user_id``/``owner_id``. Do not rename kwargs to ``actor_id``
+without renaming the underlying schema fields.
 """
 
 from __future__ import annotations
