@@ -872,7 +872,7 @@ class ArabicLayoutTestCase(TestCase):
     """Tests the Arabic and RTL typography layout parser."""
 
     def test_parse_arabic_layout_detection(self):
-        from extractor.file_utils import parse_arabic_layout
+        from extractor.file_markup import parse_arabic_layout
 
         arabic_html = "<p>مرحبا بكم في منصة إيثير أومني</p>"
         result = parse_arabic_layout(arabic_html)
@@ -880,7 +880,7 @@ class ArabicLayoutTestCase(TestCase):
         self.assertIn('class="arabic-text"', result)
 
     def test_parse_arabic_layout_latin_passthrough(self):
-        from extractor.file_utils import parse_arabic_layout
+        from extractor.file_markup import parse_arabic_layout
 
         english_html = "<p>Welcome to KORDA</p>"
         result = parse_arabic_layout(english_html)
@@ -895,7 +895,7 @@ class SurrealDocsTestCase(TestCase):
     def test_get_surreal_docs_filtering(self, mock_get_docs):
         from django.contrib.auth.models import User
 
-        from extractor.file_utils import _get_surreal_docs
+        from extractor.export_generators import _get_surreal_docs
 
         user = User.objects.create_user(username="surrealdocuser", password="password123")
         mock_get_docs.return_value = [
@@ -911,7 +911,7 @@ class SurrealDocsTestCase(TestCase):
     def test_get_surreal_docs_staff_bypass(self, mock_get_docs):
         from django.contrib.auth.models import User
 
-        from extractor.file_utils import _get_surreal_docs
+        from extractor.export_generators import _get_surreal_docs
 
         staff_user = User.objects.create_user(username="staffuser", password="password123", is_staff=True)
         mock_get_docs.return_value = [
@@ -926,7 +926,7 @@ class SurrealDocsTestCase(TestCase):
     def test_get_surreal_docs_ignores_incomplete(self, mock_get_docs):
         from django.contrib.auth.models import User
 
-        from extractor.file_utils import _get_surreal_docs
+        from extractor.export_generators import _get_surreal_docs
 
         user = User.objects.create_user(username="normaluser", password="password123")
         mock_get_docs.return_value = [

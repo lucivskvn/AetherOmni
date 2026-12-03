@@ -49,11 +49,10 @@ Main components:
   <code>surreal_provenance.py</code> (sources/anchors/crystals),
   <code>surreal_cache.py</code> (RAG/KV/context cache, rate limits),
   <code>surreal_audit.py</code> (audit log, spend ledger),
-  <code>surreal_memory.py</code> (user memories). <code>extractor/views.py</code>,
-  <code>extractor/file_utils.py</code>, and <code>extractor/surreal_db.py</code>
-  are compatibility facades over the focused <code>view_*</code>,
-  <code>file_*</code>/<code>export_*</code>, and <code>surreal_*</code>
-  modules.
+  <code>surreal_memory.py</code> (user memories). <code>extractor/views/</code> and <code>extractor/surreal_db.py</code>
+  are compatibility facades over the focused <code>view_*</code>
+  package and <code>surreal_*</code> modules; the file-pipeline
+  <code>file_*</code>/<code>export_*</code> satellites are imported directly.
 - <code>infra/gcp/</code>: Cloud Run service manifests and Cloud Build
   configuration.
 - <code>infra/pulumi/</code>: declarative GCP provisioning (buckets, Cloud

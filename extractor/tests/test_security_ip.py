@@ -1,6 +1,6 @@
 from django.test import RequestFactory, SimpleTestCase
 
-from extractor.file_utils import get_client_ip
+from extractor.request_utils import get_client_ip
 
 
 class ClientIPSecurityTestCase(SimpleTestCase):
