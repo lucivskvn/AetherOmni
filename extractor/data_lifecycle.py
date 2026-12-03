@@ -22,7 +22,7 @@ def purge_all() -> None:
     document_spend_reconciliations, audit_logs, system_settings, and kv_cache
     (which carries spend/settings state required for budget accounting).
     """
-    from extractor import surreal_db
+    from extractor import surreal_audit, surreal_db
 
     if is_offline():
         from extractor.models import SourceDocument
@@ -32,7 +32,7 @@ def purge_all() -> None:
         return
 
     documents = surreal_db.list_documents()
-    if not all(surreal_db._flush_document_cost(document) for document in documents):
+    if not all(surreal_audit._flush_document_cost(document) for document in documents):
         raise RuntimeError("Document costs could not be recorded; purge aborted.")
     surreal_db._run(
         "DELETE FROM documents; DELETE FROM chunks; DELETE FROM rag_cache; DELETE FROM user_memories; "

@@ -435,11 +435,12 @@ def _save_stage1_offline(document_id, fallback_doc, stage1_result):
     """Persist Stage 1 output only while the locked offline row still belongs to this worker."""
     from django.db.models import F
 
+    from extractor import surreal_documents
     from extractor.models import SourceDocument
 
     raw_markdown, doc_type_detected, page_count_detected, stage1_cost, input_tokens, output_tokens = stage1_result
     try:
-        lookup = surreal_db._offline_document_lookup(document_id)
+        lookup = surreal_documents._offline_document_lookup(document_id)
     except ValueError:
         return fallback_doc, False
 
@@ -462,7 +463,7 @@ def _save_stage1_offline(document_id, fallback_doc, stage1_result):
             return fallback_doc, False
         return SourceDocument.objects.get(**lookup), True
 
-    return surreal_db._retry_sqlite_lock(conditional_update)
+    return surreal_documents._retry_sqlite_lock(conditional_update)
 
 
 def _run_stage1(working_path: str, document_id: str | int) -> Any:

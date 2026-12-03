@@ -20,7 +20,7 @@ class PurgeAllOfflineTests(TestCase):
 class PurgeAllOnlineTests(SimpleTestCase):
     @patch("extractor.data_lifecycle.is_offline", return_value=False)
     @patch("extractor.surreal_db._run")
-    @patch("extractor.surreal_db._flush_document_cost", return_value=True)
+    @patch("extractor.surreal_audit._flush_document_cost", return_value=True)
     @patch("extractor.surreal_db.list_documents", return_value=[{"id": "documents:1"}])
     def test_online_deletes_all_derived_tables(self, _mock_list, _mock_flush, mock_run, _mock_offline):
         data_lifecycle.purge_all()
@@ -44,7 +44,7 @@ class PurgeAllOnlineTests(SimpleTestCase):
 
     @patch("extractor.data_lifecycle.is_offline", return_value=False)
     @patch("extractor.surreal_db._run")
-    @patch("extractor.surreal_db._flush_document_cost", return_value=False)
+    @patch("extractor.surreal_audit._flush_document_cost", return_value=False)
     @patch("extractor.surreal_db.list_documents", return_value=[{"id": "documents:1"}])
     def test_flush_failure_aborts_purge(self, _mock_list, _mock_flush, mock_run, _mock_offline):
         with self.assertRaises(RuntimeError):

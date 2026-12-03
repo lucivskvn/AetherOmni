@@ -136,6 +136,6 @@ def _parse_rate_limit_transaction_result(res: Any, max_requests: int) -> bool | 
 
 def purge_expired_rate_limits() -> int:
     """Delete expired rate_limits windows for keys that are never reused."""
-    from extractor import surreal_db
+    from extractor import surreal_cache
 
-    return surreal_db._purge_expired_table("rate_limits")
+    return surreal_cache._purge_expired_table("rate_limits")

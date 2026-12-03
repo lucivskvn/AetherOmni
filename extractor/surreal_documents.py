@@ -1070,7 +1070,7 @@ def _delete_offline_document(doc_uuid: str) -> None:
 
 def delete_document(doc_uuid: str) -> None:
     """Delete document record and all associated chunks/cache entries."""
-    from extractor import surreal_db
+    from extractor import surreal_audit, surreal_db
 
     doc_uuid = str(doc_uuid)
 
@@ -1096,7 +1096,7 @@ def delete_document(doc_uuid: str) -> None:
                 doc_uuid,
                 float(cost),
             )
-        if not surreal_db._flush_document_cost(doc):
+        if not surreal_audit._flush_document_cost(doc):
             logger.error(
                 "[Delete] Cost flush failed for doc_uuid=%s; proceeding with delete to avoid soft-bricking.",
                 doc_uuid,

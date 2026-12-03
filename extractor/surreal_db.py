@@ -682,15 +682,12 @@ def check_health() -> bool:
 
 from extractor.data_lifecycle import purge_all  # noqa: F401
 from extractor.surreal_audit import (  # noqa: F401
-    _flush_document_cost,
-    _record_document_spend,
     deleted_document_spend_total,
     log_audit,
     monthly_spend_ledger_add,
     monthly_spend_ledger_total,
 )
 from extractor.surreal_cache import (  # noqa: F401
-    _purge_expired_table,
     delete_rag_cache_for_document,
     purge_all_rag_cache,
     purge_expired_rag_cache,
@@ -698,8 +695,6 @@ from extractor.surreal_cache import (  # noqa: F401
     upsert_rag_cache,
 )
 from extractor.surreal_documents import (  # noqa: F401
-    _offline_document_lookup,
-    _retry_sqlite_lock,
     claim_document_for_processing,
     claim_document_for_reembedding,
     clone_chunks,
@@ -734,9 +729,6 @@ from extractor.surreal_documents import (  # noqa: F401
 from extractor.surreal_exam import (  # noqa: F401
     FIELD_FSRS_DIFFICULTY,
     ExamAttempt,
-    _apply_offline_fsrs,
-    _normalize_exam_item_payload,
-    _offline_get_anchors_by_ids,
     get_anchors_by_ids,
     get_exam_items_by_ids,
     list_exam_items,
@@ -763,9 +755,6 @@ from extractor.surreal_memory import (  # noqa: F401
 from extractor.surreal_provenance import (  # noqa: F401
     CrystalGrounding,
     SourceUpsert,
-    _build_anchor_payloads,
-    _offline_search_anchors,
-    _persist_offline_anchors,
     create_anchors_with_provenance,
     create_crystal_with_provenance,
     get_next_source_version,
@@ -776,8 +765,6 @@ from extractor.surreal_provenance import (  # noqa: F401
     upsert_source,
 )
 from extractor.surreal_rate_limit import (  # noqa: F401
-    _extract_stmt_decision,
-    _parse_rate_limit_transaction_result,
     check_rate_limit_atomic,
     purge_expired_rate_limits,
 )
