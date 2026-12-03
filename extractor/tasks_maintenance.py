@@ -495,7 +495,7 @@ def store_user_memory_task(payload: TaskPayload) -> None:
         _init_refinement_client,
         execute_generate_content_with_fallback,
     )
-    from extractor.rag import generate_surreal_embeddings
+    from extractor.rag_embeddings import generate_surreal_embeddings
 
     user = resolve_user_by_id(user_id)
     # In production, user_id is the persistent Supabase Auth subject UUID.

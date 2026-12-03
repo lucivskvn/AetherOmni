@@ -4,7 +4,8 @@ from unittest.mock import MagicMock, patch
 from django.test import TestCase
 
 from extractor.models import SourceDocument, SystemSettings
-from extractor.rag import is_preference_signal, query_semantic_knowledge_rag
+from extractor.rag import query_semantic_knowledge_rag
+from extractor.rag_memory import is_preference_signal
 
 
 class MultiModelMemoryCachingTestCase(TestCase):

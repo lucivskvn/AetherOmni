@@ -446,7 +446,7 @@ class DurableDeliveryTests(SimpleTestCase):
 
     @patch("extractor.llm_stages._init_refinement_client")
     @patch("extractor.llm_stages.execute_generate_content_with_fallback")
-    @patch("extractor.rag.generate_surreal_embeddings")
+    @patch("extractor.rag_embeddings.generate_surreal_embeddings")
     @patch("extractor.surreal_db.add_user_memory")
     def test_store_user_memory_uses_standard_model_constant(
         self, mock_add_memory, mock_embeddings, mock_gen, mock_init_client
@@ -469,7 +469,7 @@ class DurableDeliveryTests(SimpleTestCase):
     @patch("extractor.tasks_maintenance._record_memory_distill_spend")
     @patch("extractor.llm_stages._init_refinement_client")
     @patch("extractor.llm_stages.execute_generate_content_with_fallback")
-    @patch("extractor.rag.generate_surreal_embeddings")
+    @patch("extractor.rag_embeddings.generate_surreal_embeddings")
     @patch("extractor.surreal_db.add_user_memory")
     def test_store_user_memory_handles_missing_response_text(
         self, mock_add_memory, mock_embeddings, mock_gen, mock_init_client, mock_record_spend

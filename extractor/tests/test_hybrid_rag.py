@@ -3,7 +3,9 @@ from unittest.mock import MagicMock, patch
 
 from django.test import override_settings
 
-from extractor.rag import _format_memories_block, generate_surreal_embeddings, reciprocal_rank_fusion
+from extractor.rag import reciprocal_rank_fusion
+from extractor.rag_embeddings import generate_surreal_embeddings
+from extractor.rag_memory import _format_memories_block
 from extractor.surreal_db import search_chunks_bm25
 
 
@@ -63,7 +65,7 @@ class HybridRAGTestCase(TestCase):
     def test_generate_deterministic_embedding(self):
         import math
 
-        from extractor.rag import generate_deterministic_embedding
+        from extractor.rag_embeddings import generate_deterministic_embedding
 
         vec1 = generate_deterministic_embedding("Surah Al-Fatiha verse 1")
         self.assertEqual(len(vec1), 768)
@@ -86,7 +88,7 @@ class HybridRAGTestCase(TestCase):
     def test_generate_deterministic_embedding_finite_floats(self):
         import math
 
-        from extractor.rag import generate_deterministic_embedding
+        from extractor.rag_embeddings import generate_deterministic_embedding
 
         vec = generate_deterministic_embedding("Legal contract clause analysis with vector embeddings.")
         self.assertEqual(len(vec), 768)
@@ -98,7 +100,7 @@ class HybridRAGTestCase(TestCase):
 
     @patch("extractor.llm_gateway.execute_embed_content_with_fallback", side_effect=RuntimeError("API Quota Limit"))
     def test_fetch_missing_embeddings_fallback(self, mock_embed):
-        from extractor.rag import _fetch_missing_embeddings
+        from extractor.rag_embeddings import _fetch_missing_embeddings
 
         missing_indices = [0, 1]
         missing_texts = ["First chunk", "Second chunk"]
@@ -112,7 +114,7 @@ class HybridRAGTestCase(TestCase):
     @override_settings(SURREALDB_OFFLINE=False)
     @patch("extractor.llm_gateway.execute_embed_content_with_fallback", side_effect=RuntimeError("API Error"))
     def test_fill_missing_fallbacks_sentinel_online(self, mock_embed):
-        from extractor.rag import _EMBEDDING_FAILED_SENTINEL, _fill_missing_fallbacks
+        from extractor.rag_embeddings import _EMBEDDING_FAILED_SENTINEL, _fill_missing_fallbacks
 
         final_embeddings = [None]
         chunks_list = ["Failed chunk"]
@@ -121,11 +123,11 @@ class HybridRAGTestCase(TestCase):
         self.assertIsNone(final_embeddings[0])
 
     @override_settings(SURREALDB_OFFLINE=False)
-    @patch("extractor.rag._lookup_cached_embeddings", return_value=([None], [0], ["Test chunk"]))
-    @patch("extractor.rag._fetch_missing_embeddings", return_value={})
+    @patch("extractor.rag_embeddings._lookup_cached_embeddings", return_value=([None], [0], ["Test chunk"]))
+    @patch("extractor.rag_embeddings._fetch_missing_embeddings", return_value={})
     @patch("extractor.llm_gateway.execute_embed_content_with_fallback", side_effect=RuntimeError("API Error"))
     def test_generate_surreal_embeddings_failed_sentinel(self, mock_embed, mock_fetch, mock_lookup):
-        from extractor.rag import _EMBEDDING_FAILED_SENTINEL
+        from extractor.rag_embeddings import _EMBEDDING_FAILED_SENTINEL
 
         embeddings = generate_surreal_embeddings(["Test chunk"])
         self.assertEqual(len(embeddings), 1)
@@ -136,7 +138,7 @@ class HybridRAGTestCase(TestCase):
     def test_fetch_missing_embeddings_empty_values_become_none(self, mock_embed):
         from types import SimpleNamespace
 
-        from extractor.rag import _fetch_missing_embeddings
+        from extractor.rag_embeddings import _fetch_missing_embeddings
 
         mock_embed.return_value = SimpleNamespace(
             embeddings=[SimpleNamespace(values=[]), SimpleNamespace(values=[0.1] * 768)]
@@ -151,7 +153,7 @@ class HybridRAGTestCase(TestCase):
     def test_fill_missing_fallbacks_empty_values_become_sentinel(self, mock_embed):
         from types import SimpleNamespace
 
-        from extractor.rag import _fill_missing_fallbacks
+        from extractor.rag_embeddings import _fill_missing_fallbacks
 
         mock_embed.return_value = SimpleNamespace(embeddings=[SimpleNamespace(values=[])])
         final_embeddings = [None]
@@ -163,7 +165,7 @@ class HybridRAGTestCase(TestCase):
     def test_fill_missing_fallbacks_empty_embeddings_list_becomes_sentinel(self, mock_embed):
         from types import SimpleNamespace
 
-        from extractor.rag import _EMBEDDING_FAILED_SENTINEL, _fill_missing_fallbacks
+        from extractor.rag_embeddings import _EMBEDDING_FAILED_SENTINEL, _fill_missing_fallbacks
 
         # An empty embeddings list must not escape as IndexError/TypeError.
         mock_embed.return_value = SimpleNamespace(embeddings=[])

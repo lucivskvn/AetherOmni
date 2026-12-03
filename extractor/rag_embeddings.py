@@ -1,0 +1,205 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
+"""Embedding generation for RAG chunk indexing and query vectors.
+
+Owns provider embedding fetch with SurrealDB cache reuse, deterministic
+offline fallbacks, and the failed-embedding sentinel contract. Split out of
+``rag.py``; the query/retrieval path stays there.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from extractor.surreal_offline_store import is_offline
+
+logger = logging.getLogger(__name__)
+
+
+def _fallback_batch_embeddings(batch: list[str], err: Exception, is_offline: bool) -> list[Any]:
+    if is_offline:
+        logger.warning("[Embeddings] Batch embedding API failed, falling back to deterministic embeddings: %s", err)
+        return [generate_deterministic_embedding(text) for text in batch]
+
+    logger.warning("[Embeddings] Batch embedding API failed, storing sentinel value: %s", err)
+    return [_EMBEDDING_FAILED_SENTINEL for _ in batch]
+
+
+def _fetch_missing_embeddings(
+    missing_indices: list[int],
+    missing_texts: list[str],
+    model_name: str,
+) -> dict[int, list[float] | None]:
+    """Batch-fetch embeddings for texts not found in the SurrealDB cache."""
+
+    from extractor.llm_gateway import execute_embed_content_with_fallback
+
+    offline_mode = is_offline()
+    logger.info("[Embeddings] Fetching %s new embeddings from API...", len(missing_texts))
+    batch_size = 20
+    generated_embeddings: list[list[float] | None] = []
+    for i in range(0, len(missing_texts), batch_size):
+        batch = missing_texts[i : i + batch_size]
+        try:
+            response = execute_embed_content_with_fallback(model_name=model_name, contents=batch)
+            for embedding_obj in response.embeddings:
+                # Empty values keep positional alignment but route to the
+                # per-chunk fallback instead of storing a corrupt [] vector.
+                generated_embeddings.append(embedding_obj.values or None)
+        except Exception as e:
+            generated_embeddings.extend(_fallback_batch_embeddings(batch, e, offline_mode))
+
+    return dict(zip(missing_indices, generated_embeddings, strict=False))
+
+
+def _lookup_cached_embeddings(
+    chunks_list: list[str], surreal_db: Any
+) -> tuple[list[list[float] | None], list[int], list[str]]:
+    if not chunks_list:
+        return [], [], []
+
+    final_embeddings: list[list[float] | None] = [None] * len(chunks_list)
+    missing_indices: list[int] = []
+    missing_texts: list[str] = []
+
+    cleaned_texts = [text.strip() for text in chunks_list]
+    cached_map: dict[str, list[float]] = {}
+    batch_performed = False
+    try:
+        cached_map = surreal_db.find_chunk_embeddings_batch(cleaned_texts)
+        batch_performed = True
+    except Exception as e:
+        logger.debug("[Embeddings Cache] Failed batch lookup of chunk embeddings: %s", e)
+
+    for idx, text in enumerate(chunks_list):
+        cleaned_text = cleaned_texts[idx]
+        cached_vector = cached_map.get(cleaned_text)
+        # Avoid N+1 query fallback if batch lookup was already executed successfully
+        if not cached_vector and cleaned_text and not batch_performed:
+            try:
+                cached_vector = surreal_db.find_chunk_embedding(cleaned_text)
+            except Exception as e:
+                logger.debug("[Embeddings Cache] Failed fallback lookup of chunk embedding: %s", e)
+
+        if cached_vector:
+            final_embeddings[idx] = cached_vector
+        elif cleaned_text:
+            missing_indices.append(idx)
+            missing_texts.append(text)
+        # Whitespace-only chunks skip the embedding API entirely; they stay
+        # None and are treated as failed sentinels by _fill_missing_fallbacks.
+    return final_embeddings, missing_indices, missing_texts
+
+
+def generate_deterministic_embedding(text: str, dimension: int = 768) -> list[float]:
+    """
+    Generate a normalized deterministic pseudo-embedding vector for a given text chunk.
+    Used during offline mode (SURREALDB_OFFLINE=True) or when no Vertex/Gemini API keys are configured,
+    guaranteeing HNSW 768 cosine compatibility without outbound API calls.
+    """
+    import hashlib
+    import math
+
+    if not text:
+        return [0.0] * dimension
+
+    vec: list[float] = []
+    text_bytes = text.encode("utf-8")
+    blocks_needed = (dimension + 7) // 8
+    for i in range(blocks_needed):
+        block_hash = hashlib.sha256(text_bytes + i.to_bytes(4, "big")).digest()
+        for j in range(0, len(block_hash), 4):
+            if len(vec) < dimension:
+                val = int.from_bytes(block_hash[j : j + 4], "big", signed=True) / (2**31)
+                vec.append(val)
+
+    norm = math.sqrt(sum(x * x for x in vec))
+    if norm > 0:
+        return [x / norm for x in vec]
+    return [0.0] * dimension
+
+
+# Sentinel value stored in place of a failed embedding so HNSW queries can
+# exclude it rather than silently returning the wrong results (EDGE-01 fix).
+_EMBEDDING_FAILED_SENTINEL = None
+
+
+def _fill_missing_fallbacks(final_embeddings, chunks_list, model_name):
+
+    from extractor.llm_gateway import execute_embed_content_with_fallback
+
+    offline_mode = is_offline()
+
+    consecutive_failures = 0
+    max_consecutive_failures = 10
+    for idx, emb in enumerate(final_embeddings):
+        if emb is not None:
+            continue
+        if not str(chunks_list[idx]).strip():
+            # Whitespace-only chunk: no provider call; remains a failed sentinel.
+            final_embeddings[idx] = _EMBEDDING_FAILED_SENTINEL
+            continue
+        if offline_mode:
+            final_embeddings[idx] = generate_deterministic_embedding(chunks_list[idx])
+            continue
+        if consecutive_failures >= max_consecutive_failures:
+            # Provider outage on a large document: stop after a bounded run of
+            # failures instead of issuing one call per remaining chunk (AUD-350).
+            final_embeddings[idx] = _EMBEDDING_FAILED_SENTINEL
+            continue
+
+        try:
+            response = execute_embed_content_with_fallback(model_name=model_name, contents=[chunks_list[idx]])
+            if not response.embeddings:
+                raise ValueError("Embedding provider returned no embeddings.")
+            final_embeddings[idx] = response.embeddings[0].values or None
+            consecutive_failures = 0
+        except RuntimeError, ValueError, AttributeError:
+            consecutive_failures += 1
+            logger.warning(
+                "[Embeddings] Live embedding failed for chunk %s — storing sentinel value to exclude from HNSW queries.",
+                idx,
+            )
+            final_embeddings[idx] = _EMBEDDING_FAILED_SENTINEL
+
+
+def generate_surreal_embeddings(
+    chunks_list: list[str], model_name: str = "text-embedding-004"
+) -> list[list[float] | None]:
+    """
+    Fetch 768-dimension text embeddings from Google Vertex AI / AI Studio for a list of text chunks.
+    Replaces the old generate_pgvector_embeddings function.
+    Results are stored in SurrealDB chunks via surreal_db.recreate_chunks.
+    Reuse existing vectors from SurrealDB if they exist to avoid Gemini costs.
+    """
+    from extractor import surreal_db
+
+    logger.info("[Embeddings] Fetching embeddings for %s chunks...", len(chunks_list))
+
+    final_embeddings, missing_indices, missing_texts = _lookup_cached_embeddings(chunks_list, surreal_db)
+
+    if missing_texts:
+        fetched = _fetch_missing_embeddings(missing_indices, missing_texts, model_name)
+        for idx, emb in fetched.items():
+            if idx < len(final_embeddings):
+                final_embeddings[idx] = emb
+
+    _fill_missing_fallbacks(final_embeddings, chunks_list, model_name)
+
+    return final_embeddings

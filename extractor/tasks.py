@@ -34,7 +34,7 @@ from extractor.file_ingest import (
 from extractor.llm_gateway import enforce_monthly_budget
 from extractor.llm_stages import run_stage1_multimodal_ocr
 from extractor.models import AuditAction, DocumentStatus
-from extractor.rag import generate_surreal_embeddings
+from extractor.rag_embeddings import generate_surreal_embeddings
 from extractor.surreal_offline_store import is_offline
 from extractor.task_state import IN_FLIGHT_STATUSES, PENDING_OPERATION, TaskPayload
 from extractor.tasks_parsing import (
