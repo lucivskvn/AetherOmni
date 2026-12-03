@@ -322,7 +322,7 @@ def update_document(doc_uuid: str, data: dict) -> DocumentRecord:
     return _update_document_surreal(doc_uuid, data)
 
 
-def touch_document(doc_uuid: str, expected_task: str = "") -> bool:
+def touch_document(doc_uuid: str, *, expected_task: str = "") -> bool:
     """Refresh updated_at as a worker-liveness heartbeat for the stale-task reaper.
 
     When expected_task is given, the write is fenced to the owning Cloud Task

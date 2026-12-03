@@ -56,7 +56,7 @@ def _get_tasks_client():
 # ── Core dispatcher ───────────────────────────────────────────────────────────
 
 
-def enqueue(task_name: str, payload: dict[str, Any], countdown: int = 0) -> None:
+def enqueue(task_name: str, payload: dict[str, Any], *, countdown: int = 0) -> None:
     """
     Dispatch a task by name.
 
@@ -88,7 +88,7 @@ def enqueue(task_name: str, payload: dict[str, Any], countdown: int = 0) -> None
         _enqueue_cloud(task_name, payload, safe_countdown)
 
 
-def enqueue_document_task(task_name: str, doc: Any, doc_uuid: str, countdown: int = 0) -> None:
+def enqueue_document_task(task_name: str, doc: Any, doc_uuid: str, *, countdown: int = 0) -> None:
     """Enqueue a document pipeline task with the backend-appropriate payload key.
 
     Offline mode keys deliveries by the Django row id; SurrealDB mode keys

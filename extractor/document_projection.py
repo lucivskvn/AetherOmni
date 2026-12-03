@@ -99,46 +99,46 @@ def get_offline_surreal_doc(doc_uuid: str | None):
         return None
 
 
-def build_synthetic_surreal_doc(d: dict, users_map: dict | None = None) -> SimpleNamespace:
+def build_synthetic_surreal_doc(raw_doc: dict, users_map: dict | None = None) -> SimpleNamespace:
     from extractor.models import SourceDocument
 
     doc_obj = SimpleNamespace()
-    doc_uuid = d.get("doc_uuid") or d.get("id")
+    doc_uuid = raw_doc.get("doc_uuid") or raw_doc.get("id")
     doc_obj.id = doc_uuid
     doc_obj.uuid = doc_uuid
     doc_obj.doc_uuid = doc_uuid
-    doc_obj.file = d.get("file")
-    doc_obj.file_hash = d.get("file_hash")
-    doc_obj.original_filename = d.get("original_filename")
-    doc_obj.title = d.get("title")
-    doc_obj.author = d.get("author")
-    doc_obj.language = d.get("language")
-    doc_obj.document_type = d.get("document_type")
-    doc_obj.status = d.get("status")
-    doc_obj.cost_usd = Decimal(str(d.get("cost_usd") if d.get("cost_usd") is not None else 0.0))
-    doc_obj.page_count = d.get("page_count") if d.get("page_count") is not None else 0
-    doc_obj.input_tokens = d.get("input_tokens") if d.get("input_tokens") is not None else 0
-    doc_obj.output_tokens = d.get("output_tokens") if d.get("output_tokens") is not None else 0
-    doc_obj.raw_markdown = d.get("raw_markdown")
-    doc_obj.refined_markdown = d.get("refined_markdown")
-    doc_obj.yaml_metadata = d.get("yaml_metadata")
-    doc_obj.qa_dataset = d.get("qa_dataset")
-    doc_obj.semantic_signature = d.get("semantic_signature")
-    doc_obj.publisher = d.get("publisher") or ""
-    doc_obj.publication_year = str(d.get("publication_year") or "")
-    doc_obj.license_type = d.get("license_type") or ""
-    doc_obj.doi = d.get("doi") or ""
-    doc_obj.error_message = d.get("error_message")
-    doc_obj.retry_count = d.get("retry_count", 0)
+    doc_obj.file = raw_doc.get("file")
+    doc_obj.file_hash = raw_doc.get("file_hash")
+    doc_obj.original_filename = raw_doc.get("original_filename")
+    doc_obj.title = raw_doc.get("title")
+    doc_obj.author = raw_doc.get("author")
+    doc_obj.language = raw_doc.get("language")
+    doc_obj.document_type = raw_doc.get("document_type")
+    doc_obj.status = raw_doc.get("status")
+    doc_obj.cost_usd = Decimal(str(raw_doc.get("cost_usd") if raw_doc.get("cost_usd") is not None else 0.0))
+    doc_obj.page_count = raw_doc.get("page_count") if raw_doc.get("page_count") is not None else 0
+    doc_obj.input_tokens = raw_doc.get("input_tokens") if raw_doc.get("input_tokens") is not None else 0
+    doc_obj.output_tokens = raw_doc.get("output_tokens") if raw_doc.get("output_tokens") is not None else 0
+    doc_obj.raw_markdown = raw_doc.get("raw_markdown")
+    doc_obj.refined_markdown = raw_doc.get("refined_markdown")
+    doc_obj.yaml_metadata = raw_doc.get("yaml_metadata")
+    doc_obj.qa_dataset = raw_doc.get("qa_dataset")
+    doc_obj.semantic_signature = raw_doc.get("semantic_signature")
+    doc_obj.publisher = raw_doc.get("publisher") or ""
+    doc_obj.publication_year = str(raw_doc.get("publication_year") or "")
+    doc_obj.license_type = raw_doc.get("license_type") or ""
+    doc_obj.doi = raw_doc.get("doi") or ""
+    doc_obj.error_message = raw_doc.get("error_message")
+    doc_obj.retry_count = raw_doc.get("retry_count", 0)
 
     # Missing/corrupt timestamps surface as the epoch sentinel rather than
     # "now" so they cannot be misattributed to the current budget month.
     epoch = datetime(1970, 1, 1, tzinfo=UTC)
-    doc_obj.created_at = parse_datetime(d.get("created_at")) or epoch
-    doc_obj.updated_at = parse_datetime(d.get("updated_at")) or epoch
-    doc_obj.expires_at = parse_datetime(d.get("expires_at")) if d.get("expires_at") else None
+    doc_obj.created_at = parse_datetime(raw_doc.get("created_at")) or epoch
+    doc_obj.updated_at = parse_datetime(raw_doc.get("updated_at")) or epoch
+    doc_obj.expires_at = parse_datetime(raw_doc.get("expires_at")) if raw_doc.get("expires_at") else None
 
-    uid = d.get("uploaded_by_id")
+    uid = raw_doc.get("uploaded_by_id")
     doc_obj.uploaded_by_id = uid
     doc_obj.uploaded_by = users_map.get(uid) if (users_map and uid in users_map) else None
 
@@ -175,13 +175,13 @@ def doc_owner_id(doc: Any) -> str | None:
     return getattr(doc, "uploaded_by_id", None)
 
 
-def wrap_surreal_doc(d, users_map=None):
-    if not d:
+def wrap_surreal_doc(raw_doc, users_map=None):
+    if not raw_doc:
         return None
 
     if is_offline():
-        offline_doc = get_offline_surreal_doc(d.get("doc_uuid") or d.get("id"))
+        offline_doc = get_offline_surreal_doc(raw_doc.get("doc_uuid") or raw_doc.get("id"))
         if offline_doc is not None:
             return offline_doc
 
-    return build_synthetic_surreal_doc(d, users_map)
+    return build_synthetic_surreal_doc(raw_doc, users_map)

@@ -169,6 +169,9 @@ def get_gcp_project_details() -> dict[str, str | None]:
     Returns None for project_id if not configured (no hardcoded fallback).
     Skips metadata server in DEBUG mode to avoid blocking local developers.
     Also falls back to local gcloud CLI config for ease of local development.
+
+    In non-DEBUG mode the metadata-server result is memoized into
+    ``_PRODUCTION_GCP_CACHE`` on first call; subsequent calls reuse it.
     """
     from django.conf import settings as django_settings
 

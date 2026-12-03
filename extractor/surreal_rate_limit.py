@@ -16,7 +16,7 @@ from extractor.surreal_offline_store import is_offline
 logger = logging.getLogger(__name__)
 
 
-def check_rate_limit_atomic(key: str, max_requests: int, window_seconds: int = 3600) -> bool:
+def check_rate_limit_atomic(key: str, max_requests: int, *, window_seconds: int = 3600) -> bool:
     """
     Atomic fixed-window rate limit checker in SurrealDB (window anchored at
     first request, not sliding). Every call records/consumes one request slot
@@ -92,26 +92,46 @@ def _extract_stmt_decision(val: Any, max_requests: int) -> bool | None:
         if isinstance(first, bool):
             return first
         if isinstance(first, dict) and "request_count" in first:
-            return bool(first.get("request_count", 0) <= max_requests)
+            # Row-count heuristic sees the pre-increment LET $existing select
+            # (it precedes the UPDATE in statement order), so allow requires
+            # request_count < max_requests — matching the SQL guard
+            # 'request_count >= max_requests -> deny' at the exact boundary.
+            return bool(first.get("request_count", 0) < max_requests)
     return None
 
 
+def _is_bool_decision(val: Any) -> bool:
+    """True when the statement result carries an authoritative boolean."""
+    if isinstance(val, bool):
+        return True
+    return isinstance(val, list) and bool(val) and isinstance(val[0], bool)
+
+
 def _parse_rate_limit_transaction_result(res: Any, max_requests: int) -> bool | None:
-    """Extract boolean decision from SurrealDB rate limit transaction statement results."""
+    """Extract boolean decision from SurrealDB rate limit transaction statement results.
+
+    Authoritative boolean RETURN values are preferred over row-count
+    heuristics regardless of statement order: the LET $existing select can
+    surface a pre-increment request_count before the IF...RETURN bool, and
+    trusting it first would allow one extra request at the quota boundary.
+    """
     from extractor import surreal_db
 
     if isinstance(res, bool):
         return res
     candidates = res if isinstance(res, list) else [res]
+    heuristic: bool | None = None
     for stmt in candidates:
         if isinstance(stmt, bool):
             return stmt
         if isinstance(stmt, dict):
             surreal_db._check_surreal_error(stmt)
-            decision = _extract_stmt_decision(stmt.get("result"), max_requests)
-            if decision is not None:
-                return decision
-    return None
+            result = stmt.get("result")
+            if _is_bool_decision(result):
+                return _extract_stmt_decision(result, max_requests)
+            if heuristic is None:
+                heuristic = _extract_stmt_decision(result, max_requests)
+    return heuristic
 
 
 def purge_expired_rate_limits() -> int:

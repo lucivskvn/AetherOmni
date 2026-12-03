@@ -64,7 +64,7 @@ def add_user_memory(user_id: str, memory_text: str, embedding: list[float]) -> N
     )
 
 
-def search_user_memories(user_id: str, query_embedding: list[float], limit: int = 5) -> list[dict]:
+def search_user_memories(user_id: str, query_embedding: list[float], *, limit: int = 5) -> list[dict]:
     """Find the closest unexpired user memories using the HNSW index via the KNN operator."""
     from extractor import surreal_db
 

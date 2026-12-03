@@ -25,24 +25,24 @@ class TaskHandlersTestCase(TestCase):
         self.assertIn("store_user_memory", task_handlers.TASK_REGISTRY)
 
     @override_settings(DEBUG=True)
-    def test_verify_oidc_token_debug(self):
+    def testverify_oidc_token_debug(self):
         request = self.factory.post("/internal/tasks/test_task/")
-        self.assertTrue(task_handlers._verify_oidc_token(request, "audience"))
+        self.assertTrue(task_handlers.verify_oidc_token(request, "audience"))
 
     @override_settings(DEBUG=False)
-    def test_verify_oidc_token_missing_or_malformed_header(self):
+    def testverify_oidc_token_missing_or_malformed_header(self):
         # Missing auth header
         req_missing = self.factory.post("/internal/tasks/test_task/")
-        self.assertFalse(task_handlers._verify_oidc_token(req_missing, "audience"))
+        self.assertFalse(task_handlers.verify_oidc_token(req_missing, "audience"))
 
         # Malformed auth header
         req_bad = self.factory.post("/internal/tasks/test_task/")
         req_bad.META["HTTP_AUTHORIZATION"] = "Basic abcdef"
-        self.assertFalse(task_handlers._verify_oidc_token(req_bad, "audience"))
+        self.assertFalse(task_handlers.verify_oidc_token(req_bad, "audience"))
 
     @override_settings(DEBUG=False, APP_URL="https://app.example.test", WORKER_URL="https://worker.example.test")
     @patch("extractor.task_handlers._verify_source_ip", return_value=True)
-    @patch("extractor.task_handlers._verify_oidc_token", return_value=True)
+    @patch("extractor.task_handlers.verify_oidc_token", return_value=True)
     def test_worker_url_is_used_as_task_oidc_audience(self, mock_verify_oidc, _mock_verify_source_ip):
         task_handlers.TASK_REGISTRY["audience_test"] = lambda payload: None
         request = self.factory.post("/internal/tasks/audience_test/", data="{}", content_type="application/json")
@@ -58,7 +58,7 @@ class TaskHandlersTestCase(TestCase):
         self.assertEqual(call_args[1], ["https://worker.example.test"])
 
     @override_settings(DEBUG=False, WORKER_URL="", APP_URL="https://web.example.test")
-    @patch("extractor.task_handlers._verify_oidc_token")
+    @patch("extractor.task_handlers.verify_oidc_token")
     def test_worker_cannot_fall_back_to_the_web_audience(self, mock_verify_oidc):
         request = self.factory.post("/internal/tasks/test_task/", data="{}", content_type="application/json")
         response = CloudTaskHandlerView().post(request, "test_task")
@@ -75,7 +75,7 @@ class TaskHandlersTestCase(TestCase):
 
     @override_settings(DEBUG=False, CLOUD_TASKS_SERVICE_ACCOUNT="tasks@example.iam.gserviceaccount.com")
     @patch("google.oauth2.id_token.verify_oauth2_token")
-    def test_verify_oidc_token_prod_success(self, mock_verify):
+    def testverify_oidc_token_prod_success(self, mock_verify):
         mock_verify.return_value = {
             "iss": "https://accounts.google.com",
             "email": "tasks@example.iam.gserviceaccount.com",
@@ -83,11 +83,11 @@ class TaskHandlersTestCase(TestCase):
         }
         request = self.factory.post("/internal/tasks/test_task/")
         request.META["HTTP_AUTHORIZATION"] = "Bearer token123"
-        self.assertTrue(task_handlers._verify_oidc_token(request, "audience"))
+        self.assertTrue(task_handlers.verify_oidc_token(request, "audience"))
 
     @override_settings(DEBUG=False, CLOUD_TASKS_SERVICE_ACCOUNT="tasks@example.iam.gserviceaccount.com")
     @patch("google.oauth2.id_token.verify_oauth2_token")
-    def test_verify_oidc_token_multiple_audiences_fallback(self, mock_verify):
+    def testverify_oidc_token_multiple_audiences_fallback(self, mock_verify):
         # First candidate raises exception, second candidate succeeds
         def side_effect(token, req, aud):
             if aud == "bad_aud":
@@ -101,27 +101,27 @@ class TaskHandlersTestCase(TestCase):
         mock_verify.side_effect = side_effect
         request = self.factory.post("/internal/tasks/test_task/")
         request.META["HTTP_AUTHORIZATION"] = "Bearer token123"
-        self.assertTrue(task_handlers._verify_oidc_token(request, ["", "bad_aud", "good_aud"]))
+        self.assertTrue(task_handlers.verify_oidc_token(request, ["", "bad_aud", "good_aud"]))
 
     @override_settings(DEBUG=False)
     @patch("google.oauth2.id_token.verify_oauth2_token")
-    def test_verify_oidc_token_multiple_audiences_all_fail(self, mock_verify):
+    def testverify_oidc_token_multiple_audiences_all_fail(self, mock_verify):
         mock_verify.side_effect = ValueError("Invalid token")
         request = self.factory.post("/internal/tasks/test_task/")
         request.META["HTTP_AUTHORIZATION"] = "Bearer token123"
-        self.assertFalse(task_handlers._verify_oidc_token(request, ["aud1", "aud2"]))
+        self.assertFalse(task_handlers.verify_oidc_token(request, ["aud1", "aud2"]))
 
     @override_settings(DEBUG=False)
     @patch("google.oauth2.id_token.verify_oauth2_token")
-    def test_verify_oidc_token_prod_invalid_iss(self, mock_verify):
+    def testverify_oidc_token_prod_invalid_iss(self, mock_verify):
         mock_verify.return_value = {"iss": "bad-issuer.com"}
         request = self.factory.post("/internal/tasks/test_task/")
         request.META["HTTP_AUTHORIZATION"] = "Bearer token123"
-        self.assertFalse(task_handlers._verify_oidc_token(request, "audience"))
+        self.assertFalse(task_handlers.verify_oidc_token(request, "audience"))
 
     @override_settings(DEBUG=False, CLOUD_TASKS_SERVICE_ACCOUNT="tasks@example.iam.gserviceaccount.com")
     @patch("google.oauth2.id_token.verify_oauth2_token")
-    def test_verify_oidc_token_rejects_unexpected_service_account(self, mock_verify):
+    def testverify_oidc_token_rejects_unexpected_service_account(self, mock_verify):
         mock_verify.return_value = {
             "iss": "https://accounts.google.com",
             "email": "other@example.iam.gserviceaccount.com",
@@ -129,11 +129,11 @@ class TaskHandlersTestCase(TestCase):
         }
         request = self.factory.post("/internal/tasks/test_task/")
         request.META["HTTP_AUTHORIZATION"] = "Bearer token123"
-        self.assertFalse(task_handlers._verify_oidc_token(request, "audience"))
+        self.assertFalse(task_handlers.verify_oidc_token(request, "audience"))
 
     @override_settings(DEBUG=False, CLOUD_TASKS_SERVICE_ACCOUNT="tasks@example.iam.gserviceaccount.com")
     @patch("google.oauth2.id_token.verify_oauth2_token")
-    def test_verify_oidc_token_rejects_unverified_email(self, mock_verify):
+    def testverify_oidc_token_rejects_unverified_email(self, mock_verify):
         mock_verify.return_value = {
             "iss": "https://accounts.google.com",
             "email": "tasks@example.iam.gserviceaccount.com",
@@ -141,11 +141,11 @@ class TaskHandlersTestCase(TestCase):
         }
         request = self.factory.post("/internal/tasks/test_task/")
         request.META["HTTP_AUTHORIZATION"] = "Bearer token123"
-        self.assertFalse(task_handlers._verify_oidc_token(request, "audience"))
+        self.assertFalse(task_handlers.verify_oidc_token(request, "audience"))
 
     @override_settings(DEBUG=False, CLOUD_TASKS_SERVICE_ACCOUNT="")
     @patch("google.oauth2.id_token.verify_oauth2_token")
-    def test_verify_oidc_token_rejects_empty_service_account_in_production(self, mock_verify):
+    def testverify_oidc_token_rejects_empty_service_account_in_production(self, mock_verify):
         mock_verify.return_value = {
             "iss": "https://accounts.google.com",
             "email": "attacker@example.com",
@@ -153,14 +153,14 @@ class TaskHandlersTestCase(TestCase):
         }
         request = self.factory.post("/internal/tasks/test_task/")
         request.META["HTTP_AUTHORIZATION"] = "Bearer token123"
-        self.assertFalse(task_handlers._verify_oidc_token(request, "audience"))
+        self.assertFalse(task_handlers.verify_oidc_token(request, "audience"))
 
     @override_settings(DEBUG=False)
     @patch("google.auth.transport.requests.Request", side_effect=RuntimeError("Auth init failed"))
-    def test_verify_oidc_token_top_level_exception(self, _mock_request):
+    def testverify_oidc_token_top_level_exception(self, _mock_request):
         request = self.factory.post("/internal/tasks/test_task/")
         request.META["HTTP_AUTHORIZATION"] = "Bearer token123"
-        self.assertFalse(task_handlers._verify_oidc_token(request, "audience"))
+        self.assertFalse(task_handlers.verify_oidc_token(request, "audience"))
 
     @override_settings(DEBUG=True)
     def test_verify_source_ip_debug(self):
@@ -192,17 +192,17 @@ class TaskHandlersTestCase(TestCase):
         request.META["REMOTE_ADDR"] = "192.168.1.1"
         self.assertFalse(task_handlers._verify_source_ip(request))
 
-    @patch("extractor.task_handlers.TASK_REGISTRY")
-    def test_post_dispatch_success(self, mock_registry):
+    @patch("extractor.task_handlers.get_task_registry")
+    def test_post_dispatch_success(self, mock_registry_fn):
+        mock_registry = mock_registry_fn.return_value
         mock_handler = MagicMock()
         mock_registry.get.return_value = mock_handler
-        mock_registry.__contains__.return_value = True
 
         request = self.factory.post(
             "/internal/tasks/process_document/", data=json.dumps({"doc_id": 1}), content_type="application/json"
         )
         with (
-            patch("extractor.task_handlers._verify_oidc_token", return_value=True),
+            patch("extractor.task_handlers.verify_oidc_token", return_value=True),
             patch("extractor.task_handlers._verify_source_ip", return_value=True),
         ):
             response = CloudTaskHandlerView().post(request, "process_document")
@@ -221,7 +221,7 @@ class TaskHandlersTestCase(TestCase):
         )
         try:
             with (
-                patch("extractor.task_handlers._verify_oidc_token", return_value=True),
+                patch("extractor.task_handlers.verify_oidc_token", return_value=True),
                 patch("extractor.task_handlers._verify_source_ip", return_value=True),
             ):
                 response = CloudTaskHandlerView().post(request, "maintenance_test")
@@ -236,7 +236,7 @@ class TaskHandlersTestCase(TestCase):
             "/internal/tasks/non_existent_task/", data=json.dumps({}), content_type="application/json"
         )
         with (
-            patch("extractor.task_handlers._verify_oidc_token", return_value=True),
+            patch("extractor.task_handlers.verify_oidc_token", return_value=True),
             patch("extractor.task_handlers._verify_source_ip", return_value=True),
         ):
             response = CloudTaskHandlerView().post(request, "non_existent_task")
@@ -249,7 +249,7 @@ class TaskHandlersTestCase(TestCase):
                 "/internal/tasks/json_test/", data="not valid json", content_type="application/json"
             )
             with (
-                patch("extractor.task_handlers._verify_oidc_token", return_value=True),
+                patch("extractor.task_handlers.verify_oidc_token", return_value=True),
                 patch("extractor.task_handlers._verify_source_ip", return_value=True),
             ):
                 response = CloudTaskHandlerView().post(request, "json_test")
@@ -262,7 +262,7 @@ class TaskHandlersTestCase(TestCase):
         try:
             request = self.factory.post("/internal/tasks/auth_test/", data="{}", content_type="application/json")
             with (
-                patch("extractor.task_handlers._verify_oidc_token", return_value=False),
+                patch("extractor.task_handlers.verify_oidc_token", return_value=False),
                 patch("extractor.task_handlers._verify_source_ip", return_value=True),
             ):
                 response = CloudTaskHandlerView().post(request, "auth_test")
@@ -275,7 +275,7 @@ class TaskHandlersTestCase(TestCase):
         try:
             request = self.factory.post("/internal/tasks/ip_test/", data="{}", content_type="application/json")
             with (
-                patch("extractor.task_handlers._verify_oidc_token", return_value=True),
+                patch("extractor.task_handlers.verify_oidc_token", return_value=True),
                 patch("extractor.task_handlers._verify_source_ip", return_value=False),
             ):
                 response = CloudTaskHandlerView().post(request, "ip_test")
@@ -293,7 +293,7 @@ class TaskHandlersTestCase(TestCase):
         try:
             request = self.factory.post("/internal/tasks/failing_task/", data="{}", content_type="application/json")
             with (
-                patch("extractor.task_handlers._verify_oidc_token", return_value=True),
+                patch("extractor.task_handlers.verify_oidc_token", return_value=True),
                 patch("extractor.task_handlers._verify_source_ip", return_value=True),
             ):
                 response = CloudTaskHandlerView().post(request, "failing_task")
@@ -318,7 +318,7 @@ class TaskHandlersTestCase(TestCase):
                 "/internal/tasks/large_test/", data=oversized_data, content_type="application/json"
             )
             with (
-                patch("extractor.task_handlers._verify_oidc_token", return_value=True),
+                patch("extractor.task_handlers.verify_oidc_token", return_value=True),
                 patch("extractor.task_handlers._verify_source_ip", return_value=True),
             ):
                 response = CloudTaskHandlerView().post(request, "large_test")

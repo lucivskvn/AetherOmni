@@ -167,7 +167,7 @@ class ProvenanceIngestTests(TestCase):
         payload = json.dumps({"bucket": "b", "name": "exports/out.md"}).encode("utf-8")
         request = self.factory.post("/internal/events/gcs-raw/", data=payload, content_type="application/json")
         view = eventarc_gcs.EventarcGCSRawView()
-        with patch.object(task_handlers, "_verify_oidc_token", return_value=True):
+        with patch.object(task_handlers, "verify_oidc_token", return_value=True):
             resp = view.post(request)
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(json.loads(resp.content)["status"], "ignored")
@@ -184,7 +184,7 @@ class ProvenanceIngestTests(TestCase):
         request = self.factory.post("/internal/events/gcs-raw/", data=payload, content_type="application/json")
         view = eventarc_gcs.EventarcGCSRawView()
         with (
-            patch.object(task_handlers, "_verify_oidc_token", return_value=True) as mock_oidc,
+            patch.object(task_handlers, "verify_oidc_token", return_value=True) as mock_oidc,
             patch("extractor.surreal_db.upsert_source") as mock_upsert,
             patch(
                 "extractor.llm_gateway.extract_anchors_from_gcs_uri",

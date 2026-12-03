@@ -464,7 +464,7 @@ class SurrealDBClientTestCase(TestCase):
         self.assertEqual(surreal_db.list_document_statuses(user_id="user-1", limit=25), [])
         sql, params = mock_run.call_args.args
         self.assertIn("SELECT id, doc_uuid, uploaded_by_id, status", sql)
-        self.assertIn("WHERE uploaded_by_id = $user_id OR uploaded_by_id = NONE", sql)
+        self.assertIn("(uploaded_by_id = $user_id OR uploaded_by_id = NONE)", sql)
         self.assertIn("LIMIT $limit", sql)
         self.assertEqual(params, {"user_id": "user-1", "limit": 25})
         for heavy_field in ("raw_markdown", "refined_markdown", "yaml_metadata", "qa_dataset"):

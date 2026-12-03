@@ -95,7 +95,6 @@ def apply_schema(client: httpx.Client) -> None:
     resp.raise_for_status()
     results = resp.json()
 
-    # Check if there were any errors in statement execution
     errors = 0
     for idx, stmt in enumerate(results):
         if stmt.get("status") == "ERR":

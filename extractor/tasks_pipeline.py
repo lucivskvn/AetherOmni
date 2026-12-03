@@ -65,21 +65,21 @@ def _get_val(obj, key, default=None):
 
 def _resolve_doc_title(parsed_title: Any, orig_filename: str) -> str:
 
-    t_val = _truncate(parsed_title, _MAX_TITLE_LEN)
-    if _is_unknown_value(t_val):
-        t_val = os.path.splitext(orig_filename)[0].replace("_", " ").replace("-", " ").strip()
-    return t_val or orig_filename or "Untitled"
+    title = _truncate(parsed_title, _MAX_TITLE_LEN)
+    if _is_unknown_value(title):
+        title = os.path.splitext(orig_filename)[0].replace("_", " ").replace("-", " ").strip()
+    return title or orig_filename or "Untitled"
 
 
 def _resolve_doc_author(parsed_author: Any, orig_filename: str) -> str:
-    a_val = _truncate(parsed_author, _MAX_AUTHOR_LEN)
-    if _is_unknown_value(a_val):
-        a_val = "Anonymous"
+    author = _truncate(parsed_author, _MAX_AUTHOR_LEN)
+    if _is_unknown_value(author):
+        author = "Anonymous"
     if "sahih" in orig_filename.lower() and (
-        a_val == "Anonymous" or "divinely" in a_val.lower() or "anonymous" in a_val.lower()
+        author == "Anonymous" or "divinely" in author.lower() or "anonymous" in author.lower()
     ):
-        a_val = "Sahih International"
-    return a_val
+        author = "Sahih International"
+    return author
 
 
 def _update_doc_metadata(doc_ref, parsed_meta: dict):
@@ -96,10 +96,10 @@ def _update_doc_metadata(doc_ref, parsed_meta: dict):
     _set_val(doc_ref, "title", _resolve_doc_title(parsed_meta.get("title"), orig_filename))
     _set_val(doc_ref, "author", _resolve_doc_author(parsed_meta.get("author"), orig_filename))
 
-    l_val = _truncate(parsed_meta.get("language"), _MAX_LANGUAGE_LEN)
-    if _is_unknown_value(l_val):
-        l_val = "English"
-    _set_val(doc_ref, "language", l_val)
+    language = _truncate(parsed_meta.get("language"), _MAX_LANGUAGE_LEN)
+    if _is_unknown_value(language):
+        language = "English"
+    _set_val(doc_ref, "language", language)
 
     if parsed_doc_type:
         _set_val(doc_ref, "document_type", _truncate(parsed_doc_type, _MAX_DOCTYPE_LEN))

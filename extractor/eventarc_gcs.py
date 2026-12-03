@@ -5,7 +5,7 @@ for ``raw/`` objects: OIDC-verified webhook intake, payload unwrapping,
 source/anchor persistence via the SurrealDB facade, and budget-deferred
 re-enqueue through Cloud Tasks. Cloud Tasks *dispatch* (registry, OIDC/IP
 verification helpers) stays in ``task_handlers``; this module imports its
-``_verify_oidc_token`` lazily so ``mock.patch("extractor.task_handlers.X")``
+``verify_oidc_token`` lazily so ``mock.patch("extractor.task_handlers.X")``
 keeps working.
 """
 
@@ -311,7 +311,7 @@ class EventarcGCSRawView(View):
     def post(self, request):
         from extractor import task_handlers
 
-        if not settings.DEBUG and not task_handlers._verify_oidc_token(
+        if not settings.DEBUG and not task_handlers.verify_oidc_token(
             request,
             _build_eventarc_audiences(request),
             expected_service_accounts=_eventarc_service_accounts(),
