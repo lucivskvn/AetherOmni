@@ -78,7 +78,7 @@ class DocumentDetailView(LoginRequiredMixin, View):
             try:
                 import yaml  # type: ignore[import-untyped]
 
-                from extractor.tasks import sanitise_yaml_block
+                from extractor.tasks_parsing import sanitise_yaml_block
 
                 try:
                     meta_raw = yaml.safe_load(doc.yaml_metadata)

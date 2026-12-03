@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 from django.test import RequestFactory, TestCase, override_settings
 
-from extractor import surreal_db, task_handlers
+from extractor import oidc, surreal_db, task_handlers
 from extractor.task_handlers import CloudTaskHandlerView
 from extractor.task_state import CLOUD_TASK_NAME
 
@@ -304,7 +304,7 @@ class TaskHandlersTestCase(TestCase):
             task_handlers.TASK_REGISTRY.pop("failing_task", None)
 
     def test_expand_audiences(self):
-        audiences = task_handlers._expand_audiences(
+        audiences = oidc._expand_audiences(
             ["https://example.com/tasks/test", "https://example.com/tasks/test/"]
         )
         self.assertIn("https://example.com/tasks/test", audiences)

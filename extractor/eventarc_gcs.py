@@ -4,9 +4,9 @@ Handles the ``google.cloud.storage.object.v1.finalized`` Eventarc delivery
 for ``raw/`` objects: OIDC-verified webhook intake, payload unwrapping,
 source/anchor persistence via the SurrealDB facade, and budget-deferred
 re-enqueue through Cloud Tasks. Cloud Tasks *dispatch* (registry, OIDC/IP
-verification helpers) stays in ``task_handlers``; this module imports its
-``verify_oidc_token`` lazily so ``mock.patch("extractor.task_handlers.X")``
-keeps working.
+verification helpers) stays in ``task_handlers``; OIDC token verification
+lives in the dependency-free ``extractor.oidc`` leaf so neither module
+imports the other.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
+from extractor.oidc import verify_oidc_token
 from extractor.task_state import DIGITALIZE_GCS_OBJECT_TASK, ENV_CLOUD_TASKS_SA
 
 logger = logging.getLogger(__name__)
@@ -313,9 +314,7 @@ class EventarcGCSRawView(View):
     http_method_names = ["post"]
 
     def post(self, request):
-        from extractor import task_handlers
-
-        if not settings.DEBUG and not task_handlers.verify_oidc_token(
+        if not settings.DEBUG and not verify_oidc_token(
             request,
             _build_eventarc_audiences(request),
             expected_service_accounts=_eventarc_service_accounts(),

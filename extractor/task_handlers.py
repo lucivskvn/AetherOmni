@@ -28,13 +28,13 @@ from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
 from extractor.document_record import DocumentRecord
+from extractor.oidc import verify_oidc_token
 from extractor.task_state import (
     CANCEL_REQUESTED,
     CLEANUP_EXPIRED_DOCUMENTS_TASK,
     CLOUD_TASK_NAME,
     DIGITALIZE_GCS_OBJECT_TASK,
     DOCUMENT_TASK_NAMES,
-    ENV_CLOUD_TASKS_SA,
     PROCESS_DOCUMENT_TASK,
     REAP_STALE_TASKS_TASK,
     REEMBED_DOCUMENT_TASK,
@@ -72,8 +72,8 @@ def _register():
     if not _TASK_REGISTRY:
         with _REGISTRY_LOCK:
             if not _TASK_REGISTRY:
-                # Lazy import: eventarc_gcs lazily imports this module for
-                # verify_oidc_token, so a top-level edge here would cycle.
+                # Lazy import: registry is populated after apps are ready and
+                # keeps task modules out of this module's import graph.
                 from extractor import tasks, tasks_maintenance
                 from extractor.eventarc_gcs import digitalize_gcs_object_task
 
@@ -157,93 +157,6 @@ def _confirm_document_outcome(task_name: str, payload: dict, delivery_started=No
     if expected and _has_active_document_claim(doc, claimed_before=delivery_started):
         return  # A duplicate delivery found the currently active worker's claim.
     raise RuntimeError("Document has no durable terminal outcome; delivery remains retryable.")
-
-
-# ── OIDC Bearer token verification ───────────────────────────────────────────
-
-
-def _validate_oidc_claims(id_info: dict, expected_service_accounts: tuple[str, ...] | None = None) -> bool:
-    """Helper to validate issuer and email claims on verified OIDC token."""
-    if id_info.get("iss") not in ("accounts.google.com", "https://accounts.google.com"):
-        logger.warning("[CloudTasksHandler] OIDC issuer unexpected: %s", id_info.get("iss"))
-        return False
-
-    allowed = tuple(sa.strip() for sa in (expected_service_accounts or ()) if sa and sa.strip())
-    if not allowed:
-        default_sa = getattr(settings, ENV_CLOUD_TASKS_SA, "").strip()
-        allowed = (default_sa,) if default_sa else ()
-
-    if allowed:
-        if id_info.get("email") not in allowed or not id_info.get("email_verified"):
-            logger.warning("[CloudTasksHandler] OIDC caller is not an authorized service account.")
-            return False
-    elif not settings.DEBUG:
-        logger.warning("[CloudTasksHandler] CLOUD_TASKS_SERVICE_ACCOUNT must be configured in production.")
-        return False
-
-    return True
-
-
-def _expand_audiences(audience: str | list[str]) -> list[str]:
-    raw_audiences = [audience] if isinstance(audience, str) else list(audience)
-    audiences: list[str] = []
-    for aud in raw_audiences:
-        if not aud:
-            continue
-        stripped = aud.rstrip("/")
-        if stripped not in audiences:
-            audiences.append(stripped)
-        with_slash = f"{stripped}/"
-        if with_slash not in audiences:
-            audiences.append(with_slash)
-    return audiences
-
-
-def _verify_token_candidates(
-    token: str, audiences: list[str], expected_service_accounts: tuple[str, ...] | None = None
-) -> bool:
-    try:
-        import google.auth.transport.requests
-        import google.oauth2.id_token
-
-        request_obj = google.auth.transport.requests.Request()
-        for aud in audiences:
-            try:
-                id_info = google.oauth2.id_token.verify_oauth2_token(token, request_obj, aud)
-                if _validate_oidc_claims(id_info, expected_service_accounts=expected_service_accounts):
-                    return True
-            except Exception as aud_err:
-                logger.debug("[CloudTasksHandler] Candidate audience '%s' rejected: %s", aud, aud_err)
-
-        logger.warning("[CloudTasksHandler] OIDC verification failed for all candidate audiences.")
-        return False
-    except Exception as exc:
-        logger.warning("[CloudTasksHandler] OIDC verification failed: %s", exc)
-        return False
-
-
-def verify_oidc_token(
-    request: HttpRequest,
-    audience: str | list[str],
-    *,
-    expected_service_accounts: tuple[str, ...] | None = None,
-) -> bool:
-    """
-    Verify the Google OIDC Bearer token in the Authorization header.
-    Returns True if valid against any accepted audience URL, False otherwise.
-    Always returns True in DEBUG mode.
-    """
-    if settings.DEBUG:
-        return True
-
-    auth_header = request.META.get("HTTP_AUTHORIZATION", "")
-    if not auth_header.startswith("Bearer "):
-        logger.warning("[CloudTasksHandler] Missing or malformed auth header.")
-        return False
-
-    token = auth_header.split(" ", 1)[1]
-    audiences = _expand_audiences(audience)
-    return _verify_token_candidates(token, audiences, expected_service_accounts=expected_service_accounts)
 
 
 def _is_ip_in_google_cidrs(ip_str: str) -> bool:
