@@ -232,6 +232,26 @@ def _eventarc_service_accounts() -> tuple[str, ...]:
 DEFERRED_DIGITALIZATION_COUNTDOWN = 6 * 3600
 
 
+def _enqueue_digitalization_retry(bucket_name: str, object_name: str, event: dict) -> None:
+    """Dispatch a budget-deferred digitalization on the long countdown.
+
+    The defer is the only durable retry path for a budget-deferred raw/
+    object; swallowing the enqueue failure would ack the delivery and
+    strand the object. Propagate so the delivery retries.
+    """
+    from extractor.tasks import cloud_tasks
+
+    try:
+        cloud_tasks.enqueue(
+            DIGITALIZE_GCS_OBJECT_TASK,
+            {"bucket": bucket_name, "name": object_name, "event": event},
+            countdown=DEFERRED_DIGITALIZATION_COUNTDOWN,
+        )
+    except Exception:
+        logger.exception("[EventarcGCSRaw] Failed to defer digitalization of gs://%s/%s", bucket_name, object_name)
+        raise
+
+
 def _defer_digitalization(payload: dict, bucket_name: str, object_name: str) -> None:
     """Re-drive a budget-deferred Eventarc object on a long countdown.
 
@@ -241,20 +261,7 @@ def _defer_digitalization(payload: dict, bucket_name: str, object_name: str) -> 
     """
     if settings.DEBUG:
         return
-    try:
-        from extractor.tasks import cloud_tasks
-
-        cloud_tasks.enqueue(
-            DIGITALIZE_GCS_OBJECT_TASK,
-            {"bucket": bucket_name, "name": object_name, "event": payload},
-            countdown=DEFERRED_DIGITALIZATION_COUNTDOWN,
-        )
-    except Exception:
-        # The defer is the only durable retry path for a budget-deferred raw/
-        # object; swallowing the enqueue failure would ack the Eventarc
-        # delivery and strand the object. Propagate so the delivery retries.
-        logger.exception("[EventarcGCSRaw] Failed to defer digitalization of gs://%s/%s", bucket_name, object_name)
-        raise
+    _enqueue_digitalization_retry(bucket_name, object_name, payload)
 
 
 def digitalize_gcs_object_task(task_payload: dict) -> None:
@@ -272,22 +279,9 @@ def digitalize_gcs_object_task(task_payload: dict) -> None:
     except llm_gateway.BudgetExceededException:
         if settings.DEBUG:
             return
-        try:
-            from extractor.tasks import cloud_tasks
-
-            cloud_tasks.enqueue(
-                DIGITALIZE_GCS_OBJECT_TASK,
-                {"bucket": bucket_name, "name": object_name, "event": event},
-                countdown=DEFERRED_DIGITALIZATION_COUNTDOWN,
-            )
-        except Exception:
-            # Same contract as _defer_digitalization: a swallowed enqueue
-            # failure would ack this delivery and strand the object. Propagate
-            # so Cloud Tasks retries the deferred digitalization.
-            logger.exception(
-                "[EventarcGCSRaw] Failed to re-defer digitalization of gs://%s/%s", bucket_name, object_name
-            )
-            raise
+        # Same contract as _defer_digitalization: a swallowed enqueue
+        # failure would ack this delivery and strand the object.
+        _enqueue_digitalization_retry(bucket_name, object_name, event)
 
 
 def _digitalize_or_error_response(payload, bucket_name, object_name):

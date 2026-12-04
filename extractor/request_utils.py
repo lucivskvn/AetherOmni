@@ -92,3 +92,13 @@ def is_staff_or_admin(user: Any) -> bool:
     deliberately — do not widen those to this predicate.
     """
     return bool(user and (getattr(user, "is_staff", False) or getattr(user, "is_superuser", False)))
+
+
+def is_superuser_only(user: Any) -> bool:
+    """True only for Django superusers (excludes staff).
+
+    Destructive admin operations — settings saves, deployment scaling,
+    purge-all, container logs, Sentry debug — require this stricter tier;
+    ``is_staff_or_admin`` is intentionally broader for read-scoping.
+    """
+    return bool(user and getattr(user, "is_superuser", False))

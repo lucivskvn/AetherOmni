@@ -47,8 +47,8 @@ from extractor.tasks.tasks_parsing import (
 from extractor.tasks.tasks_pipeline import (
     check_pipeline_active,
     get_field_value,
-    run_stage2,
-    run_stage3,
+    run_chunking_stage,
+    run_refinement_stage,
     start_pipeline_heartbeat,
 )
 from extractor.utils import AuditEvent, broadcast_status_change, log_audit_event
@@ -219,7 +219,7 @@ def _resolve_offline_source_doc(doc_or_id: Any):
 def _read_offline_file_bytes(doc_file) -> bytes:
     try:
         raw_open = getattr(doc_file, "open", None)
-        if callable(raw_open) and not hasattr(raw_open, "_mock_return_value"):
+        if callable(raw_open):
             try:
                 with doc_file.open("rb") as f:
                     res = f.read()
@@ -460,7 +460,7 @@ def _save_stage1_offline(document_id, fallback_doc, stage1_result):
     return surreal_documents.retry_sqlite_lock(conditional_update)
 
 
-def _run_stage1(working_path: str, document_id: str | int) -> Any:
+def _run_extraction_stage(working_path: str, document_id: str | int) -> Any:
     """Stage 1: OCR / local parsing."""
     doc, lower_name, doc_id_display = _get_doc_info_stage1(document_id)
     file_hash = (doc.get("file_hash") if isinstance(doc, dict) else getattr(doc, "file_hash", None)) or ""
@@ -515,7 +515,7 @@ def _run_pipeline_stages(initial_doc: DocumentRecord, working_path: str, doc_uui
 
     # Stage 1
     try:
-        doc = _as_doc_dict(_run_stage1(working_path, doc_uuid))
+        doc = _as_doc_dict(_run_extraction_stage(working_path, doc_uuid))
     except Exception as exc:
         _handle_stage_failure(doc_uuid, "Stage 1", exc)
         return False
@@ -534,7 +534,7 @@ def _run_pipeline_stages(initial_doc: DocumentRecord, working_path: str, doc_uui
 
     # Stage 2
     try:
-        doc = _as_doc_dict(run_stage2(doc.get("raw_markdown", ""), doc_uuid))
+        doc = _as_doc_dict(run_refinement_stage(doc.get("raw_markdown", ""), doc_uuid))
     except Exception as exc:
         _handle_stage_failure(doc_uuid, "Stage 2", exc)
         return False
@@ -550,10 +550,10 @@ def _run_pipeline_stages(initial_doc: DocumentRecord, working_path: str, doc_uui
     # Stage 3
     try:
         text_for_chunks = doc.get("refined_markdown") or doc.get("raw_markdown", "")
-        stage3_doc = run_stage3(text_for_chunks, doc_uuid)
-        if stage3_doc is None:
+        chunking_doc = run_chunking_stage(text_for_chunks, doc_uuid)
+        if chunking_doc is None:
             return False
-        doc = stage3_doc
+        doc = chunking_doc
         doc = _as_doc_dict(doc)
 
         logger.info("[Worker] Pipeline completed successfully for UUID %s!", doc_uuid)

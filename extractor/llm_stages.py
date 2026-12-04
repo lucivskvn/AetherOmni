@@ -523,7 +523,7 @@ def _record_vision_ocr_spend(model_used: str, response: Any) -> None:
         logger.warning("[Vision OCR] Failed to record spend: %s", exc)
 
 
-def _get_vertex_client():
+def get_ocr_vertex_client():
     client, is_vertex = _init_ocr_client()
     if not is_vertex:
         return None
@@ -592,7 +592,7 @@ def extract_anchors_from_gcs_uri(
     if not str(gcs_uri).startswith("gs://"):
         raise ValueError("gcs_uri must be a valid gs:// URI.")
 
-    client = _get_vertex_client()
+    client = get_ocr_vertex_client()
     if client is None:
         raise RuntimeError(_llm.VAL_ERROR_UNAVAILABLE)
 

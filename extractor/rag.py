@@ -295,10 +295,10 @@ def query_semantic_knowledge_rag(
     query_embedding = _get_query_embedding(query_cleaned)
 
     # ── 3. User preference memory enqueue (async, fire-and-forget) ────────────
-    rag_memory._enqueue_user_preference_memory(user, actor_id, query_cleaned)
+    rag_memory.enqueue_user_preference_memory(user, actor_id, query_cleaned)
 
     # ── 4. Fetch user memories from SurrealDB ─────────────────────────────────
-    user_memories_block = rag_memory._fetch_user_memories_block(user, query_embedding, actor_id=actor_id)
+    user_memories_block = rag_memory.fetch_user_memories_block(user, query_embedding, actor_id=actor_id)
 
     # ── 5. Semantic cache lookup (SurrealDB HNSW) ─────────────────────────────
     cached_res = _lookup_semantic_cache(
@@ -478,9 +478,9 @@ def _stream_query_rag_events(
 
     # Preference capture must run on the streaming path too — SSE is the
     # primary dashboard path, so skipping it silently drops most memories.
-    rag_memory._enqueue_user_preference_memory(user, actor_id, query_cleaned)
+    rag_memory.enqueue_user_preference_memory(user, actor_id, query_cleaned)
 
-    user_memories_block = rag_memory._fetch_user_memories_block(user, query_embedding, actor_id=actor_id)
+    user_memories_block = rag_memory.fetch_user_memories_block(user, query_embedding, actor_id=actor_id)
     _ensure_chunks_loaded(allowed_uuids)
 
     matching_chunks = _retrieve_matching_chunks(surreal_db, query_embedding, query_cleaned, allowed_uuids, top_k)

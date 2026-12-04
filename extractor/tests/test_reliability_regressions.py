@@ -165,7 +165,7 @@ class DashboardReliabilityTests(TestCase):
                 ),
                 patch.object(tasks, "broadcast_status_change") as broadcast,
             ):
-                tasks._run_stage1("unused", str(doc.uuid))
+                tasks._run_extraction_stage("unused", str(doc.uuid))
         finally:
             surreal_db.document_task_name.reset(token)
 
@@ -191,7 +191,7 @@ class DashboardReliabilityTests(TestCase):
             ),
             patch.object(tasks, "broadcast_status_change") as broadcast,
         ):
-            tasks._run_stage1("unused", str(doc.uuid))
+            tasks._run_extraction_stage("unused", str(doc.uuid))
 
         doc.refresh_from_db()
         self.assertEqual(doc.status, "EXTRACTING")
@@ -311,9 +311,9 @@ class DurableDeliveryTests(SimpleTestCase):
         with (
             patch.object(tasks, "check_pipeline_active", return_value=True),
             patch.object(tasks, "enforce_monthly_budget"),
-            patch.object(tasks, "_run_stage1", return_value={}),
-            patch.object(tasks, "run_stage2", return_value={}),
-            patch.object(tasks, "run_stage3", return_value=None),
+            patch.object(tasks, "_run_extraction_stage", return_value={}),
+            patch.object(tasks, "run_refinement_stage", return_value={}),
+            patch.object(tasks, "run_chunking_stage", return_value=None),
             patch.object(tasks, "log_audit_event") as audit,
             patch.object(tasks, "_handle_stage_failure") as failure,
         ):

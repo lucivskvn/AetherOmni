@@ -145,15 +145,15 @@ class ResilienceAndSafetyTestCase(TestCase):
     @patch("extractor.tasks.broadcast_status_change")
     @patch("extractor.tasks._acquire_stage1_raw_markdown")
     def test_run_stage1_offline_broadcasts_refining_without_crashing(self, mock_acquire, mock_bcast):
-        """Offline _run_stage1 gets a SourceDocument model, not a dict — the
+        """Offline _run_extraction_stage gets a SourceDocument model, not a dict — the
         REFINING broadcast must not call .get() on it (AUD-397)."""
-        from extractor.tasks import _run_stage1
+        from extractor.tasks import _run_extraction_stage
 
         doc = SourceDocument.objects.create(original_filename="paper.txt", status="EXTRACTING")
         mock_acquire.return_value = ("# Title\n\nbody", "TEXT", 1, 0.0, 10, 5)
 
         with self.settings(SURREALDB_OFFLINE=True):
-            result = _run_stage1("/tmp/unused", doc.id)
+            result = _run_extraction_stage("/tmp/unused", doc.id)
 
         doc.refresh_from_db()
         self.assertEqual(doc.status, "REFINING")
@@ -292,10 +292,10 @@ class ResilienceAndSafetyTestCase(TestCase):
         mock_enqueue.assert_not_called()
 
     @patch("extractor.tasks.enforce_monthly_budget")
-    @patch("extractor.tasks._run_stage1")
+    @patch("extractor.tasks._run_extraction_stage")
     @patch("extractor.tasks._get_working_path")
     @patch("extractor.tasks._prepare_document_for_processing")
-    @patch("extractor.tasks.run_stage2")
+    @patch("extractor.tasks.run_refinement_stage")
     def test_mid_pipeline_budget_circuit_breaker(self, mock_stage2, mock_prep, mock_working, mock_stage1, mock_check):
         from extractor.tasks import process_document_task
 
@@ -457,9 +457,9 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         # Budget check shouldn't even be reached if document cannot be claimed
         mock_budget.assert_not_called()
 
-    @patch("extractor.tasks._run_stage1")
-    @patch("extractor.tasks.run_stage2")
-    @patch("extractor.tasks.run_stage3")
+    @patch("extractor.tasks._run_extraction_stage")
+    @patch("extractor.tasks.run_refinement_stage")
+    @patch("extractor.tasks.run_chunking_stage")
     @patch("extractor.surreal_db.get_document")
     def test_pipeline_aborts_when_cancelled_or_deleted(self, mock_get_doc, mock_s3, mock_s2, mock_s1):
         from extractor.tasks import _run_pipeline_stages

@@ -73,7 +73,7 @@ def _format_memories_block(memories: list[dict[str, Any]]) -> str:
     )
 
 
-def _fetch_user_memories_block(user: Any, query_embedding: list[float], actor_id: str | None = None) -> str:
+def fetch_user_memories_block(user: Any, query_embedding: list[float], actor_id: str | None = None) -> str:
     """Fetch user long-term memories from SurrealDB (replaces Mem0)."""
     user_auth = bool(user and getattr(user, "is_authenticated", False))
     effective_id = actor_id or (str(user.id) if user_auth else None)
@@ -109,7 +109,7 @@ def is_preference_signal(query: str) -> bool:
     return bool(PREFERENCE_RE.search(query))
 
 
-def _enqueue_user_preference_memory(user: Any, actor_id: str | None, query_cleaned: str) -> None:
+def enqueue_user_preference_memory(user: Any, actor_id: str | None, query_cleaned: str) -> None:
     from extractor.tasks import cloud_tasks
 
     if not ((user and getattr(user, "is_authenticated", False)) or actor_id):

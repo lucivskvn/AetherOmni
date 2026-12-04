@@ -14,6 +14,7 @@ from django.views import View
 import extractor.views.view_common as view_common
 from extractor import surreal_db
 from extractor.models import AuditAction
+from extractor.request_utils import is_superuser_only
 from extractor.utils import KEY_CSRF_TRUSTED_ORIGINS
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
@@ -25,7 +26,7 @@ class SaveSettingsView(LoginRequiredMixin, UserPassesTestMixin, View):
     """
 
     def test_func(self):
-        return self.request.user.is_superuser
+        return is_superuser_only(self.request.user)
 
     @staticmethod
     def _allowed_models() -> set[str]:

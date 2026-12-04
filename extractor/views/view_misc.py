@@ -8,6 +8,7 @@ from django.views.decorators.http import require_http_methods
 
 import extractor.views.view_common as view_common
 from extractor.context_processors import resolve_commit_sha, resolve_release_version
+from extractor.request_utils import is_superuser_only
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
@@ -30,8 +31,7 @@ def release_metadata_view(_request):
 @require_http_methods(["GET"])
 def sentry_debug_view(request):
     """Verification endpoint for testing Sentry exception and trace ingestion during development."""
-    user = getattr(request, "user", None)
-    is_super = getattr(user, "is_superuser", False) if user else False
+    is_super = is_superuser_only(getattr(request, "user", None))
     if not settings.DEBUG and not is_super:
         from django.http import HttpResponseForbidden
 

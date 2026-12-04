@@ -102,7 +102,9 @@ class QuizGenerateAPIView(LoginRequiredMixin, View):
     """Generate and persist Quiz Studio items grounded in verified crystals."""
 
     def post(self, request):
-        from extractor import llm_gateway, quiz_studio
+        from google.genai.errors import APIError
+
+        from extractor import quiz_studio
 
         body, err = view_common.parse_json_dict_body(request)
         if err is not None or body is None:
@@ -139,7 +141,7 @@ class QuizGenerateAPIView(LoginRequiredMixin, View):
                     blueprint_weights=weights if isinstance(weights, dict) else None,
                 )
             )
-        except (ValueError, RuntimeError, llm_gateway.APIError) as exc:
+        except (ValueError, RuntimeError, APIError) as exc:
             logger.warning("[QuizGenerate] Generation unavailable for actor=%s: %s", actor_id, exc)
             return JsonResponse({"error": "Quiz generation service temporarily unavailable."}, status=503)
         except Exception as exc:

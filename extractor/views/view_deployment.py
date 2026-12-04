@@ -16,7 +16,7 @@ from django.views.decorators.cache import never_cache
 
 import extractor.views.view_common as view_common
 from extractor.models import AuditAction
-from extractor.request_utils import get_client_ip, is_staff_or_admin
+from extractor.request_utils import get_client_ip, is_staff_or_admin, is_superuser_only
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.utils import KNATIVE_MIN_SCALE
 
@@ -151,7 +151,7 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
         # Fetch logs (last 50 rows). Container logs can contain document
         # content and request metadata — restrict them to superusers; staff
         # see the console without the log panels (AUD-312).
-        can_view_logs = request.user.is_superuser
+        can_view_logs = is_superuser_only(request.user)
         if can_view_logs:
             try:
                 worker_logs = _cached_gcp_console_call(
@@ -197,7 +197,7 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
             update_service_scale,
         )
 
-        if not request.user.is_superuser:
+        if not is_superuser_only(request.user):
             return JsonResponse({"error": "Only administrators may change deployment scaling."}, status=403)
 
         mode = request.POST.get("mode", "").strip().lower()

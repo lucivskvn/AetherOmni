@@ -34,7 +34,7 @@ class ProvenanceIngestTests(TestCase):
         mock_client.models.generate_content.return_value = mock_response
 
         with (
-            patch.object(llm_stages, "_get_vertex_client", return_value=mock_client),
+            patch.object(llm_stages, "get_ocr_vertex_client", return_value=mock_client),
             patch.object(llm_stages.types.Part, "from_uri", return_value=mock_part) as mock_from_uri,
         ):
             result = llm_stages.extract_anchors_from_gcs_uri(

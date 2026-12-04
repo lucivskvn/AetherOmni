@@ -202,7 +202,7 @@ def _execute_stage2_chunks_refinement(
     )
 
 
-def run_stage2(raw_markdown: str, doc_uuid: str) -> DocumentRecord:
+def run_refinement_stage(raw_markdown: str, doc_uuid: str) -> DocumentRecord:
     """Stage 2: Editorial reasoning refinement."""
     doc = surreal_db.get_document(doc_uuid)
     if not doc:
@@ -355,7 +355,7 @@ def _complete_stage3_chunks(
     )
 
 
-def run_stage3(text_for_chunks: str, doc_uuid: str) -> DocumentRecord | None:
+def run_chunking_stage(text_for_chunks: str, doc_uuid: str) -> DocumentRecord | None:
     """
     Stage 3: Semantic chunking and SurrealDB HNSW vector embedding.
     """

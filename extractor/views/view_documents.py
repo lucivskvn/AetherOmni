@@ -17,7 +17,7 @@ import extractor.views.view_common as view_common
 from extractor import surreal_db
 from extractor.currency import format_localized_cost, get_locale_currency_details
 from extractor.models import AuditAction, DocumentStatus
-from extractor.request_utils import APPLICATION_JSON, get_client_ip, is_staff_or_admin
+from extractor.request_utils import APPLICATION_JSON, get_client_ip, is_staff_or_admin, is_superuser_only
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import (
     CANCEL_REQUESTED,
@@ -329,8 +329,7 @@ class DocumentPurgeAllView(LoginRequiredMixin, UserPassesTestMixin, View):
     """
 
     def test_func(self):
-        user = getattr(self.request, "user", None)
-        return bool(user and getattr(user, "is_superuser", False))
+        return is_superuser_only(getattr(self.request, "user", None))
 
     @staticmethod
     def _delete_physical_files(raw_docs):

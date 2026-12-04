@@ -139,7 +139,7 @@ def generate_and_persist_quiz(request: QuizGenerationRequest) -> list[ExamItemRe
     fmt_list = [f for f in (formats or ["MCQ"]) if f in SUPPORTED_FORMATS] or ["MCQ"]
     n_items = max(1, min(int(count), 30))
 
-    client = llm_stages._get_vertex_client()
+    client = llm_stages.get_ocr_vertex_client()
     if client is None:
         raise RuntimeError(llm_gateway.VAL_ERROR_UNAVAILABLE)
 
