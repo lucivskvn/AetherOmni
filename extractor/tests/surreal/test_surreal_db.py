@@ -86,16 +86,16 @@ class SurrealDBClientTestCase(TestCase):
 
     @override_settings(SURREALDB_OFFLINE=True)
     @patch("extractor.models.MonthlySpendLog.add_cost", return_value=True)
-    def test_flush_document_cost_accepts_surreal_datetime(self, mock_add_cost):
+    def testflush_document_cost_accepts_surreal_datetime(self, mock_add_cost):
         created_at = datetime(2026, 8, 12, tzinfo=UTC)
 
         self.assertTrue(
-            surreal_audit._flush_document_cost(
+            surreal_audit.flush_document_cost(
                 {"created_at": created_at, "cost_usd": 1.25, "input_tokens": 10, "output_tokens": 20}
             )
         )
         self.assertTrue(
-            surreal_audit._flush_document_cost(
+            surreal_audit.flush_document_cost(
                 {"created_at": "2026-08-12T00:00:00Z", "cost_usd": 1.25, "input_tokens": 10, "output_tokens": 20}
             )
         )
@@ -108,8 +108,8 @@ class SurrealDBClientTestCase(TestCase):
 
     @override_settings(SURREALDB_OFFLINE=True)
     @patch("extractor.models.MonthlySpendLog.add_cost", return_value=False)
-    def test_flush_document_cost_reports_ledger_persistence_failure(self, mock_add_cost):
-        self.assertFalse(surreal_audit._flush_document_cost({"created_at": "2026-08-12T00:00:00Z", "cost_usd": 1.25}))
+    def testflush_document_cost_reports_ledger_persistence_failure(self, mock_add_cost):
+        self.assertFalse(surreal_audit.flush_document_cost({"created_at": "2026-08-12T00:00:00Z", "cost_usd": 1.25}))
         mock_add_cost.assert_called_once()
 
     @override_settings(SURREALDB_OFFLINE=False)
@@ -123,7 +123,7 @@ class SurrealDBClientTestCase(TestCase):
             "output_tokens": 20,
         }
 
-        self.assertTrue(surreal_audit._flush_document_cost(document))
+        self.assertTrue(surreal_audit.flush_document_cost(document))
         sql, params = mock_run.call_args.args
         self.assertIn("BEGIN TRANSACTION", sql)
         self.assertIn("document_spend_reconciliations", sql)
@@ -131,12 +131,12 @@ class SurrealDBClientTestCase(TestCase):
 
     @override_settings(SURREALDB_OFFLINE=True)
     @patch("extractor.models.MonthlySpendLog.add_cost")
-    def test_flush_document_cost_rejects_unsupported_timestamp(self, mock_add_cost):
-        self.assertFalse(surreal_audit._flush_document_cost({"created_at": 42, "cost_usd": 1.25}))
+    def testflush_document_cost_rejects_unsupported_timestamp(self, mock_add_cost):
+        self.assertFalse(surreal_audit.flush_document_cost({"created_at": 42, "cost_usd": 1.25}))
         mock_add_cost.assert_not_called()
 
     @patch("extractor.surreal_db.run")
-    @patch("extractor.surreal.surreal_audit._flush_document_cost", return_value=False)
+    @patch("extractor.surreal.surreal_audit.flush_document_cost", return_value=False)
     @patch("extractor.surreal_db.get_document", return_value={"cost_usd": 1.25, "created_at": "not-a-date"})
     def test_delete_document_proceeds_when_spend_cannot_flush_without_bricking(self, _mock_doc, _mock_flush, mock_run):
         # BUG-02: Deletion should not raise a hard RuntimeError that soft-bricks

@@ -200,7 +200,7 @@ def get_gcp_project_details() -> dict[str, str | None]:
     }
 
 
-def get_gcp_access_token():
+def get_gcp_access_token() -> str | None:
     """
     Fetches an OAuth2 access token from the local GCP Metadata Server.
     Returns None immediately in DEBUG mode to avoid blocking local devs.
@@ -577,7 +577,7 @@ def run_qa_checks() -> str:
     except subprocess.TimeoutExpired:
         results.append("⚠️ [Ruff Formatter] Timed out after 30s; result inconclusive.\n")
     except FileNotFoundError:
-        logger.debug("[Audits] Ruff formatter binary not found during automated check pass.")
+        results.append("⚠️ [Ruff Formatter] Ruff not installed in host/container.\n")
 
     # 3. Django system check
     try:

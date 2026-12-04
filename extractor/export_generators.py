@@ -405,7 +405,7 @@ def _offline_doc_chunks(doc: Any) -> list[ChunkRecord]:
     )
     raw_chunks = chunk_document_semantically(content)
     lang = str(getattr(doc, "language", None) or "en")
-    return [build_chunk_payload(idx, raw_text, None, lang)[0] for idx, raw_text in enumerate(raw_chunks)]
+    return [build_chunk_payload(idx, raw_text, None, lang) for idx, raw_text in enumerate(raw_chunks)]
 
 
 def _get_doc_chunks(doc: Any, doc_uuid: str, limit: int) -> list[ChunkRecord]:

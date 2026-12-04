@@ -46,11 +46,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 document_task_name: ContextVar[str] = ContextVar("document_task_name", default="")
 
-# ── Singleton connection pool ──────────────────────────────────────────────────
-# A single httpx.Client is shared across all threads (safe per httpx docs).
-# It maintains an internal connection pool, reusing TCP sockets on Keep-Alive.
-# Offline-mode backing stores live in extractor.surreal.surreal_offline_store;
-# this facade re-exports only the public surreal_* surface.
+# ── SurrealDB adapter facade ───────────────────────────────────────────────────
+# surreal_db.py is the stable import surface for SurrealDB access: satellite
+# stores live in extractor.surreal.* and are re-exported here so consumers and
+# mock.patch("extractor.surreal_db.X") targets stay stable. Offline-mode
+# backing stores live in extractor.surreal.surreal_offline_store.
 
 
 def parse_datetime_field(value: Any) -> datetime | str | int | float | None:

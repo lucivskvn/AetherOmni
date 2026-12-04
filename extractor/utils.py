@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from extractor.request_utils import APPLICATION_JSON
+from extractor.request_utils import APPLICATION_JSON, KEY_CSRF_TRUSTED_ORIGINS
 from extractor.surreal.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
@@ -85,7 +85,8 @@ HEADER_X_REQUESTED_WITH = "x-requested-with"
 VALUE_XML_HTTP_REQUEST = "XMLHttpRequest"
 
 # ── Setting & Configuration Constants ─────────────────────────────────────────
-KEY_CSRF_TRUSTED_ORIGINS = "csrf_trusted_origins"
+# KEY_CSRF_TRUSTED_ORIGINS is owned by extractor.request_utils and re-exported
+# here for backwards-compatible imports.
 
 # ── Knative scaling annotation constants ──────────────────────────────────────
 KNATIVE_MIN_SCALE = "autoscaling.knative.dev/minScale"
@@ -275,10 +276,18 @@ def broadcast_status_change(doc_uuid: str, status: str, owner_id: str | None = N
 
 
 __all__ = [
+    "HEADER_CACHE_PRIVATE_NO_TRANSFORM",
+    "HEADER_X_CONTENT_TYPE_OPTIONS",
+    "HEADER_X_REQUESTED_WITH",
+    "ISO_8601_FORMAT",
+    "KEY_CSRF_TRUSTED_ORIGINS",
     "KNATIVE_MAX_SCALE",
     "KNATIVE_MIN_SCALE",
+    "ROUTE_PW_CHANGE_DONE",
     "AuditEvent",
     "broadcast_status_change",
+    "format_datetime",
     "log_audit_event",
+    "parse_datetime",
     "validate_url_scheme",
 ]

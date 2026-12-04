@@ -214,7 +214,8 @@ def get_locale_currency_details(request: Any) -> dict[str, Any]:
         rate_dec = Decimal(str(rate))
         if not rate_dec.is_finite() or rate_dec <= 0:
             rate_dec = Decimal("1")
-    except Exception:
+    except Exception as exc:
+        logger.debug("[Currency] Invalid exchange rate %r, falling back to 1: %s", rate, exc)
         rate_dec = Decimal("1")
     return {"currency_code": currency, "symbol": symbol, "rate": rate_dec}
 
@@ -226,7 +227,8 @@ def format_localized_cost(cost_usd: Decimal, currency_details: dict[str, Any]) -
         rate = Decimal(str(currency_details["rate"]))
         if not rate.is_finite() or rate <= 0:
             rate = Decimal("1")
-    except Exception:
+    except Exception as exc:
+        logger.debug("[Currency] Invalid stored rate, falling back to 1: %s", exc)
         rate = Decimal("1")
     local_val = usd_val * rate
 

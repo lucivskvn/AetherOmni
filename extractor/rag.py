@@ -349,11 +349,11 @@ def _format_doc_info_parts(doc_meta: dict[str, Any], chunk: dict[str, Any] | Non
 
     if doc_meta.get("publisher") and doc_meta["publisher"] not in ("Unknown", ""):
         info_parts.append(f"Publisher: {doc_meta['publisher']}")
-    if doc_meta.get("publication_year") and doc_meta["publication_year"] != "":
+    if doc_meta.get("publication_year"):
         info_parts.append(f"Year: {doc_meta['publication_year']}")
     if doc_meta.get("license_type") and doc_meta["license_type"] not in ("Unknown", ""):
         info_parts.append(f"License: {doc_meta['license_type']}")
-    if doc_meta.get("doi") and doc_meta["doi"] != "":
+    if doc_meta.get("doi"):
         info_parts.append(f"DOI: {doc_meta['doi']}")
     return info_parts[0] + " (" + ", ".join(info_parts[1:]) + ")"
 

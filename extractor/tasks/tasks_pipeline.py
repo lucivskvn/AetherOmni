@@ -2,8 +2,9 @@
 
 Split out of ``tasks.py``: editorial refinement, semantic chunking and
 embedding, document metadata normalization, and pipeline liveness checks
-(cancellation fence + heartbeat). ``tasks.py`` re-exports the stage entry
-points so ``extractor.tasks._run_stageN`` patch targets keep resolving.
+(cancellation fence + heartbeat). ``tasks.py`` (the package ``__init__``)
+re-exports the public stage entry points so ``extractor.tasks.run_stageN``
+patch targets keep resolving.
 """
 
 from __future__ import annotations
@@ -50,7 +51,7 @@ def _is_unknown_value(val) -> bool:
     return not val or str(val).strip().lower() in ("unknown", "n/a", "none", "null", "undefined", "")
 
 
-def _set_val(obj, key, val):
+def _set_field_value(obj, key, val):
     if isinstance(obj, dict):
         obj[key] = val
     else:
@@ -94,37 +95,37 @@ def _update_doc_metadata(doc_ref, parsed_meta: dict):
     parsed_lic = parsed_meta.get("license_type")
     parsed_doi = parsed_meta.get("doi")
 
-    _set_val(doc_ref, "title", _resolve_doc_title(parsed_meta.get("title"), orig_filename))
-    _set_val(doc_ref, "author", _resolve_doc_author(parsed_meta.get("author"), orig_filename))
+    _set_field_value(doc_ref, "title", _resolve_doc_title(parsed_meta.get("title"), orig_filename))
+    _set_field_value(doc_ref, "author", _resolve_doc_author(parsed_meta.get("author"), orig_filename))
 
     language = _truncate(parsed_meta.get("language"), _MAX_LANGUAGE_LEN)
     if _is_unknown_value(language):
         language = "English"
-    _set_val(doc_ref, "language", language)
+    _set_field_value(doc_ref, "language", language)
 
     if parsed_doc_type:
-        _set_val(doc_ref, "document_type", _truncate(parsed_doc_type, _MAX_DOCTYPE_LEN))
+        _set_field_value(doc_ref, "document_type", _truncate(parsed_doc_type, _MAX_DOCTYPE_LEN))
     if parsed_sig:
-        _set_val(doc_ref, "semantic_signature", _truncate(parsed_sig, _MAX_SIG_LEN))
+        _set_field_value(doc_ref, "semantic_signature", _truncate(parsed_sig, _MAX_SIG_LEN))
 
     if parsed_pub and not _is_unknown_value(parsed_pub):
-        _set_val(doc_ref, "publisher", _truncate(parsed_pub, 255))
+        _set_field_value(doc_ref, "publisher", _truncate(parsed_pub, 255))
 
     if parsed_year and not _is_unknown_value(parsed_year):
         import re
 
         year_match = re.search(r"\d{4}", str(parsed_year))
         if year_match:
-            _set_val(doc_ref, "publication_year", year_match.group(0))
+            _set_field_value(doc_ref, "publication_year", year_match.group(0))
 
     if parsed_lic and not _is_unknown_value(parsed_lic):
-        _set_val(doc_ref, "license_type", _truncate(parsed_lic, 100))
+        _set_field_value(doc_ref, "license_type", _truncate(parsed_lic, 100))
 
     if parsed_doi and not _is_unknown_value(parsed_doi):
         clean_doi = (
             str(parsed_doi).replace("https://doi.org/", "").replace("http://doi.org/", "").strip()
         )  # NOSONAR python:S5332 -- Strip URL scheme from DOI identifier
-        _set_val(doc_ref, "doi", _truncate(clean_doi, 255))
+        _set_field_value(doc_ref, "doi", _truncate(clean_doi, 255))
 
 
 def _execute_stage2_chunks_refinement(
@@ -373,7 +374,7 @@ def run_stage3(text_for_chunks: str, doc_uuid: str) -> DocumentRecord | None:
         embeddings = generate_surreal_embeddings(chunks, model_name="text-embedding-004")
         doc_lang = doc.get("language") or ""
         chunk_payloads = [
-            build_chunk_payload(i, chunk_text, emb, doc_lang)[0]
+            build_chunk_payload(i, chunk_text, emb, doc_lang)
             for i, (chunk_text, emb) in enumerate(zip(chunks, embeddings))
         ]
 

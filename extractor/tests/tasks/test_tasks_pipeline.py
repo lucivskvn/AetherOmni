@@ -30,16 +30,16 @@ class IsUnknownValueTests(SimpleTestCase):
             self.assertFalse(tp._is_unknown_value(v), v)
 
 
-class GetSetValTests(SimpleTestCase):
+class GetSetFieldValueTests(SimpleTestCase):
     def test_dict_roundtrip(self):
         d = {}
-        tp._set_val(d, "k", "v")
+        tp._set_field_value(d, "k", "v")
         self.assertEqual(tp.get_field_value(d, "k"), "v")
         self.assertEqual(tp.get_field_value(d, "missing", "dflt"), "dflt")
 
     def test_object_roundtrip(self):
         obj = SimpleNamespace()
-        tp._set_val(obj, "k", "v")
+        tp._set_field_value(obj, "k", "v")
         self.assertEqual(tp.get_field_value(obj, "k"), "v")
         self.assertEqual(tp.get_field_value(obj, "missing", "dflt"), "dflt")
 

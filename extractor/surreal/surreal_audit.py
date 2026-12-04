@@ -132,7 +132,7 @@ def deleted_document_spend_total(year: int, month: int) -> float | None:
     return float(row.get("cost_usd") or 0.0)
 
 
-def _flush_document_cost(doc) -> bool:
+def flush_document_cost(doc) -> bool:
     """Persist a document's spend before deletion, returning whether deletion is safe."""
     cost = doc.get("cost_usd") or 0.0
     # Attribute spend to the month of last pipeline activity (updated_at),

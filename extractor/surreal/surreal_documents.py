@@ -330,7 +330,11 @@ def _update_document_surreal(doc_uuid, data) -> DocumentRecord:
 
 
 def update_document(doc_uuid: str, data: dict) -> DocumentRecord:
-    """Update fields on a document record in SurrealDB."""
+    """Update fields on a document record in SurrealDB.
+
+    Returns ``{}`` when the document is missing or the task-identity fence
+    rejects the write; callers must treat an empty mapping as "no update".
+    """
     doc_uuid = str(doc_uuid)
 
     if is_offline():
@@ -1035,7 +1039,7 @@ def delete_document(doc_uuid: str) -> None:
                 doc_uuid,
                 float(cost),
             )
-        if not surreal_audit._flush_document_cost(doc):
+        if not surreal_audit.flush_document_cost(doc):
             logger.error(
                 "[Delete] Cost flush failed for doc_uuid=%s; proceeding with delete to avoid soft-bricking.",
                 doc_uuid,

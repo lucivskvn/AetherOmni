@@ -29,6 +29,9 @@ from typing import Any
 
 APPLICATION_JSON = "application/json"
 
+# System-settings dict key for the admin-configured CSRF trusted-origins list.
+KEY_CSRF_TRUSTED_ORIGINS = "csrf_trusted_origins"
+
 
 def _is_internal_proxy_addr(addr: Any) -> bool:
     if addr.is_loopback or addr.is_link_local:

@@ -666,7 +666,7 @@ def _recreate_and_embed_chunks(doc_uuid: str, doc: DocumentRecord, chunks: list[
         return -1
     doc_language = doc.get("language") or ""
     chunk_payloads = [
-        build_chunk_payload(i, ct, emb, doc_language)[0] for i, (ct, emb) in enumerate(zip(chunks, embeddings))
+        build_chunk_payload(i, ct, emb, doc_language) for i, (ct, emb) in enumerate(zip(chunks, embeddings))
     ]
     try:
         surreal_db.recreate_chunks(doc_uuid, chunk_payloads)

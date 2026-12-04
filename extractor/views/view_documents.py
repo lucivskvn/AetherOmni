@@ -311,7 +311,7 @@ class DocumentDeleteView(LoginRequiredMixin, View):
 
             SourceDocument.objects.filter(uuid=doc_uuid).delete()
         except Exception as sqlite_cleanup_err:
-            logger.debug("[Delete] SQLite cleanup for doc_uuid=%s skipped: %s", doc_uuid, sqlite_cleanup_err)
+            logger.warning("[Delete] SQLite cleanup for doc_uuid=%s skipped: %s", doc_uuid, sqlite_cleanup_err)
 
         broadcast_status_change(str(doc_uuid), "DELETED", owner_id=raw_doc.get("uploaded_by_id"))
 

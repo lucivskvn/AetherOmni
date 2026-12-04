@@ -102,9 +102,7 @@ def _chunk_long_paragraph(paragraph: str, max_chunk_size: int, chunks: list[str]
     return [], 0
 
 
-def build_chunk_payload(
-    chunk_index: int, chunk_text: str, emb: list[float] | None, doc_language: str
-) -> tuple[ChunkRecord, int, str]:
+def build_chunk_payload(chunk_index: int, chunk_text: str, emb: list[float] | None, doc_language: str) -> ChunkRecord:
     """Parse chunk markers and construct the SurrealDB chunk payload."""
     page_match = re.search(r"## Page (\d+)", chunk_text, re.IGNORECASE)
     current_page = int(page_match.group(1)) if page_match else 1
@@ -122,4 +120,4 @@ def build_chunk_payload(
         "anchor_id": anchor_slug,
         "embedding": emb,
     }
-    return payload, current_page, current_chapter
+    return payload
