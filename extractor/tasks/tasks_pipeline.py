@@ -28,6 +28,7 @@ from extractor.llm_stages import run_stage2_editorial_refinement
 from extractor.models import DocumentStatus
 from extractor.rag_embeddings import generate_surreal_embeddings
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, document_task_name
+from extractor.tasks.stage_results import Stage2Result
 from extractor.tasks.tasks_parsing import chunk_size_for_language, parse_yaml_metadata, split_markdown_into_chunks
 from extractor.utils import broadcast_status_change, format_datetime
 
@@ -127,9 +128,7 @@ def _update_doc_metadata(doc_ref, parsed_meta: dict):
         _set_field_value(doc_ref, "doi", _truncate(clean_doi, 255))
 
 
-def _execute_stage2_chunks_refinement(
-    raw_markdown: str, selected_model: str, file_hash: str
-) -> tuple[str, str, list, float, int, int]:
+def _execute_stage2_chunks_refinement(raw_markdown: str, selected_model: str, file_hash: str) -> Stage2Result:
     """Helper to process markdown chunks through LLM editorial refinement."""
 
     chunks = split_markdown_into_chunks(raw_markdown)
@@ -191,13 +190,13 @@ def _execute_stage2_chunks_refinement(
             },
         )
 
-    return (
-        refined_markdown,
-        yaml_metadata_block,
-        qa_dataset,
-        stage2_cost,
-        stage2_input_tokens,
-        stage2_output_tokens,
+    return Stage2Result(
+        refined_markdown=refined_markdown,
+        yaml_metadata=yaml_metadata_block,
+        qa_dataset=qa_dataset,
+        cost_usd=stage2_cost,
+        input_tokens=stage2_input_tokens,
+        output_tokens=stage2_output_tokens,
     )
 
 
@@ -233,14 +232,13 @@ def run_refinement_stage(raw_markdown: str, doc_uuid: str) -> DocumentRecord:
         qa_dataset = cached_refine.get("qa_dataset", [])
         stage2_cost, stage2_input_tokens, stage2_output_tokens = 0.0, 0, 0
     else:
-        (
-            refined_markdown,
-            yaml_metadata_block,
-            qa_dataset,
-            stage2_cost,
-            stage2_input_tokens,
-            stage2_output_tokens,
-        ) = _execute_stage2_chunks_refinement(raw_markdown, selected_model, file_hash)
+        stage2_result = _execute_stage2_chunks_refinement(raw_markdown, selected_model, file_hash)
+        refined_markdown = stage2_result.refined_markdown
+        yaml_metadata_block = stage2_result.yaml_metadata
+        qa_dataset = stage2_result.qa_dataset
+        stage2_cost = stage2_result.cost_usd
+        stage2_input_tokens = stage2_result.input_tokens
+        stage2_output_tokens = stage2_result.output_tokens
 
     parsed_meta = parse_yaml_metadata(
         yaml_metadata_block,

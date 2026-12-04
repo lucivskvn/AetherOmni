@@ -42,6 +42,7 @@ from extractor.models import AuditAction, DocumentStatus
 from extractor.rag_embeddings import generate_surreal_embeddings
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import IN_FLIGHT_STATUSES, PENDING_OPERATION, TaskPayload, document_task_name
+from extractor.tasks.stage_results import Stage1Result
 from extractor.tasks.tasks_parsing import (
     chunk_size_for_language,
     determine_actual_page_count,
@@ -326,9 +327,7 @@ def _get_doc_info_stage1(document_id):
         return doc, doc.get("original_filename", "").lower(), doc.get("doc_uuid")
 
 
-def _extract_existing_raw(
-    doc: Any, doc_id_display: str, working_path: str, lower_name: str
-) -> tuple[str, str, int, Decimal, int, int] | None:
+def _extract_existing_raw(doc: Any, doc_id_display: str, working_path: str, lower_name: str) -> Stage1Result | None:
     existing_raw = (doc.get("raw_markdown") if isinstance(doc, dict) else getattr(doc, "raw_markdown", None)) or ""
     if len(existing_raw.strip()) > 20:
         logger.info("[Worker/Stage 1] Reusing existing raw_markdown for Document ID: %s", doc_id_display)
@@ -338,13 +337,20 @@ def _extract_existing_raw(
         page_cnt = (
             doc.get("page_count") if isinstance(doc, dict) else getattr(doc, "page_count", 0)
         ) or determine_actual_page_count(working_path, doc_type)
-        return existing_raw, doc_type, page_cnt, Decimal("0.0"), 0, 0
+        return Stage1Result(
+            raw_markdown=existing_raw,
+            doc_type=doc_type,
+            page_count=page_cnt,
+            cost_usd=Decimal("0.0"),
+            input_tokens=0,
+            output_tokens=0,
+        )
     return None
 
 
 def _get_existing_or_cached_markdown(
     doc: Any, file_hash: str, doc_id_display: str, working_path: str, lower_name: str
-) -> tuple[str, str, int, Decimal, int, int] | None:
+) -> Stage1Result | None:
     existing_res = _extract_existing_raw(doc, doc_id_display, working_path, lower_name)
     if existing_res:
         return existing_res
@@ -357,7 +363,7 @@ def _get_existing_or_cached_markdown(
 
 def _acquire_stage1_raw_markdown(
     working_path: str, lower_name: str, doc: Any, file_hash: str, doc_id_display: str
-) -> tuple[str, str, int, Decimal, int, int]:
+) -> Stage1Result:
     """Helper to route document through cached, local, or multimodal OCR extraction."""
 
     from extractor import surreal_db
@@ -368,19 +374,47 @@ def _acquire_stage1_raw_markdown(
 
     if lower_name.endswith((".txt", ".md", ".markdown")):
         raw_md = convert_txt_local_to_markdown(working_path)
-        return raw_md, "TXT", determine_actual_page_count(working_path, "TXT"), Decimal("0.0"), 0, 0
+        return Stage1Result(
+            raw_markdown=raw_md,
+            doc_type="TXT",
+            page_count=determine_actual_page_count(working_path, "TXT"),
+            cost_usd=Decimal("0.0"),
+            input_tokens=0,
+            output_tokens=0,
+        )
 
     if lower_name.endswith(".csv"):
         raw_md = convert_csv_local_to_markdown(working_path)
-        return raw_md, "CSV", determine_actual_page_count(working_path, "CSV"), Decimal("0.0"), 0, 0
+        return Stage1Result(
+            raw_markdown=raw_md,
+            doc_type="CSV",
+            page_count=determine_actual_page_count(working_path, "CSV"),
+            cost_usd=Decimal("0.0"),
+            input_tokens=0,
+            output_tokens=0,
+        )
 
     if lower_name.endswith((".xlsx", ".xls")):
         raw_md = convert_excel_local_to_markdown(working_path)
-        return raw_md, "EXCEL", determine_actual_page_count(working_path, "EXCEL"), Decimal("0.0"), 0, 0
+        return Stage1Result(
+            raw_markdown=raw_md,
+            doc_type="EXCEL",
+            page_count=determine_actual_page_count(working_path, "EXCEL"),
+            cost_usd=Decimal("0.0"),
+            input_tokens=0,
+            output_tokens=0,
+        )
 
     if lower_name.endswith(".json"):
         raw_md = convert_json_local_to_markdown(working_path)
-        return raw_md, "JSON", determine_actual_page_count(working_path, "JSON"), Decimal("0.0"), 0, 0
+        return Stage1Result(
+            raw_markdown=raw_md,
+            doc_type="JSON",
+            page_count=determine_actual_page_count(working_path, "JSON"),
+            cost_usd=Decimal("0.0"),
+            input_tokens=0,
+            output_tokens=0,
+        )
 
     if lower_name.endswith(".pdf"):
         # 1. Try zero-cost native digital text extraction first
@@ -391,7 +425,14 @@ def _acquire_stage1_raw_markdown(
                 doc_id_display,
                 pdf_pages,
             )
-            return local_pdf_text, "PDF", pdf_pages, Decimal("0.0"), 0, 0
+            return Stage1Result(
+                raw_markdown=local_pdf_text,
+                doc_type="PDF",
+                page_count=pdf_pages,
+                cost_usd=Decimal("0.0"),
+                input_tokens=0,
+                output_tokens=0,
+            )
 
     # Multimodal OCR fallback for scanned PDFs, images, and videos
     doc_type = fallback_doc_type(lower_name)
@@ -414,13 +455,13 @@ def _acquire_stage1_raw_markdown(
             {"raw_markdown": raw_md, "document_type": doc_type, "page_count": page_cnt},
         )
 
-    return (
-        raw_md,
-        doc_type,
-        page_cnt,
-        Decimal(str(ocr_res["cost_usd"])),
-        ocr_res["input_tokens"],
-        ocr_res["output_tokens"],
+    return Stage1Result(
+        raw_markdown=raw_md,
+        doc_type=doc_type,
+        page_count=page_cnt,
+        cost_usd=Decimal(str(ocr_res["cost_usd"])),
+        input_tokens=ocr_res["input_tokens"],
+        output_tokens=ocr_res["output_tokens"],
     )
 
 
@@ -431,7 +472,12 @@ def _save_stage1_offline(document_id, fallback_doc, stage1_result):
     from extractor.models import SourceDocument
     from extractor.surreal import surreal_documents
 
-    raw_markdown, doc_type_detected, page_count_detected, stage1_cost, input_tokens, output_tokens = stage1_result
+    raw_markdown = stage1_result.raw_markdown
+    doc_type_detected = stage1_result.doc_type
+    page_count_detected = stage1_result.page_count
+    stage1_cost = stage1_result.cost_usd
+    input_tokens = stage1_result.input_tokens
+    output_tokens = stage1_result.output_tokens
     try:
         lookup = surreal_documents.offline_document_lookup(document_id)
     except ValueError:
@@ -477,14 +523,12 @@ def _run_extraction_stage(working_path: str, document_id: str | int) -> Any:
             broadcast_status_change(str(doc_ref.uuid), DocumentStatus.REFINING, owner_id=owner_id)
         return doc_ref
 
-    (
-        raw_markdown,
-        doc_type_detected,
-        page_count_detected,
-        stage1_cost,
-        stage1_input_tokens,
-        stage1_output_tokens,
-    ) = stage1_result
+    raw_markdown = stage1_result.raw_markdown
+    doc_type_detected = stage1_result.doc_type
+    page_count_detected = stage1_result.page_count
+    stage1_cost = stage1_result.cost_usd
+    stage1_input_tokens = stage1_result.input_tokens
+    stage1_output_tokens = stage1_result.output_tokens
     current_input = doc.get("input_tokens") or 0
     current_output = doc.get("output_tokens") or 0
     current_cost = doc.get("cost_usd") or 0.0

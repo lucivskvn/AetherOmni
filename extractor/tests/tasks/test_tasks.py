@@ -150,7 +150,16 @@ class ResilienceAndSafetyTestCase(TestCase):
         from extractor.tasks import _run_extraction_stage
 
         doc = SourceDocument.objects.create(original_filename="paper.txt", status="EXTRACTING")
-        mock_acquire.return_value = ("# Title\n\nbody", "TEXT", 1, 0.0, 10, 5)
+        from extractor.tasks.stage_results import Stage1Result
+
+        mock_acquire.return_value = Stage1Result(
+            raw_markdown="# Title\n\nbody",
+            doc_type="TEXT",
+            page_count=1,
+            cost_usd=Decimal("0.0"),
+            input_tokens=10,
+            output_tokens=5,
+        )
 
         with self.settings(SURREALDB_OFFLINE=True):
             result = _run_extraction_stage("/tmp/unused", doc.id)

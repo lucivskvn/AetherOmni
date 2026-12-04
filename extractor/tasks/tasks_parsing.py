@@ -14,6 +14,7 @@ from decimal import Decimal
 from typing import Any
 
 from extractor.file_ingest import VIDEO_FILE_EXTENSIONS
+from extractor.tasks.stage_results import Stage1Result
 
 logger = logging.getLogger(__name__)
 
@@ -148,9 +149,7 @@ def ocr_cache_key(file_hash: str, doc: Any) -> str:
     return f"ocr:{_ocr_cache_owner(doc)}:{file_hash}"
 
 
-def extract_cached_ocr(
-    file_hash: str, working_path: str, lower_name: str, doc: Any = None
-) -> tuple[str, str, int, Decimal, int, int] | None:
+def extract_cached_ocr(file_hash: str, working_path: str, lower_name: str, doc: Any = None) -> Stage1Result | None:
 
     from extractor import surreal_db
 
@@ -161,7 +160,14 @@ def extract_cached_ocr(
         logger.info("[Worker/Stage 1] Found cached OCR result in KV Cache for file_hash %s", file_hash)
         doc_type = cached_ocr.get("document_type") or fallback_doc_type(lower_name)
         page_cnt = cached_ocr.get("page_count") or determine_actual_page_count(working_path, doc_type)
-        return cached_ocr["raw_markdown"], doc_type, page_cnt, Decimal("0.0"), 0, 0
+        return Stage1Result(
+            raw_markdown=cached_ocr["raw_markdown"],
+            doc_type=doc_type,
+            page_count=page_cnt,
+            cost_usd=Decimal("0.0"),
+            input_tokens=0,
+            output_tokens=0,
+        )
     return None
 
 

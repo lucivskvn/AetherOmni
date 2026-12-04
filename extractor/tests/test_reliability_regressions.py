@@ -17,6 +17,7 @@ from extractor import surreal_db
 from extractor.models import SourceDocument
 from extractor.surreal import surreal_documents
 from extractor.tasks import cloud_tasks, task_handlers
+from extractor.tasks.stage_results import Stage1Result
 from extractor.views import (
     DocumentDeleteView,
     DocumentRAGSearchView,
@@ -53,7 +54,14 @@ class OfflineAtomicWriteTests(TransactionTestCase):
 
         doc = SourceDocument.objects.create(original_filename="cancelled.txt", status="EXTRACTING")
         SourceDocument.objects.filter(pk=doc.pk).update(cancel_requested=True)
-        stage1_result = ("content", "TEXT", 1, Decimal("0"), 1, 2)
+        stage1_result = Stage1Result(
+            raw_markdown="content",
+            doc_type="TEXT",
+            page_count=1,
+            cost_usd=Decimal("0"),
+            input_tokens=1,
+            output_tokens=2,
+        )
 
         _, saved = self._separate_connection(lambda: tasks._save_stage1_offline(str(doc.uuid), {}, stage1_result))
 
@@ -161,7 +169,14 @@ class DashboardReliabilityTests(TestCase):
                 patch.object(
                     tasks.tasks_core,
                     "_acquire_stage1_raw_markdown",
-                    return_value=("content", "TEXT", 1, Decimal("0"), 0, 0),
+                    return_value=Stage1Result(
+                        raw_markdown="content",
+                        doc_type="TEXT",
+                        page_count=1,
+                        cost_usd=Decimal("0"),
+                        input_tokens=0,
+                        output_tokens=0,
+                    ),
                 ),
                 patch.object(tasks.tasks_core, "broadcast_status_change") as broadcast,
             ):
@@ -189,7 +204,14 @@ class DashboardReliabilityTests(TestCase):
             patch.object(
                 tasks.tasks_core,
                 "_acquire_stage1_raw_markdown",
-                return_value=("content", "TEXT", 1, Decimal("0"), 0, 0),
+                return_value=Stage1Result(
+                    raw_markdown="content",
+                    doc_type="TEXT",
+                    page_count=1,
+                    cost_usd=Decimal("0"),
+                    input_tokens=0,
+                    output_tokens=0,
+                ),
             ),
             patch.object(tasks.tasks_core, "broadcast_status_change") as broadcast,
         ):
