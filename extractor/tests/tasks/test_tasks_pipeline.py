@@ -176,6 +176,57 @@ class CheckPipelineActiveTests(SimpleTestCase):
         self.assertTrue(result)
 
 
+class RefinementCacheKeyTests(SimpleTestCase):
+    """The refine:{hash} KV cache must be tenant-scoped like the OCR cache."""
+
+    def _run(self, doc):
+        from extractor import surreal_db
+
+        captured = {}
+
+        def fake_kv_get(key):
+            captured["key"] = key
+            return None
+
+        stage2_result = tp.Stage2Result("", "", [], 0.0, 0, 0)
+        with (
+            patch.object(surreal_db, "get_document", return_value=doc),
+            patch.object(surreal_db, "get_system_settings", return_value={"selected_model": "auto"}),
+            patch.object(surreal_db, "kv_cache_get", side_effect=fake_kv_get),
+            patch.object(tp, "_execute_stage2_chunks_refinement", return_value=stage2_result) as mock_exec,
+            patch.object(tp, "_persist_stage2_results", return_value=doc),
+            patch.object(tp, "parse_yaml_metadata", return_value={}),
+        ):
+            tp.run_refinement_stage("# md", "doc-1")
+        captured["exec_key"] = mock_exec.call_args.args[2] if mock_exec.call_args else None
+        return captured
+
+    def _doc(self, owner):
+        return {
+            "id": "documents:1",
+            "status": "REFINING",
+            "file_hash": "h1",
+            "uploaded_by_id": owner,
+            "refined_markdown": "",
+            "yaml_metadata": "",
+            "title": "t",
+            "author": "a",
+            "language": "en",
+            "document_type": "PDF",
+        }
+
+    def test_cache_key_includes_owner(self):
+        result = self._run(self._doc("owner-a"))
+        self.assertEqual(result["key"], "refine:owner-a:h1")
+        self.assertEqual(result["exec_key"], "refine:owner-a:h1")
+
+    def test_different_owners_get_different_keys(self):
+        self.assertNotEqual(self._run(self._doc("owner-a"))["key"], self._run(self._doc("owner-b"))["key"])
+
+    def test_unowned_doc_uses_unowned_bucket(self):
+        self.assertEqual(self._run(self._doc(None))["key"], "refine:unowned:h1")
+
+
 class HeartbeatTests(SimpleTestCase):
     def test_beats_until_stop_event(self):
         import time

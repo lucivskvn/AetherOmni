@@ -29,7 +29,12 @@ from extractor.models import DocumentStatus
 from extractor.rag.rag_embeddings import generate_surreal_embeddings
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, document_task_name
 from extractor.tasks.stage_results import Stage2Result
-from extractor.tasks.tasks_parsing import chunk_size_for_language, parse_yaml_metadata, split_markdown_into_chunks
+from extractor.tasks.tasks_parsing import (
+    _ocr_cache_owner,
+    chunk_size_for_language,
+    parse_yaml_metadata,
+    split_markdown_into_chunks,
+)
 from extractor.utils import broadcast_status_change, format_datetime
 
 logger = logging.getLogger(__name__)
@@ -128,7 +133,7 @@ def _update_doc_metadata(doc_ref, parsed_meta: dict):
         _set_field_value(doc_ref, "doi", _truncate(clean_doi, 255))
 
 
-def _execute_stage2_chunks_refinement(raw_markdown: str, selected_model: str, file_hash: str) -> Stage2Result:
+def _execute_stage2_chunks_refinement(raw_markdown: str, selected_model: str, refine_cache_key: str) -> Stage2Result:
     """Helper to process markdown chunks through LLM editorial refinement."""
 
     chunks = split_markdown_into_chunks(raw_markdown)
@@ -180,9 +185,9 @@ def _execute_stage2_chunks_refinement(raw_markdown: str, selected_model: str, fi
 
     refined_markdown = "\n\n---\n\n".join(p for p in refined_parts if p.strip())
 
-    if file_hash and refined_markdown:
+    if refine_cache_key and refined_markdown:
         surreal_db.kv_cache_set(
-            f"refine:{file_hash}",
+            refine_cache_key,
             {
                 "refined_markdown": refined_markdown,
                 "yaml_metadata": yaml_metadata_block,
@@ -212,7 +217,11 @@ def run_refinement_stage(raw_markdown: str, doc_uuid: str) -> DocumentRecord:
     ) or ""
     existing_yaml = (doc.get("yaml_metadata") if isinstance(doc, dict) else getattr(doc, "yaml_metadata", None)) or ""
     file_hash = (doc.get("file_hash") if isinstance(doc, dict) else getattr(doc, "file_hash", None)) or ""
-    cached_refine = surreal_db.kv_cache_get(f"refine:{file_hash}") if file_hash else None
+    # Tenant-scope the content-addressed cache like the OCR cache: identical
+    # bytes uploaded by different owners must not share derived refinement
+    # output (yaml metadata, QA dataset) across tenants.
+    refine_key = f"refine:{_ocr_cache_owner(doc)}:{file_hash}" if file_hash else ""
+    cached_refine = surreal_db.kv_cache_get(refine_key) if refine_key else None
 
     if len(existing_refined.strip()) > 20 and len(existing_yaml.strip()) > 5:
         logger.info("[Worker/Stage 2] Reusing existing refined_markdown for Document UUID: %s", doc_uuid)
@@ -232,7 +241,7 @@ def run_refinement_stage(raw_markdown: str, doc_uuid: str) -> DocumentRecord:
         qa_dataset = cached_refine.get("qa_dataset", [])
         stage2_cost, stage2_input_tokens, stage2_output_tokens = 0.0, 0, 0
     else:
-        stage2_result = _execute_stage2_chunks_refinement(raw_markdown, selected_model, file_hash)
+        stage2_result = _execute_stage2_chunks_refinement(raw_markdown, selected_model, refine_key)
         refined_markdown = stage2_result.refined_markdown
         yaml_metadata_block = stage2_result.yaml_metadata
         qa_dataset = stage2_result.qa_dataset
