@@ -111,7 +111,9 @@ def kv_cache_add(key: str, value: Any, *, ttl_seconds: int | None = None) -> boo
         if isinstance(stmt, dict) and stmt.get("status") == "ERR":
             detail = str(stmt.get("detail") or stmt.get("information") or "")
             # Unique-index rejection means the key is already held -> contended.
-            if any(w in detail.lower() for w in ("already exists", "duplicate", "unique")):
+            # SurrealDB phrases index violations as "Database index `<idx>`
+            # already contains ..." (record-id conflicts say "already exists").
+            if any(w in detail.lower() for w in ("already exists", "already contains", "duplicate", "unique")):
                 return False
             raise RuntimeError(f"SurrealDB kv_cache_add failed: {detail}")
     return True

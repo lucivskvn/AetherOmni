@@ -82,6 +82,20 @@ class KvCacheAddTests(SimpleTestCase):
     def test_duplicate_key_returns_false(self, _mock_run):
         self.assertFalse(surreal_kv.kv_cache_add("k", "v"))
 
+    @patch(
+        "extractor.surreal_db.run",
+        return_value=[
+            {
+                "status": "ERR",
+                "detail": "Database index `idx_kv_cache_key` already contains 'k', with record `kv_cache:abc`",
+            }
+        ],
+    )
+    def test_unique_index_violation_returns_false(self, _mock_run):
+        # SurrealDB's actual unique-index wording — must not raise, or the
+        # export single-flight lock fails open under real contention.
+        self.assertFalse(surreal_kv.kv_cache_add("k", "v"))
+
     @patch("extractor.surreal_db.run", return_value=[{"status": "ERR", "detail": "permission denied"}])
     def test_non_duplicate_error_raises(self, _mock_run):
         with self.assertRaises(RuntimeError):
