@@ -19,6 +19,18 @@ class ParseYamlBlockTests(SimpleTestCase):
         self.assertIn("title: My Doc", yaml_block)
         self.assertEqual(text.strip(), "Body text.")
 
+    def test_fenced_yaml_does_not_swallow_later_fences(self):
+        # Regression: a greedy `(.*)` capture ran to the LAST ``` in the
+        # output, so a fenced yaml block followed by the ````json Q&A fence
+        # swallowed the entire body and dataset into yaml_metadata.
+        raw = '```yaml\ntitle: T\n```\nRefined body.\n````json\n[{"question": "Q1", "answer": "A1"}]\n````\n'
+        text, yaml_block, qa = lrp.parse_refinement_output(raw)
+        self.assertIn("title: T", yaml_block)
+        self.assertIn("Refined body.", text)
+        self.assertNotIn("question", yaml_block)
+        self.assertEqual(len(qa), 1)
+        self.assertEqual(qa[0]["question"], "Q1")
+
     def test_frontmatter_block(self):
         raw = "---\ntitle: T\n---\nBody."
         yaml_block, text = lrp._parse_yaml_block(raw)

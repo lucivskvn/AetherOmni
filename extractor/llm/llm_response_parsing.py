@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 def _parse_yaml_block(refined_text: str) -> tuple[str, str]:
     yaml_block = ""
     # Case 1: YAML block wrapped inside standard markdown code block fences (e.g. ```yaml ... ```)
-    code_block_match = re.match(r"^```(?:yaml)?[ \t]*\n(.*)\n```", refined_text, re.DOTALL | re.IGNORECASE)
+    code_block_match = re.match(r"^```(?:yaml)?[ \t]*\n(.*?)\n```", refined_text, re.DOTALL | re.IGNORECASE)
     if code_block_match:
         yaml_content = code_block_match.group(1).strip()
         # Clean any inner ---\n...\n--- if present in code block
