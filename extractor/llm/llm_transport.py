@@ -214,6 +214,11 @@ def _try_vertex_fallback_chain(model_name, contents, config):
                     # further regions cannot succeed. Return None so the caller
                     # can still try the independent AI Studio quota pool.
                     return None
+                if not _is_cascadable_error(e):
+                    # Auth/validation failures (400/401/403/413/422) fail
+                    # identically in every region; skip the rest of the chain
+                    # but still allow the independent AI Studio quota pool.
+                    return None
                 logger.warning("[Gateway] Vertex AI generation in region %s failed: %s.", region, e)
     return None
 
