@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import re
 import urllib.request
+import uuid
 from typing import Any
 
 from django.conf import settings
@@ -22,9 +25,6 @@ __all__ = [
 
 
 def generate_unique_username(user_email: str) -> str:
-    import hashlib
-    import uuid
-
     base_username = user_email.split("@")[0]
 
     candidate = base_username[:150]
@@ -49,8 +49,6 @@ def generate_unique_username(user_email: str) -> str:
 
 
 def _get_or_create_django_user(user_email: str, django_username: str) -> tuple[User, bool]:
-    import uuid
-
     from django.db import IntegrityError, transaction
 
     # Deterministic binding: order by pk so duplicate-email rows always resolve
@@ -211,8 +209,6 @@ class SupabaseAuthBackend(ModelBackend):
             # A configured Supabase deployment accepts email identities only.
             # Allowing username/password auth here would bypass the IdP entirely.
             return None
-
-        import re
 
         if not re.fullmatch(r"[^@\s]+@[^@\s.]+\.[^@\s]+", target_email):
             logger.warning("[Auth] Supabase auth rejected: '%s' is not a valid email format.", target_email)

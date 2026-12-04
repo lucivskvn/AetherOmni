@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from typing import Any
 
 from django.contrib import messages
@@ -576,8 +577,6 @@ def _get_offline_docs_for_delete(request, document_ids):
 
     int_ids = []
     uuid_strs = []
-    import uuid as _uuid
-
     for item in document_ids:
         try:
             int_ids.append(int(item))
@@ -590,7 +589,7 @@ def _get_offline_docs_for_delete(request, document_ids):
         # Invalid UUID strings make the ORM raise ValidationError for the
         # whole IN clause — one bad selection must not 500 the bulk action.
         try:
-            uuid_strs.append(str(_uuid.UUID(clean_str)))
+            uuid_strs.append(str(uuid.UUID(clean_str)))
         except ValueError, TypeError, AttributeError:
             continue
 

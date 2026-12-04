@@ -8,6 +8,7 @@ preserve mock.patch semantics.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 from datetime import UTC, datetime, timedelta
@@ -39,8 +40,6 @@ def add_user_memory(user_id: str, memory_text: str, embedding: list[float]) -> N
     # Deterministic record id makes the write idempotent: concurrent or retried
     # calls UPSERT the same row instead of passing a check-then-insert dedupe
     # race and accumulating duplicates (AUD-370).
-    import hashlib
-
     from extractor import surreal_db
 
     mem_key = hashlib.sha256(f"{user_id}\x00{memory_text}".encode()).hexdigest()

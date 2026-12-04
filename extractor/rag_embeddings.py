@@ -24,7 +24,9 @@ offline fallbacks, and the failed-embedding sentinel contract. Split out of
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import math
 from typing import Any
 
 from extractor.surreal.surreal_offline_store import is_offline
@@ -113,9 +115,6 @@ def generate_deterministic_embedding(text: str, dimension: int = 768) -> list[fl
     Used during offline mode (SURREALDB_OFFLINE=True) or when no Vertex/Gemini API keys are configured,
     guaranteeing HNSW 768 cosine compatibility without outbound API calls.
     """
-    import hashlib
-    import math
-
     if not text:
         return [0.0] * dimension
 

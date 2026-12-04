@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import re
+import uuid
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, cast
@@ -135,7 +136,7 @@ def create_document(data: dict) -> DocumentRecord:
         _validate_field_name(k)
     sql = "INSERT INTO documents $payload;"
     rows = surreal_db.first_result(surreal_db.run(sql, {"payload": payload}))
-    return rows[0] if rows else {}
+    return cast(DocumentRecord, rows[0]) if rows else {}
 
 
 def _apply_user_update(doc, v, user_model):
@@ -175,8 +176,6 @@ def _apply_offline_doc_update(doc, data, user_model):
 
 
 def offline_document_lookup(doc_uuid):
-    import uuid
-
     try:
         uuid.UUID(str(doc_uuid))
         return {"uuid": doc_uuid}
@@ -326,7 +325,7 @@ def _update_document_surreal(doc_uuid, data) -> DocumentRecord:
         params["expected_task"] = task_name
     sql = f"UPDATE documents SET {', '.join(set_parts)} WHERE doc_uuid = $doc_uuid{condition};"  # nosec B608 # noqa: S608
     rows = surreal_db.first_result(surreal_db.run(sql, params))
-    return rows[0] if rows else {}
+    return cast(DocumentRecord, rows[0]) if rows else {}
 
 
 def update_document(doc_uuid: str, data: dict) -> DocumentRecord:
@@ -435,7 +434,7 @@ def _conditional_update_document_surreal(doc_uuid, data, allowed_statuses) -> Do
         params["expected_task"] = task_name
     sql = f"UPDATE documents SET {', '.join(set_parts)} WHERE {' AND '.join(conditions)} RETURN AFTER;"  # nosec B608 # noqa: S608
     rows = surreal_db.first_result(surreal_db.run(sql, params))
-    return rows[0] if rows else None
+    return cast(DocumentRecord, rows[0]) if rows else None
 
 
 def update_document_if_status(doc_uuid: str, data: dict, *, allowed_statuses: list[str]) -> DocumentRecord | None:
@@ -543,7 +542,7 @@ def _cas_update_document_surreal(
         params["expected_task"] = task_name
     sql = f"UPDATE documents SET {', '.join(set_parts)} WHERE {' AND '.join(conditions)};"  # nosec B608 # noqa: S608
     rows = surreal_db.first_result(surreal_db.run(sql, params))
-    return rows[0] if rows else None
+    return cast(DocumentRecord, rows[0]) if rows else None
 
 
 def update_document_cas(
@@ -617,7 +616,7 @@ def claim_document_for_processing(doc_uuid: str) -> DocumentRecord | None:
             "AND cloud_task_name = $expected_task AND cancel_requested != true RETURN AFTER;"
         )
     rows = surreal_db.first_result(surreal_db.run(sql, params))
-    return rows[0] if rows else None
+    return cast(DocumentRecord, rows[0]) if rows else None
 
 
 def claim_document_for_reembedding(doc_uuid: str) -> DocumentRecord | None:
@@ -655,7 +654,7 @@ def claim_document_for_reembedding(doc_uuid: str) -> DocumentRecord | None:
         )
         params = {"doc_uuid": doc_uuid, "statuses": statuses}
     rows = surreal_db.first_result(surreal_db.run(sql, params))
-    return rows[0] if rows else None
+    return cast(DocumentRecord, rows[0]) if rows else None
 
 
 def get_document(doc_uuid: str) -> DocumentRecord | None:
@@ -682,7 +681,7 @@ def get_document(doc_uuid: str) -> DocumentRecord | None:
     sql = "SELECT * FROM documents WHERE doc_uuid = $doc_uuid;"
     results = surreal_db.run(sql, {"doc_uuid": doc_uuid})
     rows = surreal_db.first_result(results)
-    return rows[0] if rows else None
+    return cast(DocumentRecord, rows[0]) if rows else None
 
 
 def _split_offline_document_ids(clean_uuids: list[str]) -> tuple[list[int], list[str]]:
@@ -691,8 +690,6 @@ def _split_offline_document_ids(clean_uuids: list[str]) -> tuple[list[int], list
     Invalid UUID strings make the ORM raise ValidationError for the whole
     IN clause — one bad entry must not drop the rest of the batch.
     """
-    import uuid as _uuid
-
     int_ids: list[int] = []
     uuid_strs: list[str] = []
     for item in clean_uuids:
@@ -702,7 +699,7 @@ def _split_offline_document_ids(clean_uuids: list[str]) -> tuple[list[int], list
         except ValueError, TypeError:
             pass
         try:
-            _uuid.UUID(str(item))
+            uuid.UUID(str(item))
         except ValueError, TypeError, AttributeError:
             continue
         uuid_strs.append(str(item))
@@ -744,7 +741,7 @@ def get_documents(doc_uuids: list[str]) -> list[DocumentRecord]:
     sql = "SELECT * FROM documents WHERE doc_uuid IN $doc_uuids;"
 
     results = surreal_db.run(sql, {"doc_uuids": clean_uuids})
-    return surreal_db.first_result(results)
+    return cast(list[DocumentRecord], surreal_db.first_result(results))
 
 
 def list_documents(user_id: str | None = None, limit: int | None = None) -> list[DocumentRecord]:
@@ -765,27 +762,40 @@ def list_documents(user_id: str | None = None, limit: int | None = None) -> list
 
     if user_id:
         if limit is not None:
-            return surreal_db.first_result(
+            return cast(
+                list[DocumentRecord],
+                surreal_db.first_result(
+                    surreal_db.run(
+                        f"SELECT * FROM documents WHERE {surreal_document_visibility_clause()} "  # nosec B608 # noqa: S608 -- static scope clause; values bound
+                        "ORDER BY created_at DESC LIMIT $limit;",
+                        {"user_id": str(user_id), "limit": max(1, int(limit))},
+                    )
+                ),
+            )
+        return cast(
+            list[DocumentRecord],
+            surreal_db.first_result(
                 surreal_db.run(
                     f"SELECT * FROM documents WHERE {surreal_document_visibility_clause()} "  # nosec B608 # noqa: S608 -- static scope clause; values bound
-                    "ORDER BY created_at DESC LIMIT $limit;",
-                    {"user_id": str(user_id), "limit": max(1, int(limit))},
+                    "ORDER BY created_at DESC;",
+                    {"user_id": str(user_id)},
                 )
-            )
-        return surreal_db.first_result(
-            surreal_db.run(
-                f"SELECT * FROM documents WHERE {surreal_document_visibility_clause()} "  # nosec B608 # noqa: S608 -- static scope clause; values bound
-                "ORDER BY created_at DESC;",
-                {"user_id": str(user_id)},
-            )
+            ),
         )
     if limit is not None:
-        return surreal_db.first_result(
-            surreal_db.run(
-                "SELECT * FROM documents ORDER BY created_at DESC LIMIT $limit;", {"limit": max(1, int(limit))}
-            )
+        return cast(
+            list[DocumentRecord],
+            surreal_db.first_result(
+                surreal_db.run(
+                    "SELECT * FROM documents ORDER BY created_at DESC LIMIT $limit;",
+                    {"limit": max(1, int(limit))},
+                )
+            ),
         )
-    return surreal_db.first_result(surreal_db.run("SELECT * FROM documents ORDER BY created_at DESC;"))
+    return cast(
+        list[DocumentRecord],
+        surreal_db.first_result(surreal_db.run("SELECT * FROM documents ORDER BY created_at DESC;")),
+    )
 
 
 # Fields rendered by the dashboard/status snapshot views. Excludes the heavy
@@ -936,7 +946,7 @@ def get_document_by_hash(file_hash: str, user_id: str | None = None) -> Document
     else:
         sql = "SELECT * FROM documents WHERE file_hash = $file_hash LIMIT 1;"
         rows = surreal_db.first_result(surreal_db.run(sql, {"file_hash": file_hash}))
-    return rows[0] if rows else None
+    return cast(DocumentRecord, rows[0]) if rows else None
 
 
 def count_documents_with_hash_excluding(file_hash: str, exclude_doc_uuid: str) -> int:
@@ -994,8 +1004,6 @@ def _delete_offline_document(doc_uuid: str) -> None:
 
     surreal_offline_store.offline_chunks.pop(str(doc_uuid), None)
     try:
-        import uuid
-
         try:
             uuid.UUID(str(doc_uuid))
             doc = SourceDocument.objects.get(uuid=doc_uuid)

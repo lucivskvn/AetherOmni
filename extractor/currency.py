@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import urllib.request
 from decimal import Decimal
 from typing import Any
@@ -98,8 +99,6 @@ _REGION_CURRENCY: dict[str, tuple[str, str]] = {
 
 
 def _resolve_currency_and_symbol(accept_language: str) -> tuple[str, str]:
-    import re
-
     # Parse the highest-weighted language tag: naive substring checks misfire on
     # region subtags (e.g. "es-AR" contains "ar" and would wrongly pick SAR).
     first_tag = (accept_language or "").split(",")[0].split(";")[0].strip().lower()

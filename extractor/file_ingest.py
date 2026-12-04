@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import zipfile
 from typing import IO, Any
 
@@ -169,7 +170,6 @@ def safe_extract(zf: zipfile.ZipFile, target_dir: str) -> None:
     Raises:
         ValueError: if any ZIP member path escapes the target directory.
     """
-    import os
 
     real_target = os.path.realpath(target_dir)
     for member in zf.infolist():
@@ -353,7 +353,6 @@ def convert_json_local_to_markdown(file_path: str) -> str:
     """
     # json.load amplifies input size several-fold in memory; cap the input so a
     # max-size upload cannot exhaust worker memory before formatting budgets apply.
-    import os
 
     if os.path.getsize(file_path) > 25 * 1024 * 1024:
         raise ValueError("JSON document exceeds the maximum supported input size.")

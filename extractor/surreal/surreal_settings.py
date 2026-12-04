@@ -58,7 +58,7 @@ def get_system_settings() -> SystemSettingsRecord:
         result = rows[0] if rows else default_data
     # Cache a copy so caller-side mutation cannot poison the shared entry.
     cache.set(_SYSTEM_SETTINGS_CACHE_KEY, dict(result), _SYSTEM_SETTINGS_CACHE_TTL)
-    return result
+    return cast(SystemSettingsRecord, result)
 
 
 # Provider credentials are intentionally excluded from ALLOWED_SETTINGS_KEYS.
@@ -97,4 +97,4 @@ def save_system_settings(data: Mapping[str, Any]) -> SystemSettingsRecord:
     from django.core.cache import cache
 
     cache.delete(_SYSTEM_SETTINGS_CACHE_KEY)
-    return rows[0] if rows else {}
+    return cast(SystemSettingsRecord, rows[0]) if rows else {}

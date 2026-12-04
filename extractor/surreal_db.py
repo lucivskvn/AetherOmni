@@ -531,7 +531,7 @@ def _extract_statement_results(response: Any) -> list[dict]:
     return [s for s in stmts if isinstance(s, dict)]
 
 
-async def _async_run(sql: str, params: dict | None = None) -> list[dict]:
+async def _async_run(sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     url = _get_surreal_url()
     auth = _get_surreal_auth()
     db_name = getattr(settings, "SURREAL_DB", os.getenv("SURREAL_DB", "extractor"))
@@ -584,7 +584,7 @@ async def _async_run(sql: str, params: dict | None = None) -> list[dict]:
     raise RuntimeError(f"SurrealDB error after {_max_attempts} attempts: {last_exc}")
 
 
-def run(sql: str, params: dict | None = None) -> list[dict]:
+def run(sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
 
     if is_offline():
         return [{"status": "OK", "result": []}]
@@ -610,7 +610,7 @@ def _as_result_list(val: Any) -> list[Any]:
     return val if isinstance(val, list) else ([val] if val is not None else [])
 
 
-def first_result(results: Any) -> list[Any]:
+def first_result(results: Any) -> list[dict[str, Any]]:
     if not results:
         return []
     check_surreal_error(results)

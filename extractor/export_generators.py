@@ -20,8 +20,10 @@ from __future__ import annotations
 import csv
 import json
 import logging
+import os
 import sqlite3
 import tempfile
+import uuid
 import zipfile
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -194,7 +196,6 @@ def _process_zip_doc(idx: int, doc: Any, ctx: ZipExportContext):
 
 
 def _get_offline_docs(document_ids, user):
-    import uuid
 
     from django.db.models import Q
 
@@ -664,7 +665,6 @@ def _insert_sqlite_chunks(cursor: Any, doc: Any, doc_uuid: str, byte_budget: dic
 
 
 def _serialize_sqlite_conn(conn: Any) -> bytes:
-    import os
 
     if hasattr(conn, "serialize"):
         raw_sqlite_bytes = conn.serialize()

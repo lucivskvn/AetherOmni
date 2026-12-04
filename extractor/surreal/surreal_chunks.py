@@ -270,7 +270,7 @@ def get_document_chunks(doc_uuid: str, limit: int = 100, start: int = 0) -> list
         sql = "SELECT * FROM chunks WHERE doc_uuid = $doc_uuid ORDER BY chunk_index ASC LIMIT $limit START $start;"
         result = surreal_db.first_result(surreal_db.run(sql, {"doc_uuid": doc_uuid, "limit": limit, "start": start}))
         if isinstance(result, list) and result:
-            return result
+            return cast(list[ChunkRecord], result)
         chunks = surreal_offline_store.offline_chunks.get(doc_uuid, [])
         return cast(list[ChunkRecord], sorted(chunks, key=lambda x: int(x.get("chunk_index", 0))))[
             start : start + limit
@@ -279,7 +279,7 @@ def get_document_chunks(doc_uuid: str, limit: int = 100, start: int = 0) -> list
     sql = "SELECT * FROM chunks WHERE doc_uuid = $doc_uuid ORDER BY chunk_index ASC LIMIT $limit START $start;"
     result = surreal_db.first_result(surreal_db.run(sql, {"doc_uuid": doc_uuid, "limit": limit, "start": start}))
     if isinstance(result, list):
-        return result
+        return cast(list[ChunkRecord], result)
     return []
 
 
@@ -299,14 +299,14 @@ def get_document_all_chunks(doc_uuid: str) -> list[ChunkRecord]:
         sql = "SELECT * FROM chunks WHERE doc_uuid = $doc_uuid ORDER BY chunk_index ASC;"
         result = surreal_db.first_result(surreal_db.run(sql, {"doc_uuid": doc_uuid}))
         if isinstance(result, list) and result:
-            return result
+            return cast(list[ChunkRecord], result)
         chunks = surreal_offline_store.offline_chunks.get(doc_uuid, [])
         return cast(list[ChunkRecord], sorted(chunks, key=lambda x: int(x.get("chunk_index", 0))))
 
     sql = "SELECT * FROM chunks WHERE doc_uuid = $doc_uuid ORDER BY chunk_index ASC;"
     result = surreal_db.first_result(surreal_db.run(sql, {"doc_uuid": doc_uuid}))
     if isinstance(result, list):
-        return result
+        return cast(list[ChunkRecord], result)
     return []
 
 

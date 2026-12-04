@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 import time
 from datetime import timedelta
@@ -112,8 +113,6 @@ def _update_doc_metadata(doc_ref, parsed_meta: dict):
         _set_field_value(doc_ref, "publisher", _truncate(parsed_pub, 255))
 
     if parsed_year and not _is_unknown_value(parsed_year):
-        import re
-
         year_match = re.search(r"\d{4}", str(parsed_year))
         if year_match:
             _set_field_value(doc_ref, "publication_year", year_match.group(0))

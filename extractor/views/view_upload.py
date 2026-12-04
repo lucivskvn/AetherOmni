@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import uuid
 from datetime import timedelta
 from typing import Any
 
@@ -33,13 +35,11 @@ MAX_UPLOAD_BATCH_SIZE = 20
 
 def _upload_title_from_filename(orig_name: str) -> str:
     """Return a displayable title derived from a validated uploaded filename."""
-    import os
 
     return os.path.splitext(os.path.basename(orig_name))[0].replace("_", " ").replace("-", " ").strip()
 
 
 def _validate_upload_file(orig_name: str, size: int) -> dict[str, str] | None:
-    import os
 
     ext = os.path.splitext(orig_name)[1].lower().replace(".", "")
     if not ext or ext not in ALLOWED_UPLOAD_EXTENSIONS:
@@ -76,7 +76,6 @@ def _get_dedup_field(existing_doc: Any, field_name: str, default: Any = None) ->
 
 
 def _clone_deduplicated_doc(request, existing_doc, orig_name: str, file_hash: str) -> dict[str, str]:
-    import uuid
 
     ip = get_client_ip(request)
     new_uuid = str(uuid.uuid4())
@@ -197,8 +196,6 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
 
 
 def _create_fresh_uploaded_doc(request, uploaded_file, file_hash: str) -> dict[str, str]:
-    import os
-    import uuid
 
     from django.core.files.storage import default_storage
 

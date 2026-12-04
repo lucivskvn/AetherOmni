@@ -99,8 +99,6 @@ def determine_actual_page_count(working_path: str, doc_type: str) -> int:
     if doc_type != "PDF":
         return 1
     try:
-        import re
-
         chunk_size = 128 * 1024
         overlap = 1024
 

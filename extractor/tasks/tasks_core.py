@@ -18,6 +18,7 @@ import logging
 import os
 import tempfile
 import traceback
+import uuid
 from decimal import Decimal
 from typing import Any, cast
 
@@ -208,8 +209,6 @@ def _resolve_offline_source_doc(doc_or_id: Any):
     else:
         doc_id = doc_or_id
     try:
-        import uuid
-
         try:
             uuid.UUID(str(doc_id))
             return SourceDocument.objects.get(uuid=doc_id)
@@ -311,8 +310,6 @@ def _get_doc_info_stage1(document_id):
         from extractor.models import SourceDocument
 
         try:
-            import uuid
-
             try:
                 uuid.UUID(str(document_id))
                 doc = SourceDocument.objects.get(uuid=document_id)

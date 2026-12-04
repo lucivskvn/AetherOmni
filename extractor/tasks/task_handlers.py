@@ -17,6 +17,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
+import re
 import threading
 from collections.abc import Callable
 from datetime import UTC, timedelta
@@ -258,9 +259,7 @@ class CloudTaskHandlerView(View):
         if handler is None:
             # SEC-LOG: Sanitize task_name before logging to prevent log injection
             # via crafted newline or control characters in the URL path segment.
-            import re as _re
-
-            safe_task_name = _re.sub(r"\W", "_", task_name)[:64]
+            safe_task_name = re.sub(r"\W", "_", task_name)[:64]
             logger.error("[CloudTasksHandler] Unknown task name: '%s'", safe_task_name)
             return JsonResponse({"error": "Unknown task."}, status=404)
 
