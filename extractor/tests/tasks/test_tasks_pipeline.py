@@ -190,7 +190,9 @@ class HeartbeatTests(SimpleTestCase):
                 patch.object(surreal_db, "touch_document") as mock_touch,
             ):
                 stop = tp.start_pipeline_heartbeat("doc-1")
-                time.sleep(0.05)
+                deadline = time.monotonic() + 5.0
+                while mock_touch.call_count < 1 and time.monotonic() < deadline:
+                    time.sleep(0.005)
                 stop.set()
         finally:
             var.reset(token)
@@ -199,20 +201,29 @@ class HeartbeatTests(SimpleTestCase):
         self.assertEqual(mock_touch.call_args.kwargs.get("expected_task"), "task-1")
 
     def test_expired_deadline_never_beats(self):
-        import time
+        import threading
 
         from extractor import surreal_db
 
         var = surreal_db.document_task_name
         token = var.set("")
+        real_thread = threading.Thread
+        created = []
+
+        def _spy(*args, **kwargs):
+            thread = real_thread(*args, **kwargs)
+            created.append(thread)
+            return thread
+
         try:
             with (
                 patch.object(tp, "_HEARTBEAT_INTERVAL_SECONDS", 0.01),
                 patch.object(tp, "_HEARTBEAT_MAX_SECONDS", 0.0),
+                patch.object(tp.threading, "Thread", side_effect=_spy),
                 patch.object(surreal_db, "touch_document") as mock_touch,
             ):
                 stop = tp.start_pipeline_heartbeat("doc-1")
-                time.sleep(0.05)
+                created[0].join(timeout=5.0)
                 stop.set()
         finally:
             var.reset(token)
