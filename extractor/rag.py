@@ -330,15 +330,15 @@ def query_semantic_knowledge_rag(
     # ── 3. User preference memory enqueue (async, fire-and-forget) ────────────
     rag_memory.enqueue_user_preference_memory(user, actor_id, query_cleaned)
 
-    # ── 4. Fetch user memories from SurrealDB ─────────────────────────────────
-    user_memories_block = rag_memory.fetch_user_memories_block(user, query_embedding, actor_id=actor_id)
-
-    # ── 5. Semantic cache lookup (SurrealDB HNSW) ─────────────────────────────
+    # ── 4. Semantic cache lookup (SurrealDB HNSW) ─────────────────────────────
     cached_res = _lookup_semantic_cache(
         scope_part, cache_key, query_embedding, user, document_ids, actor_id=actor_id, allowed_uuids=allowed_uuids
     )
     if cached_res:
         return cached_res
+
+    # ── 5. Fetch user memories from SurrealDB ─────────────────────────────────
+    user_memories_block = rag_memory.fetch_user_memories_block(user, query_embedding, actor_id=actor_id)
 
     # ── 6. SurrealDB Hybrid Dense-Sparse RAG chunk search (HNSW + BM25 RRF) ───
     matching_chunks, context_str, sources = _retrieve_grounded_context(
@@ -427,18 +427,19 @@ def _get_grounded_context_and_sources(matching_chunks: list[dict[str, Any]]) -> 
     return "\n\n".join(context_blocks), sources
 
 
-def _generate_rag_answer(query_cleaned: str, context_str: str, user_memories_block: str, selected_model: str) -> Any:
+def _build_rag_prompt(query_cleaned: str, context_str: str, user_memories_block: str) -> tuple[str, str]:
+    """Build the shared librarian system instruction and grounded user prompt."""
     system_instruction = f"""
     You are a Digital Preservation Librarian and Archival Scholar.
     Your task is to answer the query accurately, grounding your answers ONLY in the validated source context block below.
-    
+
     When answering, you MUST provide explicit inline academic citations (e.g., [Author, Year]) and explicitly acknowledge the legal provenance and source of the preserved literature.
     You MUST preserve the author's original meaning and intent. Do NOT summarize away nuance or change the original points.
 
     If the context block doesn't contain sufficient knowledge to answer, explain humbly that the context is insufficient, and do not make up external claims.
     Keep your tone highly respectful, academic, and professional.
     {user_memories_block}
-    """
+    """.strip()
 
     rag_prompt = f"""
     Validated Source Context:
@@ -449,9 +450,13 @@ def _generate_rag_answer(query_cleaned: str, context_str: str, user_memories_blo
 
     Answer:
     """
+    return system_instruction, rag_prompt
 
+
+def _generate_rag_answer(query_cleaned: str, context_str: str, user_memories_block: str, selected_model: str) -> Any:
+    system_instruction, rag_prompt = _build_rag_prompt(query_cleaned, context_str, user_memories_block)
     response = generate_llm_content_unified(
-        prompt=rag_prompt, system_instruction=system_instruction.strip(), model_name=selected_model
+        prompt=rag_prompt, system_instruction=system_instruction, model_name=selected_model
     )
     record_unified_response_spend(response)
     return response
@@ -487,6 +492,10 @@ def _stream_query_rag_events(
         yield f"data: {json.dumps({'error': 'Search is temporarily unavailable. Please retry.'})}\n\n"
         return
 
+    # Preference capture must run on the streaming path too — SSE is the
+    # primary dashboard path, so skipping it silently drops most memories.
+    rag_memory.enqueue_user_preference_memory(user, actor_id, query_cleaned)
+
     # 2. Semantic cache lookup
     cached_semantic = _lookup_semantic_cache(
         scope_part, cache_key, query_embedding, user, document_ids, actor_id=actor_id, allowed_uuids=allowed_uuids
@@ -496,10 +505,6 @@ def _stream_query_rag_events(
         yield f"data: {json.dumps({'token': cached_semantic.get('answer', '')})}\n\n"
         yield f"data: {json.dumps({'done': True})}\n\n"
         return
-
-    # Preference capture must run on the streaming path too — SSE is the
-    # primary dashboard path, so skipping it silently drops most memories.
-    rag_memory.enqueue_user_preference_memory(user, actor_id, query_cleaned)
 
     user_memories_block = rag_memory.fetch_user_memories_block(user, query_embedding, actor_id=actor_id)
     matching_chunks, context_str, sources = _retrieve_grounded_context(
@@ -517,26 +522,7 @@ def _stream_query_rag_events(
     yield f"data: {json.dumps({'sources': sources})}\n\n"
 
     selected_model = _get_selected_rag_model()
-
-    system_instruction = f"""
-    You are a Digital Preservation Librarian and Archival Scholar.
-    Your task is to answer the query accurately, grounding your answers ONLY in the validated source context block below.
-    When answering, you MUST provide explicit inline academic citations (e.g., [Author, Year]) and explicitly acknowledge the legal provenance and source of the preserved literature.
-    You MUST preserve the author's original meaning and intent. Do NOT summarize away nuance or change the original points.
-    If the context block doesn't contain sufficient knowledge to answer, explain humbly that the context is insufficient, and do not make up external claims.
-    Keep your tone highly respectful, academic, and professional.
-    {user_memories_block}
-    """.strip()
-
-    rag_prompt = f"""
-    Validated Source Context:
-    {context_str}
-
-    Query:
-    {query_cleaned}
-
-    Answer:
-    """
+    system_instruction, rag_prompt = _build_rag_prompt(query_cleaned, context_str, user_memories_block)
 
     # 2. Stream answer tokens
     accumulated_tokens = []
