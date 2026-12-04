@@ -38,7 +38,7 @@ from extractor.llm.llm_gateway import (
     generate_llm_stream_unified,
     record_unified_response_spend,
 )
-from extractor.rag import rag_chunks, rag_embeddings, rag_memory
+from extractor.rag import rag_chunks, rag_embeddings
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
 
@@ -317,47 +317,27 @@ def query_semantic_knowledge_rag(
     Encodes the search query, runs SurrealDB Hybrid Dense-Sparse RAG chunk search (BM25 + HNSW RRF),
     and generates a grounded answer via the LLM gateway.
     """
-    query_cleaned, scope_part, cache_key, allowed_uuids = _rag_request_context(query, document_ids, user, actor_id)
+    from extractor.rag import pipeline
 
-    # ── 1. Exact-match KV cache lookup (SurrealDB) ────────────────────────────
-    cached_result = _lookup_kv_cache(cache_key, user, document_ids, actor_id=actor_id, allowed_uuids=allowed_uuids)
-    if cached_result:
-        return cached_result
+    plan = pipeline.prepare_rag_plan(query, document_ids, top_k, user, actor_id)
 
-    # ── 2. Fetch query embedding ───────────────────────────────────────────────
-    query_embedding = _get_query_embedding(query_cleaned)
-
-    # ── 3. User preference memory enqueue (async, fire-and-forget) ────────────
-    rag_memory.enqueue_user_preference_memory(user, actor_id, query_cleaned)
-
-    # ── 4. Semantic cache lookup (SurrealDB HNSW) ─────────────────────────────
-    cached_res = _lookup_semantic_cache(
-        scope_part, cache_key, query_embedding, user, document_ids, actor_id=actor_id, allowed_uuids=allowed_uuids
-    )
-    if cached_res:
-        return cached_res
-
-    # ── 5. Fetch user memories from SurrealDB ─────────────────────────────────
-    user_memories_block = rag_memory.fetch_user_memories_block(user, query_embedding, actor_id=actor_id)
-
-    # ── 6. SurrealDB Hybrid Dense-Sparse RAG chunk search (HNSW + BM25 RRF) ───
-    matching_chunks, context_str, sources = _retrieve_grounded_context(
-        query_embedding, query_cleaned, allowed_uuids, top_k
-    )
-    if matching_chunks is None:
+    if plan.status == "cache_hit":
+        return plan.result  # type: ignore[return-value]
+    if plan.status == "embedding_failed":
+        raise plan.error  # type: ignore[misc]
+    if plan.status == "unavailable":
         # Surface the outage as a server error instead of a 200 "no context"
         # response that is indistinguishable from an empty corpus (AUD-349).
         raise RuntimeError("SurrealDB retrieval unavailable during RAG search.")
-    if not matching_chunks:
+    if plan.status == "no_context":
         return {"answer": "No relevant source context found in the knowledge database.", "sources": []}
-    selected_model = _get_selected_rag_model()
 
     # ── 8. Generate answer ────────────────────────────────────────────────────
-    response = _generate_rag_answer(query_cleaned, context_str, user_memories_block, selected_model)
-    result = {"answer": response.text, "sources": sources}
+    response = _generate_rag_answer(plan.query_cleaned, plan.context_str, plan.user_memories_block, plan.selected_model)
+    result = {"answer": response.text, "sources": plan.sources}
 
     # ── 9. Save to caches ─────────────────────────────────────────────────────
-    _save_caches(scope_part, cache_key, query_cleaned, query_embedding, result)
+    _save_caches(plan.scope_part, plan.cache_key, plan.query_cleaned, plan.query_embedding, result)
 
     return result
 
@@ -475,67 +455,51 @@ def _stream_query_rag_events(
     """
     import json
 
-    query_cleaned, scope_part, cache_key, allowed_uuids = _rag_request_context(query, document_ids, user, actor_id)
+    from extractor.rag import pipeline
 
-    # 1. Exact-match KV cache lookup
-    cached_result = _lookup_kv_cache(cache_key, user, document_ids, actor_id=actor_id, allowed_uuids=allowed_uuids)
-    if cached_result:
-        yield f"data: {json.dumps({'sources': cached_result.get('sources', [])})}\n\n"
-        yield f"data: {json.dumps({'token': cached_result.get('answer', '')})}\n\n"
-        yield f"data: {json.dumps({'done': True})}\n\n"
-        return
+    plan = pipeline.prepare_rag_plan(query, document_ids, top_k, user, actor_id)
 
-    try:
-        query_embedding = _get_query_embedding(query_cleaned)
-    except Exception as exc:
-        logger.warning("[Stream RAG] Query embedding unavailable: %s", exc)
+    if plan.status == "embedding_failed":
+        logger.warning("[Stream RAG] Query embedding unavailable: %s", plan.error)
         yield f"data: {json.dumps({'error': 'Search is temporarily unavailable. Please retry.'})}\n\n"
         return
 
-    # Preference capture must run on the streaming path too — SSE is the
-    # primary dashboard path, so skipping it silently drops most memories.
-    rag_memory.enqueue_user_preference_memory(user, actor_id, query_cleaned)
-
-    # 2. Semantic cache lookup
-    cached_semantic = _lookup_semantic_cache(
-        scope_part, cache_key, query_embedding, user, document_ids, actor_id=actor_id, allowed_uuids=allowed_uuids
-    )
-    if cached_semantic:
-        yield f"data: {json.dumps({'sources': cached_semantic.get('sources', [])})}\n\n"
-        yield f"data: {json.dumps({'token': cached_semantic.get('answer', '')})}\n\n"
+    # Cache hits (KV or semantic) render identically: sources, full answer, done.
+    if plan.status == "cache_hit":
+        cached = plan.result or {}
+        yield f"data: {json.dumps({'sources': cached.get('sources', [])})}\n\n"
+        yield f"data: {json.dumps({'token': cached.get('answer', '')})}\n\n"
         yield f"data: {json.dumps({'done': True})}\n\n"
         return
 
-    user_memories_block = rag_memory.fetch_user_memories_block(user, query_embedding, actor_id=actor_id)
-    matching_chunks, context_str, sources = _retrieve_grounded_context(
-        query_embedding, query_cleaned, allowed_uuids, top_k
-    )
-
-    if matching_chunks is None:
+    if plan.status == "unavailable":
         yield f"data: {json.dumps({'error': 'Search is temporarily unavailable. Please retry.'})}\n\n"
         return
-    if not matching_chunks:
+    if plan.status == "no_context":
         yield f"data: {json.dumps({'error': 'No relevant source context found in the knowledge database.'})}\n\n"
         return
 
     # Send initial event with grounded sources
-    yield f"data: {json.dumps({'sources': sources})}\n\n"
+    yield f"data: {json.dumps({'sources': plan.sources})}\n\n"
 
-    selected_model = _get_selected_rag_model()
-    system_instruction, rag_prompt = _build_rag_prompt(query_cleaned, context_str, user_memories_block)
+    system_instruction, rag_prompt = _build_rag_prompt(plan.query_cleaned, plan.context_str, plan.user_memories_block)
 
     # 2. Stream answer tokens
     accumulated_tokens = []
     try:
         for token in generate_llm_stream_unified(
-            prompt=rag_prompt, system_instruction=system_instruction, model_name=selected_model
+            prompt=rag_prompt, system_instruction=system_instruction, model_name=plan.selected_model
         ):
             accumulated_tokens.append(token)
             yield f"data: {json.dumps({'token': token})}\n\n"
         full_answer = "".join(accumulated_tokens)
         if full_answer:
             _save_caches(
-                scope_part, cache_key, query_cleaned, query_embedding, {"answer": full_answer, "sources": sources}
+                plan.scope_part,
+                plan.cache_key,
+                plan.query_cleaned,
+                plan.query_embedding,
+                {"answer": full_answer, "sources": plan.sources},
             )
     except Exception as stream_err:
         logger.warning("[Stream RAG] Error during response generation: %s", stream_err)
