@@ -127,17 +127,6 @@ class SourceDocument(models.Model):
     def __str__(self):
         return f"{self.title} ({self.language})"
 
-    @property
-    def is_expired(self):
-        from django.utils import timezone
-
-        if self.expires_at:
-            exp = self.expires_at
-            if timezone.is_naive(exp):
-                exp = timezone.make_aware(exp, timezone.utc)
-            return timezone.now() > exp
-        return False
-
 
 class SystemSettings(models.Model):
     CURRENCY_CHOICES = [

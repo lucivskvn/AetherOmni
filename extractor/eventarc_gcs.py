@@ -97,7 +97,9 @@ def _namespaced_source_id(raw_source_id: Any, owner_id: str, doc_slug: str) -> s
     "{owner}:{slug}" identity before they ingest (AUD-281 follow-up).
     """
     source_id = str(raw_source_id or f"{owner_id}:{doc_slug}")
-    if not source_id.startswith(f"{owner_id}:") and source_id != doc_slug:
+    # A bare doc_slug is namespaced too: leaving it unprefixed would key the
+    # provenance record globally and collide across owners sharing a slug.
+    if not source_id.startswith(f"{owner_id}:"):
         return f"{owner_id}:{source_id}"
     return source_id
 

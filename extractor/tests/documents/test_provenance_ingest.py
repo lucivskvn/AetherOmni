@@ -455,3 +455,33 @@ class ProvenanceIngestTests(TestCase):
         with patch.object(eventarc_gcs, "_digitalize_gcs_object") as mock_digitalize:
             eventarc_gcs.digitalize_gcs_object_task({"bucket": "", "name": "", "event": None})
         mock_digitalize.assert_not_called()
+
+
+class SourceIdNamespacingTests(TestCase):
+    """_namespaced_source_id must keep every caller-influenced id inside the owner's namespace."""
+
+    def test_bare_slug_is_namespaced(self):
+        # A source_id equal to doc_slug previously bypassed prefixing, keying
+        # the provenance record globally and colliding across owners.
+        self.assertEqual(
+            eventarc_gcs._namespaced_source_id("mydoc", "ownerA", "mydoc"),
+            "ownerA:mydoc",
+        )
+
+    def test_foreign_prefixed_id_is_namespaced(self):
+        self.assertEqual(
+            eventarc_gcs._namespaced_source_id("ownerB:mydoc", "ownerA", "mydoc"),
+            "ownerA:ownerB:mydoc",
+        )
+
+    def test_own_prefixed_id_is_unchanged(self):
+        self.assertEqual(
+            eventarc_gcs._namespaced_source_id("ownerA:custom", "ownerA", "mydoc"),
+            "ownerA:custom",
+        )
+
+    def test_missing_id_defaults_to_owner_slug(self):
+        self.assertEqual(
+            eventarc_gcs._namespaced_source_id(None, "ownerA", "mydoc"),
+            "ownerA:mydoc",
+        )
