@@ -35,7 +35,7 @@ dev = [
     "coverage>=7.15.4",
 ]
 # Optional local-parser extras for the $0-cost extraction paths in
-# extractor/file_ingest.py (native PDF text via pypdf/PyMuPDF, XLSX fast path
+# extractor/documents/file_ingest.py (native PDF text via pypdf/PyMuPDF, XLSX fast path
 # via openpyxl). Not installed in the shipped image; install where wanted with
 # `pip install 'korda[parsers]'`.
 parsers = [
@@ -137,8 +137,7 @@ combine-as-imports = true
 include = [
     "core/*",
     "extractor/*.py",
-    "extractor/views/*.py",
-    "extractor/templatetags/*",
+    "extractor/*/*.py",
 ]
 omit = [
     "*/tests/*",

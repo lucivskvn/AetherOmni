@@ -54,7 +54,7 @@ Structured app logs carry `trace_id`, `doc_id`, `media_type`, `step`,
   ```
 
 - **LLM provider 429/503:** Vertex AI / Gemini quota or transient outage.
-  `extractor/llm_gateway.py` retries with backoff; persistent failures mark
+  `extractor/llm/llm_transport.py` retries with backoff; persistent failures mark
   the document `FAILED` with `error_message`. Check spend ledger before
   assuming quota — `MONTHLY_BUDGET_USD` cap also produces budget-exceeded
   failures by design.

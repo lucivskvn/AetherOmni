@@ -3,7 +3,7 @@ and the view audit recorder.
 
 Request guards live in ``view_guards`` and actor/authorization helpers in
 ``view_authz``; both are re-exported here so ``view_common.X`` call and
-``mock.patch("extractor.view_common.X")`` sites keep working.
+``mock.patch("extractor.views.view_common.X")`` sites keep working.
 """
 
 from __future__ import annotations

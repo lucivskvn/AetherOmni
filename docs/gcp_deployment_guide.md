@@ -597,7 +597,7 @@ To control regional placement and assess transfer costs:
    - Review current transfer pricing for the configured resource and queue regions; an independently placed queue does not imply that every data path is free.
 
 2. **Vertex AI Multimodal Regional Gateway Routing (Latency-Ranked)**:
-   - `extractor/llm_gateway.py` evaluates the local region **SG (`asia-southeast1` Singapore)** first for all Vertex AI Gemini 2.5 Flash and Flash-Lite inference calls.
+   - `extractor/llm/llm_transport.py` evaluates the local region **SG (`asia-southeast1` Singapore)** first for all Vertex AI Gemini 2.5 Flash and Flash-Lite inference calls.
    - Cross-regional fallbacks cascade in strict order of network latency, data privacy, and carbon footprint:
      1. **SG** (`asia-southeast1` — Singapore: primary APAC hub with full Gemini 2.5 Flash support)
      2. **EU** (`europe-west9` / `europe-west4` — Paris/Netherlands: GDPR-compliant EU hubs)
