@@ -716,17 +716,16 @@ class DocumentRetryView(LoginRequiredMixin, View):
         return None, None
 
     def _requeue_document_task(self, doc_wrapped, doc_uuid, request, *, reembed_only: bool = False):
+        from extractor.tasks import cloud_tasks
+
+        task_name = REEMBED_DOCUMENT_TASK if reembed_only else PROCESS_DOCUMENT_TASK
+        cloud_tasks.enqueue_document_task(task_name, doc_wrapped, str(doc_uuid))
         view_common.record_view_audit(
             request,
             AuditAction.DOCUMENT_REQUEUED,
             f"User re-enqueued pipeline processing for document '{doc_wrapped.title or doc_wrapped.original_filename}'.",
             document=doc_wrapped,
         )
-
-        from extractor.tasks import cloud_tasks
-
-        task_name = REEMBED_DOCUMENT_TASK if reembed_only else PROCESS_DOCUMENT_TASK
-        cloud_tasks.enqueue_document_task(task_name, doc_wrapped, str(doc_uuid))
 
         # Reprocessing may produce different refined content; drop cached
         # answers derived from the previous pipeline output.
