@@ -197,7 +197,8 @@ class HybridRAGTestCase(TestCase):
         mock_db.search_rag_cache_hnsw.return_value = [{"sources": ["allowed-uuid-1"], "answer_text": "Answer"}]
 
         # 1. Test _lookup_kv_cache forwards actor_id
-        res_kv = _lookup_kv_cache("cache_key", None, ["doc-1"], mock_db, actor_id="actor-123")
+        with patch("extractor.surreal_db.kv_cache_get", mock_db.kv_cache_get):
+            res_kv = _lookup_kv_cache("cache_key", None, ["doc-1"], actor_id="actor-123")
         self.assertIsNotNone(res_kv)
         mock_allowed_uuids.assert_called_with(None, ["doc-1"], actor_id="actor-123")
 

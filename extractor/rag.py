@@ -145,7 +145,9 @@ def _save_caches(
         logger.debug("[Semantic Cache] Failed to KV-cache result: %s", exc)
 
 
-def _lookup_kv_cache(cache_key, user, document_ids, surreal_db, actor_id: str | None = None, allowed_uuids=None):
+def _lookup_kv_cache(cache_key, user, document_ids, actor_id: str | None = None, allowed_uuids=None):
+    from extractor import surreal_db
+
     try:
         cached_result = surreal_db.kv_cache_get(cache_key)
         if cached_result:
@@ -208,7 +210,6 @@ def reciprocal_rank_fusion(
 
 
 def _retrieve_matching_chunks(
-    surreal_db: Any,
     query_embedding: list[float],
     query_cleaned: str,
     allowed_uuids: list[str] | None,
@@ -219,6 +220,8 @@ def _retrieve_matching_chunks(
     Callers must distinguish None (SurrealDB unreachable) from [] (no relevant
     context) — reporting an outage as "no sources found" masks incidents (AUD-349).
     """
+    from extractor import surreal_db
+
     try:
         dense = surreal_db.search_chunks_hnsw(query_embedding, limit=top_k, allowed_doc_uuids=allowed_uuids)
         sparse = surreal_db.search_chunks_bm25(query_cleaned, limit=top_k, allowed_doc_uuids=allowed_uuids)
@@ -286,7 +289,7 @@ def query_semantic_knowledge_rag(
 
     # ── 1. Exact-match KV cache lookup (SurrealDB) ────────────────────────────
     cached_result = _lookup_kv_cache(
-        cache_key, user, document_ids, surreal_db, actor_id=actor_id, allowed_uuids=allowed_uuids
+        cache_key, user, document_ids, actor_id=actor_id, allowed_uuids=allowed_uuids
     )
     if cached_result:
         return cached_result
@@ -310,7 +313,7 @@ def query_semantic_knowledge_rag(
     # ── 6. SurrealDB Hybrid Dense-Sparse RAG chunk search (HNSW + BM25 RRF) ───
     _ensure_chunks_loaded(allowed_uuids)
 
-    matching_chunks = _retrieve_matching_chunks(surreal_db, query_embedding, query_cleaned, allowed_uuids, top_k)
+    matching_chunks = _retrieve_matching_chunks(query_embedding, query_cleaned, allowed_uuids, top_k)
     if matching_chunks is None:
         # Surface the outage as a server error instead of a 200 "no context"
         # response that is indistinguishable from an empty corpus (AUD-349).
@@ -451,7 +454,7 @@ def _stream_query_rag_events(
 
     # 1. Exact-match KV cache lookup
     cached_result = _lookup_kv_cache(
-        cache_key, user, document_ids, surreal_db, actor_id=actor_id, allowed_uuids=allowed_uuids
+        cache_key, user, document_ids, actor_id=actor_id, allowed_uuids=allowed_uuids
     )
     if cached_result:
         yield f"data: {json.dumps({'sources': cached_result.get('sources', [])})}\n\n"
@@ -483,7 +486,7 @@ def _stream_query_rag_events(
     user_memories_block = rag_memory.fetch_user_memories_block(user, query_embedding, actor_id=actor_id)
     _ensure_chunks_loaded(allowed_uuids)
 
-    matching_chunks = _retrieve_matching_chunks(surreal_db, query_embedding, query_cleaned, allowed_uuids, top_k)
+    matching_chunks = _retrieve_matching_chunks(query_embedding, query_cleaned, allowed_uuids, top_k)
 
     if matching_chunks is None:
         yield f"data: {json.dumps({'error': 'Search is temporarily unavailable. Please retry.'})}\n\n"
