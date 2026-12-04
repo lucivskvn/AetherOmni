@@ -243,7 +243,7 @@ class LLMGatewayTestCase(TestCase):
         self.assertIsNone(pricing)
 
     @patch("extractor.llm.llm_gateway.httpx.post")
-    @patch("extractor.llm.llm_gateway._get_openrouter_api_key", return_value="test-key-123")
+    @patch("extractor.llm.llm_transport._get_openrouter_api_key", return_value="test-key-123")
     def test_call_openrouter_enforces_ssl_verification(self, mock_key, mock_post):
         mock_response = MagicMock()
         mock_response.json.return_value = {
@@ -263,16 +263,16 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(res.output_tokens, 20)
 
     @patch("extractor.llm.llm_gateway.httpx.post", side_effect=Exception("Connection reset"))
-    @patch("extractor.llm.llm_gateway._get_openrouter_api_key", return_value="test-key-123")
+    @patch("extractor.llm.llm_transport._get_openrouter_api_key", return_value="test-key-123")
     def test_call_openrouter_handles_exception(self, mock_key, mock_post):
         with self.assertRaises(GeminiProcessingError):
             _call_openrouter("Hello prompt", None, "openrouter/free")
 
     @patch("extractor.models.MonthlySpendLog.add_cost")
-    @patch("extractor.llm.llm_gateway._stream_gemini_direct")
-    @patch("extractor.llm.llm_gateway._determine_api_routing", return_value=("gemini-2.5-flash", False))
-    @patch("extractor.llm.llm_gateway._resolve_model_name", return_value="gemini-2.5-flash")
-    @patch("extractor.llm.llm_gateway._get_openrouter_api_key", return_value="")
+    @patch("extractor.llm.llm_transport._stream_gemini_direct")
+    @patch("extractor.llm.llm_routing._determine_api_routing", return_value=("gemini-2.5-flash", False))
+    @patch("extractor.llm.llm_routing._resolve_model_name", return_value="gemini-2.5-flash")
+    @patch("extractor.llm.llm_transport._get_openrouter_api_key", return_value="")
     def test_stream_unified_records_provider_usage_spend(
         self, mock_or_key, mock_resolve, mock_routing, mock_stream, mock_add_cost
     ):
@@ -302,10 +302,10 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(kwargs.get("out_tok"), 300)
 
     @patch("extractor.models.MonthlySpendLog.add_cost")
-    @patch("extractor.llm.llm_gateway._stream_gemini_direct")
-    @patch("extractor.llm.llm_gateway._determine_api_routing", return_value=("gemini-2.5-flash", False))
-    @patch("extractor.llm.llm_gateway._resolve_model_name", return_value="gemini-2.5-flash")
-    @patch("extractor.llm.llm_gateway._get_openrouter_api_key", return_value="")
+    @patch("extractor.llm.llm_transport._stream_gemini_direct")
+    @patch("extractor.llm.llm_routing._determine_api_routing", return_value=("gemini-2.5-flash", False))
+    @patch("extractor.llm.llm_routing._resolve_model_name", return_value="gemini-2.5-flash")
+    @patch("extractor.llm.llm_transport._get_openrouter_api_key", return_value="")
     def test_stream_unified_skips_spend_when_no_usage_metadata(
         self, mock_or_key, mock_resolve, mock_routing, mock_stream, mock_add_cost
     ):
@@ -325,8 +325,8 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(calculate_openrouter_cost("vendor/model:free", 1000, 500), Decimal("0.0"))
         self.assertGreater(calculate_openrouter_cost("vendor/freedom-70b", 1000, 500), Decimal("0"))
 
-    @patch("extractor.llm.llm_gateway.get_vertex_client_for_location")
-    @patch("extractor.llm.llm_gateway._vertex_region_fallback_chain", lambda: ["r1", "r2"])
+    @patch("extractor.llm.llm_transport.get_vertex_client_for_location")
+    @patch("extractor.llm.llm_transport._vertex_region_fallback_chain", lambda: ["r1", "r2"])
     def test_stream_vertex_chain_aborts_after_partial_yield(self, mock_client_for):
         """A mid-stream region failure after yielding chunks must NOT fail over to
         the next region — that would restart generation and duplicate content."""
@@ -349,8 +349,8 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(chunks, ["partial "])
         good_client.models.generate_content_stream.assert_not_called()
 
-    @patch("extractor.llm.llm_gateway._try_stream_ai_studio")
-    @patch("extractor.llm.llm_gateway._try_stream_vertex_fallback_chain")
+    @patch("extractor.llm.llm_transport._try_stream_ai_studio")
+    @patch("extractor.llm.llm_transport._try_stream_vertex_fallback_chain")
     def test_stream_direct_aborts_fallback_after_partial_vertex_yield(self, mock_vertex, mock_studio):
         """If the Vertex chain already yielded chunks then failed, AI Studio must
         not restart the response and duplicate content for the client."""
@@ -402,7 +402,7 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(calculate_embedding_cost("text-embedding-004", 0), Decimal("0"))
 
     @patch("extractor.models.MonthlySpendLog.add_cost", return_value=True)
-    @patch("extractor.llm.llm_gateway.get_vertex_client_for_location")
+    @patch("extractor.llm.llm_transport.get_vertex_client_for_location")
     def test_execute_embed_content_records_estimated_spend(self, mock_client_for, mock_add_cost):
         vertex_client = MagicMock()
         vertex_client.models.embed_content.return_value = MagicMock(embeddings=[MagicMock(values=[0.1] * 768)])

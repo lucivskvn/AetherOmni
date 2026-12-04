@@ -637,7 +637,7 @@ class LLMGatewayVertexFallbackTestCase(TestCase):
         self.assertFalse(is_rate_limit_error(Exception("400 Bad Request")))
         self.assertFalse(is_rate_limit_error(Exception("500 Internal Server Error")))
 
-    @patch("extractor.llm.llm_gateway.settings")
+    @patch("extractor.llm.llm_transport.settings")
     @patch("extractor.llm.llm_gateway.os.getenv")
     @patch("google.genai.Client")
     def test_get_vertex_client_success(self, mock_client_init, mock_getenv, mock_settings):
@@ -653,7 +653,7 @@ class LLMGatewayVertexFallbackTestCase(TestCase):
         self.assertIsNotNone(client)
         mock_client_init.assert_called_once_with(vertexai=True, project="my-test-project", location="us-east4")
 
-    @patch("extractor.llm.llm_gateway.settings")
+    @patch("extractor.llm.llm_transport.settings")
     @patch("extractor.llm.llm_gateway.os.getenv")
     @patch("google.genai.Client")
     def test_get_vertex_client_success_with_api_key(self, mock_client_init, mock_getenv, mock_settings):
@@ -669,7 +669,7 @@ class LLMGatewayVertexFallbackTestCase(TestCase):
         self.assertIsNotNone(client)
         mock_client_init.assert_called_once_with(vertexai=True, project="my-test-project", location="us-east4")
 
-    @patch("extractor.llm.llm_gateway.settings")
+    @patch("extractor.llm.llm_transport.settings")
     @patch("extractor.llm.llm_gateway.os.getenv")
     def test_get_vertex_client_missing_config(self, mock_getenv, mock_settings):
         from extractor.llm.llm_gateway import get_vertex_client
@@ -681,7 +681,7 @@ class LLMGatewayVertexFallbackTestCase(TestCase):
         client = get_vertex_client()
         self.assertIsNone(client)
 
-    @patch("extractor.llm.llm_gateway.settings")
+    @patch("extractor.llm.llm_transport.settings")
     @patch("extractor.llm.llm_gateway.os.getenv")
     @patch("google.genai.Client")
     def test_get_vertex_client_uses_gcp_project_id(self, mock_client_init, mock_getenv, mock_settings):
@@ -783,8 +783,8 @@ class LLMGatewayVertexFallbackTestCase(TestCase):
         finally:
             os.unlink(temp_path)
 
-    @patch("extractor.llm.llm_gateway.settings")
-    @patch("extractor.llm.llm_gateway.get_vertex_client_for_location")
+    @patch("extractor.llm.llm_transport.settings")
+    @patch("extractor.llm.llm_transport.get_vertex_client_for_location")
     @patch("google.genai.Client")
     @patch("time.sleep")
     def test_execute_embed_content_with_fallback_cascades(

@@ -26,7 +26,7 @@ class MultiModelMemoryCachingTestCase(TestCase):
         self.assertFalse(is_preference_signal("what is the capital of Saudi Arabia?"))
         self.assertFalse(is_preference_signal("when was this book written?"))
 
-    @patch("extractor.llm.llm_gateway._call_direct_gemini")
+    @patch("extractor.llm.llm_transport._call_direct_gemini")
     def test_progressive_deprecation_fallback_chain(self, mock_direct_gemini):
         # We simulate a "Not Found" error for the first model attempt, triggering a fallback cascade
         mock_response = MagicMock()
@@ -44,7 +44,7 @@ class MultiModelMemoryCachingTestCase(TestCase):
 
         from extractor.llm.llm_gateway import generate_llm_content_unified
 
-        with self.assertLogs("extractor.llm.llm_gateway", level="WARNING") as log_capture:
+        with self.assertLogs("extractor.llm.llm_transport", level="WARNING") as log_capture:
             result = generate_llm_content_unified(prompt="Hello", model_name="gemini-9.9-flash")
 
         self.assertEqual(result.text, "Grounded answer from stable fallback.")
@@ -58,8 +58,8 @@ class MultiModelMemoryCachingTestCase(TestCase):
             )
         )
 
-    @patch("extractor.llm.llm_gateway._call_openrouter")
-    @patch("extractor.llm.llm_gateway._call_direct_gemini")
+    @patch("extractor.llm.llm_transport._call_openrouter")
+    @patch("extractor.llm.llm_transport._call_direct_gemini")
     @patch("os.getenv")
     def test_cross_provider_429_failover(self, mock_getenv, mock_direct_gemini, mock_openrouter):
         # We simulate that the OPENROUTER_API_KEY is configured
@@ -78,7 +78,7 @@ class MultiModelMemoryCachingTestCase(TestCase):
 
         from extractor.llm.llm_gateway import generate_llm_content_unified
 
-        with self.assertLogs("extractor.llm.llm_gateway", level="WARNING"):
+        with self.assertLogs("extractor.llm.llm_transport", level="WARNING"):
             result = generate_llm_content_unified(prompt="Hello", model_name="gemini-3.1-flash-lite")
 
         # Ensure it fell back successfully to OpenRouter free router
