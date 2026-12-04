@@ -415,9 +415,9 @@ googleapis-common-protos==1.76.0 \
     #   google-api-core
     #   grpc-google-iam-v1
     #   grpcio-status
-grpc-google-iam-v1==0.14.5 \
-    --hash=sha256:07fd3a9fafb586588e771831fbfc8f6597050181d0c3b45e039d18b8fdc1aab5 \
-    --hash=sha256:0f5e680b20aa0a9441e68c769da04d94d70fca4e43751a82d8abb8aa6a7181ca
+grpc-google-iam-v1==0.14.6 \
+    --hash=sha256:042705a3ce306f289b9c6eafc3453b23f953bab955adcac3c36545758ccd681a \
+    --hash=sha256:fc0a683ace0a149184fcd08d667dd64d51ae65e5698e86f7136aa6002a8b5373
     # via google-cloud-tasks
 grpcio==1.85.3 \
     --hash=sha256:0aa95286ed10b23c71f3179bad4a52c7ba92a6624c306511876d530f92c951a0 \
