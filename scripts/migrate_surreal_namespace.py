@@ -230,9 +230,9 @@ class SurrealNamespaceMigrator:
             out_val = clean_record.get("out")
             if is_relation and not (
                 isinstance(in_val, str)
-                and _RECORD_ID_VALUE.match(in_val)
+                and _RECORD_ID_VALUE.fullmatch(in_val)
                 and isinstance(out_val, str)
-                and _RECORD_ID_VALUE.match(out_val)
+                and _RECORD_ID_VALUE.fullmatch(out_val)
             ):
                 raise ValueError(
                     f"Refusing to migrate {table} record with unsafe in/out ids: {in_val!r} -> {out_val!r}"
@@ -265,7 +265,9 @@ class SurrealNamespaceMigrator:
                 clean_id = str(rec_id).strip()
                 # Record ids originate from SurrealDB but are interpolated into
                 # SQL; reject anything that could break out of the identifier.
-                if not re.fullmatch(r"[A-Za-z0-9_]+:[A-Za-z0-9_⟨⟩\-]+", clean_id):
+                # Shares _RECORD_ID_VALUE with the relation-table check so both
+                # paths accept the same id charset (e.g. dotted ids).
+                if not _RECORD_ID_VALUE.fullmatch(clean_id):
                     raise ValueError(f"Refusing to migrate record with unsafe id: {clean_id!r}")
                 # MERGE (not CONTENT) so re-runs preserve fields the source
                 # lacks and UPSERT stays idempotent; CONTENT nulls fields
