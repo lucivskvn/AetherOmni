@@ -265,6 +265,47 @@ def _get_selected_rag_model() -> str:
         return "auto"
 
 
+def _rag_request_context(
+    query: str,
+    document_ids: list[str] | list[int] | None,
+    user: Any,
+    actor_id: str | None,
+) -> tuple[str, str, str, list[str] | None]:
+    """Resolve the shared RAG scope, cache key, and allowed-document filter.
+
+    The cache key must distinguish scoped from unscoped searches or a
+    subset-scoped answer leaks into broader queries.
+    """
+    from extractor import surreal_db
+
+    query_cleaned = query.strip()
+    query_hash = hashlib.sha256(query_cleaned.lower().encode("utf-8")).hexdigest()
+    user_part = actor_id or (str(user.id) if (user and user.is_authenticated) else "guest")
+    allowed_uuids = _get_allowed_doc_uuids(user, document_ids, actor_id=actor_id)
+    scope_part = f"{user_part}:{_rag_scope_key(allowed_uuids)}"
+    cache_key = f"{surreal_db.RAG_SEARCH_CACHE_PREFIX}{scope_part}:{query_hash}"
+    return query_cleaned, scope_part, cache_key, allowed_uuids
+
+
+def _retrieve_grounded_context(
+    query_embedding: list[float],
+    query_cleaned: str,
+    allowed_uuids: list[str] | None,
+    top_k: int,
+) -> tuple[list[dict[str, Any]] | None, str, list[dict[str, Any]]]:
+    """Run chunk retrieval and context assembly shared by sync and streaming RAG.
+
+    Returns ``(matching_chunks, context_str, sources)``; ``matching_chunks`` is
+    ``None`` when the retrieval backend is unavailable.
+    """
+    _ensure_chunks_loaded(allowed_uuids)
+    matching_chunks = _retrieve_matching_chunks(query_embedding, query_cleaned, allowed_uuids, top_k)
+    if not matching_chunks:
+        return matching_chunks, "", []
+    context_str, sources = _get_grounded_context_and_sources(matching_chunks)
+    return matching_chunks, context_str, sources
+
+
 def query_semantic_knowledge_rag(
     query: str,
     document_ids: list[str] | list[int] | None = None,
@@ -276,16 +317,7 @@ def query_semantic_knowledge_rag(
     Encodes the search query, runs SurrealDB Hybrid Dense-Sparse RAG chunk search (BM25 + HNSW RRF),
     and generates a grounded answer via the LLM gateway.
     """
-    from extractor import surreal_db
-
-    query_cleaned = query.strip()
-    query_hash = hashlib.sha256(query_cleaned.lower().encode("utf-8")).hexdigest()
-    user_part = actor_id or (str(user.id) if (user and user.is_authenticated) else "guest")
-    # Resolve the document scope once: the cache key must distinguish scoped
-    # from unscoped searches or a subset-scoped answer leaks into broader queries.
-    allowed_uuids = _get_allowed_doc_uuids(user, document_ids, actor_id=actor_id)
-    scope_part = f"{user_part}:{_rag_scope_key(allowed_uuids)}"
-    cache_key = f"{surreal_db.RAG_SEARCH_CACHE_PREFIX}{scope_part}:{query_hash}"
+    query_cleaned, scope_part, cache_key, allowed_uuids = _rag_request_context(query, document_ids, user, actor_id)
 
     # ── 1. Exact-match KV cache lookup (SurrealDB) ────────────────────────────
     cached_result = _lookup_kv_cache(cache_key, user, document_ids, actor_id=actor_id, allowed_uuids=allowed_uuids)
@@ -309,18 +341,15 @@ def query_semantic_knowledge_rag(
         return cached_res
 
     # ── 6. SurrealDB Hybrid Dense-Sparse RAG chunk search (HNSW + BM25 RRF) ───
-    _ensure_chunks_loaded(allowed_uuids)
-
-    matching_chunks = _retrieve_matching_chunks(query_embedding, query_cleaned, allowed_uuids, top_k)
+    matching_chunks, context_str, sources = _retrieve_grounded_context(
+        query_embedding, query_cleaned, allowed_uuids, top_k
+    )
     if matching_chunks is None:
         # Surface the outage as a server error instead of a 200 "no context"
         # response that is indistinguishable from an empty corpus (AUD-349).
         raise RuntimeError("SurrealDB retrieval unavailable during RAG search.")
     if not matching_chunks:
         return {"answer": "No relevant source context found in the knowledge database.", "sources": []}
-
-    # ── 7. Build grounded context and resolve document metadata ───────────────
-    context_str, sources = _get_grounded_context_and_sources(matching_chunks)
     selected_model = _get_selected_rag_model()
 
     # ── 8. Generate answer ────────────────────────────────────────────────────
@@ -441,14 +470,7 @@ def _stream_query_rag_events(
     """
     import json
 
-    from extractor import surreal_db
-
-    query_cleaned = query.strip()
-    query_hash = hashlib.sha256(query_cleaned.lower().encode("utf-8")).hexdigest()
-    user_part = actor_id or (str(user.id) if (user and user.is_authenticated) else "guest")
-    allowed_uuids = _get_allowed_doc_uuids(user, document_ids, actor_id=actor_id)
-    scope_part = f"{user_part}:{_rag_scope_key(allowed_uuids)}"
-    cache_key = f"{surreal_db.RAG_SEARCH_CACHE_PREFIX}{scope_part}:{query_hash}"
+    query_cleaned, scope_part, cache_key, allowed_uuids = _rag_request_context(query, document_ids, user, actor_id)
 
     # 1. Exact-match KV cache lookup
     cached_result = _lookup_kv_cache(cache_key, user, document_ids, actor_id=actor_id, allowed_uuids=allowed_uuids)
@@ -480,9 +502,9 @@ def _stream_query_rag_events(
     rag_memory.enqueue_user_preference_memory(user, actor_id, query_cleaned)
 
     user_memories_block = rag_memory.fetch_user_memories_block(user, query_embedding, actor_id=actor_id)
-    _ensure_chunks_loaded(allowed_uuids)
-
-    matching_chunks = _retrieve_matching_chunks(query_embedding, query_cleaned, allowed_uuids, top_k)
+    matching_chunks, context_str, sources = _retrieve_grounded_context(
+        query_embedding, query_cleaned, allowed_uuids, top_k
+    )
 
     if matching_chunks is None:
         yield f"data: {json.dumps({'error': 'Search is temporarily unavailable. Please retry.'})}\n\n"
@@ -490,8 +512,6 @@ def _stream_query_rag_events(
     if not matching_chunks:
         yield f"data: {json.dumps({'error': 'No relevant source context found in the knowledge database.'})}\n\n"
         return
-
-    context_str, sources = _get_grounded_context_and_sources(matching_chunks)
 
     # Send initial event with grounded sources
     yield f"data: {json.dumps({'sources': sources})}\n\n"
