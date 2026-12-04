@@ -154,16 +154,16 @@ class DashboardReliabilityTests(TestCase):
         try:
             with (
                 patch.object(
-                    tasks,
+                    tasks.tasks_core,
                     "_get_doc_info_stage1",
                     return_value=(surreal_db.get_document(str(doc.uuid)), "txt", str(doc.uuid)),
                 ),
                 patch.object(
-                    tasks,
+                    tasks.tasks_core,
                     "_acquire_stage1_raw_markdown",
                     return_value=("content", "TEXT", 1, Decimal("0"), 0, 0),
                 ),
-                patch.object(tasks, "broadcast_status_change") as broadcast,
+                patch.object(tasks.tasks_core, "broadcast_status_change") as broadcast,
             ):
                 tasks._run_extraction_stage("unused", str(doc.uuid))
         finally:
@@ -182,14 +182,16 @@ class DashboardReliabilityTests(TestCase):
         )
         with (
             patch.object(
-                tasks,
+                tasks.tasks_core,
                 "_get_doc_info_stage1",
                 return_value=(surreal_db.get_document(str(doc.uuid)), "txt", str(doc.uuid)),
             ),
             patch.object(
-                tasks, "_acquire_stage1_raw_markdown", return_value=("content", "TEXT", 1, Decimal("0"), 0, 0)
+                tasks.tasks_core,
+                "_acquire_stage1_raw_markdown",
+                return_value=("content", "TEXT", 1, Decimal("0"), 0, 0),
             ),
-            patch.object(tasks, "broadcast_status_change") as broadcast,
+            patch.object(tasks.tasks_core, "broadcast_status_change") as broadcast,
         ):
             tasks._run_extraction_stage("unused", str(doc.uuid))
 
@@ -309,13 +311,13 @@ class DurableDeliveryTests(SimpleTestCase):
         from extractor import tasks
 
         with (
-            patch.object(tasks, "check_pipeline_active", return_value=True),
-            patch.object(tasks, "enforce_monthly_budget"),
-            patch.object(tasks, "_run_extraction_stage", return_value={}),
-            patch.object(tasks, "run_refinement_stage", return_value={}),
-            patch.object(tasks, "run_chunking_stage", return_value=None),
-            patch.object(tasks, "log_audit_event") as audit,
-            patch.object(tasks, "_handle_stage_failure") as failure,
+            patch.object(tasks.tasks_core, "check_pipeline_active", return_value=True),
+            patch.object(tasks.tasks_core, "enforce_monthly_budget"),
+            patch.object(tasks.tasks_core, "_run_extraction_stage", return_value={}),
+            patch.object(tasks.tasks_core, "run_refinement_stage", return_value={}),
+            patch.object(tasks.tasks_core, "run_chunking_stage", return_value=None),
+            patch.object(tasks.tasks_core, "log_audit_event") as audit,
+            patch.object(tasks.tasks_core, "_handle_stage_failure") as failure,
         ):
             self.assertFalse(tasks._run_pipeline_stages({}, "/unused", "doc-1"))
         audit.assert_not_called()

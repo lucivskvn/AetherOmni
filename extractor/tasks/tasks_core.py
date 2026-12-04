@@ -1,0 +1,779 @@
+"""
+KORDA Async Worker Task Orchestration
+
+Pipeline: Stage 1 (Gemini Multimodal OCR) → Stage 2 (Editorial Refinement)
+          → Stage 3 (SurrealDB Semantic Chunking + Vector Embeddings)
+
+All task functions receive a `payload` dict (as dispatched by cloud_tasks.enqueue).
+The task_handlers.TASK_REGISTRY maps task_name → function.
+
+This module holds the orchestration bodies; ``extractor.tasks`` re-exports the
+surface so existing ``extractor.tasks.*`` imports and ``mock.patch`` targets
+keep resolving.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import tempfile
+import traceback
+from decimal import Decimal
+from typing import Any, cast
+
+from django.conf import settings
+from django.utils import timezone
+
+from extractor import surreal_db
+from extractor.document_chunking import build_chunk_payload, chunk_document_semantically
+from extractor.document_projection import resolve_user_by_id
+from extractor.document_record import DocumentRecord
+from extractor.file_ingest import (
+    convert_csv_local_to_markdown,
+    convert_excel_local_to_markdown,
+    convert_json_local_to_markdown,
+    convert_pdf_local_to_markdown,
+    convert_txt_local_to_markdown,
+)
+from extractor.llm_gateway import enforce_monthly_budget
+from extractor.llm_stages import run_stage1_multimodal_ocr
+from extractor.models import AuditAction, DocumentStatus
+from extractor.rag_embeddings import generate_surreal_embeddings
+from extractor.surreal.surreal_offline_store import is_offline
+from extractor.task_state import IN_FLIGHT_STATUSES, PENDING_OPERATION, TaskPayload, document_task_name
+from extractor.tasks.tasks_parsing import (
+    chunk_size_for_language,
+    determine_actual_page_count,
+    extract_cached_ocr,
+    fallback_doc_type,
+    ocr_cache_key,
+)
+from extractor.tasks.tasks_pipeline import (
+    check_pipeline_active,
+    get_field_value,
+    run_chunking_stage,
+    run_refinement_stage,
+    start_pipeline_heartbeat,
+)
+from extractor.utils import AuditEvent, broadcast_status_change, log_audit_event
+
+logger = logging.getLogger(__name__)
+
+
+def _fail_document(doc_uuid: str, error_message: str, details: str, log_audit: bool = True) -> None:
+    """
+    Handles pipeline failures atomically: sets status=FAILED, saves error log,
+    optionally writes AuditLog, and broadcasts the status change over Supabase Realtime.
+    """
+    doc = surreal_db.get_document(doc_uuid)
+    if not doc:
+        logger.error("[Worker] Cannot fail document %s — does not exist.", doc_uuid)
+        return
+
+    # Status-guarded write: a stage may have already reached a terminal state
+    # (e.g. COMPLETED) before a post-completion audit/broadcast error surfaced
+    # here. Never flap a terminal document back to FAILED.
+    failed = surreal_db.update_document_if_status(
+        doc_uuid,
+        {"status": DocumentStatus.FAILED, "error_message": error_message},
+        allowed_statuses=IN_FLIGHT_STATUSES,
+    )
+    if failed is None:
+        logger.info(
+            "[Worker] Document %s already in a terminal state; skipping FAILED write for: %s",
+            doc_uuid,
+            details,
+        )
+        return
+
+    if log_audit:
+        uploaded_by_id = doc.get("uploaded_by_id")
+        user = resolve_user_by_id(uploaded_by_id)
+        log_audit_event(
+            AuditEvent(
+                action=AuditAction.EXTRACTION_FAILED,
+                user=user,
+                actor_id=uploaded_by_id,
+                document=doc,
+                details=details,
+            )
+        )
+
+    # Broadcast failure outside transaction
+    try:
+        broadcast_status_change(doc_uuid, DocumentStatus.FAILED, owner_id=doc.get("uploaded_by_id"))
+    except Exception as exc:
+        logger.debug("[Worker] Failed to broadcast status failure: %s", exc)
+
+
+def _user_facing_stage_error(stage_name: str, exc: Exception) -> str:
+    """Bounded, user-safe failure summary — full tracebacks stay in logs only."""
+    return f"{stage_name} failed: {exc!s}"[:500]
+
+
+def _handle_stage_failure(doc_uuid: str, stage_name: str, exception: Exception) -> None:
+    """Centralised failure handler — logs traceback and delegates to _fail_document."""
+    err_msg = traceback.format_exc()
+    logger.error(
+        "[Worker] %s failed for document %s:\n%s",
+        stage_name,
+        doc_uuid,
+        err_msg,
+    )
+    _fail_document(
+        doc_uuid,
+        error_message=_user_facing_stage_error(stage_name, exception),
+        details=f"{stage_name} process failed: {exception!s}",
+    )
+
+
+def _budget_gate(doc_uuid: str, stage: str) -> bool:
+    """Fail the document if the monthly budget is breached before a pipeline stage."""
+    try:
+        enforce_monthly_budget()
+    except Exception as budget_err:
+        logger.warning("[Worker] Mid-pipeline budget limit breached before %s: %s", stage, budget_err)
+        _fail_document(
+            doc_uuid,
+            error_message=f"Mid-Pipeline Budget Capped Halt: {budget_err!s}",
+            details=f"{stage} budget breach: {budget_err!s}",
+        )
+        return False
+    return True
+
+
+def _prepare_document_for_processing(doc_uuid: str) -> DocumentRecord | None:
+    """
+    Lock document row and transition status to EXTRACTING.
+    Returns None if document is already finalised, doesn't exist, or budget is exceeded.
+    """
+    doc = surreal_db.claim_document_for_processing(doc_uuid)
+    if not doc:
+        logger.info("[Worker] Document %s is not pending or is already claimed. Skipping.", doc_uuid)
+        return None
+
+    try:
+        enforce_monthly_budget()
+    except Exception as budget_err:
+        _fail_document(
+            doc_uuid,
+            error_message=f"Budget Capped Halt: {budget_err!s}",
+            details=f"Pipeline halted before start due to budget breach: {budget_err!s}",
+        )
+        return None
+
+    uploaded_by_id = doc.get("uploaded_by_id")
+    user = resolve_user_by_id(uploaded_by_id)
+
+    log_audit_event(
+        AuditEvent(
+            action=AuditAction.EXTRACTION_START,
+            user=user,
+            actor_id=uploaded_by_id,
+            document=doc,
+            details=f"Background curation pipeline started for '{doc.get('original_filename')}' (UUID: {doc_uuid}).",
+        )
+    )
+
+    try:
+        broadcast_status_change(doc_uuid, DocumentStatus.EXTRACTING, owner_id=doc.get("uploaded_by_id"))
+    except Exception as exc:
+        logger.debug("[Task/Prepare] Failed to broadcast EXTRACTING status: %s", exc)
+    return doc
+
+
+def _get_working_path(doc_or_id: Any, download: bool = True) -> str:
+
+    if is_offline():
+        return _get_working_path_offline(doc_or_id, download)
+    return _get_working_path_surreal(doc_or_id, download)
+
+
+def _as_doc_dict(doc: Any) -> DocumentRecord:
+    """Normalize a pipeline stage return value (model instance or dict) to a dict."""
+    if isinstance(doc, dict):
+        return cast(DocumentRecord, doc)
+    from extractor.surreal_db import model_to_dict
+
+    return model_to_dict(doc)
+
+
+def _resolve_offline_source_doc(doc_or_id: Any):
+    from extractor.models import SourceDocument
+
+    if isinstance(doc_or_id, SourceDocument):
+        return doc_or_id
+    if isinstance(doc_or_id, dict):
+        doc_id = doc_or_id.get("doc_uuid") or doc_or_id.get("id")
+    else:
+        doc_id = doc_or_id
+    try:
+        import uuid
+
+        try:
+            uuid.UUID(str(doc_id))
+            return SourceDocument.objects.get(uuid=doc_id)
+        except ValueError:
+            target_id_raw = getattr(doc_id, "id", doc_id)
+            return SourceDocument.objects.get(id=int(str(target_id_raw)))
+    except SourceDocument.DoesNotExist, ValueError:
+        raise ValueError(f"Document {doc_id} not found in SQLite")
+
+
+def _read_offline_file_bytes(doc_file) -> bytes:
+    try:
+        raw_open = getattr(doc_file, "open", None)
+        if callable(raw_open):
+            try:
+                with doc_file.open("rb") as f:
+                    res = f.read()
+                    if isinstance(res, (bytes, bytearray)):
+                        return bytes(res)
+            except Exception as open_err:
+                logger.debug("[Worker] Could not read via doc.file.open(): %s", open_err)
+        res = doc_file.read()
+        if isinstance(res, (bytes, bytearray)):
+            return bytes(res)
+        return b""
+    except Exception:
+        logger.exception("[Worker] Failed to read file from SQLite storage")
+        raise
+
+
+def _get_working_path_offline(doc_or_id: Any, download: bool) -> str:
+    doc = _resolve_offline_source_doc(doc_or_id)
+    if not download:
+        return ""
+    if not doc.file or not doc.file.name:
+        doc_ref_id = getattr(doc, "id", doc_or_id)
+        raise ValueError(f"Document {doc_ref_id} has no file attached")
+
+    content = _read_offline_file_bytes(doc.file)
+
+    ext = os.path.splitext(doc.file.name)[1]
+    fd, temp_path = tempfile.mkstemp(suffix=ext, prefix="offline_worker_")
+    with os.fdopen(fd, "wb") as f_out:
+        f_out.write(content)
+    return temp_path
+
+
+def _get_working_path_surreal(doc_or_id: Any, download: bool) -> str:
+    import urllib.parse
+
+    from extractor.gcs import get_gcs_bucket
+
+    doc: DocumentRecord | dict[Any, Any] | None
+    if isinstance(doc_or_id, dict):
+        doc = doc_or_id
+        doc_id = doc.get("doc_uuid") or str(doc.get("id", ""))
+    elif hasattr(doc_or_id, "doc_uuid"):
+        doc_id = str(doc_or_id.doc_uuid)
+        doc = surreal_db.get_document(doc_id)
+    else:
+        doc_id = str(doc_or_id)
+        doc = surreal_db.get_document(doc_id)
+
+    if not doc:
+        raise ValueError(f"Document {doc_id} not found in SurrealDB")
+    if not download:
+        return ""
+    file_reference = str(doc.get("file") or "").strip()
+    if not file_reference:
+        raise ValueError(f"Document {doc_id} has no GCS file URI")
+    bucket = get_gcs_bucket()
+    if file_reference.startswith("gs://"):
+        parsed = urllib.parse.urlparse(file_reference)
+        bucket_name = parsed.netloc
+        blob_name = parsed.path.lstrip("/")
+        if bucket.name != bucket_name:
+            raise ValueError(
+                f"Document {doc_id} is in bucket {bucket_name}, but worker is configured for {bucket.name}"
+            )
+    else:
+        # django-storages returns an object key from default_storage.save(), not
+        # a gs:// URI. Accept that canonical Django representation as well.
+        blob_name = file_reference.lstrip("/")
+    if not blob_name or blob_name.startswith("../"):
+        raise ValueError(f"Document {doc_id} has an invalid GCS object path")
+    blob = bucket.blob(blob_name)
+    if not blob.exists():
+        raise ValueError(f"Document {doc_id} GCS blob {blob_name} does not exist")
+    ext = os.path.splitext(blob_name)[1]
+    fd, temp_path = tempfile.mkstemp(suffix=ext, prefix="worker_")
+    os.close(fd)
+    blob.download_to_filename(temp_path)
+    return temp_path
+
+
+def _get_doc_info_stage1(document_id):
+
+    if is_offline():
+        from extractor.models import SourceDocument
+
+        try:
+            import uuid
+
+            try:
+                uuid.UUID(str(document_id))
+                doc = SourceDocument.objects.get(uuid=document_id)
+            except ValueError:
+                doc = SourceDocument.objects.get(id=int(document_id))
+        except SourceDocument.DoesNotExist, ValueError:
+            logger.exception("[Worker] Document ID/UUID %s not found in SQLite", document_id)
+            raise
+        return doc, doc.original_filename.lower(), doc.id
+    else:
+        doc = surreal_db.get_document(str(document_id))
+        if not doc:
+            raise ValueError(f"Document {document_id} not found in SurrealDB")
+        return doc, doc.get("original_filename", "").lower(), doc.get("doc_uuid")
+
+
+def _extract_existing_raw(
+    doc: Any, doc_id_display: str, working_path: str, lower_name: str
+) -> tuple[str, str, int, Decimal, int, int] | None:
+    existing_raw = (doc.get("raw_markdown") if isinstance(doc, dict) else getattr(doc, "raw_markdown", None)) or ""
+    if len(existing_raw.strip()) > 20:
+        logger.info("[Worker/Stage 1] Reusing existing raw_markdown for Document ID: %s", doc_id_display)
+        doc_type = (doc.get("document_type") if isinstance(doc, dict) else getattr(doc, "document_type", None)) or (
+            fallback_doc_type(lower_name)
+        )
+        page_cnt = (
+            doc.get("page_count") if isinstance(doc, dict) else getattr(doc, "page_count", 0)
+        ) or determine_actual_page_count(working_path, doc_type)
+        return existing_raw, doc_type, page_cnt, Decimal("0.0"), 0, 0
+    return None
+
+
+def _get_existing_or_cached_markdown(
+    doc: Any, file_hash: str, doc_id_display: str, working_path: str, lower_name: str
+) -> tuple[str, str, int, Decimal, int, int] | None:
+    existing_res = _extract_existing_raw(doc, doc_id_display, working_path, lower_name)
+    if existing_res:
+        return existing_res
+
+    cached_res = extract_cached_ocr(file_hash, working_path, lower_name, doc)
+    if cached_res:
+        return cached_res
+    return None
+
+
+def _acquire_stage1_raw_markdown(
+    working_path: str, lower_name: str, doc: Any, file_hash: str, doc_id_display: str
+) -> tuple[str, str, int, Decimal, int, int]:
+    """Helper to route document through cached, local, or multimodal OCR extraction."""
+
+    from extractor import surreal_db
+
+    cached_result = _get_existing_or_cached_markdown(doc, file_hash, doc_id_display, working_path, lower_name)
+    if cached_result:
+        return cached_result
+
+    if lower_name.endswith((".txt", ".md", ".markdown")):
+        raw_md = convert_txt_local_to_markdown(working_path)
+        return raw_md, "TXT", determine_actual_page_count(working_path, "TXT"), Decimal("0.0"), 0, 0
+
+    if lower_name.endswith(".csv"):
+        raw_md = convert_csv_local_to_markdown(working_path)
+        return raw_md, "CSV", determine_actual_page_count(working_path, "CSV"), Decimal("0.0"), 0, 0
+
+    if lower_name.endswith((".xlsx", ".xls")):
+        raw_md = convert_excel_local_to_markdown(working_path)
+        return raw_md, "EXCEL", determine_actual_page_count(working_path, "EXCEL"), Decimal("0.0"), 0, 0
+
+    if lower_name.endswith(".json"):
+        raw_md = convert_json_local_to_markdown(working_path)
+        return raw_md, "JSON", determine_actual_page_count(working_path, "JSON"), Decimal("0.0"), 0, 0
+
+    if lower_name.endswith(".pdf"):
+        # 1. Try zero-cost native digital text extraction first
+        local_pdf_text, pdf_pages = convert_pdf_local_to_markdown(working_path)
+        if local_pdf_text:
+            logger.info(
+                "[Worker/Stage 1] Extracted native digital text from PDF at $0.00 cost (Doc: %s, Pages: %d)",
+                doc_id_display,
+                pdf_pages,
+            )
+            return local_pdf_text, "PDF", pdf_pages, Decimal("0.0"), 0, 0
+
+    # Multimodal OCR fallback for scanned PDFs, images, and videos
+    doc_type = fallback_doc_type(lower_name)
+    if doc_type == "VIDEO":
+        logger.info(
+            "[Worker/Stage 1] Video ingestion for %s — token cost scales with duration; budget gate applies.",
+            doc_id_display,
+        )
+    from extractor.llm_gateway import MODEL_GEMINI_FLASH_LITE
+
+    ocr_res = run_stage1_multimodal_ocr(
+        working_path, model_name=getattr(settings, "GEMINI_MODEL_BATCH", MODEL_GEMINI_FLASH_LITE)
+    )
+    raw_md = ocr_res["raw_markdown"]
+    page_cnt = determine_actual_page_count(working_path, doc_type)
+
+    if file_hash and raw_md:
+        surreal_db.kv_cache_set(
+            ocr_cache_key(file_hash, doc),
+            {"raw_markdown": raw_md, "document_type": doc_type, "page_count": page_cnt},
+        )
+
+    return (
+        raw_md,
+        doc_type,
+        page_cnt,
+        Decimal(str(ocr_res["cost_usd"])),
+        ocr_res["input_tokens"],
+        ocr_res["output_tokens"],
+    )
+
+
+def _save_stage1_offline(document_id, fallback_doc, stage1_result):
+    """Persist Stage 1 output only while the locked offline row still belongs to this worker."""
+    from django.db.models import F
+
+    from extractor.models import SourceDocument
+    from extractor.surreal import surreal_documents
+
+    raw_markdown, doc_type_detected, page_count_detected, stage1_cost, input_tokens, output_tokens = stage1_result
+    try:
+        lookup = surreal_documents.offline_document_lookup(document_id)
+    except ValueError:
+        return fallback_doc, False
+
+    def conditional_update():
+        query = SourceDocument.objects.filter(**lookup, cancel_requested=False)
+        expected_task = document_task_name.get()
+        if expected_task:
+            query = query.filter(cloud_task_name=expected_task)
+        updated = query.update(
+            document_type=doc_type_detected,
+            page_count=page_count_detected,
+            raw_markdown=raw_markdown,
+            input_tokens=F("input_tokens") + input_tokens,
+            output_tokens=F("output_tokens") + output_tokens,
+            cost_usd=F("cost_usd") + stage1_cost,
+            status=DocumentStatus.REFINING,
+            updated_at=timezone.now(),
+        )
+        if updated != 1:
+            return fallback_doc, False
+        return SourceDocument.objects.get(**lookup), True
+
+    return surreal_documents.retry_sqlite_lock(conditional_update)
+
+
+def _run_extraction_stage(working_path: str, document_id: str | int) -> Any:
+    """Stage 1: OCR / local parsing."""
+    doc, lower_name, doc_id_display = _get_doc_info_stage1(document_id)
+    file_hash = (doc.get("file_hash") if isinstance(doc, dict) else getattr(doc, "file_hash", None)) or ""
+
+    stage1_result = _acquire_stage1_raw_markdown(working_path, lower_name, doc, file_hash, doc_id_display)
+
+    if is_offline():
+        doc_ref, saved = _save_stage1_offline(document_id, doc, stage1_result)
+        if saved:
+            owner_id = (
+                doc.get("uploaded_by_id")
+                if isinstance(doc, dict)
+                else (str(doc.uploaded_by_id) if getattr(doc, "uploaded_by_id", None) else None)
+            )
+            broadcast_status_change(str(doc_ref.uuid), DocumentStatus.REFINING, owner_id=owner_id)
+        return doc_ref
+
+    (
+        raw_markdown,
+        doc_type_detected,
+        page_count_detected,
+        stage1_cost,
+        stage1_input_tokens,
+        stage1_output_tokens,
+    ) = stage1_result
+    current_input = doc.get("input_tokens") or 0
+    current_output = doc.get("output_tokens") or 0
+    current_cost = doc.get("cost_usd") or 0.0
+
+    updated_data = {
+        "document_type": doc_type_detected,
+        "page_count": page_count_detected,
+        "raw_markdown": raw_markdown,
+        "input_tokens": current_input + stage1_input_tokens,
+        "output_tokens": current_output + stage1_output_tokens,
+        "cost_usd": float(Decimal(str(current_cost)) + stage1_cost),
+        "status": DocumentStatus.REFINING,
+    }
+    surreal_db.update_document(str(doc.get("doc_uuid")), updated_data)
+    broadcast_status_change(str(doc.get("doc_uuid")), DocumentStatus.REFINING, owner_id=doc.get("uploaded_by_id"))
+    return doc
+
+
+def _run_pipeline_stages(initial_doc: DocumentRecord, working_path: str, doc_uuid: str) -> bool:
+    initial_doc = _as_doc_dict(initial_doc)
+
+    logger.info("[Worker] Running pipeline stages for document: %s", initial_doc.get("original_filename"))
+
+    # Pre-Stage 1 check
+    if not check_pipeline_active(doc_uuid):
+        return False
+
+    # Stage 1
+    try:
+        doc = _as_doc_dict(_run_extraction_stage(working_path, doc_uuid))
+    except Exception as exc:
+        _handle_stage_failure(doc_uuid, "Stage 1", exc)
+        return False
+
+    # Check cancellation before budget & Stage 2
+    if not check_pipeline_active(doc_uuid):
+        return False
+
+    # Mid-pipeline budget circuit breaker
+    if not _budget_gate(doc_uuid, "Stage 2"):
+        return False
+
+    # Check cancellation before Stage 2
+    if not check_pipeline_active(doc_uuid):
+        return False
+
+    # Stage 2
+    try:
+        doc = _as_doc_dict(run_refinement_stage(doc.get("raw_markdown", ""), doc_uuid))
+    except Exception as exc:
+        _handle_stage_failure(doc_uuid, "Stage 2", exc)
+        return False
+
+    # Check cancellation before Stage 3
+    if not check_pipeline_active(doc_uuid):
+        return False
+
+    # Mid-pipeline budget circuit breaker before Stage 3 embedding
+    if not _budget_gate(doc_uuid, "Stage 3"):
+        return False
+
+    # Stage 3
+    try:
+        text_for_chunks = doc.get("refined_markdown") or doc.get("raw_markdown", "")
+        chunking_doc = run_chunking_stage(text_for_chunks, doc_uuid)
+        if chunking_doc is None:
+            return False
+        doc = chunking_doc
+        doc = _as_doc_dict(doc)
+
+        logger.info("[Worker] Pipeline completed successfully for UUID %s!", doc_uuid)
+
+        uploaded_by_id = doc.get("uploaded_by_id")
+        user = resolve_user_by_id(uploaded_by_id)
+
+        log_audit_event(
+            AuditEvent(
+                action=AuditAction.EXTRACTION_COMPLETED,
+                user=user,
+                actor_id=uploaded_by_id,
+                document=doc,
+                details=(
+                    f"Curation pipeline completed. Pages: {doc.get('page_count')}. "
+                    f"Cost: ${doc.get('cost_usd'):.6f} USD. "
+                    f"Tokens in: {doc.get('input_tokens')}, out: {doc.get('output_tokens')}."
+                ),
+            ),
+        )
+        return True
+    except Exception as exc:
+        _handle_stage_failure(doc_uuid, "Stage 3", exc)
+        return False
+
+
+def process_document_task(payload: TaskPayload) -> None:
+    """
+    Main pipeline handler: OCR → Refinement → Embedding.
+    Receives a Cloud Tasks payload dict with document_uuid or document_id.
+    """
+    doc_uuid = payload.get("document_uuid") or payload.get("document_id")
+    if not doc_uuid:
+        logger.error("[Worker] process_document_task called with missing document_uuid")
+        return
+
+    logger.info("[Worker] Starting processing pipeline for Document UUID: %s", doc_uuid)
+    try:
+        doc = _prepare_document_for_processing(doc_uuid)
+        if not doc:
+            return
+
+        heartbeat_stop = start_pipeline_heartbeat(doc_uuid)
+        temp_local_path = None
+        try:
+            temp_local_path = _get_working_path(doc)
+            _run_pipeline_stages(doc, temp_local_path, doc_uuid)
+        finally:
+            heartbeat_stop.set()
+            if temp_local_path and os.path.exists(temp_local_path):
+                try:
+                    os.unlink(temp_local_path)
+                except Exception as clean_err:
+                    logger.warning("[Worker] Error removing temp file %s: %s", temp_local_path, clean_err)
+
+    except Exception as exc:
+        err_msg = traceback.format_exc()
+        logger.exception("[Worker] Uncaught outer exception: %s", err_msg)
+        try:
+            _fail_document(
+                doc_uuid,
+                error_message=_user_facing_stage_error("Pipeline", exc),
+                details=f"Uncaught outer pipeline crash: {exc!s}",
+            )
+        except Exception as db_err:
+            logger.exception("[Worker] Double-fault! Could not save crash to DB: %s", db_err)
+            raise
+
+
+def _claim_for_reembedding(doc_uuid: str) -> DocumentRecord | None:
+    claimed = surreal_db.claim_document_for_reembedding(doc_uuid)
+    if not claimed:
+        logger.warning("[Worker] reembed_edited_document_task: failed to claim doc %s. Aborting.", doc_uuid)
+        return None
+
+    broadcast_status_change(doc_uuid, DocumentStatus.EMBEDDING, owner_id=claimed.get("uploaded_by_id"))
+    return claimed
+
+
+class _ChunkWriteFailedError(Exception):
+    """recreate_chunks raised; the previous chunk set may be partially replaced."""
+
+
+def _recreate_and_embed_chunks(doc_uuid: str, doc: DocumentRecord, chunks: list[str], existing_pages: int) -> int:
+    if not chunks:
+        # Same cancellation fence as the non-empty path: legacy deliveries may
+        # carry no cloud_task_name, so the delete must not run unfenced.
+        if not check_pipeline_active(doc_uuid):
+            logger.info("[Worker] Document %s cancelled during re-embedding, aborting.", doc_uuid)
+            return -1
+        # Edited content may chunk to nothing (e.g. emptied document). Purge the
+        # previous vectors anyway — otherwise stale chunks stay searchable.
+        try:
+            surreal_db.recreate_chunks(doc_uuid, [])
+        except Exception as exc:
+            raise _ChunkWriteFailedError(str(exc)) from exc
+        return max(0, existing_pages)
+
+    enforce_monthly_budget()
+    if not check_pipeline_active(doc_uuid):
+        logger.info("[Worker] Document %s deleted during re-embedding, aborting.", doc_uuid)
+        return -1
+
+    embeddings = generate_surreal_embeddings(chunks, model_name="text-embedding-004")
+    # Re-check after the embedding call: the document may have been deleted or
+    # cancelled while provider latency elapsed. Without this guard,
+    # recreate_chunks would write orphaned vector chunks for a dead document.
+    if not check_pipeline_active(doc_uuid):
+        logger.info("[Worker] Document %s deleted during re-embedding, aborting.", doc_uuid)
+        return -1
+    doc_language = doc.get("language") or ""
+    chunk_payloads = [
+        build_chunk_payload(i, ct, emb, doc_language) for i, (ct, emb) in enumerate(zip(chunks, embeddings))
+    ]
+    try:
+        surreal_db.recreate_chunks(doc_uuid, chunk_payloads)
+    except Exception as exc:
+        raise _ChunkWriteFailedError(str(exc)) from exc
+    return existing_pages if existing_pages > 0 else len(chunks)
+
+
+def reembed_edited_document_task(payload: TaskPayload) -> None:
+    """
+    Lightweight task to re-chunk and re-embed a document after manual user edits.
+    Explicitly purges old SurrealDB chunks before inserting new ones.
+    """
+    doc_uuid = payload.get("document_uuid") or payload.get("document_id")
+    if not doc_uuid:
+        logger.error("[Worker] reembed_edited_document_task called with missing document_uuid")
+        return
+
+    logger.info("[Worker] Re-embedding Document UUID: %s", doc_uuid)
+    try:
+        prior_doc = surreal_db.get_document(doc_uuid) or {}
+        prior_status = prior_doc.get("status")
+    except Exception:
+        logger.warning(
+            "[Worker] Failed to read prior status for re-embed of %s; continuing without it", doc_uuid, exc_info=True
+        )
+        prior_status = None
+    doc = _claim_for_reembedding(doc_uuid)
+    if not doc:
+        return
+
+    heartbeat_stop = start_pipeline_heartbeat(doc_uuid)
+    chunks_replaced = False
+    try:
+        from extractor.llm_gateway import BudgetExceededException
+
+        text_for_chunks = doc.get("refined_markdown") or doc.get("raw_markdown") or ""
+        chunk_size = chunk_size_for_language(doc.get("language") or "")
+        chunks = chunk_document_semantically(text_for_chunks, max_chunk_size=chunk_size)
+
+        existing_pages = get_field_value(doc, "page_count") or 0
+        try:
+            final_page_count = _recreate_and_embed_chunks(doc_uuid, doc, chunks, existing_pages)
+        except _ChunkWriteFailedError:
+            # recreate_chunks may have partially written; treat as replaced.
+            chunks_replaced = True
+            raise
+        chunks_replaced = final_page_count >= 0
+        if final_page_count < 0:
+            return
+
+        surreal_db.update_document(
+            doc_uuid, {"page_count": final_page_count, "status": DocumentStatus.COMPLETED, PENDING_OPERATION: ""}
+        )
+        logger.info("[Worker] Re-embedding successful for Document UUID: %s!", doc_uuid)
+        uploaded_by_id = doc.get("uploaded_by_id")
+        user = resolve_user_by_id(uploaded_by_id)
+        log_audit_event(
+            AuditEvent(
+                action=AuditAction.DOCUMENT_EDITED,
+                user=user,
+                actor_id=uploaded_by_id,
+                document=doc,
+                details=f"Re-embedding completed successfully for '{doc.get('original_filename')}' (Pages: {final_page_count}).",
+            )
+        )
+        broadcast_status_change(doc_uuid, DocumentStatus.COMPLETED, owner_id=doc.get("uploaded_by_id"))
+
+    except BudgetExceededException as exc:
+        logger.warning("[Worker] Budget exceeded during re-embedding for doc %s: %s", doc_uuid, exc)
+        _fail_document(
+            doc_uuid,
+            error_message=str(exc),
+            details=f"Budget Capped Halt: {exc!s}",
+            log_audit=True,
+        )
+    except Exception as exc:
+        _handle_reembed_failure(doc_uuid, doc, exc, prior_status, chunks_replaced)
+    finally:
+        heartbeat_stop.set()
+
+
+def _handle_reembed_failure(doc_uuid, doc, exc, prior_status, chunks_replaced) -> None:
+    logger.error("[Worker] Exception in re-embedding for %s", doc_uuid, exc_info=exc)
+    if prior_status == DocumentStatus.COMPLETED and not chunks_replaced:
+        # The previous chunk set is still intact (replacement never ran or
+        # was aborted before writing), so the document remains usable —
+        # restore COMPLETED instead of stranding a healthy doc as FAILED.
+        try:
+            surreal_db.update_document(
+                doc_uuid, {"status": DocumentStatus.COMPLETED, "error_message": "", PENDING_OPERATION: ""}
+            )
+            broadcast_status_change(doc_uuid, DocumentStatus.COMPLETED, owner_id=doc.get("uploaded_by_id"))
+        except Exception as restore_err:
+            logger.warning("[Worker] Failed to restore COMPLETED status for %s: %s", doc_uuid, restore_err)
+            _fail_document(
+                doc_uuid,
+                error_message=_user_facing_stage_error("Re-embedding", exc),
+                details=f"Re-embedding failed and status restore failed: {exc!s}",
+                log_audit=False,
+            )
+    else:
+        _fail_document(
+            doc_uuid,
+            error_message=_user_facing_stage_error("Re-embedding", exc),
+            details=f"Re-embedding failed: {exc!s}",
+            log_audit=True,
+        )

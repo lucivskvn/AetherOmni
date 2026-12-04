@@ -14,8 +14,8 @@ from extractor.models import SourceDocument
 class ReembeddingTestCase(TestCase):
     """Verifies that manually edited documents can be successfully re-chunked and re-embedded in the background."""
 
-    @patch("extractor.tasks.log_audit_event")
-    @patch("extractor.tasks.generate_surreal_embeddings")
+    @patch("extractor.tasks.tasks_core.log_audit_event")
+    @patch("extractor.tasks.tasks_core.generate_surreal_embeddings")
     @patch("extractor.surreal_db.recreate_chunks")
     def test_reembed_edited_document_task(self, mock_recreate, mock_embeddings, mock_log_audit):
         # Create a document in COMPLETED state
@@ -52,7 +52,7 @@ class ReembeddingTestCase(TestCase):
         event = mock_log_audit.call_args[0][0]
         self.assertEqual(event.action, "DOCUMENT_EDITED")
 
-    @patch("extractor.tasks.enforce_monthly_budget")
+    @patch("extractor.tasks.tasks_core.enforce_monthly_budget")
     @patch("extractor.surreal_db.recreate_chunks")
     def test_reembed_edited_document_budget_exceeded(self, mock_recreate, mock_budget):
         from extractor.llm_gateway import BudgetExceededException
@@ -76,8 +76,8 @@ class ReembeddingTestCase(TestCase):
         self.assertIn("Monthly budget limit reached", doc.error_message)
         mock_recreate.assert_not_called()
 
-    @patch("extractor.tasks.log_audit_event")
-    @patch("extractor.tasks.chunk_document_semantically", return_value=[])
+    @patch("extractor.tasks.tasks_core.log_audit_event")
+    @patch("extractor.tasks.tasks_core.chunk_document_semantically", return_value=[])
     @patch("extractor.surreal_db.recreate_chunks")
     def test_reembed_edited_document_purges_chunks_when_content_emptied(
         self, mock_recreate, _mock_chunk, _mock_log_audit
@@ -142,8 +142,8 @@ class ResilienceAndSafetyTestCase(TestCase):
             if os.path.exists(working_path):
                 os.unlink(working_path)
 
-    @patch("extractor.tasks.broadcast_status_change")
-    @patch("extractor.tasks._acquire_stage1_raw_markdown")
+    @patch("extractor.tasks.tasks_core.broadcast_status_change")
+    @patch("extractor.tasks.tasks_core._acquire_stage1_raw_markdown")
     def test_run_stage1_offline_broadcasts_refining_without_crashing(self, mock_acquire, mock_bcast):
         """Offline _run_extraction_stage gets a SourceDocument model, not a dict — the
         REFINING broadcast must not call .get() on it (AUD-397)."""
@@ -291,11 +291,11 @@ class ResilienceAndSafetyTestCase(TestCase):
         self.assertEqual(doc_refreshed.retry_count, 3)
         mock_enqueue.assert_not_called()
 
-    @patch("extractor.tasks.enforce_monthly_budget")
-    @patch("extractor.tasks._run_extraction_stage")
-    @patch("extractor.tasks._get_working_path")
-    @patch("extractor.tasks._prepare_document_for_processing")
-    @patch("extractor.tasks.run_refinement_stage")
+    @patch("extractor.tasks.tasks_core.enforce_monthly_budget")
+    @patch("extractor.tasks.tasks_core._run_extraction_stage")
+    @patch("extractor.tasks.tasks_core._get_working_path")
+    @patch("extractor.tasks.tasks_core._prepare_document_for_processing")
+    @patch("extractor.tasks.tasks_core.run_refinement_stage")
     def test_mid_pipeline_budget_circuit_breaker(self, mock_stage2, mock_prep, mock_working, mock_stage1, mock_check):
         from extractor.tasks import process_document_task
 
@@ -442,7 +442,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         # Confirm document 6 still exists.
         self.assertTrue(SourceDocument.objects.filter(id=doc6.id).exists())
 
-    @patch("extractor.tasks.enforce_monthly_budget")
+    @patch("extractor.tasks.tasks_core.enforce_monthly_budget")
     @patch("extractor.surreal_db.claim_document_for_processing")
     def test_prepare_document_skips_unclaimed_when_budget_exceeded(self, mock_claim, mock_budget):
         from extractor.llm_gateway import BudgetExceededException
@@ -457,9 +457,9 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         # Budget check shouldn't even be reached if document cannot be claimed
         mock_budget.assert_not_called()
 
-    @patch("extractor.tasks._run_extraction_stage")
-    @patch("extractor.tasks.run_refinement_stage")
-    @patch("extractor.tasks.run_chunking_stage")
+    @patch("extractor.tasks.tasks_core._run_extraction_stage")
+    @patch("extractor.tasks.tasks_core.run_refinement_stage")
+    @patch("extractor.tasks.tasks_core.run_chunking_stage")
     @patch("extractor.surreal_db.get_document")
     def test_pipeline_aborts_when_cancelled_or_deleted(self, mock_get_doc, mock_s3, mock_s2, mock_s1):
         from extractor.tasks import _run_pipeline_stages
