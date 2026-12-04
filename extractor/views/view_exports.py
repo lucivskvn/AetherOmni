@@ -11,7 +11,7 @@ from django.utils import timezone
 from django.views import View
 
 import extractor.views.view_common as view_common
-from extractor.export_generators import (
+from extractor.documents.export_generators import (
     generate_curated_csv_bundle,
     generate_curated_sqlite_bundle,
     generate_curated_zip_bundle,

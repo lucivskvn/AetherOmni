@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from django.core.exceptions import ValidationError
 
-from extractor.document_record import DocumentRecord
+from extractor.documents.document_record import DocumentRecord
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.utils import parse_datetime
 
@@ -198,6 +198,6 @@ def render_sanitized_markdown(markdown_text: str) -> str:
     """Render Markdown only after render_markdown_to_html applies HTML sanitization."""
     from django.utils.safestring import mark_safe
 
-    from extractor.file_markup import render_markdown_to_html
+    from extractor.documents.file_markup import render_markdown_to_html
 
     return mark_safe(render_markdown_to_html(markdown_text))  # nosec B308 B703 # nosem

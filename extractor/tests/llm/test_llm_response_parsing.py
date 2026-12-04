@@ -1,10 +1,10 @@
-"""Direct tests for extractor.llm_response_parsing pure helpers."""
+"""Direct tests for extractor.llm.llm_response_parsing pure helpers."""
 
 import json
 
 from django.test import SimpleTestCase
 
-from extractor import llm_response_parsing as lrp
+from extractor.llm import llm_response_parsing as lrp
 
 
 class ParseYamlBlockTests(SimpleTestCase):

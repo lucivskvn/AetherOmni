@@ -166,7 +166,7 @@ def main() -> int:
             _read(path)
             for path in sorted(
                 str(path.relative_to(ROOT))
-                for pattern in ("file_*.py", "export_*.py")
+                for pattern in ("file_*.py", "export_*.py", "documents/file_*.py", "documents/export_*.py")
                 for path in extractor_dir.glob(pattern)
             )
         )
@@ -301,7 +301,7 @@ def main() -> int:
     _require(
         errors,
         views,
-        ("class SaveSettingsView", "return self.request.user.is_superuser", "or not parsed.netloc"),
+        ("class SaveSettingsView", "is_superuser_only(self.request.user)", "or not parsed.netloc"),
         "Global settings must be superuser-only and accept only strict HTTPS origins.",
     )
     _require(

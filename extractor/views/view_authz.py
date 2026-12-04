@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 
 from extractor import surreal_db
-from extractor.document_projection import build_users_map, wrap_surreal_doc
+from extractor.documents.document_projection import build_users_map, wrap_surreal_doc
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
 

@@ -1,6 +1,6 @@
 from django.test import TestCase
 
-from extractor import file_markup
+from extractor.documents import file_markup
 
 
 class FileMarkupTestCase(TestCase):

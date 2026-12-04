@@ -3,9 +3,9 @@ from unittest.mock import MagicMock, patch
 
 from django.test import override_settings
 
-from extractor.rag import reciprocal_rank_fusion
-from extractor.rag_embeddings import generate_surreal_embeddings
-from extractor.rag_memory import _format_memories_block
+from extractor.rag.core import reciprocal_rank_fusion
+from extractor.rag.rag_embeddings import generate_surreal_embeddings
+from extractor.rag.rag_memory import _format_memories_block
 from extractor.surreal_db import search_chunks_bm25
 
 
@@ -44,13 +44,13 @@ class HybridRAGTestCase(TestCase):
 
     @patch("extractor.models.SystemSettings.get_or_create_settings", side_effect=RuntimeError("database unavailable"))
     def test_selected_rag_model_falls_back_when_settings_lookup_fails(self, _get_or_create_settings):
-        from extractor.rag import _get_selected_rag_model
+        from extractor.rag.core import _get_selected_rag_model
 
         self.assertEqual(_get_selected_rag_model(), "auto")
 
-    @patch("extractor.rag.generate_llm_content_unified")
+    @patch("extractor.rag.core.generate_llm_content_unified")
     def test_generate_rag_answer(self, mock_generate):
-        from extractor.rag import _generate_rag_answer
+        from extractor.rag.core import _generate_rag_answer
 
         mock_generate.return_value = "This is a verified RAG answer [Smith, 2026]."
         answer = _generate_rag_answer(
@@ -65,7 +65,7 @@ class HybridRAGTestCase(TestCase):
     def test_generate_deterministic_embedding(self):
         import math
 
-        from extractor.rag_embeddings import generate_deterministic_embedding
+        from extractor.rag.rag_embeddings import generate_deterministic_embedding
 
         vec1 = generate_deterministic_embedding("Surah Al-Fatiha verse 1")
         self.assertEqual(len(vec1), 768)
@@ -88,7 +88,7 @@ class HybridRAGTestCase(TestCase):
     def test_generate_deterministic_embedding_finite_floats(self):
         import math
 
-        from extractor.rag_embeddings import generate_deterministic_embedding
+        from extractor.rag.rag_embeddings import generate_deterministic_embedding
 
         vec = generate_deterministic_embedding("Legal contract clause analysis with vector embeddings.")
         self.assertEqual(len(vec), 768)
@@ -98,9 +98,9 @@ class HybridRAGTestCase(TestCase):
             self.assertFalse(math.isnan(elem))
             self.assertFalse(math.isinf(elem))
 
-    @patch("extractor.llm_gateway.execute_embed_content_with_fallback", side_effect=RuntimeError("API Quota Limit"))
+    @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback", side_effect=RuntimeError("API Quota Limit"))
     def test_fetch_missing_embeddings_fallback(self, mock_embed):
-        from extractor.rag_embeddings import _fetch_missing_embeddings
+        from extractor.rag.rag_embeddings import _fetch_missing_embeddings
 
         missing_indices = [0, 1]
         missing_texts = ["First chunk", "Second chunk"]
@@ -112,9 +112,9 @@ class HybridRAGTestCase(TestCase):
         mock_embed.assert_called_once()
 
     @override_settings(SURREALDB_OFFLINE=False)
-    @patch("extractor.llm_gateway.execute_embed_content_with_fallback", side_effect=RuntimeError("API Error"))
+    @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback", side_effect=RuntimeError("API Error"))
     def test_fill_missing_fallbacks_sentinel_online(self, mock_embed):
-        from extractor.rag_embeddings import _EMBEDDING_FAILED_SENTINEL, _fill_missing_fallbacks
+        from extractor.rag.rag_embeddings import _EMBEDDING_FAILED_SENTINEL, _fill_missing_fallbacks
 
         final_embeddings = [None]
         chunks_list = ["Failed chunk"]
@@ -123,22 +123,22 @@ class HybridRAGTestCase(TestCase):
         self.assertIsNone(final_embeddings[0])
 
     @override_settings(SURREALDB_OFFLINE=False)
-    @patch("extractor.rag_embeddings._lookup_cached_embeddings", return_value=([None], [0], ["Test chunk"]))
-    @patch("extractor.rag_embeddings._fetch_missing_embeddings", return_value={})
-    @patch("extractor.llm_gateway.execute_embed_content_with_fallback", side_effect=RuntimeError("API Error"))
+    @patch("extractor.rag.rag_embeddings._lookup_cached_embeddings", return_value=([None], [0], ["Test chunk"]))
+    @patch("extractor.rag.rag_embeddings._fetch_missing_embeddings", return_value={})
+    @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback", side_effect=RuntimeError("API Error"))
     def test_generate_surreal_embeddings_failed_sentinel(self, mock_embed, mock_fetch, mock_lookup):
-        from extractor.rag_embeddings import _EMBEDDING_FAILED_SENTINEL
+        from extractor.rag.rag_embeddings import _EMBEDDING_FAILED_SENTINEL
 
         embeddings = generate_surreal_embeddings(["Test chunk"])
         self.assertEqual(len(embeddings), 1)
         self.assertEqual(embeddings[0], _EMBEDDING_FAILED_SENTINEL)
 
     @override_settings(SURREALDB_OFFLINE=True)
-    @patch("extractor.llm_gateway.execute_embed_content_with_fallback")
+    @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")
     def test_fetch_missing_embeddings_empty_values_become_none(self, mock_embed):
         from types import SimpleNamespace
 
-        from extractor.rag_embeddings import _fetch_missing_embeddings
+        from extractor.rag.rag_embeddings import _fetch_missing_embeddings
 
         mock_embed.return_value = SimpleNamespace(
             embeddings=[SimpleNamespace(values=[]), SimpleNamespace(values=[0.1] * 768)]
@@ -149,11 +149,11 @@ class HybridRAGTestCase(TestCase):
         self.assertEqual(result[1], [0.1] * 768)
 
     @override_settings(SURREALDB_OFFLINE=False)
-    @patch("extractor.llm_gateway.execute_embed_content_with_fallback")
+    @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")
     def test_fill_missing_fallbacks_empty_values_become_sentinel(self, mock_embed):
         from types import SimpleNamespace
 
-        from extractor.rag_embeddings import _fill_missing_fallbacks
+        from extractor.rag.rag_embeddings import _fill_missing_fallbacks
 
         mock_embed.return_value = SimpleNamespace(embeddings=[SimpleNamespace(values=[])])
         final_embeddings = [None]
@@ -161,11 +161,11 @@ class HybridRAGTestCase(TestCase):
         self.assertIsNone(final_embeddings[0])
 
     @override_settings(SURREALDB_OFFLINE=False)
-    @patch("extractor.llm_gateway.execute_embed_content_with_fallback")
+    @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")
     def test_fill_missing_fallbacks_empty_embeddings_list_becomes_sentinel(self, mock_embed):
         from types import SimpleNamespace
 
-        from extractor.rag_embeddings import _EMBEDDING_FAILED_SENTINEL, _fill_missing_fallbacks
+        from extractor.rag.rag_embeddings import _EMBEDDING_FAILED_SENTINEL, _fill_missing_fallbacks
 
         # An empty embeddings list must not escape as IndexError/TypeError.
         mock_embed.return_value = SimpleNamespace(embeddings=[])
@@ -174,12 +174,12 @@ class HybridRAGTestCase(TestCase):
         self.assertEqual(final_embeddings[0], _EMBEDDING_FAILED_SENTINEL)
 
     @override_settings(SURREALDB_OFFLINE=False)
-    @patch("extractor.llm_gateway.execute_embed_content_with_fallback")
+    @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")
     def test_get_query_embedding_empty_values_raises(self, mock_embed):
         from types import SimpleNamespace
 
-        from extractor.llm_gateway import GeminiProcessingError
-        from extractor.rag import _get_query_embedding
+        from extractor.llm.llm_gateway import GeminiProcessingError
+        from extractor.rag.core import _get_query_embedding
 
         mock_embed.return_value = SimpleNamespace(embeddings=[SimpleNamespace(values=[])])
         # Provider failure must not surface as ValueError: the RAG view maps
@@ -187,9 +187,9 @@ class HybridRAGTestCase(TestCase):
         with self.assertRaises(GeminiProcessingError):
             _get_query_embedding("query")
 
-    @patch("extractor.rag._get_allowed_doc_uuids")
+    @patch("extractor.rag.core._get_allowed_doc_uuids")
     def test_rag_cache_lookups_forward_actor_id(self, mock_allowed_uuids):
-        from extractor.rag import _lookup_kv_cache, _lookup_semantic_cache
+        from extractor.rag.core import _lookup_kv_cache, _lookup_semantic_cache
 
         mock_allowed_uuids.return_value = ["allowed-uuid-1"]
         mock_db = MagicMock()
@@ -208,7 +208,7 @@ class HybridRAGTestCase(TestCase):
         with (
             patch("extractor.surreal_db.search_rag_cache_hnsw", mock_db.search_rag_cache_hnsw),
             patch("extractor.surreal_db.kv_cache_set"),
-            patch("extractor.rag._hydrate_source_from_uuid", return_value={}),
+            patch("extractor.rag.core._hydrate_source_from_uuid", return_value={}),
         ):
             res_sem = _lookup_semantic_cache(
                 "user_part", "cache_key", [0.1] * 768, None, ["doc-1"], actor_id="actor-123"
@@ -220,9 +220,9 @@ class HybridRAGTestCase(TestCase):
         """Pre-stream failures must surface as an SSE error event, not a dropped connection."""
         import json
 
-        from extractor.rag import stream_query_rag
+        from extractor.rag.core import stream_query_rag
 
-        with patch("extractor.rag._stream_query_rag_events", side_effect=RuntimeError("surreal down")):
+        with patch("extractor.rag.core._stream_query_rag_events", side_effect=RuntimeError("surreal down")):
             events = list(stream_query_rag(query="test", user=None))
 
         self.assertEqual(len(events), 1)
@@ -232,7 +232,7 @@ class HybridRAGTestCase(TestCase):
 
     def test_rag_scope_key_distinguishes_document_scopes(self):
         """Scoped and unscoped RAG searches must not share cache entries (AUD-154)."""
-        from extractor.rag import _rag_scope_key
+        from extractor.rag.core import _rag_scope_key
 
         self.assertEqual(_rag_scope_key(None), "all")
         self.assertEqual(_rag_scope_key(["b", "a"]), _rag_scope_key(["a", "b"]))

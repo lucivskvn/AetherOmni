@@ -30,7 +30,7 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
-from extractor.document_record import DocumentRecord
+from extractor.documents.document_record import DocumentRecord
 from extractor.oidc import verify_oidc_token
 from extractor.task_state import (
     CANCEL_REQUESTED,

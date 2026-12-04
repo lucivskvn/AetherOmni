@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 import httpx
 from django.test import TestCase, override_settings
 
-from extractor.llm_gateway import (
+from extractor.llm.llm_gateway import (
     BudgetExceededException,
     GeminiProcessingError,
     UnifiedResponse,
@@ -23,7 +23,7 @@ from extractor.llm_gateway import (
     is_rate_limit_error,
     parse_refinement_output,
 )
-from extractor.llm_stages import generate_query_embedding
+from extractor.llm.llm_stages import generate_query_embedding
 
 
 class LLMGatewayTestCase(TestCase):
@@ -32,7 +32,7 @@ class LLMGatewayTestCase(TestCase):
     def setUp(self):
         # The pricing-fetch negative-cache timestamp is module-global; reset it
         # so each test observes a clean fetch backoff window.
-        import extractor.llm_pricing as llm_pricing
+        import extractor.llm.llm_pricing as llm_pricing
 
         llm_pricing._pricing_fetch_failed_at = 0.0
 
@@ -60,9 +60,9 @@ class LLMGatewayTestCase(TestCase):
         self.assertGreater(cost, Decimal("0"))
         self.assertIsInstance(cost, Decimal)
 
-    @patch("extractor.llm_pricing.fetch_realtime_model_pricing")
+    @patch("extractor.llm.llm_pricing.fetch_realtime_model_pricing")
     def test_resolve_pricing_never_binds_paid_model_to_free_variant(self, mock_fetch):
-        from extractor.llm_gateway import resolve_realtime_pricing
+        from extractor.llm.llm_gateway import resolve_realtime_pricing
 
         mock_fetch.return_value = {
             "google/gemma-3-27b-it:free": {"prompt": Decimal("0"), "completion": Decimal("0")},
@@ -72,9 +72,9 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(prompt_rate, Decimal("0.000001"))
         self.assertEqual(completion_rate, Decimal("0.000002"))
 
-    @patch("extractor.llm_pricing.fetch_realtime_model_pricing")
+    @patch("extractor.llm.llm_pricing.fetch_realtime_model_pricing")
     def test_resolve_pricing_prefers_most_specific_soft_match(self, mock_fetch):
-        from extractor.llm_gateway import resolve_realtime_pricing
+        from extractor.llm.llm_gateway import resolve_realtime_pricing
 
         mock_fetch.return_value = {
             "google/gemini-3.5-flash-lite": {"prompt": Decimal("0.0000001"), "completion": Decimal("0.0000004")},
@@ -189,8 +189,8 @@ class LLMGatewayTestCase(TestCase):
         with self.assertRaises(BudgetExceededException):
             enforce_monthly_budget()
 
-    @patch("extractor.llm_pricing._get_cached_realtime_pricing", return_value=None)
-    @patch("extractor.llm_gateway.httpx.get")
+    @patch("extractor.llm.llm_pricing._get_cached_realtime_pricing", return_value=None)
+    @patch("extractor.llm.llm_gateway.httpx.get")
     def test_fetch_realtime_model_pricing_success(self, mock_httpx_get, mock_get_cached):
         mock_response = MagicMock()
         mock_response.status_code = 200
@@ -217,8 +217,8 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(pricing["google/gemini-2.5-flash"]["prompt"], Decimal("0.00000015"))
         self.assertEqual(pricing["google/gemini-2.5-flash"]["completion"], Decimal("0.00000060"))
 
-    @patch("extractor.llm_pricing._get_cached_realtime_pricing")
-    @patch("extractor.llm_gateway.httpx.get")
+    @patch("extractor.llm.llm_pricing._get_cached_realtime_pricing")
+    @patch("extractor.llm.llm_gateway.httpx.get")
     def test_fetch_realtime_model_pricing_cached(self, mock_httpx_get, mock_get_cached):
         cached_data = {"test-model": {"prompt": Decimal("0.001"), "completion": Decimal("0.002")}}
         mock_get_cached.return_value = cached_data
@@ -229,8 +229,8 @@ class LLMGatewayTestCase(TestCase):
         mock_httpx_get.assert_not_called()
         self.assertEqual(pricing, cached_data)
 
-    @patch("extractor.llm_pricing._get_cached_realtime_pricing", return_value=None)
-    @patch("extractor.llm_gateway.httpx.get", side_effect=httpx.HTTPError("Request failed"))
+    @patch("extractor.llm.llm_pricing._get_cached_realtime_pricing", return_value=None)
+    @patch("extractor.llm.llm_gateway.httpx.get", side_effect=httpx.HTTPError("Request failed"))
     def test_fetch_realtime_model_pricing_http_error(self, mock_httpx_get, mock_get_cached):
         pricing = fetch_realtime_model_pricing()
 
@@ -242,8 +242,8 @@ class LLMGatewayTestCase(TestCase):
         )
         self.assertIsNone(pricing)
 
-    @patch("extractor.llm_gateway.httpx.post")
-    @patch("extractor.llm_gateway._get_openrouter_api_key", return_value="test-key-123")
+    @patch("extractor.llm.llm_gateway.httpx.post")
+    @patch("extractor.llm.llm_gateway._get_openrouter_api_key", return_value="test-key-123")
     def test_call_openrouter_enforces_ssl_verification(self, mock_key, mock_post):
         mock_response = MagicMock()
         mock_response.json.return_value = {
@@ -262,17 +262,17 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(res.input_tokens, 10)
         self.assertEqual(res.output_tokens, 20)
 
-    @patch("extractor.llm_gateway.httpx.post", side_effect=Exception("Connection reset"))
-    @patch("extractor.llm_gateway._get_openrouter_api_key", return_value="test-key-123")
+    @patch("extractor.llm.llm_gateway.httpx.post", side_effect=Exception("Connection reset"))
+    @patch("extractor.llm.llm_gateway._get_openrouter_api_key", return_value="test-key-123")
     def test_call_openrouter_handles_exception(self, mock_key, mock_post):
         with self.assertRaises(GeminiProcessingError):
             _call_openrouter("Hello prompt", None, "openrouter/free")
 
     @patch("extractor.models.MonthlySpendLog.add_cost")
-    @patch("extractor.llm_gateway._stream_gemini_direct")
-    @patch("extractor.llm_gateway._determine_api_routing", return_value=("gemini-2.5-flash", False))
-    @patch("extractor.llm_gateway._resolve_model_name", return_value="gemini-2.5-flash")
-    @patch("extractor.llm_gateway._get_openrouter_api_key", return_value="")
+    @patch("extractor.llm.llm_gateway._stream_gemini_direct")
+    @patch("extractor.llm.llm_gateway._determine_api_routing", return_value=("gemini-2.5-flash", False))
+    @patch("extractor.llm.llm_gateway._resolve_model_name", return_value="gemini-2.5-flash")
+    @patch("extractor.llm.llm_gateway._get_openrouter_api_key", return_value="")
     def test_stream_unified_records_provider_usage_spend(
         self, mock_or_key, mock_resolve, mock_routing, mock_stream, mock_add_cost
     ):
@@ -302,10 +302,10 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(kwargs.get("out_tok"), 300)
 
     @patch("extractor.models.MonthlySpendLog.add_cost")
-    @patch("extractor.llm_gateway._stream_gemini_direct")
-    @patch("extractor.llm_gateway._determine_api_routing", return_value=("gemini-2.5-flash", False))
-    @patch("extractor.llm_gateway._resolve_model_name", return_value="gemini-2.5-flash")
-    @patch("extractor.llm_gateway._get_openrouter_api_key", return_value="")
+    @patch("extractor.llm.llm_gateway._stream_gemini_direct")
+    @patch("extractor.llm.llm_gateway._determine_api_routing", return_value=("gemini-2.5-flash", False))
+    @patch("extractor.llm.llm_gateway._resolve_model_name", return_value="gemini-2.5-flash")
+    @patch("extractor.llm.llm_gateway._get_openrouter_api_key", return_value="")
     def test_stream_unified_skips_spend_when_no_usage_metadata(
         self, mock_or_key, mock_resolve, mock_routing, mock_stream, mock_add_cost
     ):
@@ -317,7 +317,7 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(chunks, ["chunk"])
         mock_add_cost.assert_not_called()
 
-    @patch("extractor.llm_pricing.resolve_realtime_pricing", return_value=None)
+    @patch("extractor.llm.llm_pricing.resolve_realtime_pricing", return_value=None)
     def test_openrouter_cost_free_suffix_only(self, _mock_pricing):
         """Only genuine OpenRouter free markers yield $0; 'free' substrings in paid
         slugs must still bill so the monthly budget ledger stays honest."""
@@ -325,12 +325,12 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(calculate_openrouter_cost("vendor/model:free", 1000, 500), Decimal("0.0"))
         self.assertGreater(calculate_openrouter_cost("vendor/freedom-70b", 1000, 500), Decimal("0"))
 
-    @patch("extractor.llm_gateway.get_vertex_client_for_location")
-    @patch("extractor.llm_gateway._vertex_region_fallback_chain", lambda: ["r1", "r2"])
+    @patch("extractor.llm.llm_gateway.get_vertex_client_for_location")
+    @patch("extractor.llm.llm_gateway._vertex_region_fallback_chain", lambda: ["r1", "r2"])
     def test_stream_vertex_chain_aborts_after_partial_yield(self, mock_client_for):
         """A mid-stream region failure after yielding chunks must NOT fail over to
         the next region — that would restart generation and duplicate content."""
-        from extractor.llm_gateway import _try_stream_vertex_fallback_chain
+        from extractor.llm.llm_gateway import _try_stream_vertex_fallback_chain
 
         def flaky_stream():
             yield MagicMock(text="partial ", usage_metadata=None)
@@ -349,12 +349,12 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(chunks, ["partial "])
         good_client.models.generate_content_stream.assert_not_called()
 
-    @patch("extractor.llm_gateway._try_stream_ai_studio")
-    @patch("extractor.llm_gateway._try_stream_vertex_fallback_chain")
+    @patch("extractor.llm.llm_gateway._try_stream_ai_studio")
+    @patch("extractor.llm.llm_gateway._try_stream_vertex_fallback_chain")
     def test_stream_direct_aborts_fallback_after_partial_vertex_yield(self, mock_vertex, mock_studio):
         """If the Vertex chain already yielded chunks then failed, AI Studio must
         not restart the response and duplicate content for the client."""
-        from extractor.llm_gateway import _stream_gemini_direct
+        from extractor.llm.llm_gateway import _stream_gemini_direct
 
         def partial_then_fail(*_a, **_k):
             yield "partial "
@@ -375,7 +375,7 @@ class LLMGatewayTestCase(TestCase):
         self.assertFalse(is_quota_cap_error(Exception("429 RESOURCE_EXHAUSTED: rate limit")))
         self.assertFalse(is_quota_cap_error(Exception("quota")))
 
-    @patch("extractor.llm_gateway.time.sleep")
+    @patch("extractor.llm.llm_gateway.time.sleep")
     def test_execute_with_backoff_fails_fast_on_quota_cap(self, mock_sleep):
         calls = []
 
@@ -394,7 +394,7 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(_estimate_embedding_tokens([]), 0)
         self.assertEqual(_estimate_embedding_tokens(["", None]), 0)
 
-    @patch("extractor.llm_pricing.resolve_realtime_pricing", return_value=None)
+    @patch("extractor.llm.llm_pricing.resolve_realtime_pricing", return_value=None)
     def test_calculate_embedding_cost_static_fallback(self, _mock_pricing):
         # 1M estimated tokens at the default $0.15/1M rate.
         cost = calculate_embedding_cost("text-embedding-004", 1_000_000)
@@ -402,7 +402,7 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(calculate_embedding_cost("text-embedding-004", 0), Decimal("0"))
 
     @patch("extractor.models.MonthlySpendLog.add_cost", return_value=True)
-    @patch("extractor.llm_gateway.get_vertex_client_for_location")
+    @patch("extractor.llm.llm_gateway.get_vertex_client_for_location")
     def test_execute_embed_content_records_estimated_spend(self, mock_client_for, mock_add_cost):
         vertex_client = MagicMock()
         vertex_client.models.embed_content.return_value = MagicMock(embeddings=[MagicMock(values=[0.1] * 768)])
@@ -417,7 +417,7 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(kwargs["out_tok"], 0)
         self.assertGreater(_args[1], Decimal("0"))
 
-    @patch("extractor.llm_gateway.execute_embed_content_with_fallback")
+    @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")
     def test_generate_query_embedding_uses_fallback_chain(self, mock_embed):
         mock_embed.return_value = MagicMock(embeddings=[MagicMock(values=[0.5] * 768)])
 
@@ -428,13 +428,13 @@ class LLMGatewayTestCase(TestCase):
         _args, kwargs = mock_embed.call_args
         self.assertEqual(kwargs["contents"], ["what is the capital of France?"])
 
-    @patch("extractor.llm_gateway.execute_embed_content_with_fallback")
+    @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")
     def test_generate_query_embedding_rejects_wrong_dimension(self, mock_embed):
         mock_embed.return_value = MagicMock(embeddings=[MagicMock(values=[0.5, 0.25])])
 
         self.assertEqual(generate_query_embedding("query"), [])
 
-    @patch("extractor.llm_gateway.execute_embed_content_with_fallback", side_effect=RuntimeError("down"))
+    @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback", side_effect=RuntimeError("down"))
     def test_generate_query_embedding_degrades_to_empty(self, _mock_embed):
         self.assertEqual(generate_query_embedding("query"), [])
         self.assertEqual(generate_query_embedding("   "), [])

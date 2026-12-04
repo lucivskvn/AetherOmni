@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
 
-from extractor import quiz_studio
+from extractor.documents import quiz_studio
 from extractor.surreal import surreal_offline_store
 
 
@@ -41,7 +41,7 @@ class QuizStudioTests(SimpleTestCase):
         mock_client.models.generate_content.return_value = mock_response
 
         with (
-            patch("extractor.llm_stages.get_ocr_vertex_client", return_value=mock_client),
+            patch("extractor.llm.llm_stages.get_ocr_vertex_client", return_value=mock_client),
             patch("extractor.surreal_db.save_exam_items", return_value=1) as mock_save,
         ):
             items = quiz_studio.generate_and_persist_quiz(
@@ -230,7 +230,10 @@ class QuizStudioTests(SimpleTestCase):
         with (
             patch.object(view_common, "is_budget_exceeded", return_value=False),
             patch.object(view_common, "enforce_distributed_rate_limit", return_value=True),
-            patch("extractor.quiz_studio.generate_and_persist_quiz", side_effect=ValueError("Vertex unavailable")),
+            patch(
+                "extractor.documents.quiz_studio.generate_and_persist_quiz",
+                side_effect=ValueError("Vertex unavailable"),
+            ),
         ):
             unavail_resp = views.QuizGenerateAPIView.as_view()(unavail_req)
         self.assertEqual(unavail_resp.status_code, 503)

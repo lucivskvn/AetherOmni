@@ -1,11 +1,11 @@
-"""Direct tests for extractor.document_projection pure helpers."""
+"""Direct tests for extractor.documents.document_projection pure helpers."""
 
 from decimal import Decimal
 from types import SimpleNamespace
 
 from django.test import SimpleTestCase
 
-from extractor import document_projection
+from extractor.documents import document_projection
 
 
 class ExtractCleanDocUuidTests(SimpleTestCase):

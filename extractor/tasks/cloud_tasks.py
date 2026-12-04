@@ -25,7 +25,7 @@ from django.conf import settings
 from google.cloud import tasks_v2
 
 from extractor.deployment import get_gcp_project_details
-from extractor.document_record import DocumentRecord
+from extractor.documents.document_record import DocumentRecord
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import (
     CANCEL_REQUESTED,

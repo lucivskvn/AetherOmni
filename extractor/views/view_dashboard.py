@@ -16,7 +16,7 @@ from django.views.decorators.cache import never_cache
 import extractor.views.view_common as view_common
 from extractor import surreal_db
 from extractor.currency import format_localized_cost, get_locale_currency_details
-from extractor.document_record import DocumentRecord
+from extractor.documents.document_record import DocumentRecord
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.tenant_scope import surreal_document_visibility_clause

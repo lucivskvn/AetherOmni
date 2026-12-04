@@ -21,12 +21,12 @@ from django.conf import settings
 from django.utils import timezone
 
 from extractor import surreal_db
-from extractor.document_chunking import build_chunk_payload, chunk_document_semantically
-from extractor.document_record import ChunkRecord, DocumentRecord
-from extractor.llm_gateway import enforce_monthly_budget
-from extractor.llm_stages import run_stage2_editorial_refinement
+from extractor.documents.document_chunking import build_chunk_payload, chunk_document_semantically
+from extractor.documents.document_record import ChunkRecord, DocumentRecord
+from extractor.llm.llm_gateway import enforce_monthly_budget
+from extractor.llm.llm_stages import run_stage2_editorial_refinement
 from extractor.models import DocumentStatus
-from extractor.rag_embeddings import generate_surreal_embeddings
+from extractor.rag.rag_embeddings import generate_surreal_embeddings
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, document_task_name
 from extractor.tasks.stage_results import Stage2Result
 from extractor.tasks.tasks_parsing import chunk_size_for_language, parse_yaml_metadata, split_markdown_into_chunks
@@ -141,7 +141,7 @@ def _execute_stage2_chunks_refinement(raw_markdown: str, selected_model: str, fi
     stage2_input_tokens = 0
     stage2_output_tokens = 0
 
-    from extractor.llm_gateway import BudgetExceededException
+    from extractor.llm.llm_gateway import BudgetExceededException
 
     for idx, chunk in enumerate(chunks, 1):
         # Per-chunk budget gate: a single large document can contain dozens of

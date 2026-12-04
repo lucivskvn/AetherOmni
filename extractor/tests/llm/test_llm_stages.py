@@ -1,4 +1,4 @@
-"""Direct tests for the pure helpers in extractor.llm_stages."""
+"""Direct tests for the pure helpers in extractor.llm.llm_stages."""
 
 import json
 from types import SimpleNamespace
@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 from django.test import SimpleTestCase
 
-from extractor import llm_stages
+from extractor.llm import llm_stages
 
 
 class GetMimeTypeTests(SimpleTestCase):

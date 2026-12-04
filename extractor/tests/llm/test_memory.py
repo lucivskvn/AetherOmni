@@ -4,8 +4,8 @@ from unittest.mock import MagicMock, patch
 from django.test import TestCase
 
 from extractor.models import SourceDocument, SystemSettings
-from extractor.rag import query_semantic_knowledge_rag
-from extractor.rag_memory import is_preference_signal
+from extractor.rag.core import query_semantic_knowledge_rag
+from extractor.rag.rag_memory import is_preference_signal
 
 
 class MultiModelMemoryCachingTestCase(TestCase):
@@ -26,7 +26,7 @@ class MultiModelMemoryCachingTestCase(TestCase):
         self.assertFalse(is_preference_signal("what is the capital of Saudi Arabia?"))
         self.assertFalse(is_preference_signal("when was this book written?"))
 
-    @patch("extractor.llm_gateway._call_direct_gemini")
+    @patch("extractor.llm.llm_gateway._call_direct_gemini")
     def test_progressive_deprecation_fallback_chain(self, mock_direct_gemini):
         # We simulate a "Not Found" error for the first model attempt, triggering a fallback cascade
         mock_response = MagicMock()
@@ -42,9 +42,9 @@ class MultiModelMemoryCachingTestCase(TestCase):
             mock_response,
         ]
 
-        from extractor.llm_gateway import generate_llm_content_unified
+        from extractor.llm.llm_gateway import generate_llm_content_unified
 
-        with self.assertLogs("extractor.llm_gateway", level="WARNING") as log_capture:
+        with self.assertLogs("extractor.llm.llm_gateway", level="WARNING") as log_capture:
             result = generate_llm_content_unified(prompt="Hello", model_name="gemini-9.9-flash")
 
         self.assertEqual(result.text, "Grounded answer from stable fallback.")
@@ -58,8 +58,8 @@ class MultiModelMemoryCachingTestCase(TestCase):
             )
         )
 
-    @patch("extractor.llm_gateway._call_openrouter")
-    @patch("extractor.llm_gateway._call_direct_gemini")
+    @patch("extractor.llm.llm_gateway._call_openrouter")
+    @patch("extractor.llm.llm_gateway._call_direct_gemini")
     @patch("os.getenv")
     def test_cross_provider_429_failover(self, mock_getenv, mock_direct_gemini, mock_openrouter):
         # We simulate that the OPENROUTER_API_KEY is configured
@@ -76,9 +76,9 @@ class MultiModelMemoryCachingTestCase(TestCase):
         mock_response.model_used = "openrouter/free"
         mock_openrouter.return_value = mock_response
 
-        from extractor.llm_gateway import generate_llm_content_unified
+        from extractor.llm.llm_gateway import generate_llm_content_unified
 
-        with self.assertLogs("extractor.llm_gateway", level="WARNING"):
+        with self.assertLogs("extractor.llm.llm_gateway", level="WARNING"):
             result = generate_llm_content_unified(prompt="Hello", model_name="gemini-3.1-flash-lite")
 
         # Ensure it fell back successfully to OpenRouter free router
@@ -88,8 +88,8 @@ class MultiModelMemoryCachingTestCase(TestCase):
         self.assertTrue(mock_direct_gemini.call_count > 1)
         mock_openrouter.assert_called_once_with("Hello", None, "openrouter/free")
 
-    @patch("extractor.rag.generate_llm_content_unified")
-    @patch("extractor.llm_gateway.execute_embed_content_with_fallback")
+    @patch("extractor.rag.core.generate_llm_content_unified")
+    @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")
     @patch("extractor.surreal_db.kv_cache_get")
     @patch("extractor.surreal_db.kv_cache_set")
     @patch("extractor.surreal_db.search_rag_cache_hnsw")

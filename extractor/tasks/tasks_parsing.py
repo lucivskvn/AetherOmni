@@ -13,7 +13,7 @@ import re
 from decimal import Decimal
 from typing import Any
 
-from extractor.file_ingest import VIDEO_FILE_EXTENSIONS
+from extractor.documents.file_ingest import VIDEO_FILE_EXTENSIONS
 from extractor.tasks.stage_results import Stage1Result
 
 logger = logging.getLogger(__name__)

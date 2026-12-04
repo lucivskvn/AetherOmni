@@ -14,7 +14,9 @@ from typing import Any, cast
 
 from django.conf import settings
 
-from extractor import compiler, llm_gateway, llm_stages, surreal_db
+from extractor import surreal_db
+from extractor.documents import compiler
+from extractor.llm import llm_gateway, llm_stages
 from extractor.surreal.surreal_exam import (
     FIELD_DISTRACTOR_RATIONALES,
     SUPPORTED_DIFFICULTIES,

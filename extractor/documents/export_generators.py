@@ -32,8 +32,8 @@ from typing import Any, NamedTuple
 
 from django.utils.text import slugify
 
-from extractor.document_record import ChunkRecord
-from extractor.file_markup import build_yaml_frontmatter, get_doc_field_str
+from extractor.documents.document_record import ChunkRecord
+from extractor.documents.file_markup import build_yaml_frontmatter, get_doc_field_str
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
 
@@ -219,7 +219,7 @@ def _get_offline_docs(document_ids, user):
 
 
 def _surreal_doc_to_export(raw_doc, user, actor_id: str | None, users_map):
-    from extractor.document_projection import wrap_surreal_doc
+    from extractor.documents.document_projection import wrap_surreal_doc
     from extractor.models import DocumentStatus
 
     if not raw_doc or raw_doc.get("status") != DocumentStatus.COMPLETED:
@@ -242,7 +242,7 @@ def _surreal_doc_to_export(raw_doc, user, actor_id: str | None, users_map):
 
 def _get_surreal_docs(document_ids, user, actor_id: str | None = None):
     from extractor import surreal_db
-    from extractor.document_projection import build_users_map
+    from extractor.documents.document_projection import build_users_map
 
     docs_list = []
     raw_docs = surreal_db.get_documents(document_ids)
@@ -401,7 +401,7 @@ def _build_sft_pair(doc_info: _SftDocInfo, chunk_item: ChunkRecord) -> dict[str,
 
 def _offline_doc_chunks(doc: Any) -> list[ChunkRecord]:
     """Re-chunk an offline document's markdown into export payloads (unbounded)."""
-    from extractor.document_chunking import build_chunk_payload, chunk_document_semantically
+    from extractor.documents.document_chunking import build_chunk_payload, chunk_document_semantically
 
     content = (
         getattr(doc, "refined_markdown", None)

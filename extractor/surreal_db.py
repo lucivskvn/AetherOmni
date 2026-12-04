@@ -35,7 +35,7 @@ from surrealdb.connections.async_ws import AsyncWsSurrealConnection
 # parameters with the union, not the factory function.
 _SurrealConnection = AsyncEmbeddedSurrealConnection | AsyncWsSurrealConnection | AsyncHttpSurrealConnection
 
-from extractor.document_record import DocumentRecord, SystemSettingsRecord
+from extractor.documents.document_record import DocumentRecord, SystemSettingsRecord
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, document_task_name as document_task_name
 

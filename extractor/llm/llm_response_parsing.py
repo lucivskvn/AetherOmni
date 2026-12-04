@@ -2,7 +2,7 @@
 Q&A JSON object extraction/repair.
 
 Pure string-parsing helpers extracted from ``llm_gateway``; that module
-re-exports them so ``extractor.llm_gateway.X`` imports and patch targets
+re-exports them so ``extractor.llm.llm_gateway.X`` imports and patch targets
 keep working.
 """
 

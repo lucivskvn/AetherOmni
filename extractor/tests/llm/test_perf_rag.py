@@ -2,7 +2,7 @@ from unittest.mock import patch
 
 from django.test import TestCase
 
-from extractor.rag_chunks import ensure_document_chunks_loaded
+from extractor.rag.rag_chunks import ensure_document_chunks_loaded
 
 
 class RagPerformanceTestCase(TestCase):
@@ -54,7 +54,7 @@ class RagPerformanceTestCase(TestCase):
         from django.contrib.auth import get_user_model
 
         from extractor.models import UserMemory
-        from extractor.rag_memory import _sync_postgres_memories_to_surreal
+        from extractor.rag.rag_memory import _sync_postgres_memories_to_surreal
 
         User = get_user_model()
         user = User.objects.create_user(username="testsyncuser", password="password")

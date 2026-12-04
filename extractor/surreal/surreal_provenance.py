@@ -15,7 +15,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, cast
 
-from extractor.document_record import AnchorRecord, CrystalRecord, SourceRecord
+from extractor.documents.document_record import AnchorRecord, CrystalRecord, SourceRecord
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline
 

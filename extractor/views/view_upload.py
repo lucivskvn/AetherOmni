@@ -15,8 +15,8 @@ from django.views import View
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
-from extractor.document_record import DocumentRecord
-from extractor.file_ingest import (
+from extractor.documents.document_record import DocumentRecord
+from extractor.documents.file_ingest import (
     ALLOWED_UPLOAD_EXTENSIONS,
     VIDEO_FILE_EXTENSIONS,
     calculate_file_sha256,

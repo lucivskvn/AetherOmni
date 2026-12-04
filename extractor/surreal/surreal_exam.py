@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, TypedDict, cast
 
-from extractor.document_record import AnchorRecord, AttemptRecord, ExamItemRecord
+from extractor.documents.document_record import AnchorRecord, AttemptRecord, ExamItemRecord
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline
 

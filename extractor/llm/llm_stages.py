@@ -3,7 +3,7 @@
 Holds the multimodal OCR / editorial-refinement entry points, Vertex content
 preparation and fallback execution, anchor extraction, and query embeddings.
 Shared gateway primitives are reached through ``_llm`` module-attribute access
-so ``mock.patch("extractor.llm_gateway.<name>")`` targets keep intercepting
+so ``mock.patch("extractor.llm.llm_gateway.<name>")`` targets keep intercepting
 calls at runtime. Callers import stage functions from this module directly;
 ``llm_gateway`` no longer re-exports them.
 """
@@ -21,10 +21,10 @@ from google import genai
 from google.genai import types
 from google.genai.errors import APIError  # noqa: F401
 
-from extractor import llm_gateway as _llm
-from extractor.file_ingest import VIDEO_FILE_EXTENSIONS
-from extractor.llm_pricing import calculate_gemini_cost, record_llm_spend, usage_token_counts
-from extractor.llm_response_parsing import parse_refinement_output
+from extractor.documents.file_ingest import VIDEO_FILE_EXTENSIONS
+from extractor.llm import llm_gateway as _llm
+from extractor.llm.llm_pricing import calculate_gemini_cost, record_llm_spend, usage_token_counts
+from extractor.llm.llm_response_parsing import parse_refinement_output
 
 logger = logging.getLogger(__name__)
 

@@ -10,7 +10,7 @@ from django.views.generic import TemplateView as _TemplateView
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
-from extractor.document_record import CrystalRecord
+from extractor.documents.document_record import CrystalRecord
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
@@ -49,7 +49,7 @@ class StrictLibrarianAPIView(LoginRequiredMixin, View):
     """Zero-LLM Strict Librarian Mode returning verbatim anchors + deterministic coordinates."""
 
     def post(self, request):
-        from extractor import rag
+        from extractor.rag import core as rag
 
         body, err = view_common.parse_json_dict_body(request)
         if err is not None or body is None:
@@ -82,7 +82,7 @@ class QuizStudioView(LoginRequiredMixin, _TemplateView):
     template_name = "extractor/quiz_runner.html"
 
     def get_context_data(self, **kwargs):
-        from extractor import quiz_studio
+        from extractor.documents import quiz_studio
 
         ctx = super().get_context_data(**kwargs)
         actor_id = view_common.get_request_actor_id(self.request)
@@ -105,7 +105,7 @@ class QuizGenerateAPIView(LoginRequiredMixin, View):
     def post(self, request):
         from google.genai.errors import APIError
 
-        from extractor import quiz_studio
+        from extractor.documents import quiz_studio
 
         body, err = view_common.parse_json_dict_body(request)
         if err is not None or body is None:
@@ -158,7 +158,7 @@ class QuizSubmitAPIView(LoginRequiredMixin, View):
     """Grade Mock Exam submission at zero LLM cost and return Cited Review + Tombstone cards."""
 
     def post(self, request):
-        from extractor import quiz_studio
+        from extractor.documents import quiz_studio
 
         body, err = view_common.parse_json_dict_body(request)
         if err is not None or body is None:
@@ -246,7 +246,7 @@ class QuizExportMarkdownView(LoginRequiredMixin, View):
     """Export persistent exam items as a Markdown Exam Pack with toggleable Answer Key."""
 
     def get(self, request):
-        from extractor import quiz_studio
+        from extractor.documents import quiz_studio
 
         actor_id = view_common.get_request_actor_id(request)
         rl_key = f"quiz_export:{actor_id}"
@@ -342,7 +342,7 @@ class MarkdownCompileAPIView(LoginRequiredMixin, View):
     """Compile verified crystals & verbatim anchors into NotebookLM-optimized Markdown bundles."""
 
     def get(self, request):
-        from extractor import compiler
+        from extractor.documents import compiler
 
         actor_id = view_common.get_request_actor_id(request)
         rl_key = f"compile_md:{actor_id}"

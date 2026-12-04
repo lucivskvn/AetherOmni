@@ -8,8 +8,8 @@ from django.http import JsonResponse, StreamingHttpResponse
 from django.views import View
 
 import extractor.views.view_common as view_common
-from extractor.file_markup import render_markdown_to_html
-from extractor.rag import query_semantic_knowledge_rag
+from extractor.documents.file_markup import render_markdown_to_html
+from extractor.rag.core import query_semantic_knowledge_rag
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
@@ -133,7 +133,7 @@ class StreamQueryRAGView(LoginRequiredMixin, View):
         return None
 
     def get(self, request):
-        from extractor.rag import stream_query_rag
+        from extractor.rag.core import stream_query_rag
 
         query = request.GET.get("q", "").strip()[:1000]
         if not query:

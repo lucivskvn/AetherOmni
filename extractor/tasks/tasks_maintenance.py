@@ -20,7 +20,7 @@ from django.core.files.storage import default_storage
 from django.utils import timezone
 
 from extractor import surreal_db
-from extractor.document_projection import resolve_user_by_id
+from extractor.documents.document_projection import resolve_user_by_id
 from extractor.models import AuditAction, DocumentStatus, SourceDocument
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import (
@@ -463,7 +463,7 @@ def reap_stale_tasks(_payload: TaskPayload | None = None) -> int:
 
 def _record_memory_distill_spend(model_used: str, response: Any) -> None:
     """Persist token spend for the memory-distillation LLM call to the monthly ledger."""
-    from extractor.llm_gateway import record_llm_spend, usage_token_counts
+    from extractor.llm.llm_gateway import record_llm_spend, usage_token_counts
 
     usage = getattr(response, "usage_metadata", None)
     in_tok, out_tok = usage_token_counts(usage)
@@ -481,12 +481,12 @@ def store_user_memory_task(payload: TaskPayload) -> None:
         return
 
     from extractor import surreal_db
-    from extractor.llm_gateway import _resolve_model_name
-    from extractor.llm_stages import (
+    from extractor.llm.llm_gateway import _resolve_model_name
+    from extractor.llm.llm_stages import (
         _init_refinement_client,
         execute_generate_content_with_fallback,
     )
-    from extractor.rag_embeddings import generate_surreal_embeddings
+    from extractor.rag.rag_embeddings import generate_surreal_embeddings
 
     user = resolve_user_by_id(user_id)
     # In production, user_id is the persistent Supabase Auth subject UUID.
@@ -510,7 +510,7 @@ def store_user_memory_task(payload: TaskPayload) -> None:
     )
 
     client = _init_refinement_client()
-    from extractor.llm_gateway import MODEL_GEMINI_FLASH_LITE
+    from extractor.llm.llm_gateway import MODEL_GEMINI_FLASH_LITE
 
     model = _resolve_model_name(MODEL_GEMINI_FLASH_LITE)
 

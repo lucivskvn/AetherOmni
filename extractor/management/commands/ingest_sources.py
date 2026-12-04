@@ -8,8 +8,8 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
 
-from extractor.file_ingest import calculate_file_sha256
-from extractor.llm_gateway import BudgetExceededException, enforce_monthly_budget
+from extractor.documents.file_ingest import calculate_file_sha256
+from extractor.llm.llm_gateway import BudgetExceededException, enforce_monthly_budget
 from extractor.models import DocumentStatus, SourceDocument
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import PROCESS_DOCUMENT_TASK
@@ -118,7 +118,7 @@ class Command(BaseCommand):
 
     def _find_files(self, sources_dir):
         """Scan for supported document files."""
-        from extractor.file_ingest import ALLOWED_UPLOAD_EXTENSIONS
+        from extractor.documents.file_ingest import ALLOWED_UPLOAD_EXTENSIONS
 
         supported_extensions = {f".{ext}" for ext in ALLOWED_UPLOAD_EXTENSIONS}
         files_to_ingest = []

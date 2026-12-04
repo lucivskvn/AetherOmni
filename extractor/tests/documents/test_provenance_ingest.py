@@ -3,7 +3,10 @@ from unittest.mock import MagicMock, patch
 
 from django.test import RequestFactory, TestCase, override_settings
 
-from extractor import compiler, eventarc_gcs, llm_stages, rag
+from extractor import eventarc_gcs
+from extractor.documents import compiler
+from extractor.llm import llm_stages
+from extractor.rag import core as rag
 from extractor.surreal import surreal_offline_store
 
 
@@ -66,7 +69,7 @@ class ProvenanceIngestTests(TestCase):
         ]
         with (
             patch("extractor.surreal_db.search_anchors_hybrid", return_value=fake_anchors),
-            patch("extractor.llm_gateway.generate_llm_content_unified") as mock_llm,
+            patch("extractor.llm.llm_gateway.generate_llm_content_unified") as mock_llm,
         ):
             res = rag.strict_librarian_search("minInstanceCount", owner_id="u1", query_embedding=[0.1] * 768)
 
@@ -122,7 +125,7 @@ class ProvenanceIngestTests(TestCase):
     def test_oversized_crystal_split_preserves_markdown_structure(self):
         """Splitting an oversized section must keep line breaks — collapsing all
         whitespace destroys headings, blockquotes, and lists."""
-        from extractor.compiler import _split_oversized_section
+        from extractor.documents.compiler import _split_oversized_section
 
         section = "## Heading\n\n- item one\n- item two\n\n> quoted evidence\n" + "word " * 30
         chunks = _split_oversized_section(section, max_words=20)
@@ -135,7 +138,7 @@ class ProvenanceIngestTests(TestCase):
         self.assertIn("> quoted evidence", joined)
 
     def test_crystal_title_newlines_cannot_inject_headings(self):
-        from extractor.compiler import compile_markdown_bundles
+        from extractor.documents.compiler import compile_markdown_bundles
 
         bundles = compile_markdown_bundles(
             [
@@ -188,7 +191,7 @@ class ProvenanceIngestTests(TestCase):
             patch.object(eventarc_gcs, "verify_oidc_token", return_value=True) as mock_oidc,
             patch("extractor.surreal_db.upsert_source") as mock_upsert,
             patch(
-                "extractor.llm_stages.extract_anchors_from_gcs_uri",
+                "extractor.llm.llm_stages.extract_anchors_from_gcs_uri",
                 return_value={"title": "Arch Spec", "anchors": [{"quote": "Zero-copy URI."}]},
             ) as mock_extract,
             patch("extractor.surreal_db.create_anchors_with_provenance", return_value=1) as mock_create,
@@ -220,7 +223,7 @@ class ProvenanceIngestTests(TestCase):
 
         with (
             override_settings(DEBUG=True, GS_BUCKET_NAME="test-bucket"),
-            patch("extractor.llm_stages.extract_anchors_from_gcs_uri", return_value={"anchors": []}),
+            patch("extractor.llm.llm_stages.extract_anchors_from_gcs_uri", return_value={"anchors": []}),
             patch("extractor.surreal_db.upsert_source", return_value={"source_id": "user1:slug1"}),
         ):
             r1 = eventarc_gcs.EventarcGCSRawView.as_view()(
@@ -316,7 +319,7 @@ class ProvenanceIngestTests(TestCase):
                 self.assertIn("GCS Zero Copy", comp_resp.content.decode("utf-8"))
 
     def test_compiler_splits_oversized_single_crystal(self):
-        from extractor.compiler import compile_markdown_bundles
+        from extractor.documents.compiler import compile_markdown_bundles
 
         long_summary = " ".join(f"word{i}" for i in range(40))
         bundles = compile_markdown_bundles(
@@ -379,10 +382,10 @@ class ProvenanceIngestTests(TestCase):
         }
         with (
             override_settings(SURREALDB_OFFLINE=True),
-            patch("extractor.llm_gateway.enforce_monthly_budget", return_value=None),
+            patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
             patch("extractor.eventarc_gcs._record_korda_spend") as mock_spend,
             patch(
-                "extractor.llm_stages.extract_anchors_from_gcs_uri",
+                "extractor.llm.llm_stages.extract_anchors_from_gcs_uri",
                 return_value={
                     "anchors": [{"quote": "v1", "page_num": 1}],
                     "usage": {"input_tokens": 100, "output_tokens": 20, "cost_usd": 0.001},
@@ -406,14 +409,14 @@ class ProvenanceIngestTests(TestCase):
         import json
 
         from extractor import eventarc_gcs
-        from extractor.llm_gateway import BudgetExceededException
+        from extractor.llm.llm_gateway import BudgetExceededException
 
         payload = json.dumps(
             {"bucket": "korda-media", "name": "raw/ephemeral/u1/spec/doc.pdf", "contentType": "application/pdf"}
         ).encode("utf-8")
         request = self.factory.post("/internal/events/gcs-raw/", data=payload, content_type="application/json")
         with patch(
-            "extractor.llm_gateway.enforce_monthly_budget",
+            "extractor.llm.llm_gateway.enforce_monthly_budget",
             side_effect=BudgetExceededException("cap reached"),
         ):
             resp = eventarc_gcs.EventarcGCSRawView.as_view()(request)
@@ -424,7 +427,7 @@ class ProvenanceIngestTests(TestCase):
     def test_deferred_digitalization_reenqueues_on_budget_exceeded(self):
         """A deferred digitalization task must re-arm itself while the budget is still exhausted."""
         from extractor import eventarc_gcs
-        from extractor.llm_gateway import BudgetExceededException
+        from extractor.llm.llm_gateway import BudgetExceededException
 
         task_payload = {
             "bucket": "korda-media",

@@ -33,12 +33,12 @@ import uuid
 from collections.abc import Iterator
 from typing import Any
 
-from extractor import rag_chunks, rag_embeddings, rag_memory
-from extractor.llm_gateway import (
+from extractor.llm.llm_gateway import (
     generate_llm_content_unified,
     generate_llm_stream_unified,
     record_unified_response_spend,
 )
+from extractor.rag import rag_chunks, rag_embeddings, rag_memory
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
 
@@ -233,7 +233,7 @@ def _retrieve_matching_chunks(
 
 def _get_query_embedding(query_cleaned: str) -> list[float]:
 
-    from extractor.llm_gateway import GeminiProcessingError, execute_embed_content_with_fallback
+    from extractor.llm.llm_gateway import GeminiProcessingError, execute_embed_content_with_fallback
 
     try:
         query_emb_resp = execute_embed_content_with_fallback(model_name="text-embedding-004", contents=[query_cleaned])
@@ -758,7 +758,9 @@ def strict_librarian_search(
     doc_slug: str | None = None,
 ) -> dict[str, Any]:
     """Zero-LLM Strict Librarian Mode: returns verbatim evidence + deterministic coordinates."""
-    from extractor import compiler, llm_stages, surreal_db
+    from extractor import surreal_db
+    from extractor.documents import compiler
+    from extractor.llm import llm_stages
 
     if query_embedding is None:
         try:

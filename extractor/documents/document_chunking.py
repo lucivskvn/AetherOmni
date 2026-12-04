@@ -11,7 +11,7 @@ import re
 
 from django.utils.text import slugify
 
-from extractor.document_record import ChunkRecord
+from extractor.documents.document_record import ChunkRecord
 
 
 def _ingest_paragraph_into_chunks(

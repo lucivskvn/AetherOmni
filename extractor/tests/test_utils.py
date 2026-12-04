@@ -12,8 +12,8 @@ except ImportError:
     pass
 
 from extractor.currency import format_localized_cost, get_locale_currency_details
-from extractor.document_chunking import chunk_document_semantically
-from extractor.file_ingest import (
+from extractor.documents.document_chunking import chunk_document_semantically
+from extractor.documents.file_ingest import (
     calculate_file_sha256,
     convert_csv_local_to_markdown,
     convert_excel_local_to_markdown,
@@ -21,7 +21,7 @@ from extractor.file_ingest import (
     convert_pdf_local_to_markdown,
     convert_txt_local_to_markdown,
 )
-from extractor.llm_gateway import calculate_gemini_cost
+from extractor.llm.llm_gateway import calculate_gemini_cost
 from extractor.models import SourceDocument
 from extractor.utils import validate_url_scheme
 
@@ -254,8 +254,8 @@ class SemanticChunkerTestCase(TestCase):
 class SurrealDBSearchTestCase(TestCase):
     """Verifies that SurrealDB vector search integration ranks and returns sources perfectly."""
 
-    @patch("extractor.rag.generate_llm_content_unified")
-    @patch("extractor.llm_gateway.execute_embed_content_with_fallback")
+    @patch("extractor.rag.core.generate_llm_content_unified")
+    @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")
     @patch("extractor.surreal_db.search_chunks_hnsw")
     def test_surreal_hnsw_search(self, mock_search_chunks, mock_execute, mock_generate):
         # Create a mock source document
@@ -291,7 +291,7 @@ class SurrealDBSearchTestCase(TestCase):
 
         # Run query with temporary GEMINI_API_KEY setting set
         with self.settings(GEMINI_API_KEY="mock-api-key"):
-            from extractor.rag import query_semantic_knowledge_rag
+            from extractor.rag.core import query_semantic_knowledge_rag
 
             results = query_semantic_knowledge_rag(
                 query="test query about islamic knowledge", document_ids=[doc.id], top_k=5
@@ -433,7 +433,7 @@ class ZipExportBundleTestCase(TestCase):
 
         from django.contrib.auth.models import User
 
-        from extractor.export_generators import generate_curated_zip_bundle
+        from extractor.documents.export_generators import generate_curated_zip_bundle
 
         user = User.objects.create_user(username="testuser_zip", password="password")
 
@@ -487,7 +487,7 @@ class ZipExportBundleTestCase(TestCase):
     def test_zip_bundle_user_isolation(self):
         from django.contrib.auth.models import User
 
-        from extractor.export_generators import generate_curated_zip_bundle
+        from extractor.documents.export_generators import generate_curated_zip_bundle
 
         user1 = User.objects.create_user(username="user1_zip", password="password")
         user2 = User.objects.create_user(username="user2_zip", password="password")
@@ -515,7 +515,7 @@ class ZipExportBundleTestCase(TestCase):
             generate_curated_zip_bundle([doc1.id], user=user2)
 
     def test_generate_sft_dataset_pairs_and_jsonl(self):
-        from extractor.export_generators import generate_sft_dataset_pairs, generate_sft_jsonl_bundle
+        from extractor.documents.export_generators import generate_sft_dataset_pairs, generate_sft_jsonl_bundle
         from extractor.models import SourceDocument
 
         doc = SourceDocument.objects.create(
@@ -547,7 +547,7 @@ class LLMGatewayBackoffTestCase(TestCase):
     """Verifies that the LLM gateway exponential and dynamic backoff works properly."""
 
     def test_extract_retry_delay_from_error_msg(self):
-        from extractor.llm_gateway import extract_retry_delay
+        from extractor.llm.llm_gateway import extract_retry_delay
 
         # Test "Please retry in X.XXs" pattern
         msg1 = "ClientError: 429 RESOURCE_EXHAUSTED. Please retry in 14.059141309s."
@@ -567,7 +567,7 @@ class LLMGatewayBackoffTestCase(TestCase):
 
     @patch("time.sleep")
     def test_execute_with_backoff_handles_429_suggested_delay(self, mock_sleep):
-        from extractor.llm_gateway import execute_with_backoff
+        from extractor.llm.llm_gateway import execute_with_backoff
 
         mock_func = MagicMock()
         # Simulate rate limit on first call, success on second call
@@ -583,7 +583,7 @@ class LLMGatewayBackoffTestCase(TestCase):
 
     @patch("time.sleep")
     def test_execute_with_backoff_fallback_to_exponential(self, mock_sleep):
-        from extractor.llm_gateway import execute_with_backoff
+        from extractor.llm.llm_gateway import execute_with_backoff
 
         mock_func = MagicMock()
         # Simulate rate limit without delay info, then success
@@ -598,7 +598,7 @@ class LLMGatewayBackoffTestCase(TestCase):
         mock_sleep.assert_called_once_with(5)
 
     def test_execute_with_backoff_raises_non_rate_limit(self):
-        from extractor.llm_gateway import execute_with_backoff
+        from extractor.llm.llm_gateway import execute_with_backoff
 
         mock_func = MagicMock()
         # Simulate a 400 Bad Request error
@@ -616,7 +616,7 @@ class LLMGatewayVertexFallbackTestCase(TestCase):
     """Verifies that the LLM gateway successfully and gracefully falls back to Vertex AI upon AI Studio quota exhaustion."""
 
     def test_is_rate_limit_error(self):
-        from extractor.llm_gateway import is_rate_limit_error
+        from extractor.llm.llm_gateway import is_rate_limit_error
 
         # APIError with 429
         err1 = Exception("Some message")
@@ -637,11 +637,11 @@ class LLMGatewayVertexFallbackTestCase(TestCase):
         self.assertFalse(is_rate_limit_error(Exception("400 Bad Request")))
         self.assertFalse(is_rate_limit_error(Exception("500 Internal Server Error")))
 
-    @patch("extractor.llm_gateway.settings")
-    @patch("extractor.llm_gateway.os.getenv")
+    @patch("extractor.llm.llm_gateway.settings")
+    @patch("extractor.llm.llm_gateway.os.getenv")
     @patch("google.genai.Client")
     def test_get_vertex_client_success(self, mock_client_init, mock_getenv, mock_settings):
-        from extractor.llm_gateway import get_vertex_client
+        from extractor.llm.llm_gateway import get_vertex_client
 
         # Mock settings and env to provide project and location
         mock_settings.GCP_PROJECT = "my-test-project"
@@ -653,11 +653,11 @@ class LLMGatewayVertexFallbackTestCase(TestCase):
         self.assertIsNotNone(client)
         mock_client_init.assert_called_once_with(vertexai=True, project="my-test-project", location="us-east4")
 
-    @patch("extractor.llm_gateway.settings")
-    @patch("extractor.llm_gateway.os.getenv")
+    @patch("extractor.llm.llm_gateway.settings")
+    @patch("extractor.llm.llm_gateway.os.getenv")
     @patch("google.genai.Client")
     def test_get_vertex_client_success_with_api_key(self, mock_client_init, mock_getenv, mock_settings):
-        from extractor.llm_gateway import get_vertex_client
+        from extractor.llm.llm_gateway import get_vertex_client
 
         # Mock settings and env to provide project and location
         mock_settings.GCP_PROJECT = "my-test-project"
@@ -669,10 +669,10 @@ class LLMGatewayVertexFallbackTestCase(TestCase):
         self.assertIsNotNone(client)
         mock_client_init.assert_called_once_with(vertexai=True, project="my-test-project", location="us-east4")
 
-    @patch("extractor.llm_gateway.settings")
-    @patch("extractor.llm_gateway.os.getenv")
+    @patch("extractor.llm.llm_gateway.settings")
+    @patch("extractor.llm.llm_gateway.os.getenv")
     def test_get_vertex_client_missing_config(self, mock_getenv, mock_settings):
-        from extractor.llm_gateway import get_vertex_client
+        from extractor.llm.llm_gateway import get_vertex_client
 
         # Mock settings and env to not provide project
         mock_settings.GCP_PROJECT = None
@@ -681,11 +681,11 @@ class LLMGatewayVertexFallbackTestCase(TestCase):
         client = get_vertex_client()
         self.assertIsNone(client)
 
-    @patch("extractor.llm_gateway.settings")
-    @patch("extractor.llm_gateway.os.getenv")
+    @patch("extractor.llm.llm_gateway.settings")
+    @patch("extractor.llm.llm_gateway.os.getenv")
     @patch("google.genai.Client")
     def test_get_vertex_client_uses_gcp_project_id(self, mock_client_init, mock_getenv, mock_settings):
-        from extractor.llm_gateway import get_vertex_client
+        from extractor.llm.llm_gateway import get_vertex_client
 
         mock_settings.GCP_PROJECT = None
         mock_settings.GCP_REGION = "asia-southeast1"
@@ -698,12 +698,12 @@ class LLMGatewayVertexFallbackTestCase(TestCase):
             vertexai=True, project="project-from-gcp-id", location="asia-southeast1"
         )
 
-    @patch("extractor.llm_gateway.get_vertex_client_for_location")
+    @patch("extractor.llm.llm_gateway.get_vertex_client_for_location")
     @patch("time.sleep")
     def test_execute_generate_content_with_fallback_cascades_to_vertex(
         self, mock_sleep, mock_get_vertex_client_for_location
     ):
-        from extractor.llm_stages import execute_generate_content_with_fallback
+        from extractor.llm.llm_stages import execute_generate_content_with_fallback
 
         # Mock AI Studio client to raise a 429 Rate Limit error
         mock_ai_studio_client = MagicMock()
@@ -727,12 +727,12 @@ class LLMGatewayVertexFallbackTestCase(TestCase):
         self.assertEqual(mock_ai_studio_client.models.generate_content.call_count, 5)
         mock_vertex_client.models.generate_content.assert_called_once()
 
-    @patch("extractor.llm_gateway.get_vertex_client_for_location")
+    @patch("extractor.llm.llm_gateway.get_vertex_client_for_location")
     @patch("time.sleep")
     def test_execute_generate_content_with_fallback_translates_files_for_vertex(
         self, mock_sleep, mock_get_vertex_client_for_location
     ):
-        from extractor.llm_stages import execute_generate_content_with_fallback
+        from extractor.llm.llm_stages import execute_generate_content_with_fallback
 
         # Create a mock File object
         class File:
@@ -783,8 +783,8 @@ class LLMGatewayVertexFallbackTestCase(TestCase):
         finally:
             os.unlink(temp_path)
 
-    @patch("extractor.llm_gateway.settings")
-    @patch("extractor.llm_gateway.get_vertex_client_for_location")
+    @patch("extractor.llm.llm_gateway.settings")
+    @patch("extractor.llm.llm_gateway.get_vertex_client_for_location")
     @patch("google.genai.Client")
     @patch("time.sleep")
     def test_execute_embed_content_with_fallback_cascades(
@@ -792,7 +792,7 @@ class LLMGatewayVertexFallbackTestCase(TestCase):
     ):
         mock_settings.GEMINI_API_KEY = "valid-api-key"
         mock_settings.VERTEX_REGION_FALLBACK_CHAIN = ["r1", "r2", "r3", "r4"]
-        from extractor.llm_gateway import execute_embed_content_with_fallback
+        from extractor.llm.llm_gateway import execute_embed_content_with_fallback
 
         # Mock Vertex Client to fail with 429 (forces fallback to AI Studio)
         mock_vertex_client = MagicMock()
@@ -872,7 +872,7 @@ class ArabicLayoutTestCase(TestCase):
     """Tests the Arabic and RTL typography layout parser."""
 
     def test_apply_arabic_layout_detection(self):
-        from extractor.file_markup import apply_arabic_layout
+        from extractor.documents.file_markup import apply_arabic_layout
 
         arabic_html = "<p>مرحبا بكم في منصة إيثير أومني</p>"
         result = apply_arabic_layout(arabic_html)
@@ -880,7 +880,7 @@ class ArabicLayoutTestCase(TestCase):
         self.assertIn('class="arabic-text"', result)
 
     def test_apply_arabic_layout_latin_passthrough(self):
-        from extractor.file_markup import apply_arabic_layout
+        from extractor.documents.file_markup import apply_arabic_layout
 
         english_html = "<p>Welcome to KORDA</p>"
         result = apply_arabic_layout(english_html)
@@ -895,7 +895,7 @@ class SurrealDocsTestCase(TestCase):
     def test_get_surreal_docs_filtering(self, mock_get_docs):
         from django.contrib.auth.models import User
 
-        from extractor.export_generators import _get_surreal_docs
+        from extractor.documents.export_generators import _get_surreal_docs
 
         user = User.objects.create_user(username="surrealdocuser", password="password123")
         mock_get_docs.return_value = [
@@ -911,7 +911,7 @@ class SurrealDocsTestCase(TestCase):
     def test_get_surreal_docs_staff_bypass(self, mock_get_docs):
         from django.contrib.auth.models import User
 
-        from extractor.export_generators import _get_surreal_docs
+        from extractor.documents.export_generators import _get_surreal_docs
 
         staff_user = User.objects.create_user(username="staffuser", password="password123", is_staff=True)
         mock_get_docs.return_value = [
@@ -926,7 +926,7 @@ class SurrealDocsTestCase(TestCase):
     def test_get_surreal_docs_ignores_incomplete(self, mock_get_docs):
         from django.contrib.auth.models import User
 
-        from extractor.export_generators import _get_surreal_docs
+        from extractor.documents.export_generators import _get_surreal_docs
 
         user = User.objects.create_user(username="normaluser", password="password123")
         mock_get_docs.return_value = [
@@ -942,13 +942,13 @@ class RegionalModelTestCase(TestCase):
     """Tests dynamic cheapest regional Gemini model resolution."""
 
     def test_cheapest_regional_model_text(self):
-        from extractor.llm_gateway import get_cheapest_regional_gemini_model
+        from extractor.llm.llm_gateway import get_cheapest_regional_gemini_model
 
         model = get_cheapest_regional_gemini_model(region="asia-southeast1", is_vision=False)
         self.assertTrue(model in {"gemini-2.5-flash-lite", "gemini-2.5-flash"})
 
     def test_cheapest_regional_model_vision(self):
-        from extractor.llm_gateway import get_cheapest_regional_gemini_model
+        from extractor.llm.llm_gateway import get_cheapest_regional_gemini_model
 
         model = get_cheapest_regional_gemini_model(region="asia-southeast1", is_vision=True)
         self.assertTrue(model in {"gemini-2.5-flash", "gemini-2.5-flash-lite"})

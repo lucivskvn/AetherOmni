@@ -1360,8 +1360,8 @@ class UserIsolationDashboardAndRAGTestCase(TestCase):
         self.assertNotIn(self.doc_b.id, doc_ids)
         self.assertEqual(data["stats"]["monthly_spent"], 0.03)
 
-    @patch("extractor.rag.generate_llm_content_unified")
-    @patch("extractor.llm_gateway.execute_embed_content_with_fallback")
+    @patch("extractor.rag.core.generate_llm_content_unified")
+    @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")
     @patch("extractor.surreal_db.search_chunks_hnsw")
     def test_rag_search_user_isolated(self, mock_search_chunks, mock_execute, mock_generate):
         self.client.force_login(self.user_a)
@@ -1394,8 +1394,8 @@ class UserIsolationDashboardAndRAGTestCase(TestCase):
             self.assertIn(str(self.doc_a.id), source_ids)
             self.assertNotIn(str(self.doc_b.id), source_ids)
 
-    @patch("extractor.rag.generate_llm_content_unified")
-    @patch("extractor.llm_gateway.execute_embed_content_with_fallback")
+    @patch("extractor.rag.core.generate_llm_content_unified")
+    @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")
     @patch("extractor.surreal_db.search_rag_cache_hnsw")
     def test_rag_search_semantic_cache_hit_returns_hydrated_sources(
         self, mock_search_cache, mock_execute, mock_generate
@@ -2440,7 +2440,7 @@ class ViewsExceptionPathsTestCase(TestCase):
         filtered_none = _filter_audit_logs(logs, False, "", "", "nonexistent-query")
         self.assertEqual(len(filtered_none), 0)
 
-    @patch("extractor.rag.stream_query_rag")
+    @patch("extractor.rag.core.stream_query_rag")
     def test_stream_query_rag_view(self, mock_stream):
         user = User.objects.create_user(username="stream_tester", password="Password123!")
         self.client.force_login(user)

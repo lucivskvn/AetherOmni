@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from django.test import TestCase
 
-from extractor import file_ingest
+from extractor.documents import file_ingest
 
 
 class FileIngestTestCase(TestCase):
@@ -92,7 +92,7 @@ class FileIngestTestCase(TestCase):
             tmp_path = tmp.name
         try:
             with (
-                patch("extractor.file_ingest._LOCAL_MAX_MARKDOWN_BYTES", 10_000),
+                patch("extractor.documents.file_ingest._LOCAL_MAX_MARKDOWN_BYTES", 10_000),
                 self.assertRaises(ValueError),
             ):
                 file_ingest.convert_csv_local_to_markdown(tmp_path)

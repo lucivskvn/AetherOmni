@@ -10,7 +10,7 @@ import logging
 from collections.abc import Mapping
 from typing import Any, cast
 
-from extractor.document_record import SystemSettingsRecord
+from extractor.documents.document_record import SystemSettingsRecord
 from extractor.surreal.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)

@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 
 from extractor import surreal_db
-from extractor.document_projection import (  # noqa: F401
+from extractor.documents.document_projection import (  # noqa: F401
     build_synthetic_surreal_doc,
     build_users_map,
     doc_owner_id,

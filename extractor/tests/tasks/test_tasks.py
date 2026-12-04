@@ -55,7 +55,7 @@ class ReembeddingTestCase(TestCase):
     @patch("extractor.tasks.tasks_core.enforce_monthly_budget")
     @patch("extractor.surreal_db.recreate_chunks")
     def test_reembed_edited_document_budget_exceeded(self, mock_recreate, mock_budget):
-        from extractor.llm_gateway import BudgetExceededException
+        from extractor.llm.llm_gateway import BudgetExceededException
 
         mock_budget.side_effect = BudgetExceededException("Monthly budget limit reached")
 
@@ -454,7 +454,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
     @patch("extractor.tasks.tasks_core.enforce_monthly_budget")
     @patch("extractor.surreal_db.claim_document_for_processing")
     def test_prepare_document_skips_unclaimed_when_budget_exceeded(self, mock_claim, mock_budget):
-        from extractor.llm_gateway import BudgetExceededException
+        from extractor.llm.llm_gateway import BudgetExceededException
         from extractor.tasks import _prepare_document_for_processing
 
         # Simulate document already claimed / running
@@ -627,7 +627,7 @@ class VideoIngestionRoutingTestCase(TestCase):
             self.assertIn(ext, ALLOWED_UPLOAD_EXTENSIONS)
 
     def test_video_mime_types_resolve_for_gemini(self):
-        from extractor.llm_stages import _get_mime_type
+        from extractor.llm.llm_stages import _get_mime_type
 
         self.assertEqual(_get_mime_type("/tmp/clip.mp4"), "video/mp4")
         self.assertEqual(_get_mime_type("/tmp/clip.mov"), "video/quicktime")

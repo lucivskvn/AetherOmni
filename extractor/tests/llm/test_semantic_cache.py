@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, patch
 from django.test import TestCase
 
 from extractor.models import SourceDocument
-from extractor.rag import query_semantic_knowledge_rag
+from extractor.rag.core import query_semantic_knowledge_rag
 
 
 class SemanticCacheTestCase(TestCase):
@@ -20,8 +20,8 @@ class SemanticCacheTestCase(TestCase):
             status="COMPLETED",
         )
 
-    @patch("extractor.rag.generate_llm_content_unified")
-    @patch("extractor.llm_gateway.execute_embed_content_with_fallback")
+    @patch("extractor.rag.core.generate_llm_content_unified")
+    @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")
     @patch("extractor.surreal_db.kv_cache_get")
     @patch("extractor.surreal_db.kv_cache_set")
     @patch("extractor.surreal_db.search_rag_cache_hnsw")

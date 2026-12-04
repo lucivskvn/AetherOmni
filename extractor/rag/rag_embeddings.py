@@ -50,7 +50,7 @@ def _fetch_missing_embeddings(
 ) -> dict[int, list[float] | None]:
     """Batch-fetch embeddings for texts not found in the SurrealDB cache."""
 
-    from extractor.llm_gateway import execute_embed_content_with_fallback
+    from extractor.llm.llm_gateway import execute_embed_content_with_fallback
 
     offline_mode = is_offline()
     logger.info("[Embeddings] Fetching %s new embeddings from API...", len(missing_texts))
@@ -141,7 +141,7 @@ _EMBEDDING_FAILED_SENTINEL = None
 
 def _fill_missing_fallbacks(final_embeddings, chunks_list, model_name):
 
-    from extractor.llm_gateway import execute_embed_content_with_fallback
+    from extractor.llm.llm_gateway import execute_embed_content_with_fallback
 
     offline_mode = is_offline()
 

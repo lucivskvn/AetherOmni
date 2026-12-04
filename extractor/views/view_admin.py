@@ -30,7 +30,7 @@ class SaveSettingsView(LoginRequiredMixin, UserPassesTestMixin, View):
 
     @staticmethod
     def _allowed_models() -> set[str]:
-        from extractor.llm_gateway import KNOWN_GEMINI_MODELS
+        from extractor.llm.llm_gateway import KNOWN_GEMINI_MODELS
 
         # Strict validation whitelist for SystemSettings selected_model to prevent unauthorized/expensive models
         return (

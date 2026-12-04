@@ -470,14 +470,14 @@ class DurableDeliveryTests(SimpleTestCase):
             self.assertFalse(_reap_single_stale_doc(doc))
         mock_enqueue.assert_not_called()
 
-    @patch("extractor.llm_stages._init_refinement_client")
-    @patch("extractor.llm_stages.execute_generate_content_with_fallback")
-    @patch("extractor.rag_embeddings.generate_surreal_embeddings")
+    @patch("extractor.llm.llm_stages._init_refinement_client")
+    @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
+    @patch("extractor.rag.rag_embeddings.generate_surreal_embeddings")
     @patch("extractor.surreal_db.add_user_memory")
     def test_store_user_memory_uses_standard_model_constant(
         self, mock_add_memory, mock_embeddings, mock_gen, mock_init_client
     ):
-        from extractor.llm_gateway import MODEL_GEMINI_FLASH_LITE
+        from extractor.llm.llm_gateway import MODEL_GEMINI_FLASH_LITE
         from extractor.tasks.tasks_maintenance import store_user_memory_task
 
         mock_gen_response = MagicMock()
@@ -493,9 +493,9 @@ class DurableDeliveryTests(SimpleTestCase):
         self.assertEqual(called_args[1], MODEL_GEMINI_FLASH_LITE)
 
     @patch("extractor.tasks.tasks_maintenance._record_memory_distill_spend")
-    @patch("extractor.llm_stages._init_refinement_client")
-    @patch("extractor.llm_stages.execute_generate_content_with_fallback")
-    @patch("extractor.rag_embeddings.generate_surreal_embeddings")
+    @patch("extractor.llm.llm_stages._init_refinement_client")
+    @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
+    @patch("extractor.rag.rag_embeddings.generate_surreal_embeddings")
     @patch("extractor.surreal_db.add_user_memory")
     def test_store_user_memory_handles_missing_response_text(
         self, mock_add_memory, mock_embeddings, mock_gen, mock_init_client, mock_record_spend

@@ -26,20 +26,20 @@ from django.conf import settings
 from django.utils import timezone
 
 from extractor import surreal_db
-from extractor.document_chunking import build_chunk_payload, chunk_document_semantically
-from extractor.document_projection import resolve_user_by_id
-from extractor.document_record import DocumentRecord
-from extractor.file_ingest import (
+from extractor.documents.document_chunking import build_chunk_payload, chunk_document_semantically
+from extractor.documents.document_projection import resolve_user_by_id
+from extractor.documents.document_record import DocumentRecord
+from extractor.documents.file_ingest import (
     convert_csv_local_to_markdown,
     convert_excel_local_to_markdown,
     convert_json_local_to_markdown,
     convert_pdf_local_to_markdown,
     convert_txt_local_to_markdown,
 )
-from extractor.llm_gateway import enforce_monthly_budget
-from extractor.llm_stages import run_stage1_multimodal_ocr
+from extractor.llm.llm_gateway import enforce_monthly_budget
+from extractor.llm.llm_stages import run_stage1_multimodal_ocr
 from extractor.models import AuditAction, DocumentStatus
-from extractor.rag_embeddings import generate_surreal_embeddings
+from extractor.rag.rag_embeddings import generate_surreal_embeddings
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import IN_FLIGHT_STATUSES, PENDING_OPERATION, TaskPayload, document_task_name
 from extractor.tasks.stage_results import Stage1Result
@@ -441,7 +441,7 @@ def _acquire_stage1_raw_markdown(
             "[Worker/Stage 1] Video ingestion for %s — token cost scales with duration; budget gate applies.",
             doc_id_display,
         )
-    from extractor.llm_gateway import MODEL_GEMINI_FLASH_LITE
+    from extractor.llm.llm_gateway import MODEL_GEMINI_FLASH_LITE
 
     ocr_res = run_stage1_multimodal_ocr(
         working_path, model_name=getattr(settings, "GEMINI_MODEL_BATCH", MODEL_GEMINI_FLASH_LITE)
@@ -744,7 +744,7 @@ def reembed_edited_document_task(payload: TaskPayload) -> None:
     heartbeat_stop = start_pipeline_heartbeat(doc_uuid)
     chunks_replaced = False
     try:
-        from extractor.llm_gateway import BudgetExceededException
+        from extractor.llm.llm_gateway import BudgetExceededException
 
         text_for_chunks = doc.get("refined_markdown") or doc.get("raw_markdown") or ""
         chunk_size = chunk_size_for_language(doc.get("language") or "")

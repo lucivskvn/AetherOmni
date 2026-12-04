@@ -78,7 +78,7 @@ def _attach_anchor_embeddings(anchors: list[dict], llm_stages) -> None:
 
 
 def _record_korda_spend(model_used: str, input_tokens: int, output_tokens: int) -> None:
-    from extractor.llm_gateway import record_llm_spend
+    from extractor.llm.llm_gateway import record_llm_spend
 
     record_llm_spend(model_used, input_tokens, output_tokens, log_tag="[KORDA Spend]")
 
@@ -136,7 +136,8 @@ def _parse_gcs_event_fields(payload: dict, bucket_name: str, object_name: str) -
 
 def _digitalize_gcs_object(payload: dict, bucket_name: str, object_name: str) -> dict[str, Any]:
     """Upsert source metadata and extract verbatim anchors from a raw/ GCS object."""
-    from extractor import llm_gateway, llm_stages, surreal_db
+    from extractor import surreal_db
+    from extractor.llm import llm_gateway, llm_stages
 
     meta = _parse_gcs_event_fields(payload, bucket_name, object_name)
     # BudgetExceededException propagates to the view, which acknowledges the
@@ -251,7 +252,7 @@ def _defer_digitalization(payload: dict, bucket_name: str, object_name: str) -> 
 
 def digitalize_gcs_object_task(task_payload: dict) -> None:
     """Cloud Tasks handler that retries a budget-deferred GCS digitalization."""
-    from extractor import llm_gateway
+    from extractor.llm import llm_gateway
 
     event = task_payload.get("event")
     bucket_name = str(task_payload.get("bucket") or "")
@@ -271,7 +272,7 @@ def digitalize_gcs_object_task(task_payload: dict) -> None:
 
 def _digitalize_or_error_response(payload, bucket_name, object_name):
     """Run Eventarc digitalization, mapping outcomes to the receiver contract."""
-    from extractor import llm_gateway
+    from extractor.llm import llm_gateway
 
     try:
         return _digitalize_gcs_object(payload, bucket_name, object_name), None
