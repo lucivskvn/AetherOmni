@@ -83,15 +83,6 @@ class UnifiedResponse:
     cost_usd: Decimal
     model_used: str
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "text": self.text,
-            "input_tokens": self.input_tokens,
-            "output_tokens": self.output_tokens,
-            "cost_usd": self.cost_usd,
-            "model_used": self.model_used,
-        }
-
 
 class GeminiProcessingError(Exception):
     """Raised when the Gemini API processing or upload fails."""

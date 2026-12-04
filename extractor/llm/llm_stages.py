@@ -23,7 +23,7 @@ from google.genai.errors import APIError  # noqa: F401
 
 from extractor.documents.file_ingest import VIDEO_FILE_EXTENSIONS
 from extractor.llm import llm_gateway as _llm
-from extractor.llm.llm_pricing import calculate_gemini_cost, record_llm_spend, usage_token_counts
+from extractor.llm.llm_pricing import calculate_gemini_cost, usage_token_counts
 from extractor.llm.llm_response_parsing import parse_refinement_output
 
 logger = logging.getLogger(__name__)
@@ -478,39 +478,6 @@ def run_stage2_editorial_refinement(raw_markdown: str, model_name: str = _llm.MO
         "output_tokens": output_toks,
         "cost_usd": cost,
     }
-
-
-def generate_multimodal_vision_ocr(
-    image_bytes: bytes,
-    mime_type: str = "image/jpeg",
-    prompt: str = "Describe this diagram, schema, or flowchart in detailed structured Markdown.",
-) -> str:
-    """
-    Invokes Gemini 3.6 Flash / Vertex AI Vision to perform Multi-Modal Diagram & Schema OCR.
-    Extracts embedded flowcharts, architectural diagrams, tables, and handwritten notes.
-    """
-    if not image_bytes:
-        return ""
-    try:
-        client, _is_vertex = _init_ocr_client()
-        if client:
-            part = types.Part.from_bytes(data=image_bytes, mime_type=mime_type)
-            response, actual_model = execute_generate_content_with_fallback(
-                client, _llm.MODEL_GEMINI_FLASH, contents=[part, prompt]
-            )
-            _record_vision_ocr_spend(actual_model, response)
-            if response and response.text:
-                return response.text.strip()
-    except Exception as exc:
-        logger.warning("[Vision OCR] Multi-Modal Diagram OCR failed: %s", exc)
-    return ""
-
-
-def _record_vision_ocr_spend(model_used: str, response: Any) -> None:
-    """Persist token spend for a vision-OCR call; never breaks the caller."""
-    usage = getattr(response, "usage_metadata", None)
-    in_tok, out_tok = usage_token_counts(usage)
-    record_llm_spend(str(model_used or ""), in_tok, out_tok, log_tag="[Vision OCR]")
 
 
 def get_ocr_vertex_client():
