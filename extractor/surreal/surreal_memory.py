@@ -114,11 +114,12 @@ def clear_user_memories(user_id: str) -> None:
 
 
 def purge_expired_user_memories() -> int:
-    """Delete expired user memories, including legacy rows with no expires_at."""
-    from extractor import surreal_db
+    """Delete expired user memories, including legacy rows with no expires_at.
 
-    count_sql = "SELECT count() AS n FROM user_memories WHERE expires_at IS NONE OR expires_at < time::now() GROUP ALL;"
-    count_rows = surreal_db.first_result(surreal_db.run(count_sql))
-    count = count_rows[0].get("n", 0) if count_rows else 0
-    surreal_db.run("DELETE FROM user_memories WHERE expires_at IS NONE OR expires_at < time::now();")
-    return count
+    Delegates to the shared transactional purge (AUD-375): count and delete
+    run in one transaction so the reported count matches the deleted set's
+    snapshot, and rows written concurrently cannot skew the result.
+    """
+    from extractor.surreal import surreal_cache
+
+    return surreal_cache._purge_expired_table("user_memories", reap_null_expires_at=True)

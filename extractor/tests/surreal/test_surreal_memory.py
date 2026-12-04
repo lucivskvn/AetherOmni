@@ -125,26 +125,21 @@ class UserMemoryQueryTests(SimpleTestCase):
         sql = mock_run.call_args[0][0]
         self.assertIn("expires_at > time::now()", sql)
 
-    def test_purge_expired_user_memories_counts_then_deletes(self):
-        run_calls = []
+    @patch("extractor.surreal_db.check_surreal_error")
+    @patch("extractor.surreal_db.run")
+    def test_purge_expired_user_memories_counts_then_deletes(self, mock_run, _mock_check):
+        # AUD-375 parity: count + delete run in one transaction via the shared
+        # _purge_expired_table helper, with NULL expires_at reaped as expired.
+        mock_run.return_value = [{"result": [{"n": 3}]}]
 
-        def fake_first(sql_result):
-            return [{"n": 3}]
-
-        def fake_run(sql, params=None):
-            run_calls.append(sql)
-            return []
-
-        with (
-            patch("extractor.surreal_db.run", side_effect=fake_run),
-            patch("extractor.surreal_db.first_result", side_effect=fake_first),
-        ):
-            deleted = surreal_memory.purge_expired_user_memories()
+        deleted = surreal_memory.purge_expired_user_memories()
 
         self.assertEqual(deleted, 3)
-        self.assertEqual(len(run_calls), 2)
-        self.assertIn("DELETE FROM user_memories", run_calls[1])
-        self.assertIn("expires_at IS NONE", run_calls[1])
+        self.assertEqual(mock_run.call_count, 1)
+        sql = mock_run.call_args[0][0]
+        self.assertIn("BEGIN TRANSACTION", sql)
+        self.assertIn("DELETE FROM user_memories", sql)
+        self.assertIn("expires_at IS NONE", sql)
 
     def test_clear_user_memories_scopes_delete_to_user(self):
         with patch("extractor.surreal_db.run", return_value=[]) as mock_run:
