@@ -28,6 +28,10 @@ from extractor.surreal.surreal_offline_store import is_offline
 # ── KORDA Lane 2: Quiz Studio & FSRS Attempt Persistence ─────────────────────
 
 FIELD_FSRS_DIFFICULTY = "fsrs_difficulty"
+
+# Canonical quiz difficulty vocabulary — shared by generation (quiz_studio)
+# and persistence/query filtering in this module.
+SUPPORTED_DIFFICULTIES = ("Easy", "Medium", "Hard")
 FIELD_DISTRACTOR_RATIONALES = "distractor_rationales"
 
 
@@ -80,21 +84,19 @@ class ExamAttempt:
 
 
 def _normalize_exam_item_payload(item: ExamItemRecord) -> ExamItemRecord:
-    return cast(
-        "ExamItemRecord",
-        {
-            "item_id": str(item["item_id"]),
-            "topic": str(item.get("topic") or ""),
-            "difficulty": str(item.get("difficulty") or "Medium"),
-            "item_format": str(item.get("item_format") or "MCQ"),
-            "stem": str(item.get("stem") or ""),
-            "choices": list(item.get("choices") or []),
-            "correct_answer": item.get("correct_answer"),
-            "hint": str(item.get("hint") or ""),
-            FIELD_DISTRACTOR_RATIONALES: item.get(FIELD_DISTRACTOR_RATIONALES) or {},
-            "anchor_ids": list(item.get("anchor_ids") or []),
-        },
-    )
+    normalized: ExamItemRecord = {
+        "item_id": str(item["item_id"]),
+        "topic": str(item.get("topic") or ""),
+        "difficulty": str(item.get("difficulty") or "Medium"),
+        "item_format": str(item.get("item_format") or "MCQ"),
+        "stem": str(item.get("stem") or ""),
+        "choices": list(item.get("choices") or []),
+        "correct_answer": item.get("correct_answer"),
+        "hint": str(item.get("hint") or ""),
+        "distractor_rationales": cast("dict[str, str]", item.get(FIELD_DISTRACTOR_RATIONALES) or {}),
+        "anchor_ids": list(item.get("anchor_ids") or []),
+    }
+    return normalized
 
 
 def save_exam_items(owner_id: str, items: list[ExamItemRecord], *, crystal_ids: list[str] | None = None) -> int:
@@ -177,7 +179,7 @@ def list_exam_items(
             it
             for it in surreal_offline_store.offline_korda_exam_items.values()
             if it.get("owner_id") == str(owner_id)
-            and (not difficulty or difficulty not in {"Easy", "Medium", "Hard"} or it.get("difficulty") == difficulty)
+            and (not difficulty or difficulty not in SUPPORTED_DIFFICULTIES or it.get("difficulty") == difficulty)
         ]
         if due_only:
             due_rows = [
@@ -191,7 +193,7 @@ def list_exam_items(
         return all_rows[:k_limit]
     params: dict[str, Any] = {"owner_id": str(owner_id), "limit": k_limit}
     diff_clause = ""
-    if difficulty and difficulty in {"Easy", "Medium", "Hard"}:
+    if difficulty and difficulty in SUPPORTED_DIFFICULTIES:
         diff_clause = " AND difficulty = $difficulty"
         params["difficulty"] = difficulty
     due_clause = " AND (fsrs_due_at == NONE OR fsrs_due_at <= time::now())" if due_only else ""

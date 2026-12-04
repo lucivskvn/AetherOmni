@@ -3,7 +3,7 @@
 Leaf module owning document→object projection (build_users_map,
 build_synthetic_surreal_doc, wrap_surreal_doc) and identity/uuid helpers so
 export, task, and view layers share one boundary instead of reaching into
-view_* modules. view_doc_projection re-exports these names for compatibility.
+view_* modules. ``view_common`` re-exports these names for the view layer.
 """
 
 from __future__ import annotations
@@ -192,3 +192,12 @@ def wrap_surreal_doc(
             return offline_doc
 
     return build_synthetic_surreal_doc(raw_doc, users_map)
+
+
+def render_sanitized_markdown(markdown_text: str) -> str:
+    """Render Markdown only after render_markdown_to_html applies HTML sanitization."""
+    from django.utils.safestring import mark_safe
+
+    from extractor.file_markup import render_markdown_to_html
+
+    return mark_safe(render_markdown_to_html(markdown_text))  # nosec B308 B703 # nosem

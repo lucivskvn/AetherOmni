@@ -530,7 +530,7 @@ def _cleanup_file_storage(file_rel_path, shared_references: int, default_storage
             raise RuntimeError("Stored file could not be deleted. The document was retained; retry deletion.") from e
 
 
-def _abort_inflight_processing(doc, doc_uuid, surreal_db) -> None:
+def _abort_inflight_processing(doc, doc_uuid) -> None:
     if getattr(doc, "status", None) in IN_FLIGHT_STATUSES:
         try:
             from extractor.tasks.cloud_tasks import abort_inflight_document
@@ -540,11 +540,11 @@ def _abort_inflight_processing(doc, doc_uuid, surreal_db) -> None:
             logger.debug("[Bulk Delete] Could not cancel in-flight doc %s: %s", doc_uuid, abort_err)
 
 
-def _delete_db_record(doc, doc_uuid, surreal_db) -> None:
+def _delete_db_record(doc, doc_uuid) -> None:
     surreal_db.delete_document_with_mirror(doc, doc_uuid)
 
 
-def _delete_single_document(doc, hash_ref_counts, request, default_storage, surreal_db):
+def _delete_single_document(doc, hash_ref_counts, request, default_storage):
     file_hash = getattr(doc, "file_hash", None)
     orig_name = getattr(doc, "original_filename", "Unknown")
     doc_uuid = view_common.extract_clean_doc_uuid(doc)
@@ -552,13 +552,13 @@ def _delete_single_document(doc, hash_ref_counts, request, default_storage, surr
     total_refs = hash_ref_counts.get(file_hash, 0)
     shared_references = max(0, total_refs - 1)
 
-    _abort_inflight_processing(doc, doc_uuid, surreal_db)
+    _abort_inflight_processing(doc, doc_uuid)
     _cleanup_file_storage(getattr(doc, "file", None), shared_references, default_storage)
 
     if file_hash in hash_ref_counts:
         hash_ref_counts[file_hash] = shared_references
 
-    _delete_db_record(doc, doc_uuid, surreal_db)
+    _delete_db_record(doc, doc_uuid)
 
     view_common.record_view_audit(
         request,
@@ -642,7 +642,7 @@ def _handle_bulk_delete(request, document_ids):
     failed_count = 0
     for doc in docs:
         try:
-            _delete_single_document(doc, hash_ref_counts, request, default_storage, surreal_db)
+            _delete_single_document(doc, hash_ref_counts, request, default_storage)
             deleted_count += 1
         except Exception as exc:
             failed_count += 1

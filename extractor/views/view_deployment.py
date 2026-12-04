@@ -40,6 +40,16 @@ def _cached_gcp_console_call(name: str, fn, *args, **kwargs):
     return result
 
 
+def _fetch_service_logs_or_error(service_name: str):
+    """Fetch the last 50 log rows for a Cloud Run service, or an error entry."""
+    from extractor.deployment import get_service_logs
+
+    try:
+        return _cached_gcp_console_call(f"svc_logs:{service_name}", get_service_logs, service_name, limit=50)
+    except Exception as e:
+        return [{"timestamp": "", "message": f"Log retrieval error: {e}", "severity": "ERROR"}]
+
+
 def _resolve_worker_config(worker_config_default):
     """Try to load live GCP service configs; fall back to local defaults."""
 
@@ -88,7 +98,6 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
             extract_knative_scaling,
             get_gcp_project_details,
             get_service_config,
-            get_service_logs,
         )
 
         details = get_gcp_project_details()
@@ -153,19 +162,8 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
         # see the console without the log panels (AUD-312).
         can_view_logs = is_superuser_only(request.user)
         if can_view_logs:
-            try:
-                worker_logs = _cached_gcp_console_call(
-                    f"svc_logs:{worker_service_name}", get_service_logs, worker_service_name, limit=50
-                )
-            except Exception as e:
-                worker_logs = [{"timestamp": "", "message": f"Log retrieval error: {e}", "severity": "ERROR"}]
-
-            try:
-                web_logs = _cached_gcp_console_call(
-                    f"svc_logs:{settings.WEB_SERVICE_NAME}", get_service_logs, settings.WEB_SERVICE_NAME, limit=50
-                )
-            except Exception as e:
-                web_logs = [{"timestamp": "", "message": f"Log retrieval error: {e}", "severity": "ERROR"}]
+            worker_logs = _fetch_service_logs_or_error(worker_service_name)
+            web_logs = _fetch_service_logs_or_error(settings.WEB_SERVICE_NAME)
 
         # Check SurrealDB & downstream dependencies health status
         from extractor.deployment import check_service_dependencies_health

@@ -387,17 +387,17 @@ class DurableDeliveryTests(SimpleTestCase):
         self.assertIn("JSON object", json.loads(response.content)["error"])
 
     @patch("extractor.tasks.cloud_tasks.cancel_document_task")
-    def test_bulk_delete_cancels_inflight_tasks(self, mock_cancel):
+    @patch("extractor.surreal_db.get_document")
+    def test_bulk_delete_cancels_inflight_tasks(self, mock_get_document, mock_cancel):
         from extractor.views.view_documents import _abort_inflight_processing
 
         mock_doc = MagicMock()
         mock_doc.status = "EXTRACTING"
         mock_doc.uploaded_by_id = "owner-42"
-        mock_surreal = MagicMock()
-        mock_surreal.get_document.return_value = {"status": "EXTRACTING", "cloud_task_name": "task-abc"}
+        mock_get_document.return_value = {"status": "EXTRACTING", "cloud_task_name": "task-abc"}
 
         with patch("extractor.utils.broadcast_status_change") as mock_broadcast:
-            _abort_inflight_processing(mock_doc, "doc-uuid-999", mock_surreal)
+            _abort_inflight_processing(mock_doc, "doc-uuid-999")
             mock_cancel.assert_called_once_with("doc-uuid-999", {"status": "EXTRACTING", "cloud_task_name": "task-abc"})
             mock_broadcast.assert_called_once_with("doc-uuid-999", "FAILED", owner_id="owner-42")
 

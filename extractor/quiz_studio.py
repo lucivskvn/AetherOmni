@@ -15,12 +15,16 @@ from typing import Any, cast
 from django.conf import settings
 
 from extractor import compiler, llm_gateway, llm_stages, surreal_db
-from extractor.surreal.surreal_exam import FIELD_DISTRACTOR_RATIONALES, ExamItemRecord, GeneratedExamItemRaw
+from extractor.surreal.surreal_exam import (
+    FIELD_DISTRACTOR_RATIONALES,
+    SUPPORTED_DIFFICULTIES,
+    ExamItemRecord,
+    GeneratedExamItemRaw,
+)
 
 logger = logging.getLogger(__name__)
 
 SUPPORTED_FORMATS = ("MCQ", "Multi-Select", "Short Answer", "Fill-in-the-Blank")
-SUPPORTED_DIFFICULTIES = ("Easy", "Medium", "Hard")
 
 
 @dataclass(frozen=True)
@@ -57,22 +61,20 @@ def _normalize_generated_item(
         anchor_ids = [a for a in raw_anchor_ids if a in valid_anchor_ids]
     else:
         anchor_ids = raw_anchor_ids
-    return cast(
-        "ExamItemRecord",
-        {
-            "item_id": uuid.uuid4().hex[:16],
-            "owner_id": str(owner_id),
-            "topic": str(raw.get("topic") or "General"),
-            "difficulty": difficulty,
-            "item_format": item_format,
-            "stem": str(raw.get("stem") or ""),
-            "choices": list(raw.get("choices") or []),
-            "correct_answer": raw.get("correct_answer"),
-            "hint": str(raw.get("hint") or ""),
-            FIELD_DISTRACTOR_RATIONALES: dict(cast("dict[str, Any]", raw.get(FIELD_DISTRACTOR_RATIONALES)) or {}),
-            "anchor_ids": anchor_ids,
-        },
-    )
+    item: ExamItemRecord = {
+        "item_id": uuid.uuid4().hex[:16],
+        "owner_id": str(owner_id),
+        "topic": str(raw.get("topic") or "General"),
+        "difficulty": difficulty,
+        "item_format": item_format,
+        "stem": str(raw.get("stem") or ""),
+        "choices": list(raw.get("choices") or []),
+        "correct_answer": raw.get("correct_answer"),
+        "hint": str(raw.get("hint") or ""),
+        "distractor_rationales": cast("dict[str, str]", raw.get(FIELD_DISTRACTOR_RATIONALES) or {}),
+        "anchor_ids": anchor_ids,
+    }
+    return item
 
 
 def _sanitize_blueprint_weights(blueprint_weights: dict[str, float] | None) -> dict[str, float]:

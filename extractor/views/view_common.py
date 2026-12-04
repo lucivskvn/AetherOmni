@@ -11,14 +11,7 @@ from __future__ import annotations
 import logging
 
 from extractor import surreal_db
-from extractor.request_utils import get_client_ip
-from extractor.utils import ISO_8601_FORMAT as ISO_8601_FORMAT, format_datetime as format_datetime
-from extractor.views.view_authz import (  # noqa: F401
-    get_authorized_wrapped_doc,
-    get_request_actor_id,
-    is_doc_owner_or_staff,
-)
-from extractor.views.view_doc_projection import (  # noqa: F401
+from extractor.document_projection import (  # noqa: F401
     build_synthetic_surreal_doc,
     build_users_map,
     doc_owner_id,
@@ -27,6 +20,13 @@ from extractor.views.view_doc_projection import (  # noqa: F401
     parse_user_query_ids,
     render_sanitized_markdown,
     wrap_surreal_doc,
+)
+from extractor.request_utils import get_client_ip
+from extractor.utils import ISO_8601_FORMAT as ISO_8601_FORMAT, format_datetime as format_datetime
+from extractor.views.view_authz import (  # noqa: F401
+    get_authorized_wrapped_doc,
+    get_request_actor_id,
+    is_doc_owner_or_staff,
 )
 from extractor.views.view_guards import (  # noqa: F401
     enforce_distributed_rate_limit,

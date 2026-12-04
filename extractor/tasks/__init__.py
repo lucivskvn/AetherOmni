@@ -245,7 +245,6 @@ def _get_working_path_offline(doc_or_id: Any, download: bool) -> str:
         raise ValueError(f"Document {doc_ref_id} has no file attached")
 
     content = _read_offline_file_bytes(doc.file)
-    import os
 
     ext = os.path.splitext(doc.file.name)[1]
     fd, temp_path = tempfile.mkstemp(suffix=ext, prefix="offline_worker_")
@@ -255,7 +254,6 @@ def _get_working_path_offline(doc_or_id: Any, download: bool) -> str:
 
 
 def _get_working_path_surreal(doc_or_id: Any, download: bool) -> str:
-    import os
     import urllib.parse
 
     from extractor.gcs import get_gcs_bucket

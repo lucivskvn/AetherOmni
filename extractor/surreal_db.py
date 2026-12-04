@@ -53,8 +53,12 @@ document_task_name: ContextVar[str] = ContextVar("document_task_name", default="
 # backing stores live in extractor.surreal.surreal_offline_store.
 
 
-def parse_datetime_field(value: Any) -> datetime | str | int | float | None:
-    """Convert an ISO-8601 string to an aware datetime; return value unchanged if already datetime."""
+def parse_datetime_field(value: Any) -> Any:
+    """Convert an ISO-8601 string to an aware datetime.
+
+    Returns ``value`` unchanged when it is already a datetime, fails to
+    parse, or is any other type — the return type is therefore ``Any``.
+    """
     if isinstance(value, datetime):
         return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
     if isinstance(value, str):

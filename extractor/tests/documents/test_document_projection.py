@@ -114,3 +114,22 @@ class ResolveUserByIdTests(SimpleTestCase):
     def test_non_numeric_returns_none_without_db(self):
         # Supabase subject UUIDs intentionally do not resolve to Django users.
         self.assertIsNone(document_projection.resolve_user_by_id("a1b2c3d4-uuid"))
+
+
+class RenderSanitizedMarkdownTests(SimpleTestCase):
+    def test_returns_safe_string(self):
+        from django.utils.safestring import SafeString
+
+        result = document_projection.render_sanitized_markdown("**bold** text")
+        self.assertIsInstance(result, SafeString)
+        self.assertIn("bold", result)
+
+    def test_script_tags_sanitized(self):
+        result = document_projection.render_sanitized_markdown("<script>alert(1)</script>hello")
+        # The element is stripped; its text may remain as inert text.
+        self.assertNotIn("<script", str(result))
+        self.assertIn("<p>hello</p>", str(result))
+
+    def test_empty_input(self):
+        result = document_projection.render_sanitized_markdown("")
+        self.assertEqual(str(result).strip(), "")
