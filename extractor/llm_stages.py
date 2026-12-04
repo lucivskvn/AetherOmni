@@ -14,7 +14,6 @@ import json
 import logging
 import os
 import time
-from datetime import UTC, datetime
 from typing import Any
 
 from django.conf import settings
@@ -24,7 +23,7 @@ from google.genai.errors import APIError  # noqa: F401
 
 from extractor import llm_gateway as _llm
 from extractor.file_ingest import VIDEO_FILE_EXTENSIONS
-from extractor.llm_pricing import calculate_gemini_cost, usage_token_counts
+from extractor.llm_pricing import calculate_gemini_cost, record_llm_spend, usage_token_counts
 from extractor.llm_response_parsing import parse_refinement_output
 
 logger = logging.getLogger(__name__)
@@ -509,18 +508,9 @@ def generate_multimodal_vision_ocr(
 
 def _record_vision_ocr_spend(model_used: str, response: Any) -> None:
     """Persist token spend for a vision-OCR call; never breaks the caller."""
-    try:
-        usage = getattr(response, "usage_metadata", None)
-        in_tok, out_tok = usage_token_counts(usage)
-        if in_tok <= 0 and out_tok <= 0:
-            return
-        from extractor.models import MonthlySpendLog
-
-        cost = calculate_gemini_cost(str(model_used or ""), in_tok, out_tok)
-        if not MonthlySpendLog.add_cost(datetime.now(UTC), cost, in_tok=in_tok, out_tok=out_tok):
-            logger.warning("[Vision OCR] Spend ledger write returned False.")
-    except Exception as exc:
-        logger.warning("[Vision OCR] Failed to record spend: %s", exc)
+    usage = getattr(response, "usage_metadata", None)
+    in_tok, out_tok = usage_token_counts(usage)
+    record_llm_spend(str(model_used or ""), in_tok, out_tok, log_tag="[Vision OCR]")
 
 
 def get_ocr_vertex_client():

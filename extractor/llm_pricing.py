@@ -229,6 +229,35 @@ def calculate_embedding_cost(model_name: str, input_tokens: int) -> Decimal:
     return Decimal(input_tokens) / Decimal(1000000) * _embedding_input_cost_per_1m()
 
 
+def record_llm_spend(
+    model_name: str,
+    input_tokens: int,
+    output_tokens: int,
+    *,
+    cost: Decimal | float | None = None,
+    log_tag: str = "[LLM Spend]",
+) -> None:
+    """Record token spend into the monthly ledger; never breaks the caller.
+
+    ``cost`` may be supplied when the provider already computed it (e.g.
+    UnifiedResponse.cost_usd); otherwise it is derived via
+    calculate_gemini_cost. All ledger writes share this single warning
+    contract and UTC clock.
+    """
+    in_tok, out_tok = int(input_tokens or 0), int(output_tokens or 0)
+    if in_tok <= 0 and out_tok <= 0:
+        return
+    try:
+        from extractor.models import MonthlySpendLog
+
+        if cost is None:
+            cost = calculate_gemini_cost(model_name, in_tok, out_tok)
+        if not MonthlySpendLog.add_cost(datetime.now(UTC), Decimal(str(cost)), in_tok=in_tok, out_tok=out_tok):
+            logger.warning("%s Spend ledger write returned False.", log_tag)
+    except Exception as exc:
+        logger.warning("%s Failed to record spend: %s", log_tag, exc)
+
+
 def _record_embedding_spend(model_name: str, contents: Any) -> None:
     """Ledger estimated embedding spend; never breaks the caller."""
 
@@ -236,11 +265,13 @@ def _record_embedding_spend(model_name: str, contents: Any) -> None:
         est_tokens = _estimate_embedding_tokens(contents)
         if est_tokens <= 0:
             return
-        from extractor.models import MonthlySpendLog
-
-        cost = calculate_embedding_cost(model_name, est_tokens)
-        if not MonthlySpendLog.add_cost(datetime.now(UTC), cost, in_tok=est_tokens, out_tok=0):
-            logger.warning("[Embed Gateway] Spend ledger write returned False.")
+        record_llm_spend(
+            model_name,
+            est_tokens,
+            0,
+            cost=calculate_embedding_cost(model_name, est_tokens),
+            log_tag="[Embed Gateway]",
+        )
     except Exception as exc:
         logger.warning("[Embed Gateway] Failed to record embedding spend: %s", exc)
 

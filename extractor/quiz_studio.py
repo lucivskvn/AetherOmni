@@ -111,18 +111,7 @@ def _record_quiz_generation_spend(model_name: str, response: Any) -> None:
     """Itemize quiz-generation LLM spend into the monthly budget ledger."""
     usage = getattr(response, "usage_metadata", None)
     in_tok, out_tok = llm_gateway.usage_token_counts(usage)
-    if not in_tok and not out_tok:
-        return
-    try:
-        from datetime import UTC, datetime
-
-        from extractor.models import MonthlySpendLog
-
-        cost = llm_gateway.calculate_gemini_cost(model_name, in_tok, out_tok)
-        if not MonthlySpendLog.add_cost(datetime.now(UTC), cost, in_tok=in_tok, out_tok=out_tok):
-            logger.warning("[QuizStudio] Spend ledger write returned False for quiz generation.")
-    except Exception as exc:
-        logger.warning("[QuizStudio] Failed to record generation spend: %s", exc)
+    llm_gateway.record_llm_spend(model_name, in_tok, out_tok, log_tag="[QuizStudio]")
 
 
 def generate_and_persist_quiz(request: QuizGenerationRequest) -> list[ExamItemRecord]:

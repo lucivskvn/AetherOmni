@@ -78,24 +78,9 @@ def _attach_anchor_embeddings(anchors: list[dict], llm_stages) -> None:
 
 
 def _record_korda_spend(model_used: str, input_tokens: int, output_tokens: int) -> None:
-    if not input_tokens and not output_tokens:
-        return
-    try:
-        from datetime import UTC, datetime
+    from extractor.llm_gateway import record_llm_spend
 
-        from extractor import llm_gateway
-        from extractor.models import MonthlySpendLog
-
-        cost = llm_gateway.calculate_gemini_cost(model_used, input_tokens, output_tokens)
-        if not MonthlySpendLog.add_cost(
-            datetime.now(UTC),
-            cost,
-            in_tok=int(input_tokens),
-            out_tok=int(output_tokens),
-        ):
-            logger.warning("[KORDA Spend] Spend ledger write returned False.")
-    except Exception as exc:
-        logger.warning("[KORDA Spend] Failed to record spend: %s", exc)
+    record_llm_spend(model_used, input_tokens, output_tokens, log_tag="[KORDA Spend]")
 
 
 _ID_SAFE_RE = re.compile(r"^[A-Za-z0-9_.:@-]{1,128}$")

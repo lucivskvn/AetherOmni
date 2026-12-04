@@ -674,30 +674,20 @@ def _try_stream_ai_studio(
 
 def _record_stream_usage_spend(model_name: str, usage: Any) -> None:
     """Persist token spend observed on a streaming response (last-chunk usage_metadata)."""
-    try:
-        from extractor.models import MonthlySpendLog
-
-        in_tok, out_tok = usage_token_counts(usage)
-        if in_tok <= 0 and out_tok <= 0:
-            return
-        cost = calculate_gemini_cost(model_name, in_tok, out_tok)
-        if not MonthlySpendLog.add_cost(datetime.now(UTC), cost, in_tok=in_tok, out_tok=out_tok):
-            logger.warning("[Gateway Stream] Spend ledger write returned False.")
-    except Exception as exc:
-        logger.warning("[Gateway Stream] Failed to record stream spend: %s", exc)
+    in_tok, out_tok = usage_token_counts(usage)
+    record_llm_spend(model_name, in_tok, out_tok, log_tag="[Gateway Stream]")
 
 
 def record_unified_response_spend(resp: UnifiedResponse) -> None:
     """Persist spend for a non-streaming UnifiedResponse (provider cost already computed)."""
     try:
-        from extractor.models import MonthlySpendLog
-
-        in_tok = int(getattr(resp, "input_tokens", 0) or 0)
-        out_tok = int(getattr(resp, "output_tokens", 0) or 0)
-        if in_tok <= 0 and out_tok <= 0:
-            return
-        if not MonthlySpendLog.add_cost(datetime.now(UTC), resp.cost_usd, in_tok=in_tok, out_tok=out_tok):
-            logger.warning("[Gateway] Spend ledger write failed; response cost was not recorded.")
+        record_llm_spend(
+            str(getattr(resp, "model", "") or ""),
+            int(getattr(resp, "input_tokens", 0) or 0),
+            int(getattr(resp, "output_tokens", 0) or 0),
+            cost=resp.cost_usd,
+            log_tag="[Gateway]",
+        )
     except Exception as exc:
         logger.warning("[Gateway] Failed to record unified response spend: %s", exc)
 
@@ -982,6 +972,7 @@ from extractor.llm_pricing import (  # noqa: F401
     calculate_gemini_cost,
     calculate_openrouter_cost,
     fetch_realtime_model_pricing,
+    record_llm_spend,
     resolve_realtime_pricing,
     usage_token_counts,
 )
