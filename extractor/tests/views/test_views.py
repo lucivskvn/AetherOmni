@@ -2224,16 +2224,18 @@ class ViewsExceptionPathsTestCase(TestCase):
             self.assertFalse(success)
             self.assertIn("User already registered", msg)
 
-        # Test HTTPError with non-JSON body (Finding 107: non-JSON responses safely mapped)
-        non_json_err = urllib.error.HTTPError(
-            "http://supabase", 500, "Server Error", {}, io.BytesIO(b"Internal failure")
+        # Test HTTPError 5xx: IdP outage must not masquerade as a credential error
+        # or leak the raw upstream body (matches session-exchange 503 contract).
+        outage_err = urllib.error.HTTPError(
+            "http://supabase", 503, "Service Unavailable", {}, io.BytesIO(b'{"message":"upstream down"}')
         )
-        with patch("urllib.request.urlopen", side_effect=non_json_err):
+        with patch("urllib.request.urlopen", side_effect=outage_err):
             success, msg = _register_supabase_user(
                 "https://sub.supabase.co", "key", "test@example.com", "pass", "http://app", ""
             )
             self.assertFalse(success)
-            self.assertIn("Authentication provider returned an invalid response.", msg)
+            self.assertIn("temporarily unavailable", msg)
+            self.assertNotIn("upstream down", msg)
 
         # Test generic Exception (Finding 11: network error sanitized to prevent leaking internals)
         with patch("urllib.request.urlopen", side_effect=ConnectionResetError("Connection lost")):

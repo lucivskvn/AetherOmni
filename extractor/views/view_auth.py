@@ -113,6 +113,14 @@ def _call_supabase_auth_endpoint(
         with urllib.request.urlopen(req, timeout=5):  # nosec B310 nosemgrep
             return True, None
     except urllib.error.HTTPError as e:
+        if e.code >= 500:
+            # IdP outage, not a credential problem: do not surface raw upstream
+            # error bodies to users (AGENTS.md auth-failure contract).
+            logger.warning("[Supabase Auth] %s upstream outage (HTTP %s)", endpoint, e.code)
+            return (
+                False,
+                f"{failure_prefix}: the authentication service is temporarily unavailable. Please try again later.",
+            )
         body_bytes = e.read().decode("utf-8", errors="replace")
         try:
             err_data = json.loads(body_bytes)
