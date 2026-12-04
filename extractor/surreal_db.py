@@ -21,7 +21,6 @@ import logging
 import os
 import sys
 import threading
-from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -38,13 +37,12 @@ _SurrealConnection = AsyncEmbeddedSurrealConnection | AsyncWsSurrealConnection |
 
 from extractor.document_record import DocumentRecord, SystemSettingsRecord
 from extractor.surreal.surreal_offline_store import is_offline
-from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME
+from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, document_task_name as document_task_name
 
 if TYPE_CHECKING:
     from extractor.models import SourceDocument
 
 logger = logging.getLogger(__name__)
-document_task_name: ContextVar[str] = ContextVar("document_task_name", default="")
 
 # ── SurrealDB adapter facade ───────────────────────────────────────────────────
 # surreal_db.py is the stable import surface for SurrealDB access: satellite

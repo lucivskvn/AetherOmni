@@ -288,9 +288,7 @@ def query_semantic_knowledge_rag(
     cache_key = f"{surreal_db.RAG_SEARCH_CACHE_PREFIX}{scope_part}:{query_hash}"
 
     # ── 1. Exact-match KV cache lookup (SurrealDB) ────────────────────────────
-    cached_result = _lookup_kv_cache(
-        cache_key, user, document_ids, actor_id=actor_id, allowed_uuids=allowed_uuids
-    )
+    cached_result = _lookup_kv_cache(cache_key, user, document_ids, actor_id=actor_id, allowed_uuids=allowed_uuids)
     if cached_result:
         return cached_result
 
@@ -453,9 +451,7 @@ def _stream_query_rag_events(
     cache_key = f"{surreal_db.RAG_SEARCH_CACHE_PREFIX}{scope_part}:{query_hash}"
 
     # 1. Exact-match KV cache lookup
-    cached_result = _lookup_kv_cache(
-        cache_key, user, document_ids, actor_id=actor_id, allowed_uuids=allowed_uuids
-    )
+    cached_result = _lookup_kv_cache(cache_key, user, document_ids, actor_id=actor_id, allowed_uuids=allowed_uuids)
     if cached_result:
         yield f"data: {json.dumps({'sources': cached_result.get('sources', [])})}\n\n"
         yield f"data: {json.dumps({'token': cached_result.get('answer', '')})}\n\n"

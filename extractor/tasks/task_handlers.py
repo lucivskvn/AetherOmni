@@ -41,6 +41,7 @@ from extractor.task_state import (
     REAP_STALE_TASKS_TASK,
     REEMBED_DOCUMENT_TASK,
     STORE_USER_MEMORY_TASK,
+    document_task_name,
 )
 
 logger = logging.getLogger(__name__)
@@ -277,9 +278,7 @@ class CloudTaskHandlerView(View):
 
         logger.info("[CloudTasksHandler] Dispatching task '%s' with payload keys: %s", task_name, list(payload.keys()))
 
-        from extractor import surreal_db
-
-        token = surreal_db.document_task_name.set(_document_task_identity(task_name, payload))
+        token = document_task_name.set(_document_task_identity(task_name, payload))
         try:
             delivery_started = timezone.now()
             handler(payload)
@@ -293,6 +292,6 @@ class CloudTaskHandlerView(View):
                 status=503,
             )
         finally:
-            surreal_db.document_task_name.reset(token)
+            document_task_name.reset(token)
 
         return JsonResponse({"status": "ok", "task": task_name})

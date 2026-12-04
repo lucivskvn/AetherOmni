@@ -32,6 +32,7 @@ from extractor.task_state import (
     CLOUD_TASK_NAME,
     DOCUMENT_TASK_NAMES,
     IN_FLIGHT_STATUSES,
+    document_task_name,
 )
 
 logger = logging.getLogger(__name__)
@@ -119,12 +120,11 @@ def _enqueue_local(task_name: str, payload: dict) -> None:
     task_registry = get_task_registry()
 
     def _run() -> None:
-        from extractor import surreal_db
 
         task_identity = ""
         if task_name in DOCUMENT_TASK_NAMES:
             task_identity = payload.get(CLOUD_TASK_NAME, "")
-        token = surreal_db.document_task_name.set(task_identity)
+        token = document_task_name.set(task_identity)
         try:
             handler = task_registry.get(task_name)
             if handler is None:
@@ -134,7 +134,7 @@ def _enqueue_local(task_name: str, payload: dict) -> None:
         except Exception as task_err:
             logger.exception("[CloudTasks/local] Task '%s' raised an exception: %s", task_name, task_err)
         finally:
-            surreal_db.document_task_name.reset(token)
+            document_task_name.reset(token)
 
     thread = threading.Thread(target=_run, daemon=True, name=f"ct-{task_name}")
     thread.start()

@@ -36,7 +36,7 @@ from extractor.llm_stages import run_stage1_multimodal_ocr
 from extractor.models import AuditAction, DocumentStatus
 from extractor.rag_embeddings import generate_surreal_embeddings
 from extractor.surreal.surreal_offline_store import is_offline
-from extractor.task_state import IN_FLIGHT_STATUSES, PENDING_OPERATION, TaskPayload
+from extractor.task_state import IN_FLIGHT_STATUSES, PENDING_OPERATION, TaskPayload, document_task_name
 from extractor.tasks.tasks_parsing import (
     chunk_size_for_language,
     determine_actual_page_count,
@@ -438,7 +438,7 @@ def _save_stage1_offline(document_id, fallback_doc, stage1_result):
 
     def conditional_update():
         query = SourceDocument.objects.filter(**lookup, cancel_requested=False)
-        expected_task = surreal_db.document_task_name.get()
+        expected_task = document_task_name.get()
         if expected_task:
             query = query.filter(cloud_task_name=expected_task)
         updated = query.update(

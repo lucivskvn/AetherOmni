@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from typing import TypedDict
+
+# Task-identity fence for the document pipeline: the Cloud Task name of the
+# delivery currently executing on this worker context. SurrealDB write fences
+# compare against it so a superseded worker cannot keep a dead document alive.
+document_task_name: ContextVar[str] = ContextVar("document_task_name", default="")
 
 
 class TaskPayload(TypedDict, total=False):

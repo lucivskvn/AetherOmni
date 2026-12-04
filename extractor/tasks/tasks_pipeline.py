@@ -26,7 +26,7 @@ from extractor.llm_gateway import enforce_monthly_budget
 from extractor.llm_stages import run_stage2_editorial_refinement
 from extractor.models import DocumentStatus
 from extractor.rag_embeddings import generate_surreal_embeddings
-from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME
+from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, document_task_name
 from extractor.tasks.tasks_parsing import chunk_size_for_language, parse_yaml_metadata, split_markdown_into_chunks
 from extractor.utils import broadcast_status_change, format_datetime
 
@@ -409,7 +409,7 @@ def check_pipeline_active(doc_uuid: str) -> bool:
     if not doc:
         logger.info("[Worker] Document %s was deleted. Aborting pipeline.", doc_uuid)
         return False
-    expected_task = surreal_db.document_task_name.get()
+    expected_task = document_task_name.get()
     if (
         doc.get("status") == DocumentStatus.FAILED
         or doc.get(CANCEL_REQUESTED)
@@ -436,7 +436,7 @@ def start_pipeline_heartbeat(doc_uuid: str) -> threading.Event:
     worker cannot keep a dead document looking alive.
     """
     stop = threading.Event()
-    expected_task = surreal_db.document_task_name.get()
+    expected_task = document_task_name.get()
     deadline = time.monotonic() + _HEARTBEAT_MAX_SECONDS
 
     def _beat() -> None:
