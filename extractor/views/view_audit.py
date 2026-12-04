@@ -47,6 +47,11 @@ AUDIT_ACTION_ALIASES = {
     "PURGE_ALL_RECORDS": AuditAction.PURGE_ALL,
 }
 
+# The SurrealDB path fetches up to 5000 rows so post-fetch filters stay
+# correct (AUD-313), but the template renders every entry — cap the display
+# list so a broad staff search cannot emit a multi-thousand-row page.
+AUDIT_LOG_DISPLAY_LIMIT = 500
+
 
 def normalize_audit_action(action):
     """Return the canonical audit action for current and legacy ledger entries."""
@@ -289,4 +294,7 @@ class AuditLogListView(LoginRequiredMixin, View):
             )
             context = _get_offline_audit_logs(request, is_staff_or_superuser, action_filter, user_query, search_query)
 
+        logs = context.get("logs")
+        if isinstance(logs, list) and len(logs) > AUDIT_LOG_DISPLAY_LIMIT:
+            context["logs"] = logs[:AUDIT_LOG_DISPLAY_LIMIT]
         return render(request, "extractor/audit_logs.html", context)
