@@ -9,7 +9,14 @@ misnomer: these stores back the offline backend, not only test seams.
 
 from __future__ import annotations
 
-from typing import Any
+from extractor.document_record import (
+    AnchorRecord,
+    AttemptRecord,
+    ChunkRecord,
+    CrystalRecord,
+    ExamItemRecord,
+    SourceRecord,
+)
 
 
 def is_offline() -> bool:
@@ -23,12 +30,12 @@ def is_offline() -> bool:
     return bool(getattr(settings, "SURREALDB_OFFLINE", False))
 
 
-offline_chunks: dict[str, list[dict]] = {}
-offline_korda_sources: dict[str, dict[str, Any]] = {}
-offline_korda_anchors: dict[str, dict[str, Any]] = {}
-offline_korda_crystals: dict[str, dict[str, Any]] = {}
-offline_korda_exam_items: dict[str, dict[str, Any]] = {}
-offline_korda_attempts: list[dict[str, Any]] = []
+offline_chunks: dict[str, list[ChunkRecord]] = {}
+offline_korda_sources: dict[str, SourceRecord] = {}
+offline_korda_anchors: dict[str, AnchorRecord] = {}
+offline_korda_crystals: dict[str, CrystalRecord] = {}
+offline_korda_exam_items: dict[str, ExamItemRecord] = {}
+offline_korda_attempts: list[AttemptRecord] = []
 
 
 def clear_all() -> None:

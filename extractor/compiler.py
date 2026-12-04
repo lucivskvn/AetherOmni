@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -23,7 +24,7 @@ def _coerce_seconds(value: Any) -> float | None:
         return None
 
 
-def format_anchor_coord(anchor: dict[str, Any]) -> str:
+def format_anchor_coord(anchor: Mapping[str, Any]) -> str:
     """Format deterministic anchor coordinates into a concise citation string."""
     parts: list[str] = []
     if anchor.get("page_num") is not None:
@@ -42,7 +43,7 @@ def format_anchor_coord(anchor: dict[str, Any]) -> str:
     return " | ".join(parts) if parts else "loc:unindexed"
 
 
-def _render_crystal_section(crystal: dict[str, Any]) -> str:
+def _render_crystal_section(crystal: Mapping[str, Any]) -> str:
     # Collapse whitespace so a title containing newlines cannot break out of
     # the "## " heading or inject additional Markdown structure.
     title = " ".join(str(crystal.get("title") or "Untitled Concept").split()) or "Untitled Concept"
@@ -148,7 +149,7 @@ def _append_oversized_crystal(
 
 
 def compile_markdown_bundles(
-    crystals: list[dict[str, Any]],
+    crystals: Sequence[Mapping[str, Any]],
     *,
     bundle_title: str = "KORDA Knowledge Bundle",
     max_words_per_bundle: int = DEFAULT_MAX_WORDS_PER_BUNDLE,

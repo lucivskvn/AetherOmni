@@ -10,6 +10,7 @@ from django.views.generic import TemplateView as _TemplateView
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
+from extractor.document_record import CrystalRecord
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
@@ -23,7 +24,7 @@ def _apply_markdown_download_headers(resp: HttpResponse, filename: str) -> HttpR
     return resp
 
 
-def _load_quiz_crystals(actor_id: str, body: dict) -> list[dict]:
+def _load_quiz_crystals(actor_id: str, body: dict) -> list[CrystalRecord]:
     """Return verified, anchor-grounded crystals for quiz generation.
 
     Client-supplied ad-hoc crystals are intentionally not accepted: quiz items

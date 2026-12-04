@@ -71,3 +71,111 @@ class SystemSettingsRecord(TypedDict, total=False):
     monthly_budget_usd: float
     selected_model: str
     currency: str
+
+
+class SourceRecord(TypedDict, total=False):
+    """A ``source`` provenance row (ingested document source metadata)."""
+
+    id: Any
+    source_id: str
+    doc_slug: str
+    owner_id: str
+    title: str
+    mime_type: str
+    gcs_uri: str
+    gcs_status: str
+    sha256: str
+    version: int
+    status: str
+    custom_time: Any
+    created_at: Any
+    updated_at: Any
+
+
+class AnchorRecord(TypedDict, total=False):
+    """An ``anchor`` provenance row, including source-enrichment fields."""
+
+    id: Any
+    anchor_id: str
+    source_id: str
+    doc_slug: str
+    owner_id: str
+    version: int
+    status: str
+    quote: str
+    page_num: int | None
+    section_heading: str | None
+    start_sec: float | None
+    end_sec: float | None
+    figure_id: str | None
+    embedding: list[float] | None
+    created_at: Any
+    # Enrichment fields merged in by get_anchors_by_ids from the parent source.
+    gcs_uri: str
+    gcs_status: str
+    sha256: str
+    source_title: str
+    # Computed search fields merged in by hybrid RRF / highlighted queries.
+    rrf_score: float
+    bm25_score: float
+    highlighted_quote: str
+    dist: float
+
+
+class CrystalRecord(TypedDict, total=False):
+    """A ``crystal`` knowledge-synthesis row."""
+
+    id: Any
+    crystal_id: str
+    owner_id: str
+    doc_slug: str
+    title: str
+    summary: str
+    status: str
+    tags: list[str]
+    embedding: list[float] | None
+    created_at: Any
+    updated_at: Any
+    # Grounded anchor ids, populated by list queries via RELATE traversal.
+    anchor_ids: list[str]
+    # Enriched anchor records attached by the markdown-compile view.
+    anchors: list[Any]
+
+
+class AttemptRecord(TypedDict, total=False):
+    """An ``attempt`` exam-session row (graded response + FSRS rating)."""
+
+    id: Any
+    attempt_id: str
+    session_id: str
+    item_id: str
+    owner_id: str
+    is_correct: bool
+    rating: int
+    response_ms: int
+    pre_stability: float | None
+    pre_difficulty: float | None
+    submitted_at: Any
+
+
+class ExamItemRecord(TypedDict, total=False):
+    """Persisted ``exam_item`` record: generated fields plus owner/FSRS state."""
+
+    id: Any
+    item_id: str
+    owner_id: str
+    topic: str
+    difficulty: str
+    item_format: str
+    stem: str
+    choices: list[str]
+    correct_answer: str | list[str] | None
+    hint: str
+    distractor_rationales: dict[str, str]
+    anchor_ids: list[str]
+    crystal_ids: list[str]
+    fsrs_stability: float
+    fsrs_difficulty: float
+    fsrs_reps: int
+    fsrs_due_at: Any
+    created_at: Any

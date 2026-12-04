@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, TypedDict, cast
 
+from extractor.document_record import AnchorRecord, AttemptRecord, ExamItemRecord
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline
 
@@ -47,27 +48,6 @@ class GeneratedExamItemRaw(TypedDict, total=False):
     hint: str
     distractor_rationales: dict[str, str]
     anchor_ids: list[str]
-
-
-class ExamItemRecord(TypedDict, total=False):
-    """Persisted exam_item record: generated fields plus owner/FSRS state."""
-
-    item_id: str
-    owner_id: str
-    topic: str
-    difficulty: str
-    item_format: str
-    stem: str
-    choices: list[str]
-    correct_answer: str | list[str] | None
-    hint: str
-    distractor_rationales: dict[str, str]
-    anchor_ids: list[str]
-    crystal_ids: list[str]
-    fsrs_stability: float
-    fsrs_difficulty: float
-    fsrs_reps: int
-    fsrs_due_at: Any
 
 
 @dataclass(frozen=True)
@@ -114,14 +94,17 @@ def save_exam_items(owner_id: str, items: list[ExamItemRecord], *, crystal_ids: 
     if is_offline():
         for entry in normalized:
             existing = surreal_offline_store.offline_korda_exam_items.get(str(entry["item_id"])) or {}
-            surreal_offline_store.offline_korda_exam_items[str(entry["item_id"])] = {
-                **existing,
-                **entry,
-                "owner_id": str(owner_id),
-                "crystal_ids": unique_crystal_ids,
-                "fsrs_stability": float(existing.get("fsrs_stability") or 1.0),
-                FIELD_FSRS_DIFFICULTY: float(existing.get(FIELD_FSRS_DIFFICULTY) or 5.0),
-            }
+            surreal_offline_store.offline_korda_exam_items[str(entry["item_id"])] = cast(
+                ExamItemRecord,
+                {
+                    **existing,
+                    **entry,
+                    "owner_id": str(owner_id),
+                    "crystal_ids": unique_crystal_ids,
+                    "fsrs_stability": float(cast(float, existing.get("fsrs_stability")) or 1.0),
+                    "fsrs_difficulty": float(cast(float, existing.get(FIELD_FSRS_DIFFICULTY)) or 5.0),
+                },
+            )
         return len(normalized)
 
     sql = """
@@ -168,7 +151,7 @@ def list_exam_items(
     difficulty: str | None = None,
     due_only: bool = True,
     limit: int = 50,
-) -> list[dict[str, Any]]:
+) -> list[ExamItemRecord]:
     """Fetch persistent exam items for an owner (zero LLM cost on retakes), prioritizing FSRS due items."""
     from extractor import surreal_db
 
@@ -208,10 +191,10 @@ def list_exam_items(
             "ORDER BY fsrs_due_at ASC LIMIT $limit;"
         )
         rows = surreal_db.first_result(surreal_db.run(fallback_sql, params))
-    return rows
+    return cast(list[ExamItemRecord], rows)
 
 
-def get_exam_items_by_ids(owner_id: str, item_ids: list[str]) -> list[dict[str, Any]]:
+def get_exam_items_by_ids(owner_id: str, item_ids: list[str]) -> list[ExamItemRecord]:
     """Fetch specific owner-scoped exam items by ID for session-accurate grading."""
     from extractor import surreal_db
 
@@ -225,11 +208,14 @@ def get_exam_items_by_ids(owner_id: str, item_ids: list[str]) -> list[dict[str, 
             if it.get("owner_id") == str(owner_id) and str(it.get("item_id")) in wanted
         ]
     sql = "SELECT * FROM exam_item WHERE owner_id = $owner_id AND item_id INSIDE $item_ids;"
-    return surreal_db.first_result(surreal_db.run(sql, {"owner_id": str(owner_id), "item_ids": list(wanted)}))
+    return cast(
+        list[ExamItemRecord],
+        surreal_db.first_result(surreal_db.run(sql, {"owner_id": str(owner_id), "item_ids": list(wanted)})),
+    )
 
 
 def _apply_offline_fsrs(
-    item: dict[str, Any],
+    item: ExamItemRecord,
     *,
     is_correct: bool,
     rating: int,
@@ -239,14 +225,18 @@ def _apply_offline_fsrs(
 ) -> None:
     from datetime import timedelta
 
-    stability = float(base_stability if base_stability is not None else (item.get("fsrs_stability") or 1.0))
-    difficulty = float(base_difficulty if base_difficulty is not None else (item.get(FIELD_FSRS_DIFFICULTY) or 5.0))
+    stability = float(
+        base_stability if base_stability is not None else (cast(float, item.get("fsrs_stability")) or 1.0)
+    )
+    difficulty = float(
+        base_difficulty if base_difficulty is not None else (cast(float, item.get(FIELD_FSRS_DIFFICULTY)) or 5.0)
+    )
     passed = bool(is_correct) and rating >= 2
     next_stability = min(stability * (1.2 + (rating * 0.35)), 365.0) if passed else max(stability * 0.5, 0.5)
     next_difficulty = max(difficulty - 0.3, 1.0) if passed else min(difficulty + 0.8, 10.0)
     interval_days = max(round(next_stability), 1)
     item["fsrs_stability"] = next_stability
-    item[FIELD_FSRS_DIFFICULTY] = next_difficulty
+    item["fsrs_difficulty"] = next_difficulty
     if increment_reps:
         item["fsrs_reps"] = int(item.get("fsrs_reps") or 0) + 1
     item["fsrs_due_at"] = datetime.now(UTC) + timedelta(days=interval_days)
@@ -272,8 +262,8 @@ def record_attempt(attempt: ExamAttempt) -> bool:
         ):
             return False
         item = surreal_offline_store.offline_korda_exam_items.get(str(item_id))
-        pre_stab = float(item.get("fsrs_stability") or 1.0) if item else 1.0
-        pre_diff = float(item.get(FIELD_FSRS_DIFFICULTY) or 5.0) if item else 5.0
+        pre_stab = float(cast(float, item.get("fsrs_stability")) or 1.0) if item else 1.0
+        pre_diff = float(cast(float, item.get(FIELD_FSRS_DIFFICULTY)) or 5.0) if item else 5.0
         surreal_offline_store.offline_korda_attempts.append(
             {
                 "attempt_id": attempt_id,
@@ -329,7 +319,7 @@ def record_attempt(attempt: ExamAttempt) -> bool:
     return bool(surreal_db.last_non_null_result(res))
 
 
-def update_attempt_rating(*, session_id: str, item_id: str, owner_id: str, rating: int) -> dict[str, Any] | None:
+def update_attempt_rating(*, session_id: str, item_id: str, owner_id: str, rating: int) -> AttemptRecord | None:
     """Update an existing session attempt's FSRS self-rating (1=Again..4=Easy).
 
     Returns the updated attempt row, or None when no attempt matches
@@ -373,17 +363,17 @@ def update_attempt_rating(*, session_id: str, item_id: str, owner_id: str, ratin
     )
     surreal_db.check_surreal_error(res)
     rows = surreal_db.first_result(res)
-    return rows[0] if rows else None
+    return cast(AttemptRecord, rows[0]) if rows else None
 
 
-def _offline_get_anchors_by_ids(anchor_ids: list[str], owner_id: str) -> dict[str, dict[str, Any]]:
+def _offline_get_anchors_by_ids(anchor_ids: list[str], owner_id: str) -> dict[str, AnchorRecord]:
 
-    anchors_map: dict[str, dict[str, Any]] = {}
+    anchors_map: dict[str, AnchorRecord] = {}
     for aid in anchor_ids:
         anc = surreal_offline_store.offline_korda_anchors.get(str(aid))
         if not anc or anc.get("owner_id") != str(owner_id):
             continue
-        enriched = dict(anc)
+        enriched = cast(AnchorRecord, dict(anc))
         src = surreal_offline_store.offline_korda_sources.get(str(anc.get("source_id") or ""))
         if src:
             enriched.setdefault("gcs_uri", src.get("gcs_uri", ""))
@@ -394,7 +384,7 @@ def _offline_get_anchors_by_ids(anchor_ids: list[str], owner_id: str) -> dict[st
     return anchors_map
 
 
-def get_anchors_by_ids(anchor_ids: list[str], owner_id: str) -> dict[str, dict[str, Any]]:
+def get_anchors_by_ids(anchor_ids: list[str], owner_id: str) -> dict[str, AnchorRecord]:
     """Fetch anchor evidence records enriched with parent source GCS/Tombstone metadata."""
     from extractor import surreal_db
 
@@ -404,7 +394,9 @@ def get_anchors_by_ids(anchor_ids: list[str], owner_id: str) -> dict[str, dict[s
         return _offline_get_anchors_by_ids(anchor_ids, owner_id)
     sql = "SELECT * FROM anchor WHERE owner_id = $owner_id AND anchor_id INSIDE $anchor_ids;"
     rows = surreal_db.first_result(surreal_db.run(sql, {"owner_id": str(owner_id), "anchor_ids": list(anchor_ids)}))
-    anchors_map = {str(r["anchor_id"]): r for r in rows if isinstance(r, dict) and r.get("anchor_id")}
+    anchors_map: dict[str, AnchorRecord] = {
+        str(r["anchor_id"]): cast(AnchorRecord, r) for r in rows if isinstance(r, dict) and r.get("anchor_id")
+    }
     source_ids = list({str(r.get("source_id")) for r in anchors_map.values() if r.get("source_id")})
     if not source_ids:
         return anchors_map

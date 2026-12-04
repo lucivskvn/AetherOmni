@@ -8,7 +8,7 @@ import math
 import random
 import re
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -32,7 +32,7 @@ class QuizGenerationRequest:
     """Payload for generate_and_persist_quiz: grounding crystals plus generation knobs."""
 
     owner_id: str
-    crystals: list[dict[str, Any]]
+    crystals: Sequence[Mapping[str, Any]]
     difficulty: str = "Medium"
     count: int = 5
     formats: list[str] | None = None
@@ -92,7 +92,7 @@ def _sanitize_blueprint_weights(blueprint_weights: dict[str, float] | None) -> d
     return clean_weights
 
 
-def _project_crystals_for_prompt(crystals: list[dict[str, Any]]) -> str:
+def _project_crystals_for_prompt(crystals: Sequence[Mapping[str, Any]]) -> str:
     projected = [
         {
             "crystal_id": str(c.get("crystal_id") or ""),
@@ -278,7 +278,7 @@ def _generate_v4_signed_url(gcs_uri: str) -> str | None:
         return None
 
 
-def _build_evidence_card(anchor: dict[str, Any]) -> dict[str, Any]:
+def _build_evidence_card(anchor: Mapping[str, Any]) -> dict[str, Any]:
     gcs_uri = str(anchor.get("gcs_uri") or "")
     is_purged = anchor.get("gcs_status") == "purged" or not gcs_uri
     signed_url = None if is_purged else (anchor.get("signed_url") or _generate_v4_signed_url(gcs_uri))
@@ -298,10 +298,10 @@ def _grade_single_item(
     *,
     owner_id: str,
     session_id: str,
-    item: dict[str, Any],
+    item: Mapping[str, Any],
     answers: dict[str, Any],
     rating_map: dict[str, int],
-    anchor_map: dict[str, dict[str, Any]],
+    anchor_map: Mapping[str, Mapping[str, Any]],
 ) -> tuple[bool, dict[str, Any]]:
     item_id = str(item.get("item_id") or "")
     submitted = answers.get(item_id)
@@ -340,9 +340,9 @@ def grade_mock_exam_submission(
     *,
     owner_id: str,
     session_id: str,
-    items: list[dict[str, Any]],
+    items: Sequence[Mapping[str, Any]],
     answers: dict[str, Any],
-    anchors_by_id: dict[str, dict[str, Any]] | None = None,
+    anchors_by_id: Mapping[str, Mapping[str, Any]] | None = None,
     ratings: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Grade mock exam answers at zero LLM cost, record attempts idempotently, and attach Cited Review cards."""
@@ -373,7 +373,7 @@ def grade_mock_exam_submission(
 
 
 def export_exam_markdown(
-    items: list[dict[str, Any]], *, include_answers: bool = True, title: str = "KORDA Mock Exam"
+    items: Sequence[Mapping[str, Any]], *, include_answers: bool = True, title: str = "KORDA Mock Exam"
 ) -> str:
     """Export exam items as a portable Markdown Exam Pack with toggleable Answer Key."""
     lines: list[str] = [f"# {title}", ""]

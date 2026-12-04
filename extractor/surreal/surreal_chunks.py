@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
 from extractor.document_record import ChunkRecord
@@ -153,7 +154,7 @@ def recreate_chunks(doc_uuid: str, chunk_payloads: list[ChunkRecord]) -> None:
     payloads: list[dict[str, Any]] = [dict(c) for c in chunk_payloads]
 
     if is_offline():
-        surreal_offline_store.offline_chunks[doc_uuid] = payloads
+        surreal_offline_store.offline_chunks[doc_uuid] = cast(list[ChunkRecord], payloads)
         # Execute mock run if patched in tests
         surreal_db.run("INSERT INTO chunks $payloads;", {"payloads": payloads})
         return
@@ -407,17 +408,17 @@ def _bm25_query_terms(query_text: str, max_terms: int = 8) -> list[str]:
     return terms
 
 
-def _rank_bm25_rows(rows: list[dict], terms: list[str], limit: int) -> list[dict]:
+def _rank_bm25_rows(rows: Sequence[Mapping[str, Any]], terms: list[str], limit: int) -> list[dict[str, Any]]:
     """Order candidate rows by number of distinct query terms present."""
     if not terms:
-        return rows[:limit]
+        return cast(list[dict[str, Any]], list(rows[:limit]))
     lowered = [t.lower() for t in terms]
 
-    def coverage(row: dict) -> int:
+    def coverage(row: Mapping[str, Any]) -> int:
         content = str(row.get("content") or "").lower()
         return sum(1 for t in lowered if t in content)
 
-    return sorted(rows, key=coverage, reverse=True)[:limit]
+    return cast(list[dict[str, Any]], sorted(rows, key=coverage, reverse=True)[:limit])
 
 
 def _bm25_offline_chunks(

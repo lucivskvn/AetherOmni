@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
+from extractor.document_record import AnchorRecord, CrystalRecord, SourceRecord
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline
 
@@ -74,7 +75,7 @@ def get_next_source_version(owner_id: str, doc_slug: str) -> int:
     return 1
 
 
-def upsert_source(source: SourceUpsert) -> dict[str, Any]:
+def upsert_source(source: SourceUpsert) -> SourceRecord:
     """Create or update a canonical owner-scoped source node in SurrealDB."""
     from extractor import surreal_db
 
@@ -101,7 +102,7 @@ def upsert_source(source: SourceUpsert) -> dict[str, Any]:
             rec_version = int(existing.get("version") or 1)
         else:
             rec_version = max(int(version), int(existing.get("version") or 1))
-        rec = {
+        rec: SourceRecord = {
             "source_id": source_id,
             "doc_slug": doc_slug,
             "owner_id": str(owner_id),
@@ -162,7 +163,7 @@ def upsert_source(source: SourceUpsert) -> dict[str, Any]:
     )
     surreal_db.check_surreal_error(res)
     row = surreal_db.last_non_null_result(res)
-    return row if isinstance(row, dict) else {"source_id": source_id}
+    return cast(SourceRecord, row) if isinstance(row, dict) else {"source_id": source_id}
 
 
 def _resolve_anchor_id(source_id: str, ver: int, idx: int, raw: Any, seen_ids: set[str]) -> str:
@@ -212,14 +213,17 @@ def _persist_offline_anchors(
             ):
                 existing_anc["status"] = "superseded"
     for item in payload_anchors:
-        surreal_offline_store.offline_korda_anchors[item["anchor_id"]] = {
-            **item,
-            "source_id": source_id,
-            "doc_slug": doc_slug,
-            "owner_id": str(owner_id),
-            "version": ver,
-            "status": "active",
-        }
+        surreal_offline_store.offline_korda_anchors[item["anchor_id"]] = cast(
+            AnchorRecord,
+            {
+                **item,
+                "source_id": source_id,
+                "doc_slug": doc_slug,
+                "owner_id": str(owner_id),
+                "version": ver,
+                "status": "active",
+            },
+        )
     return len(payload_anchors)
 
 
@@ -291,17 +295,17 @@ def create_anchors_with_provenance(
     return len(payload_anchors)
 
 
-def _offline_search_anchors(query_text: str, owner_id: str, limit: int) -> list[dict[str, Any]]:
+def _offline_search_anchors(query_text: str, owner_id: str, limit: int) -> list[AnchorRecord]:
 
     terms = [t for t in query_text.lower().split() if t]
-    matches: list[dict[str, Any]] = []
+    matches: list[AnchorRecord] = []
     for anc in surreal_offline_store.offline_korda_anchors.values():
         if anc.get("owner_id") != str(owner_id) or anc.get("status") != "active":
             continue
         quote_lower = str(anc.get("quote") or "").lower()
         score = sum(1 for t in terms if t in quote_lower) if terms else 1
         if score > 0:
-            matches.append({**anc, "rrf_score": float(score)})
+            matches.append(cast(AnchorRecord, {**anc, "rrf_score": float(score)}))
     matches.sort(key=lambda r: r["rrf_score"], reverse=True)
     return matches[:limit]
 
@@ -313,7 +317,7 @@ def search_anchors_hybrid(
     query_embedding: list[float] | None = None,
     limit: int = 12,
     doc_slug: str | None = None,
-) -> list[dict[str, Any]]:
+) -> list[AnchorRecord]:
     """Run BM25 + F16 HNSW search on active anchors and fuse via Reciprocal Rank Fusion (RRF)."""
     from extractor import surreal_db
 
@@ -329,7 +333,7 @@ def search_anchors_hybrid(
     if doc_slug:
         params["doc_slug"] = doc_slug
 
-    bm25_rows: list[dict[str, Any]] = []
+    bm25_rows: list[AnchorRecord] = []
     if query_text.strip():
         bm25_sql = f"""
         SELECT anchor_id, source_id, doc_slug, quote, page_num, section_heading, start_sec, end_sec, figure_id,
@@ -339,9 +343,11 @@ def search_anchors_hybrid(
         ORDER BY bm25_score DESC
         LIMIT $limit;
         """  # nosec B608 # noqa: S608 -- static doc_filter clause
-        bm25_rows = surreal_db.first_result(surreal_db.run(bm25_sql, {**params, "query_text": query_text}))
+        bm25_rows = cast(
+            list[AnchorRecord], surreal_db.first_result(surreal_db.run(bm25_sql, {**params, "query_text": query_text}))
+        )
 
-    hnsw_rows: list[dict[str, Any]] = []
+    hnsw_rows: list[AnchorRecord] = []
     if query_embedding:
         hnsw_k = min(k_limit * 3, 100)
         hnsw_sql = f"""
@@ -353,10 +359,13 @@ def search_anchors_hybrid(
         ORDER BY dist ASC
         LIMIT $limit;
         """  # nosec B608 # noqa: S608 -- hnsw_k is a bounded integer and doc_filter is static
-        hnsw_rows = surreal_db.first_result(surreal_db.run(hnsw_sql, {**params, "query_embedding": query_embedding}))
+        hnsw_rows = cast(
+            list[AnchorRecord],
+            surreal_db.first_result(surreal_db.run(hnsw_sql, {**params, "query_embedding": query_embedding})),
+        )
 
     rrf_scores: dict[str, float] = {}
-    records: dict[str, dict[str, Any]] = {}
+    records: dict[str, AnchorRecord] = {}
     for rank, row in enumerate(bm25_rows, 1):
         aid = str(row.get("anchor_id") or "")
         if not aid:
@@ -371,10 +380,10 @@ def search_anchors_hybrid(
         records.setdefault(aid, row)
 
     ranked_ids = sorted(rrf_scores, key=lambda aid: rrf_scores[aid], reverse=True)[:k_limit]
-    return [{**records[aid], "rrf_score": rrf_scores[aid]} for aid in ranked_ids]
+    return [cast(AnchorRecord, {**records[aid], "rrf_score": rrf_scores[aid]}) for aid in ranked_ids]
 
 
-def tombstone_source(source_id: str, owner_id: str) -> dict[str, Any] | None:
+def tombstone_source(source_id: str, owner_id: str) -> SourceRecord | None:
     """Mark a purged GCS asset as a Tombstone while preserving sha256 and verbatim anchors.
 
     Returns the tombstoned source row, or None when no source matches
@@ -397,10 +406,10 @@ def tombstone_source(source_id: str, owner_id: str) -> dict[str, Any] | None:
     res = surreal_db.run(sql, {"source_id": source_id, "owner_id": str(owner_id)})
     surreal_db.check_surreal_error(res)
     rows = surreal_db.first_result(res)
-    return rows[0] if rows else None
+    return cast(SourceRecord, rows[0]) if rows else None
 
 
-def create_crystal_with_provenance(crystal: CrystalGrounding) -> dict[str, Any]:
+def create_crystal_with_provenance(crystal: CrystalGrounding) -> CrystalRecord:
     """Create a crystal record and RELATE grounded_in edges to owner-verified supporting anchors."""
     from extractor import surreal_db
 
@@ -422,7 +431,7 @@ def create_crystal_with_provenance(crystal: CrystalGrounding) -> dict[str, Any]:
             and surreal_offline_store.offline_korda_anchors.get(aid, {}).get("status", "active") == "active"
         ]
         effective_status = safe_status if (safe_status != "verified" or owned_aids) else "draft"
-        rec = {
+        rec: CrystalRecord = {
             "crystal_id": crystal_id,
             "owner_id": str(owner_id),
             "doc_slug": doc_slug,
@@ -478,7 +487,7 @@ def create_crystal_with_provenance(crystal: CrystalGrounding) -> dict[str, Any]:
     surreal_db.check_surreal_error(res)
     last = surreal_db.last_non_null_result(res)
     if isinstance(last, dict):
-        return last
+        return cast(CrystalRecord, last)
     raise RuntimeError(f"Failed to persist crystal {crystal_id}")
 
 
@@ -488,7 +497,7 @@ def list_crystals_for_user(
     doc_slug: str | None = None,
     status: str = "verified",
     limit: int = 100,
-) -> list[dict[str, Any]]:
+) -> list[CrystalRecord]:
     """Fetch user-owned crystals along with their grounded anchor_ids."""
     from extractor import surreal_db
 
@@ -516,29 +525,32 @@ def list_crystals_for_user(
         f"FROM crystal WHERE owner_id = $owner_id AND status = $status{slug_clause} "
         "ORDER BY updated_at DESC LIMIT $limit;"
     )
-    return surreal_db.first_result(surreal_db.run(sql, params))
+    return cast(list[CrystalRecord], surreal_db.first_result(surreal_db.run(sql, params)))
 
 
-def list_active_gcs_sources(limit: int = 100) -> list[dict[str, Any]]:
+def list_active_gcs_sources(limit: int = 100) -> list[SourceRecord]:
     """List sources still marked active with a GCS asset, for asset reconciliation."""
     from extractor import surreal_db
 
     k_limit = max(1, min(int(limit), 500))
     if is_offline():
-        return [
-            {
-                "source_id": src.get("source_id"),
-                "owner_id": src.get("owner_id"),
-                "doc_slug": src.get("doc_slug"),
-                "gcs_uri": src.get("gcs_uri", ""),
-            }
-            for src in surreal_offline_store.offline_korda_sources.values()
-            if src.get("gcs_status", "active") == "active" and src.get("gcs_uri")
-        ][:k_limit]
+        return cast(
+            list[SourceRecord],
+            [
+                {
+                    "source_id": src.get("source_id"),
+                    "owner_id": src.get("owner_id"),
+                    "doc_slug": src.get("doc_slug"),
+                    "gcs_uri": src.get("gcs_uri", ""),
+                }
+                for src in surreal_offline_store.offline_korda_sources.values()
+                if src.get("gcs_status", "active") == "active" and src.get("gcs_uri")
+            ][:k_limit],
+        )
     sql = (
         "SELECT source_id, owner_id, doc_slug, gcs_uri FROM source "
         "WHERE gcs_status = 'active' AND gcs_uri != '' "
         "ORDER BY updated_at ASC LIMIT $limit;"
     )
     rows = surreal_db.first_result(surreal_db.run(sql, {"limit": k_limit}))
-    return [r for r in rows if isinstance(r, dict) and r.get("source_id")]
+    return cast(list[SourceRecord], [r for r in rows if isinstance(r, dict) and r.get("source_id")])
