@@ -30,7 +30,16 @@ EXPORT_FAILURE_MSG = "Export generation failed. Please try again later."
 EXPORT_BUSY_MSG = "Another export is already in progress for your account. Please wait for it to finish."
 
 
-def _acquire_export_lock(request) -> bool:
+# Export lock states: ACQUIRED means this request owns the kv_cache row and
+# must release it; BUSY means another export holds it; UNTRACKED means the
+# lock backend failed and the export proceeds fail-open WITHOUT owning a row —
+# releasing unconditionally would delete the legitimate owner's lock.
+_EXPORT_LOCK_ACQUIRED = "acquired"
+_EXPORT_LOCK_BUSY = "busy"
+_EXPORT_LOCK_UNTRACKED = "untracked"
+
+
+def _acquire_export_lock(request) -> str:
     """Single-flight guard: exports fully buffer output in memory, so
     concurrent exports multiply peak RSS several-fold (AUD-345)."""
     key = f"export_inflight_{view_common.get_request_actor_id(request)}"
@@ -45,17 +54,21 @@ def _acquire_export_lock(request) -> bool:
         from extractor import surreal_db as _sdb
 
         try:
-            return _sdb.kv_cache_add(key, True, ttl_seconds=900)
+            if _sdb.kv_cache_add(key, True, ttl_seconds=900):
+                return _EXPORT_LOCK_ACQUIRED
+            return _EXPORT_LOCK_BUSY
         except Exception as exc:
             logger.warning("[ExportLock] Surreal lock backend error; allowing export: %s", exc)
-            return True
+            return _EXPORT_LOCK_UNTRACKED
     from django.core.cache import cache
 
     try:
-        return bool(cache.add(key, True, 900))
+        if cache.add(key, True, 900):
+            return _EXPORT_LOCK_ACQUIRED
+        return _EXPORT_LOCK_BUSY
     except Exception as exc:
         logger.warning("[ExportLock] Cache backend error; allowing export: %s", exc)
-        return True
+        return _EXPORT_LOCK_UNTRACKED
 
 
 def _release_export_lock(request) -> None:
@@ -139,7 +152,8 @@ class ExportZipView(LoginRequiredMixin, View):
 
         # Acquire the single-flight lock before consuming a rate-limit slot:
         # a busy rejection must not burn the user's 1/min export quota (AUD-364).
-        if not _acquire_export_lock(request):
+        lock_state = _acquire_export_lock(request)
+        if lock_state == _EXPORT_LOCK_BUSY:
             messages.error(request, EXPORT_BUSY_MSG)
             return redirect("dashboard")
 
@@ -167,7 +181,8 @@ class ExportZipView(LoginRequiredMixin, View):
             messages.error(request, EXPORT_FAILURE_MSG)
             return redirect("dashboard")
         finally:
-            _release_export_lock(request)
+            if lock_state == _EXPORT_LOCK_ACQUIRED:
+                _release_export_lock(request)
 
 
 def _check_sft_preview_rate_limit(actor_id: str) -> JsonResponse | None:
@@ -235,7 +250,8 @@ class ExportSftJsonlView(LoginRequiredMixin, View):
 
         # Acquire the single-flight lock before consuming a rate-limit slot:
         # a busy rejection must not burn the user's 1/min export quota (AUD-364).
-        if not _acquire_export_lock(request):
+        lock_state = _acquire_export_lock(request)
+        if lock_state == _EXPORT_LOCK_BUSY:
             messages.error(request, EXPORT_BUSY_MSG)
             return redirect("dashboard")
 
@@ -264,7 +280,8 @@ class ExportSftJsonlView(LoginRequiredMixin, View):
             messages.error(request, EXPORT_FAILURE_MSG)
             return redirect("dashboard")
         finally:
-            _release_export_lock(request)
+            if lock_state == _EXPORT_LOCK_ACQUIRED:
+                _release_export_lock(request)
 
 
 class ExportSqliteView(LoginRequiredMixin, View):
@@ -279,7 +296,8 @@ class ExportSqliteView(LoginRequiredMixin, View):
 
         # Acquire the single-flight lock before consuming a rate-limit slot:
         # a busy rejection must not burn the user's 1/min export quota (AUD-364).
-        if not _acquire_export_lock(request):
+        lock_state = _acquire_export_lock(request)
+        if lock_state == _EXPORT_LOCK_BUSY:
             messages.error(request, EXPORT_BUSY_MSG)
             return redirect("dashboard")
 
@@ -308,7 +326,8 @@ class ExportSqliteView(LoginRequiredMixin, View):
             messages.error(request, EXPORT_FAILURE_MSG)
             return redirect("dashboard")
         finally:
-            _release_export_lock(request)
+            if lock_state == _EXPORT_LOCK_ACQUIRED:
+                _release_export_lock(request)
 
 
 class ExportCsvView(LoginRequiredMixin, View):
@@ -323,7 +342,8 @@ class ExportCsvView(LoginRequiredMixin, View):
 
         # Acquire the single-flight lock before consuming a rate-limit slot:
         # a busy rejection must not burn the user's 1/min export quota (AUD-364).
-        if not _acquire_export_lock(request):
+        lock_state = _acquire_export_lock(request)
+        if lock_state == _EXPORT_LOCK_BUSY:
             messages.error(request, EXPORT_BUSY_MSG)
             return redirect("dashboard")
 
@@ -352,4 +372,5 @@ class ExportCsvView(LoginRequiredMixin, View):
             messages.error(request, EXPORT_FAILURE_MSG)
             return redirect("dashboard")
         finally:
-            _release_export_lock(request)
+            if lock_state == _EXPORT_LOCK_ACQUIRED:
+                _release_export_lock(request)
