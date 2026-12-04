@@ -109,12 +109,22 @@ def apply_schema(client: httpx.Client) -> None:
 
 
 def _rest_endpoint(surreal_url: str) -> str:
-    """Convert a secure SurrealDB RPC URL to its secure REST endpoint."""
+    """Convert a SurrealDB RPC URL to its REST endpoint.
+
+    Plaintext ws/http is accepted only in debug mode, mirroring the runtime
+    transport rules; the local docker-compose stack serves SurrealDB over
+    http://surrealdb:8000 and would otherwise never receive schema.surql.
+    """
     normalized = surreal_url.strip().rstrip("/").removesuffix("/rpc").rstrip("/")
     if normalized.startswith("wss://"):
         return "https://" + normalized.removeprefix("wss://")
     if normalized.startswith("https://"):
         return normalized
+    if DJANGO_DEBUG:
+        if normalized.startswith("ws://"):
+            return "http://" + normalized.removeprefix("ws://")
+        if normalized.startswith("http://"):
+            return normalized
     raise ValueError("SURREAL_URL must use wss:// or https:// when initialization is enabled.")
 
 

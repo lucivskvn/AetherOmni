@@ -90,8 +90,19 @@ class InitSurrealTestCase(TestCase):
     def test_rest_endpoint_requires_tls(self):
         self.assertEqual(init_surreal._rest_endpoint("wss://surreal.example.test/rpc"), "https://surreal.example.test")
         self.assertEqual(init_surreal._rest_endpoint("wss://surreal.example.test/rpc/"), "https://surreal.example.test")
-        with self.assertRaises(ValueError):
+        with patch.object(init_surreal, "DJANGO_DEBUG", False), self.assertRaises(ValueError):
             init_surreal._rest_endpoint("ws://localhost:8001/rpc")
+
+    def test_rest_endpoint_allows_plaintext_only_in_debug(self):
+        # docker-compose serves SurrealDB over http://surrealdb:8000; the
+        # bootstrap must still reach it when DJANGO_DEBUG is enabled.
+        with patch.object(init_surreal, "DJANGO_DEBUG", True):
+            self.assertEqual(init_surreal._rest_endpoint("http://surrealdb:8000"), "http://surrealdb:8000")
+            self.assertEqual(init_surreal._rest_endpoint("ws://surrealdb:8000/rpc"), "http://surrealdb:8000")
+        with patch.object(init_surreal, "DJANGO_DEBUG", False):
+            for url in ("http://surrealdb:8000", "ws://surrealdb:8000/rpc"):
+                with self.assertRaises(ValueError):
+                    init_surreal._rest_endpoint(url)
 
     def test_local_superuser_bootstrap_does_not_log_email(self):
         admin_email = "bootstrap-admin@example.com"
