@@ -94,18 +94,14 @@ def kv_cache_add(key: str, value: Any, *, ttl_seconds: int | None = None) -> boo
 
     expires_at_val = datetime.now(UTC) + timedelta(seconds=ttl_seconds) if ttl_seconds is not None else None
     sql = "INSERT INTO kv_cache {  cache_key: $cache_key,  cache_value: $cache_value,  expires_at: $expires_at};"
-    try:
-        res = surreal_db.run(
-            sql,
-            {
-                "cache_key": key,
-                "cache_value": json.dumps(value),
-                "expires_at": expires_at_val,
-            },
-        )
-    except Exception:
-        # Transport/backend failure: callers apply their own fail-open policy.
-        raise
+    res = surreal_db.run(
+        sql,
+        {
+            "cache_key": key,
+            "cache_value": json.dumps(value),
+            "expires_at": expires_at_val,
+        },
+    )
     stmts = res if isinstance(res, list) else [res]
     for stmt in stmts:
         if isinstance(stmt, dict) and stmt.get("status") == "ERR":

@@ -163,14 +163,18 @@ def generate_and_persist_quiz(request: QuizGenerationRequest) -> list[ExamItemRe
     _record_quiz_generation_spend(model_name, response)
     try:
         parsed = json.loads(response.text or "{}")
-    except json.JSONDecodeError:
-        parsed = {}
-    items_field = parsed.get("items") if isinstance(parsed, dict) else []
+    except json.JSONDecodeError as exc:
+        logger.warning("[QuizStudio] Invalid JSON from %s: %s", model_name, exc)
+        raise RuntimeError("Quiz generation returned invalid JSON.") from exc
+    items_field = parsed.get("items") if isinstance(parsed, dict) else None
     raw_items = (
         [cast(GeneratedExamItemRaw, it) for it in items_field if isinstance(it, dict)]
         if isinstance(items_field, list)
         else []
     )
+    if not raw_items:
+        logger.warning("[QuizStudio] Model %s returned no usable quiz items.", model_name)
+        raise RuntimeError("Quiz generation returned no usable items.")
 
     fallback_anchor_ids = [aid for c in crystals for aid in (c.get("anchor_ids") or [])]
     valid_anchor_ids = set(fallback_anchor_ids)

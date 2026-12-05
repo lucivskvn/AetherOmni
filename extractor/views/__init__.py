@@ -65,6 +65,7 @@ from extractor.views.view_exports import (
 )
 from extractor.views.view_misc import (
     favicon_view,
+    healthz_view,
     release_metadata_view,
     sentry_debug_view,
 )
@@ -150,6 +151,7 @@ __all__ = [
     "format_datetime",
     "get_offline_surreal_doc",
     "get_request_actor_id",
+    "healthz_view",
     "normalize_audit_action",
     "parse_datetime",
     "parse_user_query_ids",

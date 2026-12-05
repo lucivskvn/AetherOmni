@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any
 
@@ -7,6 +8,8 @@ from django.conf import settings
 from django.http import HttpRequest
 
 from extractor.models import SystemSettings
+
+logger = logging.getLogger(__name__)
 
 
 def _read_file_version(file_path: str) -> str | None:
@@ -92,8 +95,15 @@ def system_settings(request: HttpRequest) -> dict[str, Any]:
     Provides easy access to dynamic configuration parameters like budget caps and source library URLs.
     """
     _ = request  # Intentional no-op to satisfy Django context processor signature and resolve SonarQube S1172
+    try:
+        settings_obj = SystemSettings.get_or_create_settings()
+    except Exception as exc:
+        # This value is display-only. Enforcement callers use SystemSettings
+        # directly and still fail closed; the outage page must remain renderable.
+        logger.warning("[Context] System settings unavailable for template context: %s", exc)
+        settings_obj = None
     return {
-        "system_settings": SystemSettings.get_or_create_settings(),
+        "system_settings": settings_obj,
         "SUPABASE_URL": getattr(settings, "SUPABASE_URL", ""),
         "SUPABASE_PUBLIC_KEY": getattr(settings, "SUPABASE_PUBLIC_KEY", ""),
         "RELEASE_VERSION": resolve_release_version(),

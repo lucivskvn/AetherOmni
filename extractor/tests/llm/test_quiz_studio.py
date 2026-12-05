@@ -60,6 +60,28 @@ class QuizStudioTests(SimpleTestCase):
         self.assertEqual(items[0]["anchor_ids"], ["anc-1"])
         mock_save.assert_called_once()
 
+    def test_generate_quiz_rejects_malformed_or_empty_llm_payloads(self):
+        fake_crystals = [{"crystal_id": "cry-1", "anchor_ids": ["anc-1"]}]
+        request = quiz_studio.QuizGenerationRequest(
+            owner_id="u1",
+            crystals=fake_crystals,
+            difficulty="Medium",
+            count=1,
+            formats=["MCQ"],
+        )
+        for response_text in ("not-json", json.dumps({"items": []}), json.dumps({"unexpected": True})):
+            with self.subTest(response_text=response_text):
+                mock_response = MagicMock(text=response_text)
+                mock_client = MagicMock()
+                mock_client.models.generate_content.return_value = mock_response
+                with (
+                    patch("extractor.llm.llm_stages.get_ocr_vertex_client", return_value=mock_client),
+                    patch("extractor.surreal_db.save_exam_items", return_value=1) as mock_save,
+                    self.assertRaisesRegex(RuntimeError, "Quiz generation returned"),
+                ):
+                    quiz_studio.generate_and_persist_quiz(request)
+                mock_save.assert_not_called()
+
     def test_mock_exam_session_shuffles_and_hides_answers_until_submit(self):
         stored_items = [
             {

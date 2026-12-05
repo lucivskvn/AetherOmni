@@ -94,7 +94,7 @@ class InfraContractsTestCase(SimpleTestCase):
             "memory: 512Mi",
             "--memory=1Gi --memory=2Gi --no-allow-unauthenticated DATABASE_URL=SUPABASE_DATABASE_URL:latest",
             "",
-            "sonar.tests=extractor/tests,core/tests\nsonar.test.inclusions=extractor/tests/**/*.py,core/tests/**/*.py\nsonar.python.version=3.14",
+            "sonar.sources=.\nsonar.tests=extractor/tests,core/tests,static/js/tests\nsonar.python.version=3.14",
         )
         self.assertTrue(any("Worker Cloud Run manifest" in e for e in errors))
 
@@ -106,6 +106,18 @@ class InfraContractsTestCase(SimpleTestCase):
             "memory: 1024Mi",
             "--memory=1Gi --memory=2Gi --no-allow-unauthenticated DATABASE_URL=SUPABASE_DATABASE_URL:latest",
             "",
-            "sonar.tests=extractor/tests,core/tests\nsonar.test.inclusions=extractor/tests/**/*.py,core/tests/**/*.py\nsonar.python.version=3.14",
+            "sonar.sources=.\nsonar.tests=extractor/tests,core/tests,static/js/tests\nsonar.python.version=3.14",
         )
         self.assertTrue(any(":latest" in e for e in errors))
+
+    def test_automatic_analysis_rejects_wildcard_scope_properties(self):
+        errors = []
+        contracts._check_infra_contracts(
+            errors,
+            "memory: 1024Mi",
+            "memory: 1024Mi",
+            "--memory=1Gi --memory=2Gi --no-allow-unauthenticated DATABASE_URL=SUPABASE_DATABASE_URL:latest",
+            "",
+            "sonar.sources=.\nsonar.tests=extractor/tests,core/tests,static/js/tests\nsonar.test.inclusions=extractor/tests/**/*.py\nsonar.python.version=3.14",
+        )
+        self.assertTrue(any("Automatic Analysis wildcard scope" in error for error in errors))

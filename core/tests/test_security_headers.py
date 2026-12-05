@@ -1,0 +1,41 @@
+from django.test import SimpleTestCase, override_settings
+
+from core.middleware import build_content_security_policy
+
+
+class ContentSecurityPolicyTests(SimpleTestCase):
+    def test_policy_restricts_active_content_and_embedding(self):
+        policy = build_content_security_policy(debug=False)
+
+        self.assertIn("default-src 'self'", policy)
+        self.assertIn("object-src 'none'", policy)
+        self.assertIn("base-uri 'self'", policy)
+        self.assertIn("form-action 'self'", policy)
+        self.assertIn("frame-ancestors 'none'", policy)
+        self.assertIn("frame-src https://challenges.cloudflare.com", policy)
+        self.assertIn("upgrade-insecure-requests", policy)
+        connect_directive = next(d for d in policy.split("; ") if d.startswith("connect-src "))
+        self.assertNotIn("https:", connect_directive.split()[1:])
+
+    def test_policy_derives_supabase_realtime_origin(self):
+        policy = build_content_security_policy("https://tenant.supabase.co/path", debug=True)
+
+        self.assertIn("https://tenant.supabase.co", policy)
+        self.assertIn("wss://tenant.supabase.co", policy)
+        self.assertNotIn("upgrade-insecure-requests", policy)
+
+    def test_policy_does_not_allow_insecure_websockets(self):
+        policy = build_content_security_policy("http://localhost:54321", debug=True)
+
+        self.assertIn("http://localhost:54321", policy)
+        plaintext_ws_scheme = "ws://"  # nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket -- Test fixture asserts plaintext websocket schemes are absent; no socket is opened.
+        self.assertNotIn(plaintext_ws_scheme, policy)
+        self.assertNotIn("wss://", policy)
+
+    @override_settings(SUPABASE_URL="https://tenant.supabase.co")
+    def test_response_includes_content_security_policy(self):
+        response = self.client.get("/healthz")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Content-Security-Policy", response)
+        self.assertIn("default-src 'self'", response["Content-Security-Policy"])

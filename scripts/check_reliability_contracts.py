@@ -79,12 +79,23 @@ def _check_infra_contracts(
         errors,
         sonar_autoscan,
         (
-            "sonar.tests=extractor/tests,core/tests",
-            "sonar.test.inclusions=extractor/tests/**/*.py,core/tests/**/*.py",
+            "sonar.sources=.",
+            "sonar.tests=extractor/tests,core/tests,static/js/tests",
             "sonar.python.version=3.14",
         ),
-        "SonarCloud Automatic Analysis must use the supported Python version and explicit test scope.",
+        "SonarCloud Automatic Analysis must use the supported Python version and complete Python/JavaScript test scope.",
     )
+    active_sonar_lines = [
+        line.strip() for line in sonar_autoscan.splitlines() if line.strip() and not line.strip().startswith("#")
+    ]
+    if any(
+        line.startswith(("sonar.exclusions=", "sonar.test.inclusions=", "sonar.cpd.exclusions="))
+        for line in active_sonar_lines
+    ):
+        errors.append(
+            "Automatic Analysis wildcard scope must be synchronized to SonarCloud project settings, "
+            "not encoded in .sonarcloud.properties."
+        )
 
 
 def _check_deployment_identity(errors: list[str], manifests: tuple[str, ...], cloudbuild: str) -> None:

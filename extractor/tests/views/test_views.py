@@ -48,6 +48,7 @@ class ViewsTestCase(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("documents", response.context)
         self.assertIn("stats", response.context)
+        self.assertContains(response, "Quiz Studio", count=1)
 
     def test_dashboard_view_multiple_status_filtering(self):
         # Create a pending document in addition to completed self.doc
@@ -69,6 +70,15 @@ class ViewsTestCase(TestCase):
 
         self.assertEqual(result["status"], "error")
         self.assertIn("meaningful title", result["error"])
+
+    def test_healthz_is_public_and_dependency_free(self):
+        self.client.logout()
+
+        response = self.client.get(reverse("healthz"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"status": "ok"})
+        self.assertEqual(response["Cache-Control"], "no-store")
 
     @patch.dict("os.environ", {"RELEASE_VERSION": "1.2.3", "BUILD_SHA": "1234567890abcdef"})
     def test_release_metadata_view_reports_runtime_environment(self):
@@ -923,6 +933,43 @@ class DynamicCsrfMiddlewareTestCase(TestCase):
 
         self.assertIsNone(_extract_host_from_origin("https://secret.example.test"))
         logger.debug.assert_called_once_with("[Middleware] Could not parse host from origin")
+
+    def test_is_safe_db_host_accepts_dns_wildcards_and_ip_literals(self):
+        from core.middleware import _is_safe_db_host
+
+        for host in (
+            "example.com",
+            "sub.example.com",
+            ".example.com",
+            "localhost",
+            "127.0.0.1",
+            "::1",
+            "[::1]",
+        ):
+            with self.subTest(host=host):
+                self.assertTrue(_is_safe_db_host(host))
+
+    def test_is_safe_db_host_rejects_malformed_or_unsafe_hosts(self):
+        from core.middleware import _is_safe_db_host
+
+        for host in (
+            "",
+            "*",
+            ".",
+            "bad..example.com",
+            "evil.example.com/path",
+            "evil.example.com\\path",
+            "-example.com",
+            "example-.com",
+            "exa_mple.com",
+            "exämple.com",
+            "[::1",
+            "not:an:ip",
+            "white space.example.com",
+            "a" * 64 + ".example.com",
+        ):
+            with self.subTest(host=host):
+                self.assertFalse(_is_safe_db_host(host))
 
     def test_csrf_middleware_is_loopback_variations(self):
         """Verify _is_loopback_origin handles empty, IPv6, and non-loopback inputs."""

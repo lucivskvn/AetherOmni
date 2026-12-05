@@ -25,6 +25,8 @@ from extractor.tenant_scope import document_visibility_q, surreal_document_visib
 
 logger = logging.getLogger(__name__)
 
+_UPDATED_AT_NOW_SQL = "updated_at = time::now()"
+
 
 # Sentinel for update_document: pass CLEAR_FIELD as a value to set the field
 # to NULL/NONE. Plain None still means "leave unchanged" (AUD-324).
@@ -317,7 +319,7 @@ def _update_document_surreal(doc_uuid, data) -> DocumentRecord:
             params[k] = v
 
     if "updated_at" not in payload:
-        set_parts.append("updated_at = time::now()")
+        set_parts.append(_UPDATED_AT_NOW_SQL)
 
     condition = ""
     if task_name := surreal_db.document_task_name.get():
@@ -424,7 +426,7 @@ def _conditional_update_document_surreal(doc_uuid, data, allowed_statuses) -> Do
         else:
             set_parts.append(f"{k} = ${k}")
             params[k] = v
-    set_parts.append("updated_at = time::now()")
+    set_parts.append(_UPDATED_AT_NOW_SQL)
 
     conditions = ["doc_uuid = $doc_uuid", "status IN $allowed_statuses", "cancel_requested != true"]
     if task_name := surreal_db.document_task_name.get():
@@ -526,7 +528,7 @@ def _cas_update_document_surreal(
             params[k] = v
 
     if "updated_at" not in payload:
-        set_parts.append("updated_at = time::now()")
+        set_parts.append(_UPDATED_AT_NOW_SQL)
 
     conditions = ["doc_uuid = $doc_uuid", "status IN $allowed_statuses"]
     if allowed_pending_operations is not None:

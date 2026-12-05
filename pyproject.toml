@@ -23,7 +23,7 @@ dependencies = [
     "surrealdb>=2.0.0,<3.0.0",
     "websockets>=16,<17",
     "whitenoise>=6.12.0",
-    "sentry-sdk[django]==2.22.0",
+    "sentry-sdk==3.0.2",
 ]
 
 [project.optional-dependencies]
@@ -33,6 +33,7 @@ dev = [
     "bandit>=1.9.4",
     "pip-audit>=2.10.1",
     "coverage>=7.15.4",
+    "yamllint>=1.38.0",
 ]
 # Optional local-parser extras for the $0-cost extraction paths in
 # extractor/documents/file_ingest.py (native PDF text via pypdf/PyMuPDF, XLSX fast path

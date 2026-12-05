@@ -278,7 +278,7 @@ if [[ "$AUTOFIX" = true ]]; then
         "$PYTHON_BIN" -m ruff format . || true
     fi
     if command -v markdownlint &> /dev/null; then
-        markdownlint --fix README.md docs/gcp_deployment_guide.md AGENTS.md .cursorrules .github/copilot-instructions.md 2>/dev/null || true
+        markdownlint --fix README.md docs/gcp_deployment_guide.md docs/scanner_setup.md AGENTS.md .cursorrules .github/copilot-instructions.md 2>/dev/null || true
     fi
     if command -v yamllint &> /dev/null; then
         yamllint infra/gcp/service.yaml infra/gcp/service-worker.yaml infra/gcp/cloudbuild.yaml bandit.yaml .coderabbit.yaml .github/workflows/*.yml .github/dependabot.yml 2>/dev/null || true
@@ -497,7 +497,7 @@ PYEOF
 ) || {
     echo -e "${RED}✗ requirements-dev.txt pins drifted from uv.lock:${NC}" >&2
     echo "$DEV_DRIFT" >&2
-    echo "  Sync pins with: uv export --frozen --extra dev --format requirements-txt | grep -E '^(mypy|bandit|pip-audit|coverage)=='" >&2
+    echo "  Sync pins with: uv export --frozen --extra dev --format requirements-txt | grep -E '^(mypy|bandit|pip-audit|coverage|yamllint)=='" >&2
     exit 1
 }
 echo -e "${GREEN}✓ requirements-dev.txt pins match uv.lock (0 drift).${NC}"

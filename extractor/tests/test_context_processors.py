@@ -68,6 +68,17 @@ class SystemSettingsContextProcessorTestCase(TestCase):
         self.assertEqual(context["SUPABASE_URL"], "")
         self.assertEqual(context["SUPABASE_PUBLIC_KEY"], "")
 
+    def test_settings_backend_failure_returns_displayless_context(self):
+        """Display context degrades while security enforcement callers fail closed."""
+        with patch(
+            "extractor.models.SystemSettings.get_or_create_settings",
+            side_effect=RuntimeError("settings backend unavailable"),
+        ):
+            context = system_settings(self.request)
+
+        self.assertIsNone(context["system_settings"])
+        self.assertIn("SUPABASE_URL", context)
+
     def test_missing_env_release_version(self):
         """
         Edge case: verify that when RELEASE_VERSION is missing from os.environ AND

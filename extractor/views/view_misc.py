@@ -20,6 +20,12 @@ def favicon_view(_request):
 
 
 @require_http_methods(["GET", "HEAD"])
+def healthz_view(_request):
+    """Return a cheap liveness response without touching external dependencies."""
+    return JsonResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
+
+
+@require_http_methods(["GET", "HEAD"])
 def release_metadata_view(_request):
     """Expose the release identity injected into this running Cloud Run revision."""
     return JsonResponse(

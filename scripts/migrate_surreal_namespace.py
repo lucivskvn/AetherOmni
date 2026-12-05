@@ -18,7 +18,7 @@ import os
 import re
 import sys
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
 import httpx
 
@@ -218,63 +218,91 @@ class SurrealNamespaceMigrator:
                 return False
         return False
 
+    def _format_record_fields(self, clean_record: dict[str, Any], is_relation: bool) -> list[str]:
+        """Serialize record fields, preserving datetime types and relation endpoints."""
+        formatted_fields: list[str] = []
+        for key, value in clean_record.items():
+            if key == "id" or (is_relation and key in ("in", "out")):
+                continue
+            if key in DATETIME_FIELDS and self._is_iso_datetime_string(value):
+                formatted_fields.append(f"{key}: type::datetime({json.dumps(value)})")
+            else:
+                formatted_fields.append(f"{key}: {json.dumps(value, default=str)}")
+        return formatted_fields
+
+    @staticmethod
+    def _validated_relation_endpoints(table: str, in_val: Any, out_val: Any) -> tuple[str, str]:
+        if (
+            isinstance(in_val, str)
+            and _RECORD_ID_VALUE.fullmatch(in_val)
+            and isinstance(out_val, str)
+            and _RECORD_ID_VALUE.fullmatch(out_val)
+        ):
+            return in_val, out_val
+        raise ValueError(f"Refusing to migrate {table} record with unsafe in/out ids: {in_val!r} -> {out_val!r}")
+
+    @staticmethod
+    def _relation_insert_sql(
+        table: str,
+        in_val: str,
+        out_val: str,
+        formatted_fields: list[str],
+        fields_content: str,
+        statement_index: int,
+    ) -> str:
+        # SCHEMAFULL TYPE RELATION tables reject CREATE/UPSERT
+        # ("not a relation"); only RELATE registers graph edges.
+        # Edge ids cannot be preserved — RELATE assigns new ones —
+        # so dedupe on (in, out) to keep re-runs idempotent.
+        content_clause = f" CONTENT {fields_content}" if formatted_fields else ""
+        return (
+            f"LET $rel_{statement_index} = (SELECT VALUE id FROM {table} "  # noqa: S608 -- table whitelisted; in/out validated  # nosec B608
+            f"WHERE `in` = {in_val} AND `out` = {out_val} LIMIT 1)[0]; "
+            f"IF $rel_{statement_index} == NONE {{ RELATE {in_val}->{table}->{out_val}{content_clause}; }};"
+        )
+
+    @staticmethod
+    def _record_insert_sql(table: str, rec_id: Any, fields_content: str) -> str:
+        if rec_id:
+            clean_id = str(rec_id).strip()
+            # Record ids originate from SurrealDB but are interpolated into
+            # SQL; reject anything that could break out of the identifier.
+            # Shares _RECORD_ID_VALUE with the relation-table check so both
+            # paths accept the same id charset (e.g. dotted ids).
+            if not _RECORD_ID_VALUE.fullmatch(clean_id):
+                raise ValueError(f"Refusing to migrate record with unsafe id: {clean_id!r}")
+            # MERGE (not CONTENT) so re-runs preserve fields the source
+            # lacks and UPSERT stays idempotent; CONTENT nulls fields
+            # absent from the payload (verified against SurrealDB 3.x).
+            return f"UPSERT {clean_id} MERGE {fields_content};"
+        return f"CREATE {table} CONTENT {fields_content};"
+
     def _build_batch_statements(self, table: str, records: list[dict[str, Any]]) -> list[str]:
         insert_statements: list[str] = []
         for record in records:
             rec_id = record.get("id")
             clean_record = dict(record)
-
-            # Format record dictionary, converting ISO datetime strings to SurrealQL type::datetime()
             is_relation = table in RELATION_TABLES
             in_val = clean_record.get("in")
             out_val = clean_record.get("out")
-            if is_relation and not (
-                isinstance(in_val, str)
-                and _RECORD_ID_VALUE.fullmatch(in_val)
-                and isinstance(out_val, str)
-                and _RECORD_ID_VALUE.fullmatch(out_val)
-            ):
-                raise ValueError(
-                    f"Refusing to migrate {table} record with unsafe in/out ids: {in_val!r} -> {out_val!r}"
-                )
+            if is_relation:
+                in_val, out_val = self._validated_relation_endpoints(table, in_val, out_val)
 
-            formatted_fields: list[str] = []
-            for k, v in clean_record.items():
-                if k == "id" or (is_relation and k in ("in", "out")):
-                    continue
-                if k in DATETIME_FIELDS and self._is_iso_datetime_string(v):
-                    formatted_fields.append(f"{k}: type::datetime({json.dumps(v)})")
-                else:
-                    formatted_fields.append(f"{k}: {json.dumps(v, default=str)}")
-
+            formatted_fields = self._format_record_fields(clean_record, is_relation)
             fields_content = "{" + ", ".join(formatted_fields) + "}"
             if is_relation:
-                # SCHEMAFULL TYPE RELATION tables reject CREATE/UPSERT
-                # ("not a relation"); only RELATE registers graph edges.
-                # Edge ids cannot be preserved — RELATE assigns new ones —
-                # so dedupe on (in, out) to keep re-runs idempotent.
-                idx = len(insert_statements)
-                content_clause = f" CONTENT {fields_content}" if formatted_fields else ""
-                rel_sql = (
-                    f"LET $rel_{idx} = (SELECT VALUE id FROM {table} "  # noqa: S608 -- table whitelisted; in/out validated  # nosec B608
-                    f"WHERE `in` = {in_val} AND `out` = {out_val} LIMIT 1)[0]; "
-                    f"IF $rel_{idx} == NONE {{ RELATE {in_val}->{table}->{out_val}{content_clause}; }};"
+                insert_statements.append(
+                    self._relation_insert_sql(
+                        table,
+                        cast(str, in_val),
+                        cast(str, out_val),
+                        formatted_fields,
+                        fields_content,
+                        len(insert_statements),
+                    )
                 )
-                insert_statements.append(rel_sql)
-            elif rec_id:
-                clean_id = str(rec_id).strip()
-                # Record ids originate from SurrealDB but are interpolated into
-                # SQL; reject anything that could break out of the identifier.
-                # Shares _RECORD_ID_VALUE with the relation-table check so both
-                # paths accept the same id charset (e.g. dotted ids).
-                if not _RECORD_ID_VALUE.fullmatch(clean_id):
-                    raise ValueError(f"Refusing to migrate record with unsafe id: {clean_id!r}")
-                # MERGE (not CONTENT) so re-runs preserve fields the source
-                # lacks and UPSERT stays idempotent; CONTENT nulls fields
-                # absent from the payload (verified against SurrealDB 3.x).
-                insert_statements.append(f"UPSERT {clean_id} MERGE {fields_content};")
             else:
-                insert_statements.append(f"CREATE {table} CONTENT {fields_content};")
+                insert_statements.append(self._record_insert_sql(table, rec_id, fields_content))
         return insert_statements
 
     def migrate_table_data(self, table: str, batch_size: int = 200, dry_run: bool = False) -> int:

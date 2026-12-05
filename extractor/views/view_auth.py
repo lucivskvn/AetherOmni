@@ -24,6 +24,7 @@ logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
 TEMPLATE_REGISTER = "extractor/register.html"
 TEMPLATE_FORGOT_PASSWORD = "extractor/forgot_password.html"  # nosec B105
+AUTHENTICATION_FAILED_MESSAGE = "Authentication failed."
 
 
 def _turnstile_token_error(request) -> str | None:
@@ -317,7 +318,7 @@ def _fetch_supabase_user_info(supabase_url: str, supabase_key: str, access_token
             logger.warning("[Auth] Session exchange hit provider outage: HTTP %s", exc.code)
             return None, JsonResponse({"error": "Authentication service unavailable."}, status=503)
         logger.info("[Auth] Session exchange rejected by provider: HTTP %s", exc.code)
-        return None, JsonResponse({"error": "Authentication failed."}, status=401)
+        return None, JsonResponse({"error": AUTHENTICATION_FAILED_MESSAGE}, status=401)
 
 
 @method_decorator(csrf_protect, name="dispatch")
@@ -369,13 +370,13 @@ class SupabaseSessionExchangeView(View):
             user = sync_supabase_user(request, {"user": user_info}, user_info.get("email"))
             if user is None:
                 # Deactivated Django account — sync_supabase_user rejects it.
-                return JsonResponse({"error": "Authentication failed."}, status=401)
+                return JsonResponse({"error": AUTHENTICATION_FAILED_MESSAGE}, status=401)
             user.backend = "extractor.auth.SupabaseAuthBackend"
             login(request, user)
             return JsonResponse({"status": "ok", "user": user.username})
         except urllib.error.HTTPError as exc:
             logger.info("[Auth] Session exchange rejected by provider: HTTP %s", exc.code)
-            return JsonResponse({"error": "Authentication failed."}, status=401)
+            return JsonResponse({"error": AUTHENTICATION_FAILED_MESSAGE}, status=401)
         except Exception as exc:
             logger.exception("[Auth] Supabase session exchange failed: %s", exc)
             return JsonResponse({"error": "Authentication service unavailable."}, status=500)

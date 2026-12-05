@@ -3,6 +3,7 @@ import logging.config
 import os
 import sys
 import tempfile
+import urllib.parse
 from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
@@ -179,6 +180,7 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    "core.middleware.ContentSecurityPolicyMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     # GZIP Compression Middleware (Compresses outputs by up to 80% dynamically)
@@ -378,7 +380,21 @@ CLOUD_TASKS_SERVICE_ACCOUNT = os.getenv("CLOUD_TASKS_SERVICE_ACCOUNT", "")
 
 # ── Supabase Realtime ─────────────────────────────────────────────────────────
 
-SUPABASE_URL = os.getenv("SUPABASE_URL", "")
+
+def _validated_supabase_url(raw_url: str, *, debug: bool) -> str:
+    """Validate the public Supabase origin without exposing its value."""
+    supabase_url = raw_url.strip()
+    if not supabase_url:
+        return ""
+    parsed = urllib.parse.urlsplit(supabase_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ImproperlyConfigured("SUPABASE_URL must be a valid HTTP(S) origin.")
+    if not debug and parsed.scheme != "https":
+        raise ImproperlyConfigured("SUPABASE_URL must use https:// outside DEBUG mode.")
+    return supabase_url
+
+
+SUPABASE_URL = _validated_supabase_url(os.getenv("SUPABASE_URL", ""), debug=DEBUG)
 SUPABASE_PUBLIC_KEY = os.getenv("SUPABASE_PUBLIC_KEY", "")
 
 # Cloudflare Turnstile — site key is public (safe to render in templates)
@@ -576,11 +592,42 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # ── Observability & Monitoring (Sentry) ───────────────────────────────────────
 
+
+def _sentry_privacy_options(send_pii: bool, supports_data_collection: bool) -> dict[str, object]:
+    """Return version-compatible Sentry data-collection options.
+
+    sentry-python 3.x removed send_default_pii and made collection permissive
+    by default. When the operator has not explicitly opted in to PII, keep the
+    restrictive v2 behavior through the v3 data_collection replacement.
+    """
+    if not supports_data_collection:
+        return {"send_default_pii": send_pii}
+    if send_pii:
+        return {}
+    sensitive_terms = ["forwarded", "-ip", "remote-", "via", "-user", "api_key", "secret", "credential"]
+    return {
+        "data_collection": {
+            "user_info": False,
+            "http_bodies": [],
+            "graphql": {"document": False, "variables": False},
+            "gen_ai": {"inputs": False, "outputs": False},
+            "mcp": {"inputs": False, "outputs": False},
+            "database_query_data": False,
+            "queues": False,
+            "stack_frame_variables": {"mode": "denylist", "terms": sensitive_terms},
+            "http_headers": {"request": {"mode": "denylist", "terms": sensitive_terms}},
+            "cookies": {"mode": "denylist", "terms": sensitive_terms},
+            "url_query_params": {"mode": "denylist", "terms": sensitive_terms},
+        }
+    }
+
+
 SENTRY_DSN = os.getenv("SENTRY_DSN")
 if SENTRY_DSN:
     try:
         import sentry_sdk
         from django.core.exceptions import ImproperlyConfigured
+        from sentry_sdk.consts import DEFAULT_OPTIONS as SENTRY_DEFAULT_OPTIONS
         from sentry_sdk.integrations.django import DjangoIntegration
         from sentry_sdk.integrations.logging import LoggingIntegration
 
@@ -608,7 +655,6 @@ if SENTRY_DSN:
             "dsn": SENTRY_DSN,
             "integrations": [DjangoIntegration(), logging_integration],
             "traces_sample_rate": traces_rate,
-            "send_default_pii": send_pii,
             "release": f"korda@{release_ver}",
             "environment": "production" if not DEBUG else "development",
             "ignore_errors": [PermissionDenied, Http404],
@@ -616,6 +662,9 @@ if SENTRY_DSN:
         if profile_session_rate > 0.0:
             sentry_kwargs["profile_session_sample_rate"] = profile_session_rate
             sentry_kwargs["profile_lifecycle"] = os.getenv("SENTRY_PROFILE_LIFECYCLE", "trace")
+        sentry_kwargs.update(
+            _sentry_privacy_options(send_pii, supports_data_collection="data_collection" in SENTRY_DEFAULT_OPTIONS)
+        )
 
         sentry_sdk.init(**sentry_kwargs)  # type: ignore[arg-type]
         logger.info("[Observability] Sentry release tracking active (release=%s).", release_ver)

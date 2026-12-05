@@ -111,19 +111,26 @@ class KvCacheAddTests(SimpleTestCase):
 class KvCacheDeleteTests(SimpleTestCase):
     @patch("extractor.surreal_db.check_surreal_error")
     @patch("extractor.surreal_db.run")
-    def test_delete_exact_key(self, mock_run, _mock_check):
+    def test_delete_exact_key(self, mock_run, mock_check):
         surreal_kv.kv_cache_delete("k1")
         sql, params = mock_run.call_args[0]
         self.assertIn("DELETE FROM kv_cache WHERE cache_key", sql)
         self.assertEqual(params["cache_key"], "k1")
+        mock_check.assert_called_once_with(mock_run.return_value)
 
     @patch("extractor.surreal_db.check_surreal_error")
     @patch("extractor.surreal_db.run")
-    def test_delete_pattern_uses_prefix(self, mock_run, _mock_check):
+    def test_delete_pattern_uses_prefix(self, mock_run, mock_check):
         surreal_kv.kv_cache_delete_pattern("rag_search_cache:")
         sql, params = mock_run.call_args[0]
         self.assertIn("string::starts_with", sql)
         self.assertEqual(params["prefix"], "rag_search_cache:")
+        mock_check.assert_called_once_with(mock_run.return_value)
+
+    @patch("extractor.surreal_db.run", return_value=[{"status": "ERR", "detail": "delete denied"}])
+    def test_delete_propagates_statement_error(self, _mock_run):
+        with self.assertRaisesRegex(RuntimeError, "delete denied"):
+            surreal_kv.kv_cache_delete("k1")
 
     def test_purge_delegates_to_shared_helper(self):
         # purge_expired_kv_cache delegates to surreal_cache's transactional

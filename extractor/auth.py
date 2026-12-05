@@ -235,7 +235,7 @@ class SupabaseAuthBackend(ModelBackend):
             )
         )
         captcha_token = request.POST.get("cf-turnstile-response", "") if request else ""
-        if not _supabase_captcha_allows(request, captcha_token):
+        if not _supabase_captcha_allows(captcha_token):
             return None
         body: dict = {"email": target_email, "password": password}
         if captcha_token:
@@ -247,7 +247,7 @@ class SupabaseAuthBackend(ModelBackend):
         return sync_supabase_user(request, resp_data, target_email)
 
 
-def _supabase_captcha_allows(request: HttpRequest | None, captcha_token: str) -> bool:
+def _supabase_captcha_allows(captcha_token: str) -> bool:
     """Enforce the Turnstile pre-dispatch check and optional siteverify (AUD-296)."""
     turnstile_required = bool(getattr(settings, "CF_TURNSTILE_SITE_KEY", ""))
     if turnstile_required and not captcha_token:

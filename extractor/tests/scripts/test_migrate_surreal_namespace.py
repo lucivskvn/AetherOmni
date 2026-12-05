@@ -55,3 +55,46 @@ class MigrateSurrealNamespaceTestCase(SimpleTestCase):
         mock_count.return_value = 5
         migrated = self.migrator.migrate_table_data("chunks", dry_run=True)
         self.assertEqual(migrated, 5)
+
+    def test_build_batch_statements_preserves_record_id_and_datetime_type(self):
+        statements = self.migrator._build_batch_statements(
+            "documents",
+            [{"id": "documents:doc1", "title": "Doc 1", "created_at": "2026-01-02T03:04:05Z"}],
+        )
+
+        self.assertEqual(len(statements), 1)
+        self.assertTrue(statements[0].startswith("UPSERT documents:doc1 MERGE {"))
+        self.assertIn('title: "Doc 1"', statements[0])
+        self.assertIn('created_at: type::datetime("2026-01-02T03:04:05Z")', statements[0])
+        self.assertNotIn("id:", statements[0])
+
+    def test_build_batch_statements_creates_record_without_id(self):
+        statements = self.migrator._build_batch_statements("documents", [{"title": "untracked"}])
+
+        self.assertEqual(statements, ['CREATE documents CONTENT {title: "untracked"};'])
+
+    def test_build_batch_statements_relation_uses_idempotent_relate(self):
+        statements = self.migrator._build_batch_statements(
+            "anchored_in",
+            [
+                {
+                    "id": "anchored_in:edge1",
+                    "in": "anchor:a1",
+                    "out": "source:s1",
+                    "extracted_at": "2026-01-02T03:04:05Z",
+                }
+            ],
+        )
+
+        self.assertEqual(len(statements), 1)
+        self.assertIn("SELECT VALUE id FROM anchored_in", statements[0])
+        self.assertIn("WHERE `in` = anchor:a1 AND `out` = source:s1", statements[0])
+        self.assertIn("RELATE anchor:a1->anchored_in->source:s1", statements[0])
+        self.assertIn('extracted_at: type::datetime("2026-01-02T03:04:05Z")', statements[0])
+        self.assertNotIn('"in"', statements[0])
+
+    def test_build_batch_statements_rejects_unsafe_ids(self):
+        with self.assertRaises(ValueError):
+            self.migrator._build_batch_statements("documents", [{"id": "documents:bad;DELETE"}])
+        with self.assertRaises(ValueError):
+            self.migrator._build_batch_statements("anchored_in", [{"in": "anchor:a1;DELETE", "out": "source:s1"}])

@@ -8,7 +8,7 @@ from django.core.files.base import ContentFile
 from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
 
-from extractor.models import AuditLog, MonthlySpendLog, SafeVectorField, SourceDocument
+from extractor.models import AuditLog, MonthlySpendLog, SafeVectorField, SourceDocument, SystemSettings
 
 
 class SafeVectorFieldTestCase(TestCase):
@@ -18,6 +18,22 @@ class SafeVectorFieldTestCase(TestCase):
         field = SafeVectorField()
         mock_connection = MagicMock()
         self.assertEqual(field.db_type(mock_connection), "TEXT")
+
+
+class SystemSettingsBackendFailureTestCase(TestCase):
+    """Production settings reads must not silently fall back to local defaults."""
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    @patch("extractor.surreal_db.get_system_settings", side_effect=ConnectionError("backend down"))
+    def test_backend_failure_fails_closed(self, _mock_get):
+        with self.assertRaisesRegex(RuntimeError, "refusing to fall back"):
+            SystemSettings.get_or_create_settings()
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    @patch("extractor.surreal_db.get_system_settings", return_value={"monthly_budget_usd": "not-a-decimal"})
+    def test_malformed_payload_fails_closed(self, _mock_get):
+        with self.assertRaisesRegex(RuntimeError, "payload is malformed"):
+            SystemSettings.get_or_create_settings()
 
 
 class MonthlySpendLogTestCase(TestCase):

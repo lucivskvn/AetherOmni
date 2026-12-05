@@ -26,6 +26,8 @@ from extractor.task_state import (
 
 logger = logging.getLogger(__name__)
 
+_RAG_CACHE_INVALIDATION_FAILED = "[Cache] Failed to invalidate RAG cache for %s: %s"
+
 
 class SafeVectorField(models.Field):
     """Legacy field stub to prevent Django migration import errors."""
@@ -175,8 +177,10 @@ class SystemSettings(models.Model):
             try:
                 raw = surreal_db.get_system_settings()
             except Exception as e:
-                logger.warning("[SystemSettings] Failed to fetch settings from SurrealDB: %s", e)
-                raw = None
+                logger.exception("[SystemSettings] Failed to fetch settings from SurrealDB.")
+                raise RuntimeError(
+                    "System settings backend is unavailable; refusing to fall back to local defaults."
+                ) from e
 
             if raw is not None:
                 try:
@@ -509,7 +513,7 @@ def invalidate_rag_cache_on_save(sender, instance, **kwargs):
         try:
             surreal_db.delete_rag_cache_for_document(str(instance.uuid))
         except Exception as exc:
-            logger.warning("[Cache] Failed to invalidate RAG cache for %s: %s", instance.uuid, exc)
+            logger.warning(_RAG_CACHE_INVALIDATION_FAILED, instance.uuid, exc)
         # KV entries are keyed per actor (rag_search_cache:{actor}:{scope}:{hash}).
         # Scope the wipe to the owning actor; unowned docs feed every tenant's
         # scope, so only the global prefix invalidates them correctly.
@@ -517,7 +521,7 @@ def invalidate_rag_cache_on_save(sender, instance, **kwargs):
         prefix = f"{surreal_db.RAG_SEARCH_CACHE_PREFIX}{actor_id}:" if actor_id else surreal_db.RAG_SEARCH_CACHE_PREFIX
         surreal_db.kv_cache_delete_pattern(prefix)
     except Exception as exc:
-        logger.warning("[Cache] Failed to invalidate RAG cache for %s: %s", instance.uuid, exc)
+        logger.warning(_RAG_CACHE_INVALIDATION_FAILED, instance.uuid, exc)
 
 
 @receiver(post_delete, sender=SourceDocument)
@@ -537,7 +541,7 @@ def invalidate_rag_cache_on_delete(sender, instance, **kwargs):
         try:
             surreal_db.delete_rag_cache_for_document(str(instance.uuid))
         except Exception as exc:
-            logger.warning("[Cache] Failed to invalidate RAG cache for %s: %s", instance.uuid, exc)
+            logger.warning(_RAG_CACHE_INVALIDATION_FAILED, instance.uuid, exc)
         actor_id = getattr(instance, "uploaded_by_id", None)
         prefix = f"{surreal_db.RAG_SEARCH_CACHE_PREFIX}{actor_id}:" if actor_id else surreal_db.RAG_SEARCH_CACHE_PREFIX
         surreal_db.kv_cache_delete_pattern(prefix)

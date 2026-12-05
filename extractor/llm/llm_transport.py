@@ -288,7 +288,7 @@ _NON_CASCADE_STATUS_CODES = {400, 401, 402, 403, 413, 422}
 # cascades across every model, region, and provider (AUD-298).
 _CASCADE_MESSAGE_TERMS = (
     "not_found",
-    "not found",
+    _NOT_FOUND,
     "does not exist",
     "no longer available",
     "deprecated",
@@ -419,7 +419,7 @@ def _stream_vertex_region(client: Any, model_name: str, contents: list[Any], con
         logger.warning("[Gateway Stream] Vertex AI streaming failed: %s.", e)
         if emitted and usage_sink is not None:
             usage_sink["truncated"] = True
-        raise (_PartialStreamYielded() if emitted else _RegionStreamFailed()) from e
+        raise _PartialStreamYielded() if emitted else _RegionStreamFailed() from e
 
 
 def _try_stream_vertex_fallback_chain(

@@ -17,6 +17,8 @@ from extractor.surreal.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
 
+_DELETE_CHUNKS_FOR_DOCUMENT_SQL = "DELETE FROM chunks WHERE doc_uuid = $doc_uuid;"
+
 
 # ── Chunk helpers ─────────────────────────────────────────────────────────────
 
@@ -46,7 +48,7 @@ def _write_worker_chunks(doc_uuid: str, payloads: list[dict] | None = None) -> b
         "AND cloud_task_name = $expected_task AND cancel_requested != true)"
     )
     if payloads is None:
-        mutation = "DELETE FROM chunks WHERE doc_uuid = $doc_uuid;"
+        mutation = _DELETE_CHUNKS_FOR_DOCUMENT_SQL
     else:
         mutation = _CHUNK_UPSERT_MUTATION
     sql = f"BEGIN TRANSACTION; LET $guard = array::len({exists}) > 0; IF $guard {{ {mutation} }} RETURN $guard; COMMIT TRANSACTION;"  # nosec B608
@@ -81,7 +83,7 @@ def _write_unfenced_chunks(doc_uuid: str, payloads: list[dict] | None = None) ->
     params = {"doc_uuid": doc_uuid, "payloads": payloads}
     exists = "(SELECT id FROM documents WHERE doc_uuid = $doc_uuid)"
     if payloads is None:
-        mutation = "DELETE FROM chunks WHERE doc_uuid = $doc_uuid;"
+        mutation = _DELETE_CHUNKS_FOR_DOCUMENT_SQL
     else:
         mutation = _CHUNK_UPSERT_MUTATION
     sql = f"BEGIN TRANSACTION; LET $guard = array::len({exists}) > 0; IF $guard {{ {mutation} }} RETURN $guard; COMMIT TRANSACTION;"  # nosec B608
@@ -196,7 +198,7 @@ def delete_chunks(doc_uuid: str) -> None:
 
     if is_offline():
         surreal_offline_store.offline_chunks.pop(doc_uuid, None)
-        surreal_db.run("DELETE FROM chunks WHERE doc_uuid = $doc_uuid;", {"doc_uuid": doc_uuid})
+        surreal_db.run(_DELETE_CHUNKS_FOR_DOCUMENT_SQL, {"doc_uuid": doc_uuid})
         return
 
     # Route through the shared dispatcher so the delete gets the same fencing

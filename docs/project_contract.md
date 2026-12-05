@@ -78,13 +78,20 @@ until `SUPABASE_DATABASE_URL` exists and a new Cloud Run revision binds it as
 - Uploaded content, extracted text, prompts, embeddings, answers, and audit
   metadata are sensitive and must not be logged unnecessarily or crossed between
   tenants.
+- Application responses carry a baseline Content Security Policy. The current
+  `unsafe-inline` script/style allowance is a documented transitional constraint
+  of the template layer, not the desired end state.
+- Production Supabase endpoints must use HTTPS. Local self-hosted HTTP is a
+  DEBUG-only exception and does not receive an insecure websocket allowance.
+- `/healthz` is public read-only liveness and must not depend on the settings
+  or database backend; `/release/` remains the deployed-version authority.
 
 ## Delivery contract
 
 1. Run the local gate before commit or PR work; run the full gate for source,
    security, workflow, or infrastructure changes.
 2. GitHub PR checks provide blocking shift-left security and quality feedback.
-   SonarCloud analyzes pull requests and protected branch pushes; its quality
+   SonarCloud analyzes pull requests and default-branch pushes; its quality
    gate is release evidence, not a substitute for the local gate.
 3. Cloud Build computes release metadata from the verified commit, waits for its
    successful mainline quality gate, checks only the existence of the required

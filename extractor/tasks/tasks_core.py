@@ -515,11 +515,12 @@ def _run_extraction_stage(working_path: str, document_id: str | int) -> Any:
     if is_offline():
         doc_ref, saved = _save_stage1_offline(document_id, doc, stage1_result)
         if saved:
-            owner_id = (
-                doc.get("uploaded_by_id")
-                if isinstance(doc, dict)
-                else (str(doc.uploaded_by_id) if getattr(doc, "uploaded_by_id", None) else None)
-            )
+            if isinstance(doc, dict):
+                owner_id = doc.get("uploaded_by_id")
+            elif getattr(doc, "uploaded_by_id", None):
+                owner_id = str(doc.uploaded_by_id)
+            else:
+                owner_id = None
             broadcast_status_change(str(doc_ref.uuid), DocumentStatus.REFINING, owner_id=owner_id)
         return doc_ref
 
