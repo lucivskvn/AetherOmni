@@ -19,7 +19,7 @@ from extractor.surreal.surreal_offline_store import is_offline
 logger = logging.getLogger(__package__)
 
 
-def is_budget_exceeded(user, actor_id: str | None = None) -> bool:
+def is_budget_exceeded(user) -> bool:
     """
     Pre-flight budget gate mirroring the worker-side check in llm_gateway:
     live document spend + monthly spend ledger + deleted-document

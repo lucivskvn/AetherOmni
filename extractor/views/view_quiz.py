@@ -112,7 +112,7 @@ class QuizGenerateAPIView(LoginRequiredMixin, View):
             return err
 
         actor_id = view_common.get_request_actor_id(request)
-        if view_common.is_budget_exceeded(request.user, actor_id):
+        if view_common.is_budget_exceeded(request.user):
             return JsonResponse({"error": view_common.ERR_BUDGET_EXCEEDED}, status=402)
         rl_key = f"quiz_gen:{actor_id}"
         if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=10, window_seconds=60):

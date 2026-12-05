@@ -58,7 +58,7 @@ class DocumentRAGSearchView(LoginRequiredMixin, View):
                 status=429,
             )
 
-        if view_common.is_budget_exceeded(request.user, view_common.get_request_actor_id(request)):
+        if view_common.is_budget_exceeded(request.user):
             return JsonResponse(
                 {"error": "Monthly AI budget has been reached. Intelligent search is paused until the budget resets."},
                 status=402,
@@ -125,7 +125,7 @@ class StreamQueryRAGView(LoginRequiredMixin, View):
                 status=429,
             )
 
-        if view_common.is_budget_exceeded(request.user, actor_id):
+        if view_common.is_budget_exceeded(request.user):
             return JsonResponse(
                 {"error": "Monthly AI budget has been reached. Intelligent search is paused until the budget resets."},
                 status=402,

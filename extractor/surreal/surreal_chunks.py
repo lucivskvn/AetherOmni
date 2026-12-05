@@ -127,7 +127,7 @@ def _compensating_delete_chunks(doc_uuid: str) -> None:
     try:
         _write_chunks_guarded(doc_uuid)
     except Exception as cleanup_err:
-        logger.error(
+        logger.exception(
             "[Chunks] Compensating delete failed for %s after batch insert failure: %s",
             doc_uuid,
             cleanup_err,

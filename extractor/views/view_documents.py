@@ -674,7 +674,7 @@ class BulkDocumentActionView(LoginRequiredMixin, View):
             return redirect("dashboard")
         if action == "restart":
             actor_id = view_common.get_request_actor_id(request)
-            if view_common.is_budget_exceeded(request.user, actor_id):
+            if view_common.is_budget_exceeded(request.user):
                 messages.error(request, view_common.ERR_BUDGET_EXCEEDED)
                 return redirect("dashboard")
             rl_key = f"bulk_restart:{actor_id}"
@@ -738,7 +738,7 @@ class DocumentRetryView(LoginRequiredMixin, View):
     def _requeue_spend_gate(request, is_ajax):
         """Budget + rate-limit gate for re-enqueueing the full pipeline."""
         actor_id = view_common.get_request_actor_id(request)
-        if view_common.is_budget_exceeded(request.user, actor_id):
+        if view_common.is_budget_exceeded(request.user):
             if is_ajax:
                 return JsonResponse({"error": view_common.ERR_BUDGET_EXCEEDED}, status=402)
             messages.error(request, view_common.ERR_BUDGET_EXCEEDED)

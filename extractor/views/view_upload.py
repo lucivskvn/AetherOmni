@@ -337,7 +337,7 @@ class UploadView(LoginRequiredMixin, View):
             return redirect("dashboard")
 
         # Budget pre-check: block new LLM processing when monthly budget is exhausted
-        if view_common.is_budget_exceeded(request.user, actor_id):
+        if view_common.is_budget_exceeded(request.user):
             messages.error(
                 request,
                 "Monthly AI budget has been reached. New document processing is paused until the budget resets "

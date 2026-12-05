@@ -338,7 +338,7 @@ async def _detect_active_namespace(url: str, auth: dict, db_name: str) -> str:
                 )
                 await asyncio.sleep(wait_secs)
             else:
-                logger.error(
+                logger.exception(
                     "[SurrealDB] Failed to auto-detect namespaces after %d attempts, falling back to '%s': %s",
                     _max_attempts,
                     fallback_ns,
@@ -607,7 +607,11 @@ def _result_payload(item: Any) -> Any:
 
 
 def _as_result_list(val: Any) -> list[Any]:
-    return val if isinstance(val, list) else ([val] if val is not None else [])
+    if isinstance(val, list):
+        return val
+    if val is not None:
+        return [val]
+    return []
 
 
 def first_result(results: Any) -> list[dict[str, Any]]:
@@ -647,7 +651,7 @@ async def _async_check_health() -> bool:
             logger.debug("[SurrealDB] WebSocket health check ping successful.")
         return True
     except Exception as e:
-        logger.error("[SurrealDB] WebSocket health check failed: %s", e)
+        logger.exception("[SurrealDB] WebSocket health check failed: %s", e)
         return False
 
 
@@ -681,7 +685,7 @@ def check_health() -> bool:
     try:
         return bool(_submit_to_rpc_loop(_async_check_health(), timeout=15))
     except Exception as health_err:
-        logger.error("[SurrealDB] Health check dispatch failed: %s", health_err)
+        logger.exception("[SurrealDB] Health check dispatch failed: %s", health_err)
         return False
 
 

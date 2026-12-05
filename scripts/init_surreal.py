@@ -123,7 +123,9 @@ def _rest_endpoint(surreal_url: str) -> str:
     if DJANGO_DEBUG:
         ws_scheme = "ws://"  # nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket -- DEBUG-gated plaintext REST scheme literal; no WebSocket is opened.
         if normalized.startswith(ws_scheme):
-            return "http://" + normalized.removeprefix(ws_scheme)
+            return "http://" + normalized.removeprefix(
+                ws_scheme
+            )  # NOSONAR python:S5332 -- DEBUG-gated local SurrealDB plaintext REST endpoint normalization.
         if normalized.startswith("http://"):
             return normalized
     raise ValueError("SURREAL_URL must use wss:// or https:// when initialization is enabled.")

@@ -113,7 +113,7 @@ def _request(path: str, token: str, data: list[tuple[str, str]] | None = None) -
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode(errors="replace")[:300]
         raise ScopeSyncError(f"SonarCloud API returned HTTP {exc.code}: {detail}") from exc
-    except (OSError, urllib.error.URLError) as exc:
+    except urllib.error.URLError as exc:
         raise ScopeSyncError("SonarCloud API could not be reached.") from exc
     if not raw:
         return {}

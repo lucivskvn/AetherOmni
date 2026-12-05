@@ -159,55 +159,61 @@ def _check_task_authentication(errors: list[str], cloudbuild: str) -> None:
     )
 
 
-def main() -> int:
-    """Verify task, tenant, auth, export, and deployment controls before remote checks."""
-    errors: list[str] = []
-    try:
-        settings = _read("core/settings.py")
-        extractor_dir = ROOT / "extractor"
-        surreal = "\n".join(
-            _read(path)
-            for path in sorted(
-                str(path.relative_to(ROOT))
-                for pattern in ("surreal_*.py", "surreal/surreal_*.py")
-                for path in extractor_dir.glob(pattern)
-            )
-        )
-        exports = "\n".join(
-            _read(path)
-            for path in sorted(
-                str(path.relative_to(ROOT))
-                for pattern in ("file_*.py", "export_*.py", "documents/file_*.py", "documents/export_*.py")
-                for path in extractor_dir.glob(pattern)
-            )
-        )
-        views_dir = extractor_dir / "views"
-        view_paths = {str(path.relative_to(ROOT)) for path in extractor_dir.glob("view_*.py")}
-        if views_dir.is_dir():
-            view_paths |= {str(path.relative_to(ROOT)) for path in views_dir.glob("*.py")}
-        elif (extractor_dir / "views.py").is_file():
-            view_paths.add("extractor/views.py")
-        views = "\n".join(_read(path) for path in sorted(view_paths))
-        dashboard = _read("static/js/main.js")
-        login = _read("extractor/templates/extractor/login.html")
-        recovery = _read("extractor/templates/extractor/reset_password_confirm.html")
-        base_template = _read("extractor/templates/extractor/base.html")
-        auth = _read("extractor/auth.py")
-        models = _read("extractor/models.py")
-        service_manifest = _read("infra/gcp/service.yaml")
-        worker_manifest = _read("infra/gcp/service-worker.yaml")
-        cloudbuild = _read("infra/gcp/cloudbuild.yaml")
-        pulumi = _read("infra/pulumi/__main__.py")
-        settings_normalizer = _read("scripts/normalize_system_settings.py")
-        surreal_schema = _read("schema.surql")
-        sonar_autoscan = _read(".sonarcloud.properties")
-        tasks_source = "\n".join(
-            _read(path)
-            for path in sorted(str(path.relative_to(ROOT)) for path in (ROOT / "extractor" / "tasks").glob("*.py"))
-        )
-    except OSError as exc:
-        print(f"FAILED: {exc}", file=sys.stderr)
-        return 1
+def _load_contract_sources() -> dict[str, str]:
+    extractor_dir = ROOT / "extractor"
+    surreal_paths = sorted(
+        str(path.relative_to(ROOT))
+        for pattern in ("surreal_*.py", "surreal/surreal_*.py")
+        for path in extractor_dir.glob(pattern)
+    )
+    export_paths = sorted(
+        str(path.relative_to(ROOT))
+        for pattern in ("file_*.py", "export_*.py", "documents/file_*.py", "documents/export_*.py")
+        for path in extractor_dir.glob(pattern)
+    )
+    views_dir = extractor_dir / "views"
+    view_paths = {str(path.relative_to(ROOT)) for path in extractor_dir.glob("view_*.py")}
+    if views_dir.is_dir():
+        view_paths |= {str(path.relative_to(ROOT)) for path in views_dir.glob("*.py")}
+    elif (extractor_dir / "views.py").is_file():
+        view_paths.add("extractor/views.py")
+    task_paths = sorted(str(path.relative_to(ROOT)) for path in (extractor_dir / "tasks").glob("*.py"))
+    return {
+        "settings": _read("core/settings.py"),
+        "surreal": "\n".join(_read(path) for path in surreal_paths),
+        "exports": "\n".join(_read(path) for path in export_paths),
+        "views": "\n".join(_read(path) for path in sorted(view_paths)),
+        "dashboard": _read("static/js/main.js"),
+        "login": _read("extractor/templates/extractor/login.html"),
+        "recovery": _read("extractor/templates/extractor/reset_password_confirm.html"),
+        "base_template": _read("extractor/templates/extractor/base.html"),
+        "auth": _read("extractor/auth.py"),
+        "models": _read("extractor/models.py"),
+        "service_manifest": _read("infra/gcp/service.yaml"),
+        "worker_manifest": _read("infra/gcp/service-worker.yaml"),
+        "cloudbuild": _read("infra/gcp/cloudbuild.yaml"),
+        "pulumi": _read("infra/pulumi/__main__.py"),
+        "settings_normalizer": _read("scripts/normalize_system_settings.py"),
+        "surreal_schema": _read("schema.surql"),
+        "sonar_autoscan": _read(".sonarcloud.properties"),
+        "tasks_source": "\n".join(_read(path) for path in task_paths),
+    }
+
+
+def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> None:
+    settings = sources["settings"]
+    surreal = sources["surreal"]
+    exports = sources["exports"]
+    views = sources["views"]
+    dashboard = sources["dashboard"]
+    login = sources["login"]
+    recovery = sources["recovery"]
+    base_template = sources["base_template"]
+    auth = sources["auth"]
+    models = sources["models"]
+    settings_normalizer = sources["settings_normalizer"]
+    surreal_schema = sources["surreal_schema"]
+    tasks_source = sources["tasks_source"]
 
     _require(errors, settings, ("SURREAL_EXECUTOR_WORKERS", "max(1,"), "Executor worker count must be positive.")
     _require(
@@ -321,6 +327,9 @@ def main() -> int:
         ('parser.add_argument("--apply"', "Dry run only", "has_retired_field", "postcondition failed"),
         "System-settings normalization must remain dry-run by default and verify retired-field removal explicitly.",
     )
+
+
+def _check_migration_contract(errors: list[str], surreal_schema: str) -> None:
     migrator = _read("scripts/migrate_surreal_namespace.py")
     schema_tables = set(re.findall(r"DEFINE TABLE IF NOT EXISTS (\w+)", surreal_schema))
     _, marker, table_list_section = migrator.partition("TABLES_TO_MIGRATE")
@@ -334,8 +343,28 @@ def main() -> int:
             "Namespace migration table list must cover every schema.surql table "
             f"(missing: {sorted(schema_tables - listed_tables)}, extra: {sorted(listed_tables - schema_tables)})."
         )
-    _check_infra_contracts(errors, service_manifest, worker_manifest, cloudbuild, pulumi, sonar_autoscan)
-    _check_deployment_identity(errors, (service_manifest, worker_manifest), cloudbuild)
+
+
+def main() -> int:
+    """Verify task, tenant, auth, export, and deployment controls before remote checks."""
+    try:
+        sources = _load_contract_sources()
+    except OSError as exc:
+        print(f"FAILED: {exc}", file=sys.stderr)
+        return 1
+
+    errors: list[str] = []
+    _check_application_contracts(errors, sources)
+    _check_migration_contract(errors, sources["surreal_schema"])
+    _check_infra_contracts(
+        errors,
+        sources["service_manifest"],
+        sources["worker_manifest"],
+        sources["cloudbuild"],
+        sources["pulumi"],
+        sources["sonar_autoscan"],
+    )
+    _check_deployment_identity(errors, (sources["service_manifest"], sources["worker_manifest"]), sources["cloudbuild"])
 
     if errors:
         print("FAILED: Reliability contract violation(s):", file=sys.stderr)
