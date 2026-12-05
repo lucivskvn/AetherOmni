@@ -473,6 +473,18 @@ describe('compileMarkdown parser hardening', () => {
     expect(html).toContain('</thead>');
     expect(html).toContain('</tbody></table>');
     expect(html).not.toContain('</tbody></table></div>\n</tbody>');
+    expect((html.match(/<thead>/g) || [])).toHaveLength(1);
+    expect((html.match(/<tr>/g) || [])).toHaveLength(2);
+  });
+
+  it('keeps header and body rows balanced when a divider is present', () => {
+    const html = compileMarkdown('| a | b |\n| --- | --- |\n| c | d |');
+    expect((html.match(/<thead>/g) || [])).toHaveLength(1);
+    expect((html.match(/<th>/g) || [])).toHaveLength(2);
+    expect((html.match(/<td>/g) || [])).toHaveLength(2);
+    expect(html).toContain('</thead>');
+    expect(html).toContain('<tbody>');
+    expect(html).toContain('</tbody></table></div>');
   });
 
   it('does not treat "---notahr" as a horizontal rule', () => {

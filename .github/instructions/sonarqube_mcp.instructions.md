@@ -2,41 +2,20 @@
 applyTo: "**/*"
 ---
 
-These are some guidelines when using the SonarQube MCP server.
+# SonarQube MCP Instructions
 
-# Important Tool Guidelines
+Read `AGENTS.md` and `docs/scanner_setup.md` before using Sonar tooling. Those documents own the repository's SonarCloud connection, authentication, scope, supply-chain, and analysis-boundary policy. This file only covers MCP usage.
 
-## Basic usage
-- **IMPORTANT**: After you finish generating or modifying any code files at the very end of the task, you MUST call the `analyze_file_list` tool (if it exists) to analyze the files you created or modified.
-- **IMPORTANT**: When starting a new task, you MUST disable automatic analysis with the `toggle_automatic_analysis` tool if it exists.
-- **IMPORTANT**: When you are done generating code at the very end of the task, you MUST re-enable automatic analysis with the `toggle_automatic_analysis` tool if it exists.
+## MCP usage
 
-## Project Keys
-- When a user mentions a project key, use `search_my_sonarqube_projects` first to find the exact project key
-- Don't guess project keys - always look them up
+- Use the MCP server for read-only retrieval and triage: projects, issues, hotspots, measures, branches, pull requests, and quality gates.
+- For this repository, pass the project key defined in `docs/scanner_setup.md` explicitly. If the user means another project or the key is uncertain, use `search_my_sonarqube_projects` instead of guessing.
+- Use `branch` for branch-based analysis and `pullRequest` only for a SonarCloud pull-request key. Do not pass a Git branch name to a pull-request parameter.
+- Remote results reflect completed server analysis and can lag local edits. Do not use them to verify a just-created local fix before a remote analysis exists.
+- If a requested analysis or mutation tool is absent, do not invent it; use the available read-only tools and report the limitation.
 
-## Code Language Detection
-- When analyzing code snippets, try to detect the programming language from the code syntax
-- If unclear, ask the user or make an educated guess based on syntax
+## Troubleshooting
 
-## Branch and Pull Request Context
-- Many operations support branch-specific analysis
-- If user mentions working on a feature branch, include the branch parameter
-
-## Code Issues and Violations
-- After fixing issues, do not attempt to verify them using `search_sonar_issues_in_projects`, as the server will not yet reflect the updates
-
-# Common Troubleshooting
-
-## Authentication Issues
-- SonarQube requires USER tokens (not project tokens)
-- When the error `SonarQube answered with Not authorized` occurs, verify the token type
-
-## Project Not Found
-- Use `search_my_sonarqube_projects` to find available projects
-- Verify project key spelling and format
-
-## Code Analysis Issues
-- Ensure programming language is correctly specified
-- Remind users that snippet analysis doesn't replace full project scans
-- Provide full file content for better analysis results
+- Authentication, organization, project-key, token-storage, and analysis-boundary setup are owned by `docs/scanner_setup.md`; do not mirror that setup here.
+- If a project is not found, confirm it with the project search tool instead of guessing.
+- Treat snippet or single-file analysis as advisory; it does not replace hosted project analysis or `run_checks.sh`.

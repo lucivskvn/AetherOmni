@@ -16,8 +16,8 @@
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
 
+import ipaddress
 import logging
-import re
 import urllib.parse
 
 from django.conf import settings
@@ -122,27 +122,106 @@ def _extract_host_from_origin(origin: str) -> str | None:
 # A leading dot is valid: wildcard DB origins ("https://*.example.com") are
 # normalized to ".example.com" by _extract_host_from_origin, which is exactly
 # the ALLOWED_HOSTS wildcard form (AUD-426).
-_VALID_HOST_RE = re.compile(
-    r"^(\*\.)?\.?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$|^\[?[0-9a-fA-F:]+\]?$"
-)
+def _is_ascii_host_alnum(char: str) -> bool:
+    return "a" <= char <= "z" or "0" <= char <= "9"
 
 
 def _is_safe_db_host(host: str) -> bool:
     """Reject wildcard/malformed hosts derived from DB-stored CSRF origins."""
-    if not host or host == "*" or ".." in host or "/" in host or "\\" in host:
+
+    host = host.lower()
+    if not host or len(host) > 253 or any(char.isspace() for char in host):
         return False
-    return bool(_VALID_HOST_RE.match(host.lower()))
+
+    if host.startswith("["):
+        if not host.endswith("]"):
+            return False
+        try:
+            ipaddress.ip_address(host[1:-1])
+        except ValueError:
+            return False
+        return True
+
+    if ":" in host:
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            return False
+        return True
+
+    dns_name = host[1:] if host.startswith(".") else host
+    if not dns_name:
+        return False
+    labels = dns_name.split(".")
+    return all(
+        0 < len(label) <= 63
+        and _is_ascii_host_alnum(label[0])
+        and _is_ascii_host_alnum(label[-1])
+        and all(_is_ascii_host_alnum(char) or char == "-" for char in label)
+        for label in labels
+    )
 
 
 def _load_db_origins_tuple() -> tuple[str, ...]:
     try:
         from extractor.models import SystemSettings
 
-        settings_obj = SystemSettings.get_settings()
+        settings_obj = SystemSettings.get_or_create_settings()
         return _parse_db_origins(settings_obj.csrf_trusted_origins)
     except (AttributeError, RuntimeError, ValueError) as db_err:
         logger.debug("[Middleware] Could not load CSRF trusted origins from DB: %s", db_err)
         return ()
+
+
+def build_content_security_policy(supabase_url: str = "", *, debug: bool = False) -> str:
+    """Build the application CSP around the authenticated third-party surfaces.
+
+    The current UI still uses inline bootstrapping and inline event handlers, so
+    script/style execution cannot yet be nonce-strict. This policy nevertheless
+    blocks plugins, foreign framing, form reposting, and unexpected script
+    origins while explicitly scoping Supabase realtime and Cloudflare Turnstile.
+    """
+    connect_sources = ["'self'", "https://challenges.cloudflare.com"]
+    parsed_supabase = urllib.parse.urlsplit(supabase_url.strip()) if supabase_url else None
+    if parsed_supabase and parsed_supabase.scheme in {"http", "https"} and parsed_supabase.netloc:
+        supabase_origin = urllib.parse.urlunsplit((parsed_supabase.scheme, parsed_supabase.netloc, "", "", ""))
+        connect_sources.append(supabase_origin)
+        if parsed_supabase.scheme == "https":
+            connect_sources.append("wss://" + parsed_supabase.netloc)
+    directives = [
+        "default-src 'self'",
+        "script-src 'self' 'unsafe-inline' https://unpkg.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://challenges.cloudflare.com",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src 'self' https://fonts.gstatic.com data:",
+        "img-src 'self' data: blob: https:",
+        "media-src 'self' blob: https:",
+        "connect-src " + " ".join(dict.fromkeys(connect_sources)),
+        "frame-src https://challenges.cloudflare.com",
+        "worker-src 'self' blob:",
+        "manifest-src 'self'",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "form-action 'self'",
+        "frame-ancestors 'none'",
+    ]
+    if not debug:
+        directives.append("upgrade-insecure-requests")
+    return "; ".join(directives)
+
+
+class ContentSecurityPolicyMiddleware:
+    """Attach a baseline Content-Security-Policy to every application response."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        response = self.get_response(request)
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            build_content_security_policy(settings.SUPABASE_URL, debug=settings.DEBUG),
+        )
+        return response
 
 
 class DynamicCsrfTrustedOriginsMiddleware:
@@ -162,10 +241,14 @@ class DynamicCsrfTrustedOriginsMiddleware:
     def __init__(self, get_response):
         self.get_response = get_response
 
-    def _is_loopback(self, origin_str: str) -> bool:
-        return _is_loopback_origin(origin_str)
-
     def __call__(self, request):
+        # Liveness must not depend on the settings backend: a database outage
+        # should make application pages fail closed, not make Cloud Run kill a
+        # serving process. The health endpoint is read-only and performs no
+        # CSRF-sensitive work, so it bypasses dynamic origin hydration.
+        if request.path == "/healthz":
+            return self.get_response(request)
+
         # 1. Capture base static origins from settings if not already cached
         if DynamicCsrfTrustedOriginsMiddleware._base_origins is None:
             DynamicCsrfTrustedOriginsMiddleware._base_origins = list(settings.CSRF_TRUSTED_ORIGINS)
@@ -238,7 +321,7 @@ class DynamicCsrfTrustedOriginsMiddleware:
                 settings.CSRF_TRUSTED_ORIGINS.append(host_origin)
 
     def _trust_origin_if_safe(self, origin):
-        if origin and (settings.DEBUG or self._is_loopback(origin)) and origin not in settings.CSRF_TRUSTED_ORIGINS:
+        if origin and (settings.DEBUG or _is_loopback_origin(origin)) and origin not in settings.CSRF_TRUSTED_ORIGINS:
             settings.CSRF_TRUSTED_ORIGINS.append(origin)
 
     def _request_host_is_loopback(self, request) -> bool:

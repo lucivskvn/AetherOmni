@@ -278,7 +278,7 @@ if [[ "$AUTOFIX" = true ]]; then
         "$PYTHON_BIN" -m ruff format . || true
     fi
     if command -v markdownlint &> /dev/null; then
-        markdownlint --fix README.md docs/gcp_deployment_guide.md AGENTS.md .cursorrules .github/copilot-instructions.md 2>/dev/null || true
+        markdownlint --fix README.md docs/gcp_deployment_guide.md docs/scanner_setup.md AGENTS.md .cursorrules .github/copilot-instructions.md 2>/dev/null || true
     fi
     if command -v yamllint &> /dev/null; then
         yamllint infra/gcp/service.yaml infra/gcp/service-worker.yaml infra/gcp/cloudbuild.yaml bandit.yaml .coderabbit.yaml .github/workflows/*.yml .github/dependabot.yml 2>/dev/null || true
@@ -397,10 +397,10 @@ echo -e "${GREEN}✓ HTML templates verified for SRI integrity compliance.${NC}"
 
 echo -e "\n${YELLOW}[Type & Data Flow] Performing Mypy Static Type & Data Flow Analysis...${NC}"
 if "$PYTHON_BIN" -m mypy --version &> /dev/null; then
-    "$PYTHON_BIN" -m mypy --ignore-missing-imports core/ extractor/
+    "$PYTHON_BIN" -m mypy core/ extractor/
     echo -e "${GREEN}✓ Static type definitions & data flow analysis passed cleanly (0 errors).${NC}"
 elif command -v mypy &> /dev/null; then
-    mypy --ignore-missing-imports core/ extractor/
+    mypy core/ extractor/
     echo -e "${GREEN}✓ Static type definitions & data flow analysis passed cleanly (0 errors).${NC}"
 else
     echo -e "${RED}✗ mypy is required for static type checking.${NC}" >&2
@@ -497,7 +497,7 @@ PYEOF
 ) || {
     echo -e "${RED}✗ requirements-dev.txt pins drifted from uv.lock:${NC}" >&2
     echo "$DEV_DRIFT" >&2
-    echo "  Sync pins with: uv export --frozen --extra dev --format requirements-txt | grep -E '^(mypy|bandit|pip-audit|coverage)=='" >&2
+    echo "  Sync pins with: uv export --frozen --extra dev --format requirements-txt | grep -E '^(mypy|bandit|pip-audit|coverage|yamllint)=='" >&2
     exit 1
 }
 echo -e "${GREEN}✓ requirements-dev.txt pins match uv.lock (0 drift).${NC}"

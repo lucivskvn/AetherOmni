@@ -1,3 +1,6 @@
+import re
+import time
+
 from django import template
 
 register = template.Library()
@@ -281,14 +284,15 @@ def normalize_language(value: str) -> str:
     return _LANG_MAP.get(key, str(value).strip().title())
 
 
-import re
-import time
-
 _CACHE_BUST_VAL: str | None = None
 
 
 def get_cache_bust_version() -> str:
-    """Returns the current cache busting string, prioritizing resolve_release_version(), then server startup timestamp."""
+    """Returns the current cache busting string, prioritizing resolve_release_version(), then server startup timestamp.
+
+    Despite the ``get`` prefix this memoizes into ``_CACHE_BUST_VAL`` on first
+    call; the value is stable for the process lifetime by design.
+    """
     global _CACHE_BUST_VAL
     if _CACHE_BUST_VAL is None:
         try:

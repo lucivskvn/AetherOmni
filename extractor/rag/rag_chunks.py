@@ -1,0 +1,141 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
+"""Chunk lifecycle guard for RAG retrieval.
+
+Owns on-demand chunk regeneration for COMPLETED documents whose chunks are
+missing at query time. Split out of ``rag.py``; the query/retrieval path
+stays there.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from typing import Any
+
+from extractor.task_state import PENDING_OPERATION, REEMBED_DOCUMENT_TASK
+
+logger = logging.getLogger(__name__)
+
+
+def _regen_marker_key(doc_uuid_str: str) -> str:
+    return f"regen_enqueued:{doc_uuid_str}"
+
+
+def _regenerate_chunks_for_doc(doc: dict, doc_uuid_str: str, surreal_db) -> None:
+    """Queue chunk+embedding regeneration for a COMPLETED document missing chunks.
+
+    Regeneration runs through the re-embed task (Cloud Task in production,
+    daemon thread in DEBUG) so the budget gate, cancellation fencing, and task
+    identity checks apply. Doing it synchronously inside a search request
+    multiplied spend and could exceed the request timeout (AUD-348).
+    """
+    from extractor.models import DocumentStatus
+
+    if doc.get("status") != DocumentStatus.COMPLETED or not (doc.get("refined_markdown") or "").strip():
+        logger.warning(f"[Surreal Sync] Document {doc_uuid_str} is status {doc.get('status')}, skipping sync.")
+        return
+    if doc.get(PENDING_OPERATION) == "reembed":
+        return  # A re-embed is already queued or in flight for this document.
+    try:
+        if surreal_db.kv_cache_get(_regen_marker_key(doc_uuid_str)):
+            return  # Recently enqueued; avoid a task per concurrent query.
+    except Exception as exc:
+        logger.debug("[Surreal Sync] Regen marker lookup failed for %s: %s", doc_uuid_str, exc)
+    logger.info(f"[Surreal Sync] JSON missing for COMPLETED document {doc_uuid_str}. Enqueueing re-embed...")
+    try:
+        from extractor.tasks import cloud_tasks
+
+        # Mark the doc as awaiting re-embed BEFORE dispatch so a dead run is
+        # reaped as reembed (never full pipeline, which would destroy edits).
+        # CAS on COMPLETED: if the doc changed state, skip the enqueue.
+        marked = surreal_db.update_document_cas(
+            doc_uuid_str, {PENDING_OPERATION: "reembed"}, allowed_statuses=[DocumentStatus.COMPLETED]
+        )
+        if marked is None:
+            return
+        try:
+            cloud_tasks.enqueue(REEMBED_DOCUMENT_TASK, {"document_uuid": doc_uuid_str})
+        except Exception:
+            # A COMPLETED doc carrying pending_operation="reembed" is skipped
+            # by this guard forever; clear the marker so a later query can
+            # retry the regeneration enqueue.
+            try:
+                surreal_db.update_document_cas(
+                    doc_uuid_str, {PENDING_OPERATION: ""}, allowed_statuses=[DocumentStatus.COMPLETED]
+                )
+            except Exception:
+                logger.debug("[Surreal Sync] Failed to clear reembed marker for %s", doc_uuid_str)
+            raise
+        try:
+            surreal_db.kv_cache_set(_regen_marker_key(doc_uuid_str), True, ttl_seconds=900)
+        except Exception as exc:
+            logger.debug("[Surreal Sync] Regen marker set failed for %s: %s", doc_uuid_str, exc)
+    except Exception as exc:
+        logger.warning(f"[Surreal Sync] Failed to enqueue chunk regeneration for {doc_uuid_str}: {exc}")
+
+
+def _normalise_doc_uuid_list(doc_uuids: Any) -> list[str]:
+    """Convert any UUID input (single value, iterable, or None) to a non-empty list of strings."""
+    if doc_uuids is None:
+        return []
+    if isinstance(doc_uuids, str | uuid.UUID):
+        return [str(doc_uuids)]
+    try:
+        return [str(u) for u in doc_uuids if str(u)]
+    except TypeError:
+        return [str(doc_uuids)]
+
+
+def _reload_missing_chunks(missing_uuids: list[str], surreal_db: Any) -> None:
+    """Regenerate chunks for documents that are present in SurrealDB but have no chunks."""
+    for doc_uuid_str in missing_uuids:
+        try:
+            doc = surreal_db.get_document(doc_uuid_str)
+            if not doc:
+                continue
+        except (OSError, ValueError, RuntimeError) as doc_err:
+            logger.debug("[Surreal Sync] Skipping %s: %s", doc_uuid_str, doc_err)
+            continue
+        try:
+            _regenerate_chunks_for_doc(doc, doc_uuid_str, surreal_db)
+        except Exception as exc:
+            logger.warning("[Surreal Sync] Failed to ensure chunks for %s: %s", doc_uuid_str, exc)
+
+
+def ensure_document_chunks_loaded(doc_uuids: Any) -> None:
+    """
+    Checks if chunks for doc_uuids exist in SurrealDB.
+    If they are missing and the document is COMPLETED, this function regenerates the chunks
+    and embeddings on-the-fly.
+    """
+    from extractor import surreal_db
+
+    doc_uuid_strs = _normalise_doc_uuid_list(doc_uuids)
+    if not doc_uuid_strs:
+        return
+
+    try:
+        counts = surreal_db.count_documents_chunks(doc_uuid_strs)
+    except Exception as exc:
+        logger.warning("[Surreal Sync] Failed to check chunks count for list: %s", exc)
+        counts = {}
+
+    missing_uuids = [u for u in doc_uuid_strs if counts.get(u, 0) == 0]
+    if missing_uuids:
+        _reload_missing_chunks(missing_uuids, surreal_db)

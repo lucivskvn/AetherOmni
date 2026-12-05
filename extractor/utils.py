@@ -15,25 +15,64 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Owned helpers for cross-cutting concerns plus audit logging.
+
+Owns ``format_datetime``, route/header/knative constants,
+``AuditEvent``/``log_audit_event``/``broadcast_status_change``, and URL
+validation. Domain symbols live in their canonical satellite modules
+(``currency``, ``file_ingest``, ``file_markup``, ``export_generators``,
+``request_utils``, ``llm_gateway``, ``rag``, ``document_chunking``,
+``task_state``) — import them from there, not through this module.
+"""
 
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import UTC
+from datetime import UTC, datetime
 from typing import Any
+
+from extractor.request_utils import APPLICATION_JSON, KEY_CSRF_TRUSTED_ORIGINS
+from extractor.surreal.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
 
 ISO_8601_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 
-def format_datetime(dt) -> str | None:
+def format_datetime(dt: datetime | None) -> str | None:
     if dt is None:
         return None
     if dt.tzinfo is not None:
         dt = dt.astimezone(UTC)
     return dt.strftime(ISO_8601_FORMAT)
+
+
+def parse_datetime(val: Any) -> datetime | None:
+    """Parse a stored timestamp; returns None on missing/malformed input.
+
+    Callers must choose their own fallback — silently substituting "now" for a
+    corrupt timestamp misattributes spend months and expiry windows.
+    """
+    if not val:
+        return None
+    if isinstance(val, datetime):
+        return val
+    try:
+        return datetime.strptime(val, ISO_8601_FORMAT).replace(tzinfo=UTC)
+    except ValueError, TypeError:
+        try:
+            from django.utils.dateparse import parse_datetime as django_parse
+
+            parsed = django_parse(val)
+            if parsed:
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=UTC)
+                return parsed
+        except ValueError, TypeError, AttributeError:
+            pass
+    logger.debug("[Time] Unparseable timestamp value: %r", val)
+    return None
 
 
 # ── URL and Route Constants ───────────────────────────────────────────────────
@@ -46,61 +85,12 @@ HEADER_X_REQUESTED_WITH = "x-requested-with"
 VALUE_XML_HTTP_REQUEST = "XMLHttpRequest"
 
 # ── Setting & Configuration Constants ─────────────────────────────────────────
-KEY_CSRF_TRUSTED_ORIGINS = "csrf_trusted_origins"
+# KEY_CSRF_TRUSTED_ORIGINS is owned by extractor.request_utils and re-exported
+# here for backwards-compatible imports.
 
 # ── Knative scaling annotation constants ──────────────────────────────────────
 KNATIVE_MIN_SCALE = "autoscaling.knative.dev/minScale"
 KNATIVE_MAX_SCALE = "autoscaling.knative.dev/maxScale"
-
-# ── Re-exports from file_utils.py ─────────────────────────────────────────────
-from extractor.file_utils import (
-    calculate_file_sha256,
-    clean_html_content,
-    format_localized_cost,
-    generate_curated_csv_bundle,
-    generate_curated_sqlite_bundle,
-    generate_curated_zip_bundle,
-    generate_sft_dataset_pairs,
-    generate_sft_jsonl_bundle,
-    get_client_ip,
-    get_google_oidc_token,
-    get_locale_currency_details,
-    process_csv_local,
-    process_excel_local,
-    process_json_local,
-    process_pdf_local,
-    process_txt_local,
-    render_markdown_to_html,
-)
-
-# ── Re-exports from llm_gateway.py ────────────────────────────────────────────
-from extractor.llm_gateway import (
-    APPLICATION_JSON,
-    GEMINI_API_KEY_ERROR,
-    MODEL_GEMINI_FLASH_LITE,
-    PREFIX_GOOGLE,
-    PROCESS_DOCUMENT_TASK,
-    REEMBED_DOCUMENT_TASK,
-    VIDEO_FILE_EXTENSIONS,
-    VIDEO_MIME_TYPES,
-    BudgetExceededException,
-    GeminiProcessingError,
-    UnifiedResponse,
-    calculate_gemini_cost,
-    calculate_openrouter_cost,
-    check_budget_and_api_limit,
-    execute_with_backoff,
-    generate_llm_content_unified,
-    run_stage1_multimodal_ocr,
-    run_stage2_editorial_refinement,
-)
-
-# ── Re-exports from rag.py ────────────────────────────────────────────────────
-from extractor.rag import (
-    chunk_document_semantically,
-    generate_surreal_embeddings,
-    query_semantic_knowledge_rag,
-)
 
 # ── Dual-Write Audit Log Helper ──────────────────────────────────────────────
 
@@ -180,7 +170,7 @@ def log_audit_event(event: AuditEvent) -> None:
     # production audit reads go to SurrealDB — so skip the wasted INSERT and
     # its unbounded growth in production (AUD-265).
 
-    if getattr(settings, "SURREALDB_OFFLINE", False) or getattr(settings, "DEBUG", False):
+    if is_offline() or getattr(settings, "DEBUG", False):
         _write_sqlite_audit(event, AuditLog)
 
     # Leg 2: SurrealDB audit_logs table
@@ -286,48 +276,18 @@ def broadcast_status_change(doc_uuid: str, status: str, owner_id: str | None = N
 
 
 __all__ = [
-    "APPLICATION_JSON",
-    "GEMINI_API_KEY_ERROR",
+    "HEADER_CACHE_PRIVATE_NO_TRANSFORM",
+    "HEADER_X_CONTENT_TYPE_OPTIONS",
+    "HEADER_X_REQUESTED_WITH",
+    "ISO_8601_FORMAT",
+    "KEY_CSRF_TRUSTED_ORIGINS",
     "KNATIVE_MAX_SCALE",
     "KNATIVE_MIN_SCALE",
-    "MODEL_GEMINI_FLASH_LITE",
-    "PREFIX_GOOGLE",
-    "PROCESS_DOCUMENT_TASK",
-    "REEMBED_DOCUMENT_TASK",
-    "VIDEO_FILE_EXTENSIONS",
-    "VIDEO_MIME_TYPES",
+    "ROUTE_PW_CHANGE_DONE",
     "AuditEvent",
-    "BudgetExceededException",
-    "GeminiProcessingError",
-    "UnifiedResponse",
     "broadcast_status_change",
-    "calculate_file_sha256",
-    "calculate_gemini_cost",
-    "calculate_openrouter_cost",
-    "check_budget_and_api_limit",
-    "chunk_document_semantically",
-    "clean_html_content",
-    "execute_with_backoff",
-    "format_localized_cost",
-    "generate_curated_csv_bundle",
-    "generate_curated_sqlite_bundle",
-    "generate_curated_zip_bundle",
-    "generate_llm_content_unified",
-    "generate_sft_dataset_pairs",
-    "generate_sft_jsonl_bundle",
-    "generate_surreal_embeddings",
-    "get_client_ip",
-    "get_google_oidc_token",
-    "get_locale_currency_details",
+    "format_datetime",
     "log_audit_event",
-    "process_csv_local",
-    "process_excel_local",
-    "process_json_local",
-    "process_pdf_local",
-    "process_txt_local",
-    "query_semantic_knowledge_rag",
-    "render_markdown_to_html",
-    "run_stage1_multimodal_ocr",
-    "run_stage2_editorial_refinement",
+    "parse_datetime",
     "validate_url_scheme",
 ]

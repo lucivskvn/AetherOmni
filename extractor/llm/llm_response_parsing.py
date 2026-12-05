@@ -1,0 +1,163 @@
+"""LLM refinement-response parsing: YAML metadata blocks and balanced
+Q&A JSON object extraction/repair.
+
+Pure string-parsing helpers extracted from ``llm_gateway``; that module
+re-exports them so ``extractor.llm.llm_gateway.X`` imports and patch targets
+keep working.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+
+def _parse_yaml_block(refined_text: str) -> tuple[str, str]:
+    yaml_block = ""
+    # Case 1: YAML block wrapped inside standard markdown code block fences (e.g. ```yaml ... ```)
+    code_block_match = re.match(r"^```(?:yaml)?[ \t]*\n(.*?)\n```", refined_text, re.DOTALL | re.IGNORECASE)
+    if code_block_match:
+        yaml_content = code_block_match.group(1).strip()
+        # Clean any inner ---\n...\n--- if present in code block
+        if yaml_content.startswith("---"):
+            yaml_content = re.sub(r"^---+[ \t]*\n(.*)\n---+", r"\1", yaml_content, flags=re.DOTALL)
+        yaml_block = yaml_content
+        refined_text = refined_text[code_block_match.end() :].lstrip("\n")
+    else:
+        # Case 2: Standard YAML frontmatter block starting and ending with ---
+        yaml_match = re.search(
+            r"^---+[ \t]*\n(?P<yaml>.*?)---+[ \t]*(?:\n|$)",
+            refined_text,
+            re.MULTILINE | re.DOTALL,
+        )
+        if yaml_match:
+            yaml_block = yaml_match.group("yaml").strip()
+            refined_text = refined_text[yaml_match.end() :]
+        else:
+            # Case 3: YAML block starting directly with key-value pairs at beginning and ending with ---
+            direct_match = re.search(
+                r"^(?P<yaml>(?:\w+[ \t]*:[^\n]*\n)+)---+[ \t]*(?:\n|$)",
+                refined_text,
+                re.MULTILINE,
+            )
+            if direct_match:
+                yaml_block = direct_match.group("yaml").strip()
+                refined_text = refined_text[direct_match.end() :]
+            else:
+                # Case 4: Standard search fallback
+                yaml_match = re.search(
+                    r"^---+[ \t]*\n(?P<yaml>.*?)---+",
+                    refined_text,
+                    re.MULTILINE | re.DOTALL,
+                )
+                if yaml_match:
+                    yaml_block = yaml_match.group("yaml").strip()
+                    refined_text = refined_text[yaml_match.end() :].lstrip("\n")
+    return yaml_block, refined_text
+
+
+def _extract_balanced_qa_objects(raw: str) -> list[Any]:
+    """Extract complete JSON objects without regex backtracking on malformed LLM output."""
+    items: list[Any] = []
+    start = 0
+    while start < len(raw):
+        candidate, start = _next_balanced_json_object(raw, start)
+        if candidate is None:
+            continue
+        try:
+            item = json.loads(candidate)
+            if isinstance(item, dict) and "question" in item and "answer" in item:
+                items.append(item)
+        except json.JSONDecodeError:
+            continue
+    return items
+
+
+def _next_balanced_json_object(raw: str, start: int) -> tuple[str | None, int]:
+    """Return the next quote-aware, brace-balanced JSON object and scan position."""
+    start = raw.find("{", start)
+    if start < 0:
+        return None, len(raw)
+    depth = 0
+    in_string = False
+    escaped = False
+    for index in range(start, len(raw)):
+        char = raw[index]
+        if in_string:
+            in_string, escaped = _advance_json_string_state(char, escaped)
+            continue
+        if char == '"':
+            in_string = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth:
+                continue
+            return raw[start : index + 1], index + 1
+    return None, len(raw)
+
+
+def _advance_json_string_state(char: str, escaped: bool) -> tuple[bool, bool]:
+    """Return quote scanner state after a character within a JSON string."""
+    if escaped:
+        return True, False
+    if char == "\\":
+        return True, True
+    return char != '"', False
+
+
+def _repair_and_parse_qa_json(raw_json_str: str) -> list[Any]:
+    raw = raw_json_str.strip()
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, list) else []
+    except json.JSONDecodeError:
+        logger.debug("[Refinement Pass 2] Direct Q&A JSON parse failed; attempting repair.")
+
+    if raw.startswith("[") and not raw.endswith("]"):
+        try:
+            parsed = json.loads(raw + "]")
+            if isinstance(parsed, list):
+                return parsed
+        except json.JSONDecodeError:
+            logger.debug("[Refinement Pass 2] Repaired Q&A JSON parse failed; extracting complete objects.")
+
+    return _extract_balanced_qa_objects(raw)
+
+
+def parse_refinement_output(full_output: str | None) -> tuple[str, str, list[Any]]:
+    """Parse Stage 2 LLM output into (refined_text, yaml_block, qa_list).
+
+    Guards against None output which can occur when all model fallbacks are
+    exhausted or when the LLM returns a safety-blocked empty response.
+    Also handles common LLM formatting variations for the YAML front-matter block.
+    """
+    if not full_output:
+        logger.warning("[Refinement Pass 2] LLM returned empty/None response. Returning empty parsed result.")
+        return "", "", []
+
+    refined_text = full_output.strip()
+    yaml_block, refined_text = _parse_yaml_block(refined_text)
+
+    qa_list = []
+    # Find JSON Q&A block — case-insensitive fence tag, non-greedy body so a
+    # greedy match cannot span multiple fenced blocks, and a backreference so
+    # the closing fence must match the opening fence length.
+    json_match = re.search(r"(`{3,4})json[ \t]*\r?\n(.*?)\r?\n\1", refined_text, re.DOTALL | re.IGNORECASE)
+    if json_match:
+        qa_list = _repair_and_parse_qa_json(json_match.group(2))
+        pre_json = refined_text[: json_match.start()].rstrip()
+        pre_json = re.sub(r"\r?\n#[^\r\n]*", "", pre_json).rstrip()
+        refined_text = pre_json
+
+    # Clean any trailing or leading stray backticks, spaces, or lines from markdown split/model boundaries
+    refined_text = refined_text.strip().lstrip("` \n\r").rstrip("` \n\r").strip()
+
+    return refined_text, yaml_block.strip(), qa_list

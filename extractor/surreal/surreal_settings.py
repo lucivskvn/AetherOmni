@@ -1,0 +1,100 @@
+"""System settings persistence for the SurrealDB backend.
+
+Split out of ``surreal_documents.py``; infrastructure resolves through
+``extractor.surreal_db`` at call time to preserve mock.patch semantics.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Mapping
+from typing import Any, cast
+
+from extractor.documents.document_record import SystemSettingsRecord
+from extractor.surreal.surreal_offline_store import is_offline
+
+logger = logging.getLogger(__name__)
+
+
+# ── System Settings helpers ─────────────────────────────────────────────────
+
+
+_SYSTEM_SETTINGS_CACHE_KEY = "surreal:system_settings"
+_SYSTEM_SETTINGS_CACHE_TTL = 30
+
+
+def get_system_settings() -> SystemSettingsRecord:
+    """Get the global system settings record. Creates default if missing."""
+
+    from extractor import surreal_db
+
+    if is_offline():
+        from extractor.models import SystemSettings
+
+        s = SystemSettings.get_or_create_settings()
+        return surreal_db.settings_to_dict(s)
+
+    # Settings change rarely but are read on every page render; a short TTL
+    # avoids one extra RPC per request. Enforcement paths (budget checks) read
+    # system_settings:1 transactionally and are unaffected by this cache.
+    from django.core.cache import cache
+
+    cached = cache.get(_SYSTEM_SETTINGS_CACHE_KEY)
+    if cached is not None:
+        # Return a copy: callers may mutate the dict (e.g. settings migration
+        # flows), and the cached object must stay pristine for other readers.
+        return cast(SystemSettingsRecord, dict(cached))
+
+    sql = "SELECT * FROM system_settings:1;"
+    rows = surreal_db.first_result(surreal_db.run(sql))
+    if rows:
+        result = rows[0]
+    else:
+        # Create default settings if empty. Provider credentials are deployment-managed.
+        default_data = {"monthly_budget_usd": 10.0, "selected_model": "auto", "currency": "auto"}
+        rows = surreal_db.first_result(
+            surreal_db.run("UPSERT system_settings:1 CONTENT $data;", {"data": default_data})
+        )
+        result = rows[0] if rows else default_data
+    # Cache a copy so caller-side mutation cannot poison the shared entry.
+    cache.set(_SYSTEM_SETTINGS_CACHE_KEY, dict(result), _SYSTEM_SETTINGS_CACHE_TTL)
+    return cast(SystemSettingsRecord, result)
+
+
+# Provider credentials are intentionally excluded from ALLOWED_SETTINGS_KEYS.
+# They must only be resolved from GCP Secret Manager or environment variables.
+ALLOWED_SETTINGS_KEYS = frozenset(
+    {
+        "monthly_budget_usd",
+        "selected_model",
+        "currency",
+        "csrf_trusted_origins",
+        "source_library_uri",
+    }
+)
+
+
+def save_system_settings(data: Mapping[str, Any]) -> SystemSettingsRecord:
+    """Upsert system settings record in SurrealDB."""
+
+    from extractor import surreal_db
+
+    if is_offline():
+        from extractor.models import SystemSettings
+
+        s = SystemSettings.get_or_create_settings()
+        for k, v in data.items():
+            if hasattr(s, k) and k in ALLOWED_SETTINGS_KEYS:
+                setattr(s, k, v)
+        s.save()
+        return surreal_db.settings_to_dict(s)
+
+    payload = {k: v for k, v in data.items() if v is not None and k in ALLOWED_SETTINGS_KEYS}
+    if "monthly_budget_usd" in payload:
+        payload["monthly_budget_usd"] = float(payload["monthly_budget_usd"])
+    sql = "UPSERT system_settings:1 MERGE $data;"
+    rows = surreal_db.first_result(surreal_db.run(sql, {"data": payload}))
+    from django.core.cache import cache
+
+    cache.delete(_SYSTEM_SETTINGS_CACHE_KEY)
+    return cast(SystemSettingsRecord, rows[0]) if rows else {}

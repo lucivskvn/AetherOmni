@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import re
 import urllib.request
+import uuid
 from typing import Any
 
 from django.conf import settings
@@ -10,7 +13,8 @@ from django.contrib.auth.backends import ModelBackend
 from django.contrib.auth.models import User
 from django.http import HttpRequest
 
-from extractor.utils import APPLICATION_JSON
+from extractor.request_utils import APPLICATION_JSON
+from extractor.surreal.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
 
@@ -21,9 +25,6 @@ __all__ = [
 
 
 def generate_unique_username(user_email: str) -> str:
-    import hashlib
-    import uuid
-
     base_username = user_email.split("@")[0]
 
     candidate = base_username[:150]
@@ -48,8 +49,6 @@ def generate_unique_username(user_email: str) -> str:
 
 
 def _get_or_create_django_user(user_email: str, django_username: str) -> tuple[User, bool]:
-    import uuid
-
     from django.db import IntegrityError, transaction
 
     # Deterministic binding: order by pk so duplicate-email rows always resolve
@@ -116,7 +115,7 @@ def _attach_supabase_session(request: HttpRequest | None, user_info: dict) -> No
             logger.debug("[Auth] Failed to set supabase_user_id on session: %s", sess_err)
 
 
-def _sync_supabase_user(
+def sync_supabase_user(
     request: HttpRequest | None,
     resp_data: dict,
     username: str | None,
@@ -199,7 +198,7 @@ class SupabaseAuthBackend(ModelBackend):
             # fail closed: falling back to ModelBackend would bypass the IdP
             # and leave Turnstile tokens unverified (they are only checked
             # for presence, never validated, on the local path).
-            if getattr(settings, "DEBUG", False) or getattr(settings, "SURREALDB_OFFLINE", False):
+            if getattr(settings, "DEBUG", False) or is_offline():
                 return _fallback_local_auth()
             logger.warning(
                 "[Auth] Supabase is not fully configured; refusing local password authentication in production."
@@ -211,15 +210,13 @@ class SupabaseAuthBackend(ModelBackend):
             # Allowing username/password auth here would bypass the IdP entirely.
             return None
 
-        import re
-
         if not re.fullmatch(r"[^@\s]+@[^@\s.]+\.[^@\s]+", target_email):
             logger.warning("[Auth] Supabase auth rejected: '%s' is not a valid email format.", target_email)
             return None
 
-        return self._do_supabase_auth(request, target_email, password, (supabase_url, supabase_key))
+        return self._exchange_supabase_credentials(request, target_email, password, (supabase_url, supabase_key))
 
-    def _do_supabase_auth(
+    def _exchange_supabase_credentials(
         self,
         request: HttpRequest | None,
         target_email: str,
@@ -238,7 +235,7 @@ class SupabaseAuthBackend(ModelBackend):
             )
         )
         captcha_token = request.POST.get("cf-turnstile-response", "") if request else ""
-        if not _supabase_captcha_allows(request, captcha_token):
+        if not _supabase_captcha_allows(captcha_token):
             return None
         body: dict = {"email": target_email, "password": password}
         if captcha_token:
@@ -247,10 +244,10 @@ class SupabaseAuthBackend(ModelBackend):
         resp_data = _request_supabase_token(request, supabase_url, supabase_key, body)
         if resp_data is None:
             return None
-        return _sync_supabase_user(request, resp_data, target_email)
+        return sync_supabase_user(request, resp_data, target_email)
 
 
-def _supabase_captcha_allows(request: HttpRequest | None, captcha_token: str) -> bool:
+def _supabase_captcha_allows(captcha_token: str) -> bool:
     """Enforce the Turnstile pre-dispatch check and optional siteverify (AUD-296)."""
     turnstile_required = bool(getattr(settings, "CF_TURNSTILE_SITE_KEY", ""))
     if turnstile_required and not captcha_token:
@@ -259,9 +256,9 @@ def _supabase_captcha_allows(request: HttpRequest | None, captcha_token: str) ->
     if captcha_token and getattr(settings, "CF_TURNSTILE_SECRET_KEY", ""):
         # Server-side siteverify when configured; GoTrue captcha remains
         # the verifier otherwise (AUD-296).
-        from extractor.view_auth import _verify_turnstile_token
+        from extractor.captcha import verify_turnstile_token
 
-        if not _verify_turnstile_token(captcha_token):
+        if not verify_turnstile_token(captcha_token):
             logger.warning("[Auth] Supabase authentication rejected: CAPTCHA verification failed.")
             return False
     return True
@@ -275,7 +272,7 @@ def _mark_auth_unavailable(request: HttpRequest | None) -> None:
 
 def _request_supabase_token(
     request: HttpRequest | None, supabase_url: str, supabase_key: str, body: dict
-) -> dict | None:
+) -> dict[str, Any] | None:
     """POST the password grant to GoTrue; returns the token response or None."""
     url = f"{supabase_url.rstrip('/')}/auth/v1/token?grant_type=password"
     app_ver = getattr(settings, "APP_VERSION", "unknown")

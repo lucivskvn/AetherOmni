@@ -1,0 +1,45 @@
+"""Cross-domain data-lifecycle operations.
+
+Owns destructive whole-corpus operations that span every SurrealDB table
+rather than a single domain — currently ``purge_all``, the user-triggered
+"reset memory" path. Infrastructure resolves through
+``extractor.surreal_db`` at call time to preserve mock.patch semantics.
+"""
+
+from __future__ import annotations
+
+from extractor.surreal import surreal_offline_store
+from extractor.surreal.surreal_offline_store import is_offline
+
+
+def purge_all() -> None:
+    """Delete all user-derived knowledge records, retaining financial and audit data.
+
+    Covers the full derived corpus — documents, chunks, rag_cache, sources,
+    anchors, crystals, exam items/attempts (including their tests and
+    attempted_on graph edges), entity graph, context cache, and user
+    memories — while preserving monthly_spend_ledger,
+    document_spend_reconciliations, audit_logs, system_settings, and kv_cache
+    (which carries spend/settings state required for budget accounting).
+    """
+    from extractor import surreal_db
+    from extractor.surreal import surreal_audit
+
+    if is_offline():
+        from extractor.models import SourceDocument
+
+        SourceDocument.objects.all().delete()
+        surreal_offline_store.clear_all()
+        return
+
+    documents = surreal_db.list_documents()
+    if not all(surreal_audit.flush_document_cost(document) for document in documents):
+        raise RuntimeError("Document costs could not be recorded; purge aborted.")
+    surreal_db.run(
+        "DELETE FROM documents; DELETE FROM chunks; DELETE FROM rag_cache; DELETE FROM user_memories; "
+        "DELETE FROM source; DELETE FROM anchor; DELETE FROM anchored_in; "
+        "DELETE FROM crystal; DELETE FROM grounded_in; "
+        "DELETE FROM exam_item; DELETE FROM attempt; DELETE FROM tests; DELETE FROM attempted_on; "
+        "DELETE FROM entities; DELETE FROM chunk_references; DELETE FROM entity_relations; "
+        "DELETE FROM context_cache;"
+    )

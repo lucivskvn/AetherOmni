@@ -37,6 +37,10 @@ is the cross-agent source of truth.
 - Sentry release observability correlates production issues and deployments
   with the computed release version, keeping personal data disabled by default and DSN stored in Secret Manager.
 
+## Scanner and analysis boundaries
+
+Apply `docs/scanner_setup.md` as the canonical scanner reference. Do not mirror its setup, authentication, parity, or analyzer-boundary rules here.
+
 ## MVP priority
 
 Prioritize functional login, safe document processing, reproducible releases,
@@ -45,10 +49,4 @@ RBAC, graph RAG, or autonomous agents.
 
 ## MCP Triage & Diagnostic Tooling
 
-Utilize specialized Model Context Protocol (MCP) servers for fast, grounded diagnostics:
-
-- **Sequential Thinking MCP**: Systematic step-by-step reasoning for architectural design, root-cause investigation, and complex refactors.
-- **SonarQube MCP**: Query live project issues, hotspots, and quality gate status (`search_sonar_issues_in_projects`, `get_project_quality_gate_status`).
-- **Google Cloud Logging & Monitoring MCP**: Inspect live Cloud Run container logs and service performance metrics (`list_log_entries`, `get_service_log`, `list_timeseries`).
-- **Chrome DevTools MCP**: Diagnose UI/UX regressions, Lighthouse Core Web Vitals, accessibility standards (`a11y-debugging`), and browser console errors (`list_console_messages`).
-- **Google Developer Knowledge MCP**: Verify official Cloud Run, GCP ADC keyless IAM, and Vertex AI architecture documentation.
+Use available MCP servers for grounded diagnostics when they match the task. The deployment diagnostic catalog is owned by `docs/gcp_deployment_guide.md`; Sonar MCP operation is owned by `.github/instructions/sonarqube_mcp.instructions.md` and `docs/scanner_setup.md`. Do not mirror those catalogs here.

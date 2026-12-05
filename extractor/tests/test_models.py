@@ -8,7 +8,7 @@ from django.core.files.base import ContentFile
 from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
 
-from extractor.models import AuditLog, MonthlySpendLog, SafeVectorField, SourceDocument
+from extractor.models import AuditLog, MonthlySpendLog, SafeVectorField, SourceDocument, SystemSettings
 
 
 class SafeVectorFieldTestCase(TestCase):
@@ -18,6 +18,22 @@ class SafeVectorFieldTestCase(TestCase):
         field = SafeVectorField()
         mock_connection = MagicMock()
         self.assertEqual(field.db_type(mock_connection), "TEXT")
+
+
+class SystemSettingsBackendFailureTestCase(TestCase):
+    """Production settings reads must not silently fall back to local defaults."""
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    @patch("extractor.surreal_db.get_system_settings", side_effect=ConnectionError("backend down"))
+    def test_backend_failure_fails_closed(self, _mock_get):
+        with self.assertRaisesRegex(RuntimeError, "refusing to fall back"):
+            SystemSettings.get_or_create_settings()
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    @patch("extractor.surreal_db.get_system_settings", return_value={"monthly_budget_usd": "not-a-decimal"})
+    def test_malformed_payload_fails_closed(self, _mock_get):
+        with self.assertRaisesRegex(RuntimeError, "payload is malformed"):
+            SystemSettings.get_or_create_settings()
 
 
 class MonthlySpendLogTestCase(TestCase):
@@ -41,7 +57,7 @@ class MonthlySpendLogTestCase(TestCase):
     def test_surreal_add_cost_appends_to_ledger(self, mock_add):
         with self.settings(SURREALDB_OFFLINE=False):
             self.assertTrue(MonthlySpendLog.add_cost(date(2026, 7, 15), Decimal("1.25"), 10, 20))
-        mock_add.assert_called_once_with(2026, 7, 1.25, 10, 20)
+        mock_add.assert_called_once_with(2026, 7, cost_usd=1.25, input_tokens=10, output_tokens=20)
 
     @override_settings(SURREALDB_OFFLINE=False)
     @patch.object(MonthlySpendLog, "add_cost")
@@ -120,11 +136,11 @@ class AuditLogSignalsTestCase(TestCase):
         self.assertEqual(log.timestamp, log.created_at)
 
     def test_audit_log_to_dict_serialization(self):
-        from extractor.surreal_db import _audit_log_to_dict
+        from extractor.surreal_db import audit_log_to_dict
 
         user = User.objects.create_user(username="todictuser", password="password123")
         log = AuditLog.objects.create(user=user, action="TEST_ACTION", details="Testing dict serialization")
-        log_dict = _audit_log_to_dict(log)
+        log_dict = audit_log_to_dict(log)
         self.assertEqual(log_dict["timestamp"], log.created_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
         self.assertEqual(log_dict["action"], "TEST_ACTION")
 

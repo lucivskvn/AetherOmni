@@ -8,10 +8,12 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
 
-from extractor import cloud_tasks
-from extractor.models import SourceDocument
-from extractor.tasks import process_document_task
-from extractor.utils import BudgetExceededException, calculate_file_sha256, check_budget_and_api_limit
+from extractor.documents.file_ingest import calculate_file_sha256
+from extractor.llm.llm_gateway import BudgetExceededException, enforce_monthly_budget
+from extractor.models import DocumentStatus, SourceDocument
+from extractor.surreal.surreal_offline_store import is_offline
+from extractor.task_state import PROCESS_DOCUMENT_TASK
+from extractor.tasks import cloud_tasks, process_document_task
 
 
 class Command(BaseCommand):
@@ -45,7 +47,7 @@ class Command(BaseCommand):
         self.stdout.write(f"Processing Mode: {'SYNCHRONOUS (Live logs)' if sync_mode else 'ASYNCHRONOUS (Queue)'}")
         self.stdout.write(f"Force Re-ingest: {force_mode}\n")
 
-        if not getattr(settings, "SURREALDB_OFFLINE", False):
+        if not is_offline():
             raise CommandError(
                 "ingest_sources writes through the Django ORM, which is the offline document store. "
                 "In production, documents and chunks live in SurrealDB, so this command would create "
@@ -76,7 +78,7 @@ class Command(BaseCommand):
                 file_hash = calculate_file_sha256(f)
             self.stdout.write(f"   - SHA-256 Hash: {file_hash}")
 
-            existing_doc = SourceDocument.objects.filter(file_hash=file_hash, status="COMPLETED").first()
+            existing_doc = SourceDocument.objects.filter(file_hash=file_hash, status=DocumentStatus.COMPLETED).first()
             exact_name_match = SourceDocument.objects.filter(file_hash=file_hash, original_filename=filename).exists()
 
             if existing_doc and exact_name_match and not force_mode:
@@ -92,7 +94,7 @@ class Command(BaseCommand):
             self.stdout.write("   - Status: Preparing fresh ingestion...")
 
             try:
-                check_budget_and_api_limit()
+                enforce_monthly_budget()
             except BudgetExceededException as budget_err:
                 self.stdout.write(
                     self.style.ERROR(f"   - [HALTED] Monthly budget limit reached. Cannot proceed: {budget_err}\n")
@@ -116,7 +118,7 @@ class Command(BaseCommand):
 
     def _find_files(self, sources_dir):
         """Scan for supported document files."""
-        from extractor.views import ALLOWED_UPLOAD_EXTENSIONS
+        from extractor.documents.file_ingest import ALLOWED_UPLOAD_EXTENSIONS
 
         supported_extensions = {f".{ext}" for ext in ALLOWED_UPLOAD_EXTENSIONS}
         files_to_ingest = []
@@ -144,7 +146,7 @@ class Command(BaseCommand):
                 file=existing_doc.file,
                 original_filename=filename,
                 file_hash=file_hash,
-                status="COMPLETED",
+                status=DocumentStatus.COMPLETED,
                 language=existing_doc.language,
                 author=existing_doc.author,
                 title=f"{existing_doc.title} (Duplicate Source)",
@@ -163,7 +165,7 @@ class Command(BaseCommand):
         try:
             surreal_db.clone_chunks(str(existing_doc.uuid), str(doc.uuid))
         except Exception as exc:
-            doc.status = "FAILED"
+            doc.status = DocumentStatus.FAILED
             doc.error_message = f"Chunk clone failed: {exc}"
             doc.save(update_fields=["status", "error_message"])
             self.stdout.write(self.style.ERROR(f"   - [ERROR] Chunk clone failed; doc marked FAILED: {exc}"))
@@ -192,7 +194,7 @@ class Command(BaseCommand):
             django_file = File(f, name=filename)
             with transaction.atomic():
                 return SourceDocument.objects.create(
-                    file=django_file, original_filename=filename, file_hash=file_hash, status="PENDING"
+                    file=django_file, original_filename=filename, file_hash=file_hash, status=DocumentStatus.PENDING
                 )
 
     def _process_document(self, doc, sync_mode):
@@ -202,7 +204,7 @@ class Command(BaseCommand):
             self.stdout.write("   - Running extraction pipeline synchronously...")
             process_document_task({"document_id": doc.id})
             doc.refresh_from_db()
-            if doc.status == "COMPLETED":
+            if doc.status == DocumentStatus.COMPLETED:
                 self.stdout.write(
                     self.style.SUCCESS(
                         f"   - [SUCCESS] Processed! Title: '{doc.title}', Author: '{doc.author}', "
@@ -213,5 +215,5 @@ class Command(BaseCommand):
                 self.stdout.write(self.style.ERROR(f"   - [FAILED] Error: {doc.error_message or 'Unknown error'}\n"))
         else:
             self.stdout.write("   - Queueing asynchronous background task...")
-            transaction.on_commit(lambda d_id=doc.id: cloud_tasks.enqueue("process_document", {"document_id": d_id}))
+            transaction.on_commit(lambda d_id=doc.id: cloud_tasks.enqueue(PROCESS_DOCUMENT_TASK, {"document_id": d_id}))
             self.stdout.write(self.style.SUCCESS("   - [QUEUED] Task dispatched to Cloud Tasks.\n"))

@@ -29,6 +29,16 @@ class DatabaseConfigTests(SimpleTestCase):
         self.assertEqual(config["OPTIONS"]["sslmode"], "require")
 
     def test_postgres_uri_rejects_insecure_tls_modes(self):
-        for sslmode in ("disable", "allow", "prefer"):
+        for sslmode in ("disable", "allow", "prefer", "required"):
             with self.subTest(sslmode=sslmode), self.assertRaises(ImproperlyConfigured):
                 database_config_from_url(f"postgresql://app_user:password@pooler.example.com/app?sslmode={sslmode}")
+
+    def test_postgres_uri_rejects_invalid_ports_without_leaking_credentials(self):
+        for port in ("0", "65536", "abc"):
+            with self.subTest(port=port):
+                with self.assertRaises(ImproperlyConfigured) as context:
+                    database_config_from_url(
+                        f"postgresql://app_user:password@pooler.example.com:{port}/app?sslmode=require"
+                    )
+                self.assertNotIn("app_user", str(context.exception))
+                self.assertNotIn("password", str(context.exception))

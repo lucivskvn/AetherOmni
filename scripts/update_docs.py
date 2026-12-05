@@ -49,6 +49,7 @@ import argparse
 import os
 import re
 import subprocess  # nosec B404
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -320,9 +321,24 @@ def update_readme(v: dict, test_count: str, scores: dict) -> bool:
         print("[INFO] README.md — no changes needed.")
         return False
 
-    readme.write_text(text, encoding="utf-8")
+    _atomic_write_text(readme, text)
     print(f"[OK]   README.md — {v['badge_ver']} | {v['today']} | sha:{v['sha']}")
     return True
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write via temp file + os.replace so a crash cannot truncate the target."""
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as tmp:
+            tmp.write(text)
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 # ── service.yaml / service-worker.yaml update ─────────────────────────────────
@@ -357,7 +373,7 @@ def update_service_yamls(_v: dict) -> bool:
                 flags=re.MULTILINE,
             )
             if fixed != content:
-                f.write_text(fixed, encoding="utf-8")
+                _atomic_write_text(f, fixed)
                 print(f"[OK]   {fname} — restored {placeholder} dynamic placeholder")
             else:
                 print(f"[WARN] {fname} — RELEASE_VERSION entry not found; manual check needed")
