@@ -110,6 +110,18 @@ class InfraContractsTestCase(SimpleTestCase):
         )
         self.assertTrue(any(":latest" in e for e in errors))
 
+    def test_turnstile_secret_rejected_in_django_deployment_surfaces(self):
+        errors = []
+        contracts._check_infra_contracts(
+            errors,
+            "memory: 1024Mi\nCF_TURNSTILE_SECRET_KEY",
+            "memory: 1024Mi",
+            "--memory=1Gi --memory=2Gi --no-allow-unauthenticated DATABASE_URL=SUPABASE_DATABASE_URL:latest TRUSTED_PROXY_CIDRS=",
+            "",
+            "sonar.sources=.\nsonar.tests=extractor/tests,core/tests,static/js/tests\nsonar.python.version=3.14",
+        )
+        self.assertTrue(any("tokens are single-use" in error for error in errors))
+
     def test_automatic_analysis_rejects_wildcard_scope_properties(self):
         errors = []
         contracts._check_infra_contracts(

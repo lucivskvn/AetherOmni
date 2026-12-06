@@ -200,4 +200,4 @@ def render_sanitized_markdown(markdown_text: str) -> str:
 
     from extractor.documents.file_markup import render_markdown_to_html
 
-    return mark_safe(render_markdown_to_html(markdown_text))  # nosec B308 B703 # nosem
+    return mark_safe(render_markdown_to_html(markdown_text))  # nosec B308 B703 # nosemgrep: python.django.security.audit.avoid-mark-safe.avoid-mark-safe -- render_markdown_to_html applies the bleach allowlist before marking sanitized HTML safe.

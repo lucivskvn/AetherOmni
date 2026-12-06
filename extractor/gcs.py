@@ -31,7 +31,6 @@ def get_gcs_bucket():
     from django.core.exceptions import ImproperlyConfigured
     from google.cloud import storage  # type: ignore[attr-defined]
 
-    client = storage.Client()
     # DEBT-03 fix: never silently fall back to a hardcoded bucket name.
     # GS_BUCKET_NAME MUST be explicitly set via env var / Secret Manager.
     bucket_name = getattr(settings, "GS_BUCKET_NAME", None)
@@ -39,4 +38,5 @@ def get_gcs_bucket():
         raise ImproperlyConfigured(
             "GS_BUCKET_NAME is not configured. Set it via environment variable or GCP Secret Manager."
         )
+    client = storage.Client()
     return client.bucket(bucket_name)

@@ -21,6 +21,7 @@ import logging
 import urllib.parse
 
 from django.conf import settings
+from django.db import DatabaseError
 from django.middleware.csrf import CsrfViewMiddleware
 from django.utils.functional import cached_property
 
@@ -76,14 +77,38 @@ def _patched_process_view(self, request, callback, callback_args, callback_kwarg
 CsrfViewMiddleware.process_view = _patched_process_view
 
 
+def _is_valid_db_origin(origin: str) -> bool:
+    """Match SaveSettingsView's bare-HTTPS-origin contract for persisted origins.
+
+    Existing database rows may predate that write-side validation, so the
+    middleware must enforce it at consumption time instead of letting legacy
+    plaintext or malformed entries weaken production CSRF transport security.
+    """
+    parsed = urllib.parse.urlparse(origin)
+    return bool(
+        parsed.scheme == "https"
+        and parsed.netloc
+        and not parsed.username
+        and not parsed.password
+        and not parsed.query
+        and not parsed.fragment
+        and not parsed.path
+    )
+
+
 def _parse_db_origins(db_origins):
     if not db_origins:
         return ()
     parsed = []
-    for origin in db_origins.split(","):
-        clean_origin = origin.strip()
-        if clean_origin:
-            parsed.append(clean_origin)
+    for line in db_origins.splitlines():
+        for origin in line.split(","):
+            clean_origin = origin.strip()
+            if not clean_origin:
+                continue
+            if _is_valid_db_origin(clean_origin):
+                parsed.append(clean_origin)
+            else:
+                logger.warning("[Middleware] Ignoring invalid or insecure DB-derived CSRF origin.")
     return tuple(parsed)
 
 
@@ -168,7 +193,7 @@ def _load_db_origins_tuple() -> tuple[str, ...]:
 
         settings_obj = SystemSettings.get_or_create_settings()
         return _parse_db_origins(settings_obj.csrf_trusted_origins)
-    except (AttributeError, RuntimeError, ValueError) as db_err:
+    except (AttributeError, DatabaseError, RuntimeError, ValueError) as db_err:
         logger.debug("[Middleware] Could not load CSRF trusted origins from DB: %s", db_err)
         return ()
 
@@ -351,6 +376,66 @@ class DynamicCsrfTrustedOriginsMiddleware:
                     self._trust_origin_if_safe(ref_origin)
             except (ValueError, AttributeError) as parse_err:
                 logger.debug("[Middleware] Could not parse referer header for CSRF trust: %s", parse_err)
+
+
+class SupabaseSubjectSessionMiddleware:
+    """Invalidate production Django sessions that lack the durable Supabase subject."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    @staticmethod
+    def _repair_or_public_path(path: str) -> bool:
+        from django.urls import NoReverseMatch, reverse
+
+        repair_names = (
+            "login",
+            "logout",
+            "register",
+            "forgot_password",
+            "reset_password_confirm",
+            "supabase_session_exchange",
+        )
+        repair_paths = []
+        for name in repair_names:
+            try:
+                repair_paths.append(reverse(name))
+            except NoReverseMatch:
+                continue
+        return (
+            path in repair_paths
+            or path.startswith(("/static/", "/media/", "/internal/tasks/"))
+            or path in ("/healthz", "/release/")
+        )
+
+    def __call__(self, request):
+        from extractor.surreal.surreal_offline_store import is_offline
+
+        if (
+            is_offline()
+            or not getattr(request, "user", None)
+            or not request.user.is_authenticated
+            or request.session.get("supabase_user_id")
+        ):
+            return self.get_response(request)
+
+        # A production Django session without the Supabase subject cannot safely
+        # establish tenant ownership. Drop it once, permit explicit repair/public
+        # paths, and force all other routes through reauthentication.
+        logger.warning("[Auth] Dropping authenticated session missing supabase_user_id.")
+        from django.contrib.auth import logout
+
+        logout(request)
+        path = request.path
+        if self._repair_or_public_path(path):
+            return self.get_response(request)
+        if path.startswith("/api/"):
+            from django.http import JsonResponse
+
+            return JsonResponse({"error": "Authentication session expired. Please sign in again."}, status=401)
+        from django.shortcuts import redirect
+
+        return redirect("login")
 
 
 class ForcePasswordChangeMiddleware:

@@ -17,7 +17,6 @@ from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_http_methods
 
 import extractor.views.view_common as view_common
-from extractor.captcha import verify_turnstile_token
 from extractor.request_utils import APPLICATION_JSON, get_client_ip
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
@@ -25,17 +24,19 @@ logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 TEMPLATE_REGISTER = "extractor/register.html"
 TEMPLATE_FORGOT_PASSWORD = "extractor/forgot_password.html"  # nosec B105
 AUTHENTICATION_FAILED_MESSAGE = "Authentication failed."
+AUTH_PROVIDER_UNAVAILABLE_DETAIL = "the authentication service is temporarily unavailable. Please try again later."
+AUTH_NETWORK_ERROR_DETAIL = "A network error occurred. Please try again later."
 
 
 def _turnstile_token_error(request) -> str | None:
-    """Return a user-facing error when Turnstile is configured but the token is missing/invalid."""
+    """Return a user-facing error when configured Turnstile token presence is missing."""
     if not getattr(settings, "CF_TURNSTILE_SITE_KEY", ""):
         return None
     captcha_token = request.POST.get("cf-turnstile-response", "").strip()
     if not captcha_token:
         return "CAPTCHA verification is required. Please complete the security check and try again."
-    if not verify_turnstile_token(captcha_token):
-        return "CAPTCHA verification failed. Please complete the security check and try again."
+    # Do not call Cloudflare siteverify here. Turnstile tokens are single-use,
+    # and this token is forwarded to Supabase GoTrue, the sole verifier.
     return None
 
 
@@ -114,13 +115,13 @@ def _call_supabase_auth_endpoint(
         with urllib.request.urlopen(req, timeout=5):  # nosec B310 nosemgrep
             return True, None
     except urllib.error.HTTPError as e:
-        if e.code >= 500:
+        if e.code == 429 or e.code >= 500:
             # IdP outage, not a credential problem: do not surface raw upstream
             # error bodies to users (AGENTS.md auth-failure contract).
             logger.warning("[Supabase Auth] %s upstream outage (HTTP %s)", endpoint, e.code)
             return (
                 False,
-                f"{failure_prefix}: the authentication service is temporarily unavailable. Please try again later.",
+                f"{failure_prefix}: {AUTH_PROVIDER_UNAVAILABLE_DETAIL}",
             )
         body_bytes = e.read().decode("utf-8", errors="replace")
         try:
@@ -135,7 +136,7 @@ def _call_supabase_auth_endpoint(
         return False, f"{failure_prefix}: the authentication service rejected the request."
     except Exception as e:
         logger.warning("[Supabase Auth] %s network error: %s", endpoint, e)
-        return False, "A network error occurred. Please try again later."
+        return False, AUTH_NETWORK_ERROR_DETAIL
 
 
 def _register_supabase_user(
@@ -224,6 +225,26 @@ def _send_supabase_recovery(
     )
 
 
+def _report_recovery_failure(request, error_msg: str | None) -> None:
+    """Report provider outages distinctly while keeping account errors enumeration-safe."""
+    transient_provider_error = error_msg and (
+        AUTH_PROVIDER_UNAVAILABLE_DETAIL in error_msg or error_msg.startswith(AUTH_NETWORK_ERROR_DETAIL)
+    )
+    if transient_provider_error:
+        # Recovery responses must not claim a link was sent when the IdP
+        # could not accept the request at all (AGENTS.md auth-failure contract).
+        logger.warning("[Auth] Account recovery unavailable due to provider failure: %s", error_msg)
+        messages.error(request, "The authentication service is temporarily unavailable. Please try again later.")
+        return
+    # Collapse credential/account provider errors: distinguishable responses
+    # enable account enumeration on the recover endpoint (AUD-276).
+    logger.warning("[Auth] Account recovery failed for submitted address: %s", error_msg)
+    messages.error(
+        request,
+        "If an account exists for that address, a recovery link has been sent. Please check your email inbox.",
+    )
+
+
 @require_http_methods(["GET", "POST"])
 def forgot_password_view(request):
     """
@@ -261,13 +282,7 @@ def forgot_password_view(request):
         if success:
             messages.success(request, "Password recovery link has been sent! Please check your email inbox.")
             return redirect("login")
-        # Collapse provider errors: distinguishable responses enable
-        # account enumeration on the recover endpoint (AUD-276).
-        logger.warning("[Auth] Account recovery failed for submitted address: %s", error_msg)
-        messages.error(
-            request,
-            "If an account exists for that address, a recovery link has been sent. Please check your email inbox.",
-        )
+        _report_recovery_failure(request, error_msg)
 
     return render(request, TEMPLATE_FORGOT_PASSWORD)
 
@@ -319,6 +334,9 @@ def _fetch_supabase_user_info(supabase_url: str, supabase_key: str, access_token
             return None, JsonResponse({"error": "Authentication service unavailable."}, status=503)
         logger.info("[Auth] Session exchange rejected by provider: HTTP %s", exc.code)
         return None, JsonResponse({"error": AUTHENTICATION_FAILED_MESSAGE}, status=401)
+    except OSError as exc:
+        logger.warning("[Auth] Session exchange transport failure: %s", exc)
+        return None, JsonResponse({"error": "Authentication service unavailable."}, status=503)
 
 
 @method_decorator(csrf_protect, name="dispatch")
@@ -349,7 +367,8 @@ class SupabaseSessionExchangeView(View):
             return parse_err
 
         try:
-            access_token = body.get("access_token", "").strip() if isinstance(body, dict) else ""
+            raw_access_token = body.get("access_token") if isinstance(body, dict) else None
+            access_token = raw_access_token.strip() if isinstance(raw_access_token, str) else ""
             if not access_token:
                 return JsonResponse({"error": "Missing access token."}, status=400)
 

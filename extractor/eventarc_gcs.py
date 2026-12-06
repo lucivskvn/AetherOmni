@@ -54,13 +54,13 @@ def _parse_eventarc_payload(request) -> tuple[dict | None, str, JsonResponse | N
         return None, "", JsonResponse({"error": "Eventarc payload exceeds 1MB limit"}, status=413)
     try:
         payload = json.loads(request.body) if request.body else {}
-    except UnicodeDecodeError, json.JSONDecodeError:
+    except UnicodeDecodeError, json.JSONDecodeError, RecursionError:
         return None, "", JsonResponse({"error": "Invalid Eventarc JSON payload"}, status=400)
     if not isinstance(payload, dict):
         return None, "", JsonResponse({"error": "Eventarc payload must be a JSON object"}, status=400)
     try:
         unwrapped, event_type = _unwrap_eventarc_envelope(request, payload)
-    except ValueError:
+    except ValueError, RecursionError:
         return None, "", JsonResponse({"error": "Invalid Eventarc envelope"}, status=400)
     return unwrapped, event_type, None
 
@@ -270,6 +270,17 @@ def digitalize_gcs_object_task(task_payload: dict) -> None:
         # Same contract as _defer_digitalization: a swallowed enqueue
         # failure would ack this delivery and strand the object.
         _enqueue_digitalization_retry(bucket_name, object_name, event)
+    except ValueError as exc:
+        # The Eventarc receiver treats ValueError as a permanent 400. A deferred
+        # task must use the same terminal classification; otherwise Cloud Tasks
+        # retries an object that cannot become valid until its maximum retry
+        # budget is exhausted.
+        logger.warning(
+            "[EventarcGCSRaw] Deferred digitalization permanently failed for gs://%s/%s: %s",
+            bucket_name,
+            object_name,
+            exc,
+        )
 
 
 def _digitalize_or_error_response(payload, bucket_name, object_name):

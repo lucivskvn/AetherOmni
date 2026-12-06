@@ -8,7 +8,7 @@ This guide describes how to provision, configure, build, and deploy the **KORDA*
 
 The production system consists of:
 
-1. **Cloud Run Service (`korda-web`)**: Handles user HTTP traffic and serves dashboard/login pages. Production users, sessions, audit logs, spend history, and settings persist in Supabase PostgreSQL; document ownership and retrieval use stable Supabase Auth subject UUIDs in SurrealDB.
+1. **Cloud Run Service (`korda-web`)**: Handles user HTTP traffic and serves dashboard/login pages. Production users, sessions, audit logs, spend history, and settings persist in Supabase PostgreSQL; document ownership and retrieval use stable Supabase Auth subject UUIDs in SurrealDB. Production sessions missing `supabase_user_id` are invalidated and forced through reauthentication rather than falling back to local Django IDs.
 2. **Cloud Run Service (`korda-worker`)**: Private worker instance that processes heavy background OCR, visual diagram processing, and RAG ingestion; only Cloud Tasks OIDC delivery is authorized.
 3. **Google Cloud Tasks Queue (`extractor-tasks-v2`)**: Orchestrates background document processing. Tasks are dispatched from `web` to Cloud Tasks, which trigger HTTP POST callbacks targeting the `/internal/tasks/<task_name>/` endpoint on the `worker` service.
 4. **Remote SurrealDB (RPC via WebSockets)**: Deployed as a secure, standalone service (configured via `SURREAL_URL` WebSocket RPC). Production configuration must use `wss://`; the application rejects unencrypted transport outside debug/offline environments. It serves as the primary database store for all document metadata (`SourceDocument`), compliance audit logs (`AuditLog`), system settings (`SystemSettings`), vector chunk databases (`chunks`), and semantic search caches (`rag_cache`).
@@ -240,6 +240,11 @@ echo -n "YOUR_SUPABASE_SERVICE_ROLE_KEY" | gcloud secrets versions add SUPABASE_
 gcloud secrets create CF_TURNSTILE_SITE_KEY --replication-policy="automatic"
 echo -n "YOUR_CF_TURNSTILE_SITE_KEY" | gcloud secrets versions add CF_TURNSTILE_SITE_KEY --data-file=-
 
+Configure the paired Turnstile secret in Supabase Dashboard → Authentication →
+Bot and Abuse Protection. Do not mount that secret into Django or call Cloudflare
+siteverify before forwarding the token: Turnstile tokens are single-use, and
+Supabase GoTrue must be the sole verifier for signup, login, and recovery.
+
 # 7. Sentry Observability DSN (optional)
 gcloud secrets create SENTRY_DSN --replication-policy="automatic"
 echo -n "YOUR_SENTRY_DSN" | gcloud secrets versions add SENTRY_DSN --data-file=-
@@ -298,7 +303,7 @@ done
 >
 > **Sentry SDK privacy compatibility**: sentry-python 3.x removed `send_default_pii` and made request/user/AI data collection more permissive by default. The application must feature-detect the installed SDK and use `data_collection` on 3.x so personal data remains disabled unless `SENTRY_SEND_DEFAULT_PII` is explicitly enabled. Do not fix startup `Unknown option 'send_default_pii'` errors by merely deleting the privacy control.
 >
-> **Supabase transport**: production `SUPABASE_URL` must use `https://`; startup fails closed for plaintext or malformed origins. Self-hosted HTTP is only a DEBUG/local exception.
+> **Supabase transport**: production `SUPABASE_URL` must use `https://`; startup fails closed for plaintext or malformed origins. Self-hosted HTTP is only a DEBUG/local exception. Cloud Run startup also fails closed if `DJANGO_DEBUG=True`, so DEBUG-only authentication, OIDC, tunnel-origin, and plaintext exceptions cannot be enabled in the managed runtime.
 
 ---
 
@@ -309,11 +314,24 @@ Cloud Build is the reviewed build and deployment pipeline. Use the single submis
 Cloud Build resolves the current Cloud Run web and worker URLs before deployment,
 sets `GOOGLE_CLOUD_PROJECT` for Vertex AI ADC, and passes `WORKER_URL` to both
 services. The web process must only enqueue tasks; it must not run production
-ingestion locally when the worker routing configuration is missing. When the
-browser-facing origin differs from the derived Cloud Run or custom-domain URL,
-add the optional `_APP_URL` substitution to the single deployment command and
-use the public origin allow-listed in Supabase Auth so confirmation and recovery
-links return to the login page.
+ingestion locally when the worker routing configuration is missing. Production
+CSRF origins must be exact service or custom origins; do not reintroduce the
+shared `https://*.run.app` wildcard in service manifests or deploy environment
+variables. Additional hostnames and CSRF origins are empty by default; configure
+only exact deployment-owned entries through `_EXTRA_ALLOWED_HOSTS`,
+`_EXTRA_CSRF_ORIGINS`, or the corresponding Pulumi stack values. Cloudflare
+Access team origins must be exact `https://<team>.cloudflareaccess.com` values;
+the registerable shared wildcard is rejected by application settings and the
+reliability contract. Cloud Run also sets `TRUSTED_PROXY_CIDRS` explicitly for its
+link-local ingress path; keep the pipe-separated value intact because comma and
+semicolon are Cloud Run batch-environment delimiters. Reviewed internal proxy
+topologies may override `_TRUSTED_PROXY_CIDRS` with narrow proxy CIDRs, but
+must not re-encode broad RFC1918 trust. Non-Cloud-Run deployments must replace
+it with their own narrow proxy CIDRs rather than trusting every RFC1918 client.
+When the browser-facing origin differs from the derived Cloud
+Run or custom-domain URL, add the optional `_APP_URL` substitution to the single
+deployment command and use the public origin allow-listed in Supabase Auth so
+confirmation and recovery links return to the login page.
 
 Push-triggered Cloud Build checkouts are shallow by default. The reviewed build
 configuration unshallows Git history before computing the commit-count patch so
@@ -567,7 +585,7 @@ provisioning and reconciliation path after infrastructure import and preview.
 
 ## 10. Continuous Updates & Redeployment
 
-Whenever you update your code, run the local verification suite first. Its differential pre-commit gate runs Bandit, Semgrep, AST-Grep, and ShellCheck on relevant changed files and rejects newly added unreasoned suppressions. Pipeline failures propagate through output capture, so a failed test cannot be reported as successful. Scanner configuration and analyzer boundaries are owned by [scanner_setup.md](scanner_setup.md). GitHub-managed CodeQL and the SonarCloud GitHub integration publish their own code-scanning results; CI blocks on repository-native shift-left checks, Semgrep SARIF publication, zizmor, dependency review, and the test suite with coverage without resubmitting a duplicate SonarCloud scan. OpenSSF Scorecard reports supply-chain posture on the default branch without blocking delivery. Cloud Build automatically builds the immutable container, but updates both Cloud Run services only after the exact commit's required SonarCloud check succeeds:
+Whenever you update your code, run the local verification suite first. Its differential pre-commit gate runs Bandit, Semgrep, AST-Grep, and ShellCheck on relevant changed files and rejects newly added unreasoned suppressions. Pipeline failures propagate through output capture, so a failed test cannot be reported as successful. Scanner configuration and analyzer boundaries are owned by [scanner_setup.md](scanner_setup.md). GitHub-managed CodeQL and the SonarCloud GitHub integration publish their own code-scanning results; CI blocks on repository-native shift-left checks, filtered Semgrep SARIF publication, zizmor, dependency review, and the test suite with coverage without resubmitting a duplicate SonarCloud scan. OpenSSF Scorecard reports supply-chain posture on the default branch without blocking delivery. Cloud Build automatically builds the immutable container, but updates both Cloud Run services only after the exact commit's required SonarCloud check succeeds:
 
 CI installs application checks from the committed `uv.lock` and keeps dependency-divergent Python security scanners such as Semgrep in an isolated environment. Workflow-security scanners check out the repository before auditing it so an empty runner workspace cannot produce a false failure. Cloud Build resolves the pushed image digest once and uses that same immutable reference for both Syft SBOM generation and Artifact Registry attachment. The SBOM step uses Syft's pinned BusyBox-enabled non-root image and `/busybox/sh` because the default image is shell-less; it writes only to a dedicated writable SBOM directory rather than changing permissions on the full workspace. AST-Grep is invoked through its pinned official npm CLI because the similarly named Python package does not expose a command-line executable. This preserves reproducible application tests and keeps all required scanner results blocking.
 

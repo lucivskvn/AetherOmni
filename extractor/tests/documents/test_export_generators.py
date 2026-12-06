@@ -11,6 +11,22 @@ from extractor.models import SourceDocument
 class ExportGeneratorsTestCase(TestCase):
     """Direct unit tests for export_generators.py functions."""
 
+    @patch("extractor.documents.document_projection.wrap_surreal_doc", return_value="wrapped")
+    @patch("extractor.documents.export_generators.is_offline", return_value=False)
+    def test_surreal_export_rejects_numeric_django_owner_in_production(self, _mock_offline, _mock_wrap):
+        user = MagicMock(id=7, is_staff=False, is_superuser=False)
+        raw_doc = {"status": "COMPLETED", "uploaded_by_id": "7"}
+
+        self.assertIsNone(export_generators._surreal_doc_to_export(raw_doc, user, "", {}))
+
+    @patch("extractor.documents.document_projection.wrap_surreal_doc", return_value="wrapped")
+    @patch("extractor.documents.export_generators.is_offline", return_value=True)
+    def test_surreal_export_allows_numeric_django_owner_only_offline(self, _mock_offline, _mock_wrap):
+        user = MagicMock(id=7, is_staff=False, is_superuser=False)
+        raw_doc = {"status": "COMPLETED", "uploaded_by_id": "7"}
+
+        self.assertEqual(export_generators._surreal_doc_to_export(raw_doc, user, "7", {}), "wrapped")
+
     @patch("extractor.documents.export_generators.slugify")
     def test_process_zip_doc(self, mock_slugify):
         mock_slugify.side_effect = lambda x, **k: x.lower()

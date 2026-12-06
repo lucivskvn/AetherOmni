@@ -42,6 +42,8 @@ This is the canonical scanner reference for AetherOmni. `AGENTS.md` defines cros
   ```
 
 - Do not combine `--metrics=off` with `--config=auto` for versions that reject it; use metrics disabling only with explicit rule sources.
+- A scanner that partially parses Python source produces a false-passing security gate. `scripts/filter_sarif_suppressions.py` fails the workflow when SARIF reports unparsed Python files; expected Django-template parse noise is not treated as Python coverage loss.
+- GitHub code scanning does not honor SARIF `suppressions` as dismissal authority. Before upload, CI removes only results that Semgrep itself marked as suppressed in source; unsuppressed results remain blocking. Do not bypass that filter or upload the raw SARIF.
 - Semgrep Pro cross-file scans require `semgrep install-semgrep-pro` and a single directory target. Their rule behavior differs from OSS-only and CI scans, so report Pro results separately rather than claiming CI parity.
 
 ## Desloppify

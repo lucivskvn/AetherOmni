@@ -316,6 +316,10 @@ jobs:
           cat semgrep.log 2>/dev/null || true
           exit "$(cat semgrep.exit 2>/dev/null || echo 1)"
 
+      - name: Filter source-suppressed Semgrep SARIF results
+        if: always() && hashFiles('semgrep.sarif') != ''
+        run: python scripts/filter_sarif_suppressions.py semgrep.sarif semgrep.sarif
+
       - name: Publish Semgrep SARIF to GitHub code scanning
         if: |
           always() &&

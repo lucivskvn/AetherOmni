@@ -224,7 +224,7 @@
                 <div class="form-group">
                     <label for="csrf_trusted_origins">Custom Public Domains / CSRF Trusted Origins</label>
                     <textarea id="csrf_trusted_origins" name="csrf_trusted_origins" aria-describedby="csrf-desc" style="width: 100%; min-height: 80px; padding: 0.65rem; border-radius: 8px; background-color: var(--surface-input); border: 1px solid var(--border-subtle); color: var(--text-main); font-size: 0.95rem; font-family: inherit; font-weight: 500; transition: border-color 0.2s ease, box-shadow 0.2s ease; outline: none; margin-top: 0.25rem; resize: vertical;">{{ system_settings.csrf_trusted_origins }}</textarea>
-                    <small id="csrf-desc">Comma-separated list of custom domains or tunnel/proxy URLs to whitelist for CSRF (e.g., <code>https://my-good-domain.com, https://another-tunnel.ngrok-free.app</code>).</small>
+                    <small id="csrf-desc">HTTPS-only bare origins for custom domains or tunnels, separated by commas or newlines (e.g., <code>https://my-good-domain.com, https://another-tunnel.ngrok-free.app</code>). Paths, credentials, query strings, and plaintext HTTP entries are rejected.</small>
                 </div>
 
                 <div class="dialog-footer border-sep">

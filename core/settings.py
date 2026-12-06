@@ -32,6 +32,15 @@ SURREALDB_OFFLINE = TESTING or os.getenv("SURREALDB_OFFLINE", "False").lower() i
 
 DEBUG = os.getenv("DJANGO_DEBUG", "False").lower() in ("true", "1", "t")
 
+
+def _validate_runtime_debug_flag(*, debug: bool, is_cloud_run: bool) -> None:
+    """Reject debug mode in managed production runtime."""
+    if is_cloud_run and debug:
+        raise ImproperlyConfigured("DJANGO_DEBUG cannot be enabled for production Cloud Run deployments.")
+
+
+_validate_runtime_debug_flag(debug=DEBUG, is_cloud_run=bool(os.getenv("K_SERVICE")))
+
 # ── Logging Configuration ─────────────────────────────────────────────────────
 if TESTING:
     LOGGING_LEVEL = "ERROR"
@@ -150,6 +159,17 @@ if app_url:
     if parsed_host and parsed_host not in ALLOWED_HOSTS:
         ALLOWED_HOSTS.append(parsed_host)
 
+
+def is_cloudflare_access_wildcard(value: str) -> bool:
+    """True for the registerable Cloudflare Access wildcard, not exact team hosts."""
+    normalized = value.strip().lower().rstrip(".")
+    if "://" in normalized:
+        normalized = urllib.parse.urlparse(normalized).hostname or ""
+    return normalized.removeprefix("*.").removeprefix(".") == "cloudflareaccess.com" and (
+        normalized.startswith(("*.", "."))
+    )
+
+
 # Extra allowed hosts are deployment-specific and must be supplied via env.
 # Never default to registerable wildcards: *.cloudflareaccess.com subdomains
 # are claimable by any Cloudflare Zero Trust team, which would let an
@@ -157,6 +177,9 @@ if app_url:
 # (CSRF_TRUSTED_ORIGINS is derived from ALLOWED_HOSTS below).
 extra_hosts_env = os.getenv("EXTRA_ALLOWED_HOSTS", "")
 for extra_host in [h.strip() for h in extra_hosts_env.split(",") if h.strip()]:
+    if is_cloudflare_access_wildcard(extra_host):
+        logger.warning("[Security] Ignoring registerable Cloudflare Access wildcard in EXTRA_ALLOWED_HOSTS.")
+        continue
     if extra_host not in ALLOWED_HOSTS:
         ALLOWED_HOSTS.append(extra_host)
 
@@ -193,6 +216,7 @@ MIDDLEWARE = [
     "core.middleware.DynamicCsrfTrustedOriginsMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "core.middleware.SupabaseSubjectSessionMiddleware",
     "core.middleware.ForcePasswordChangeMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
@@ -397,13 +421,10 @@ def _validated_supabase_url(raw_url: str, *, debug: bool) -> str:
 SUPABASE_URL = _validated_supabase_url(os.getenv("SUPABASE_URL", ""), debug=DEBUG)
 SUPABASE_PUBLIC_KEY = os.getenv("SUPABASE_PUBLIC_KEY", "")
 
-# Cloudflare Turnstile — site key is public (safe to render in templates)
+# Cloudflare Turnstile — site key is public (safe to render in templates).
+# The paired secret intentionally stays in Supabase GoTrue configuration rather
+# than Django: Turnstile tokens are single-use and GoTrue is the sole verifier.
 CF_TURNSTILE_SITE_KEY = os.getenv("CF_TURNSTILE_SITE_KEY", "")
-# Optional: when set, the widget token is verified server-side against
-# Cloudflare siteverify before the request reaches Supabase GoTrue. Without it,
-# only token presence is checked locally and GoTrue captcha config is the sole
-# verifier (AUD-296).
-CF_TURNSTILE_SECRET_KEY = os.getenv("CF_TURNSTILE_SECRET_KEY", "")
 
 # Run periodic database maintenance only on the single-worker maintenance service.
 ENABLE_PERIODIC_MAINTENANCE = os.getenv("ENABLE_PERIODIC_MAINTENANCE", "False").lower() in ("true", "1", "yes")
@@ -434,7 +455,13 @@ CSRF_TRUSTED_ORIGINS = []
 # 1. Add custom origins defined in environment variable
 csrf_origins = os.getenv("DJANGO_CSRF_TRUSTED_ORIGINS", "")
 if csrf_origins:
-    CSRF_TRUSTED_ORIGINS.extend([o.strip() for o in csrf_origins.split(",") if o.strip()])
+    for origin in [o.strip() for o in csrf_origins.split(",") if o.strip()]:
+        if is_cloudflare_access_wildcard(origin):
+            logger.warning(
+                "[Security] Ignoring registerable Cloudflare Access wildcard in DJANGO_CSRF_TRUSTED_ORIGINS."
+            )
+            continue
+        CSRF_TRUSTED_ORIGINS.append(origin)
 
 # 2. Auto-append APP_URL so initial login is never blocked by CSRF
 _app_url = APP_URL.rstrip("/")
@@ -491,6 +518,10 @@ if DEBUG:
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 USE_X_FORWARDED_HOST = True
 USE_X_FORWARDED_PORT = True
+# X-Forwarded-For is trusted only when the direct peer belongs to this explicit
+# proxy CIDR set. Use pipe separators because Cloud Run's comma/semicolon env-var
+# batch syntax treats those characters as delimiters.
+TRUSTED_PROXY_CIDRS = os.getenv("TRUSTED_PROXY_CIDRS", "127.0.0.0/8|::1/128")
 
 # In production, enforce SSL and secure cookies (fully configurable via environment variables)
 SECURE_CONTENT_TYPE_NOSNIFF = True
@@ -508,8 +539,10 @@ if not DEBUG:
     SECURE_HSTS_INCLUDE_SUBDOMAINS = os.getenv("SECURE_HSTS_INCLUDE_SUBDOMAINS", "True").lower() == "true"
     SECURE_HSTS_PRELOAD = os.getenv("SECURE_HSTS_PRELOAD", "True").lower() == "true"
 
-    if not CSRF_TRUSTED_ORIGINS:
-        CSRF_TRUSTED_ORIGINS.append("https://*.run.app")
+    # No implicit run.app wildcard: every Cloud Run customer shares that suffix.
+    # Exact service/custom origins are supplied by APP_URL, CUSTOM_DOMAIN,
+    # DJANGO_CSRF_TRUSTED_ORIGINS, and EXTRA_CSRF_ORIGINS; a deployment without
+    # one must fail closed rather than trust unrelated tenants' origins.
 
     # Cloudflare Access & Extra trusted origins dynamically sourced
     # Cloudflare Access origins must be opted into per deployment: any

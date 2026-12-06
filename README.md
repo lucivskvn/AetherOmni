@@ -89,7 +89,7 @@ Proposed items are intentionally not represented as shipped capabilities. Their 
 
 ## Architecture
 
-KORDA uses Django for the web workspace, Supabase Auth and PostgreSQL for identity, and SurrealDB for high-throughput document and vector operations. Cloud Tasks dispatches ingestion to a private Cloud Run worker. The production deployment uses Pulumi-managed GCP resources and immutable container images.
+KORDA uses Django for the web workspace, Supabase Auth and PostgreSQL for identity, and SurrealDB for high-throughput document and vector operations. Production tenant ownership uses stable Supabase subject UUIDs; sessions missing that subject are invalidated rather than falling back to local database IDs. Cloud Tasks dispatches ingestion to a private Cloud Run worker. The production deployment uses Pulumi-managed GCP resources and immutable container images.
 
 ```text
 Browser → Django workspace → Cloud Tasks → private worker
@@ -142,9 +142,9 @@ Run the complete local gate before committing source, UI, workflow, or infrastru
 bash run_checks.sh
 ```
 
-`bash run_checks.sh` is the local lint, type, test, and security gate. Required local scanners must fail closed when unavailable; a skipped tool does not count as a pass. Scanner configuration, hosted-analysis scope, parity constraints, and analyzer limitations are maintained in [docs/scanner_setup.md](docs/scanner_setup.md). GitHub Actions adds Dependency Review, CodeQL, Semgrep SARIF, and zizmor; Cloud Build validates required secrets and infrastructure, then requires commit-scoped passing SonarCloud, CodeQL, and Semgrep results before deployment. Production images receive an SPDX SBOM generated with pinned non-root Syft in a dedicated writable SBOM directory and attached to the same resolved Artifact Registry digest.
+`bash run_checks.sh` is the local lint, type, test, and security gate. Required local scanners must fail closed when unavailable; a skipped tool does not count as a pass. Scanner configuration, hosted-analysis scope, parity constraints, and analyzer limitations are maintained in [docs/scanner_setup.md](docs/scanner_setup.md). GitHub Actions adds Dependency Review, CodeQL, filtered Semgrep SARIF, and zizmor; Cloud Build validates required secrets and infrastructure, then requires commit-scoped passing SonarCloud, CodeQL, and Semgrep results before deployment. Production images receive an SPDX SBOM generated with pinned non-root Syft in a dedicated writable SBOM directory and attached to the same resolved Artifact Registry digest.
 
-Report suspected vulnerabilities privately through the process in [SECURITY.md](SECURITY.md). Production SurrealDB connections require encrypted `wss://` transport; unencrypted connections remain limited to explicit local development.
+Report suspected vulnerabilities privately through the process in [SECURITY.md](SECURITY.md). Production Cloud Run startup rejects `DJANGO_DEBUG=True`, and production SurrealDB connections require encrypted `wss://` transport; unencrypted connections remain limited to explicit local development. Client-IP resolution trusts forwarded headers only from explicit `TRUSTED_PROXY_CIDRS`; Cloud Run limits direct-peer forwarding trust to the platform link-local ingress range through deployment configuration rather than treating every private-network peer as a proxy; custom internal proxy topologies must declare narrower explicit CIDRs. Persisted CSRF origins are likewise limited to validated bare HTTPS origins, including when older database rows are read. Production Turnstile tokens are forwarded to Supabase GoTrue as the sole CAPTCHA verifier because Cloudflare tokens are single-use; Django must never redeem them before dispatch. Extra deployment origins default empty, must be exact deployment-owned entries, and must not use registerable shared-service wildcards.
 
 ## Contributing
 

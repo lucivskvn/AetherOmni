@@ -248,19 +248,13 @@ class SupabaseAuthBackend(ModelBackend):
 
 
 def _supabase_captcha_allows(captcha_token: str) -> bool:
-    """Enforce the Turnstile pre-dispatch check and optional siteverify (AUD-296)."""
+    """Require Turnstile token presence before dispatch; GoTrue performs verification (AUD-296)."""
     turnstile_required = bool(getattr(settings, "CF_TURNSTILE_SITE_KEY", ""))
     if turnstile_required and not captcha_token:
         logger.warning("[Auth] Supabase authentication rejected before dispatch: security check incomplete.")
         return False
-    if captcha_token and getattr(settings, "CF_TURNSTILE_SECRET_KEY", ""):
-        # Server-side siteverify when configured; GoTrue captcha remains
-        # the verifier otherwise (AUD-296).
-        from extractor.captcha import verify_turnstile_token
-
-        if not verify_turnstile_token(captcha_token):
-            logger.warning("[Auth] Supabase authentication rejected: CAPTCHA verification failed.")
-            return False
+    # Do not redeem the token locally: Cloudflare Turnstile tokens are
+    # single-use and are forwarded to Supabase GoTrue, the sole verifier.
     return True
 
 

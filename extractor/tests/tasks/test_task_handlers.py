@@ -182,6 +182,13 @@ class TaskHandlersTestCase(TestCase):
         self.assertTrue(task_handlers._verify_source_ip(request))
 
     @override_settings(DEBUG=False)
+    def test_verify_source_ip_rejects_spoofed_google_ip_before_public_client(self):
+        request = self.factory.post("/internal/tasks/test_task/")
+        request.META["REMOTE_ADDR"] = "10.128.0.5"
+        request.META["HTTP_X_FORWARDED_FOR"] = "35.199.10.5, 8.8.8.8"
+        self.assertFalse(task_handlers._verify_source_ip(request))
+
+    @override_settings(DEBUG=False)
     def test_verify_source_ip_invalid_ip_format(self):
         request = self.factory.post("/internal/tasks/test_task/")
         request.META["REMOTE_ADDR"] = "not-an-ip"
@@ -257,6 +264,25 @@ class TaskHandlersTestCase(TestCase):
                 self.assertEqual(response.status_code, 400)
         finally:
             task_handlers.TASK_REGISTRY.pop("json_test", None)
+
+    def test_post_dispatch_deeply_nested_json_returns_400(self):
+        task_handlers.TASK_REGISTRY["json_deep_test"] = lambda p: None
+        try:
+            nesting = 100_000
+            request = self.factory.post(
+                "/internal/tasks/json_deep_test/",
+                data=("[" * nesting) + ("]" * nesting),
+                content_type="application/json",
+            )
+            with (
+                patch("extractor.tasks.task_handlers.verify_oidc_token", return_value=True),
+                patch("extractor.tasks.task_handlers._verify_source_ip", return_value=True),
+            ):
+                response = CloudTaskHandlerView().post(request, "json_deep_test")
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(json.loads(response.content).get("error"), "Invalid JSON payload")
+        finally:
+            task_handlers.TASK_REGISTRY.pop("json_deep_test", None)
 
     def test_post_dispatch_failed_oidc_returns_401(self):
         task_handlers.TASK_REGISTRY["auth_test"] = lambda p: None

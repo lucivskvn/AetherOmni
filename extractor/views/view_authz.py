@@ -26,11 +26,12 @@ def get_request_actor_id(request) -> str:
         return str(request.user.id)
     supabase_id = request.session.get("supabase_user_id")
     if not supabase_id:
-        # Falling back to the Django PK can never match stored Supabase
-        # uploaded_by_id values — owners would be locked out of their own
-        # documents. Log so the session anomaly is diagnosable (AUD-377).
+        # Production ownership and rate-limit identity are the Supabase subject.
+        # Falling back to the Django PK writes rows under a local implementation
+        # identifier that the repaired session cannot read later (AUD-377).
         logger.warning("[Auth] supabase_user_id missing from session for user pk=%s", request.user.pk)
-    return str(supabase_id or request.user.id)
+        return ""
+    return str(supabase_id)
 
 
 def is_doc_owner_or_staff(doc, request) -> bool:
@@ -50,10 +51,16 @@ def is_doc_owner_or_staff(doc, request) -> bool:
         uploaded_by_id = getattr(doc, "uploaded_by_id", None)
         uploaded_by = getattr(doc, "uploaded_by", None)
     actor_id = get_request_actor_id(request)
-    django_pk = str(getattr(request.user, "id", "") or "")
-    if uploaded_by_id and str(uploaded_by_id) in (actor_id, django_pk):
+    offline = is_offline()
+    owner_ids = {actor_id} if actor_id else set()
+    if offline:
+        owner_ids.add(str(getattr(request.user, "id", "") or ""))
+    if uploaded_by_id and str(uploaded_by_id) in owner_ids:
         return True
-    return uploaded_by is not None and uploaded_by == request.user
+    # The resolved Django User object is an offline compatibility projection
+    # for numeric local IDs only. In production it must not reintroduce local
+    # PK authority alongside the Supabase subject.
+    return offline and uploaded_by is not None and uploaded_by == request.user
 
 
 def get_authorized_wrapped_doc(request, doc_uuid, allow_unowned: bool = False):

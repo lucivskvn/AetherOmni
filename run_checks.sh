@@ -425,8 +425,13 @@ fi
 
 echo -e "\n${YELLOW}[SAST Engine] Executing Semgrep Static Application Security Testing...${NC}"
 if command -v semgrep &> /dev/null; then
-    if semgrep scan --config=auto --quiet --error; then
-        echo -e "${GREEN}✓ Semgrep SAST security scan completed successfully (0 findings).${NC}"
+    SEMGREP_SARIF="$TMPDIR_AET/semgrep.sarif"
+    if semgrep scan --config=auto --quiet --error --sarif --output="$SEMGREP_SARIF"; then
+        if ! "$PYTHON_BIN" scripts/filter_sarif_suppressions.py "$SEMGREP_SARIF" "$SEMGREP_SARIF"; then
+            echo -e "${RED}✗ Semgrep could not parse Python source or produced invalid SARIF; security coverage is incomplete.${NC}" >&2
+            exit 1
+        fi
+        echo -e "${GREEN}✓ Semgrep SAST security scan completed successfully (0 unsuppressed findings).${NC}"
     else
         echo -e "${RED}✗ Semgrep SAST security scan detected security findings!${NC}" >&2
         exit 1

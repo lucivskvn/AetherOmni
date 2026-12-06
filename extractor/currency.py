@@ -130,7 +130,7 @@ def _resolve_currency_and_symbol(accept_language: str) -> tuple[str, str]:
 def _fetch_live_rates_with_fallback():
     rates = None
     try:
-        with urllib.request.urlopen("https://open.er-api.com/v6/latest/USD", timeout=5) as response:  # nosec B310 nosemgrep
+        with urllib.request.urlopen("https://open.er-api.com/v6/latest/USD", timeout=5) as response:  # nosec B310 # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- fixed HTTPS exchange-rate endpoint; no user-controlled URL.
             data = json.loads(response.read().decode())
             if data.get("result") == "success":
                 rates = data.get("rates", {})

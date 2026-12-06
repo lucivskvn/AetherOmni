@@ -29,9 +29,9 @@ class GetRequestActorIdTests(SimpleTestCase):
         self.assertEqual(view_authz.get_request_actor_id(req), "sb-uuid-1")
 
     @patch("extractor.views.view_authz.is_offline", return_value=False)
-    def test_online_missing_subject_falls_back_to_pk(self, _mock):
+    def test_online_missing_subject_fails_closed(self, _mock):
         req = _request(session={})
-        self.assertEqual(view_authz.get_request_actor_id(req), "7")
+        self.assertEqual(view_authz.get_request_actor_id(req), "")
 
     def test_unauthenticated_returns_empty(self):
         req = _request(is_authenticated=False)
@@ -54,6 +54,21 @@ class IsDocOwnerOrStaffTests(SimpleTestCase):
         # Offline mode stores the Django pk as uploaded_by_id.
         doc = {"uploaded_by_id": "7"}
         self.assertTrue(view_authz.is_doc_owner_or_staff(doc, _request(user_id=7)))
+
+    @patch("extractor.views.view_authz.is_offline", return_value=False)
+    @patch("extractor.views.view_authz.get_request_actor_id", return_value="sb-1")
+    def test_online_numeric_django_pk_owner_does_not_match(self, _mock_actor, _mock_offline):
+        doc = {"uploaded_by_id": "7"}
+        self.assertFalse(view_authz.is_doc_owner_or_staff(doc, _request(user_id=7)))
+
+    @patch("extractor.views.view_authz.is_offline", return_value=False)
+    @patch("extractor.views.view_authz.get_request_actor_id", return_value="sb-1")
+    def test_online_wrapped_user_object_does_not_override_subject_mismatch(self, _mock_actor, _mock_offline):
+        user = SimpleNamespace(is_staff=False, is_superuser=False, is_authenticated=True, id=7, pk=7)
+        doc = SimpleNamespace(uploaded_by_id="7", uploaded_by=user)
+        req = _request(user_id=7)
+        req.user = user
+        self.assertFalse(view_authz.is_doc_owner_or_staff(doc, req))
 
     @patch("extractor.views.view_authz.get_request_actor_id", return_value="sb-1")
     def test_other_tenant_denied(self, _mock_actor):

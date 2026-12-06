@@ -272,6 +272,10 @@ class DashboardReliabilityTests(TestCase):
     @patch("extractor.deployment.update_service_scale")
     @patch("extractor.surreal_db.get_system_settings", return_value={})
     def test_deployment_controller_preflight_warns_when_surreal_offline(self, _settings, scale, _config, probe):
+        session = self.client.session
+        session["supabase_user_id"] = "reliability-admin-subject"
+        session.save()
+
         response = self.client.post(reverse("deployment_controller"), {"mode": "on-demand"}, follow=True)
         self.assertEqual(response.status_code, 200)
         self.assertGreaterEqual(probe.call_count, 1)

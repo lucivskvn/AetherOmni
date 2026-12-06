@@ -226,14 +226,15 @@ def _surreal_doc_to_export(raw_doc, user, actor_id: str | None, users_map):
         return None
 
     uploaded_by_id = raw_doc.get("uploaded_by_id")
-    # Non-staff users can only export documents they own. Match the canonical
-    # is_doc_owner_or_staff rule: owner id may be the durable actor id
-    # (Supabase subject) or the local Django pk fallback; unowned docs
-    # (uploaded_by_id is None) are excluded.
+    # Non-staff users can only export documents they own. Production matches
+    # only the durable Supabase actor id; the local Django pk is an explicit
+    # offline compatibility fallback. Unowned docs are excluded.
     if user and not is_staff_or_admin(user):
-        owner_ids = {str(user.id)}
+        owner_ids = set()
         if actor_id:
             owner_ids.add(str(actor_id))
+        if is_offline():
+            owner_ids.add(str(user.id))
         if not uploaded_by_id or str(uploaded_by_id) not in owner_ids:
             return None
 

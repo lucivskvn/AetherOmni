@@ -41,6 +41,7 @@ explicitly before applying them.
 - Dashboard refresh uses complete user-scoped status snapshots and periodic polling alongside Realtime hints. Missing rows imply deletion only when the response explicitly declares completeness.
 - Persist Cloud Tasks identities before dispatch. Cancellation records a durable stop marker and deletes queued work; running workers must fence writes by task identity and cancellation state. Already-running provider calls may finish before the next cancellation check.
 - Acknowledge task delivery only after a durable outcome. Unhandled failures remain retryable under the Pulumi queue retry policy; failed error persistence must propagate.
+- Eventarc deferred digitalization must preserve the receiver's terminal validation contract: permanent `ValueError` outcomes are acknowledged and dropped rather than consuming Cloud Tasks retries, while budget exhaustion remains durably re-enqueued.
 - Keep document records when physical-file deletion fails, report the failure, and allow retry. Apply the additive document schema and Django migration before enabling task identity enforcement.
 - Deployment scaling mutations require a superuser and target only `WORKER_SERVICE_NAME`; never substitute `WEB_SERVICE_NAME` after lookup failure. Grant task deletion on the application queue through Pulumi before rollout.
 - Keep the Cloud Run worker private: deploy it with `--no-allow-unauthenticated` and invoke it only through Cloud Tasks OIDC. Production deployment must require `SUPABASE_DATABASE_URL`; SQLite is offline-only.
@@ -49,6 +50,7 @@ explicitly before applying them.
 - Reliability gates must deny production work when a distributed rate-limit backend is unavailable or returns an indeterminate result. Private document deduplication is tenant-only; shared reuse requires an explicitly modeled public corpus. The web console must never render credential inputs for deployment-managed secrets.
 - Production system-settings reads are enforcement inputs: backend or malformed-payload failures must fail closed for enforcement callers. Template context may omit display-only settings during the outage so error pages remain renderable.
 - In production, SurrealDB is the sole deletion-spend accounting authority; the Django `pre_delete` ledger signal is restricted to explicit offline mode so a mirrored row cannot double-count a document.
+- Cloud Run startup must reject `DJANGO_DEBUG=True`; debug-only authentication, OIDC, tunnel, local-auth, and plaintext exceptions must never be activatable in the managed production runtime.
 - Production `SURREAL_URL` must use encrypted `wss://` transport. Unencrypted WebSocket and HTTP-to-WebSocket normalization are restricted to debug/offline environments.
 - Dashboard RAG uses the authenticated SSE endpoint when readable streams are available, renders streamed tokens as text, and falls back to the sanitized JSON response when streaming is unavailable.
 - Use `scripts/normalize_system_settings.py` as a dry-run preflight for persisted settings drift; `--apply` requires reviewed deployment approval, must never print setting values, must verify its postconditions, and must purge retired `openrouter_api_key` data before the corresponding schema release.
@@ -60,6 +62,10 @@ explicitly before applying them.
 - Supabase auth failures must distinguish IdP outages (HTTP 5xx, network errors) from invalid credentials in user-facing messaging; Django user email uniqueness is enforced by a partial unique index on `LOWER(email)` and duplicate rows are merged onto the lowest-pk account by migration.
 - Offline audit persistence is the Django ORM leg only; SurrealDB audit writes are skipped in offline mode rather than producing swallowed failures.
 - `/healthz` is public, read-only liveness and must stay independent of the settings/database backend; dynamic CSRF origin hydration bypasses that path. The baseline Content Security Policy is enforced on application responses and may use `unsafe-inline` only until inline bootstrap/event-handler migration permits a stricter nonce-based policy.
+- Production CSRF trusted origins must be exact service or custom origins. Never trust the shared `https://*.run.app` wildcard in settings, service manifests, or deployment commands; deployments without an exact origin fail closed rather than trusting unrelated Cloud Run tenants.
+- `X-Forwarded-For` trust requires explicit `TRUSTED_PROXY_CIDRS` for the direct peer. Never treat RFC1918, link-local, or loopback network membership alone as proxy authority; Cloud Run deployment configuration limits trust to the platform link-local ingress range, and custom internal proxy topologies must use narrow explicit CIDRs.
+- Persisted CSRF trusted origins must be bare HTTPS origins without credentials, paths, queries, or fragments. Middleware must enforce that contract when reading older database rows and must parse the same comma/newline separators accepted by the settings form.
+- Extra deployment hosts and CSRF origins must default empty and use exact deployment-owned entries. Never trust registerable shared-service wildcards such as `*.cloudflareaccess.com`; application settings must ignore them even when legacy configuration supplies them.
 
 ### 1. Shift-Left Local Verification FIRST (Multi-Language Stack & Dual Git Hooks)
 
@@ -90,7 +96,7 @@ explicitly before applying them.
 - The 2-phase GitHub Actions pipeline will automatically trigger:
      1. Pre-Scan Validation — blocking Hadolint + shell script syntax check
      2. Shift-Left Security — runs Ruff, ESLint, strict Sonar-aligned YAML linting, AST-Grep regex rules, Semgrep, Bandit, and tests with coverage.
-  - GitHub-managed CodeQL and the SonarCloud GitHub integration publish code-scanning findings. CI publishes blocking Semgrep SARIF findings, while Dependency Review rejects newly introduced moderate-or-higher vulnerable dependencies on pull requests.
+  - GitHub-managed CodeQL and the SonarCloud GitHub integration publish code-scanning findings. CI publishes blocking Semgrep SARIF findings after removing only results Semgrep itself marked as suppressed in source; unparsed Python source must fail the scan rather than silently reduce coverage. Dependency Review rejects newly introduced moderate-or-higher vulnerable dependencies on pull requests.
   - CI blocks on zizmor GitHub Actions security findings. OpenSSF Scorecard publishes scheduled, advisory supply-chain posture findings to GitHub code scanning.
   - Workflow-security scanners must check out the repository before auditing it so an empty runner workspace cannot produce a false failure.
   - Cloud Build steps that source computed metadata must use Kaniko's BusyBox-enabled debug image pinned by immutable digest; the standard executor image has no shell. Use a registry-backed Kaniko cache and bounded image, filesystem, and push retries.
@@ -138,13 +144,16 @@ Scanner setup and analyzer boundaries are maintained in `docs/scanner_setup.md`.
 - Cloud Build trigger checkouts are shallow. Unshallow them before deriving the
   commit-count patch so SonarCloud, Cloud Run, image tags, and the UI use one version.
 - Supabase CAPTCHA tokens must be sent in GoTrue `gotrue_meta_security`; require
-  Turnstile before credential dispatch and grant admin only through `ADMIN_EMAIL`.
+  Turnstile before credential dispatch, never redeem the single-use token before
+  GoTrue verification, and grant admin only through `ADMIN_EMAIL`.
   Production `SUPABASE_URL` must be a valid HTTPS origin; self-hosted HTTP is
   permitted only in explicit DEBUG/local mode and must not receive a websocket CSP allowance.
   Supabase app metadata must not grant Django superuser. Never auto-promote the first user.
 - In production, use the Supabase Auth subject UUID for document ownership,
   tenant filtering, exports, RAG access, and rate-limit keys. Django/SQLite IDs
   are local implementation details and are permitted only in explicit offline mode.
+  Production sessions missing `supabase_user_id` must be invalidated and forced
+  through reauthentication rather than falling back to a local ID.
 - Default the worker to Cloud Run on-demand scaling (minimum zero, bounded
   maximum) and disable in-process periodic maintenance. Cloud Tasks wakes the
   worker for queued work, and Pulumi-managed Cloud Scheduler jobs dispatch OIDC

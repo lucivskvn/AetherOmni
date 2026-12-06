@@ -31,8 +31,8 @@ spec:
           value: "${GS_BUCKET_NAME}"
         - name: DJANGO_ALLOWED_HOSTS
           value: ".run.app"
-        - name: DJANGO_CSRF_TRUSTED_ORIGINS
-          value: "https://*.run.app"
+        - name: TRUSTED_PROXY_CIDRS
+          value: "169.254.0.0/16"
         - name: GCP_PROJECT_ID
           value: "${GCP_PROJECT_ID}"
         - name: GCP_REGION

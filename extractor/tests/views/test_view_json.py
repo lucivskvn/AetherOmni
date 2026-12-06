@@ -69,6 +69,13 @@ class ParseJsonDictBodyTests(SimpleTestCase):
         self.assertIsNone(body)
         self.assertEqual(err.status_code, 400)
 
+    def test_deeply_nested_json_rejected_400(self):
+        nesting = 100_000
+        req = self._request(body=(b"[" * nesting) + (b"]" * nesting))
+        body, err = view_json.parse_json_dict_body(req)
+        self.assertIsNone(body)
+        self.assertEqual(err.status_code, 400)
+
     def test_non_dict_json_rejected(self):
         req = self._request(body=b"[1, 2, 3]")
         body, err = view_json.parse_json_dict_body(req)

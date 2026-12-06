@@ -1,3 +1,4 @@
+import uuid
 from decimal import Decimal
 from unittest.mock import ANY, MagicMock, patch
 
@@ -261,6 +262,26 @@ class ViewsTestCase(TestCase):
         response = self.client.post(reverse("upload_document"))
         self.assertEqual(response.status_code, 302)
 
+    def test_upload_processing_error_does_not_leak_internal_exception(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        from extractor.views.view_upload import _process_single_upload_file
+
+        request = RequestFactory().post(reverse("upload_document"))
+        request.user = self.user
+        uploaded_file = SimpleUploadedFile("sensitive.txt", b"plain text content")
+        secret_detail = "surrealdb internal host secret-detail"
+        with (
+            patch("extractor.views.view_upload.calculate_file_sha256", return_value="upload-error-hash"),
+            patch("extractor.views.view_upload._find_existing_doc_by_hash", return_value=None),
+            patch("extractor.views.view_upload._create_fresh_uploaded_doc", side_effect=RuntimeError(secret_detail)),
+        ):
+            result = _process_single_upload_file(request, uploaded_file, set())
+
+        self.assertEqual(result["status"], "error")
+        self.assertNotIn(secret_detail, result["error"])
+        self.assertIn("could not be processed", result["error"])
+
     @patch("extractor.views.view_upload.calculate_file_sha256")
     @patch("extractor.tasks.cloud_tasks.enqueue")
     def test_upload_view_post_success(self, mock_enqueue, mock_sha256):
@@ -314,7 +335,7 @@ class SecurityGatewayAndAuthTestCase(TestCase):
     """Verifies standard login redirection gating, session validation, and IDP integration."""
 
     def setUp(self):
-        self.password = "T00rP@ssw0rd!"
+        self.password = uuid.uuid4().hex
         self.user_email = "scholar.test@example.com"
         self.username = "scholar.test"
 
@@ -750,9 +771,11 @@ class DynamicCsrfMiddlewareTestCase(TestCase):
                 middleware = DynamicCsrfTrustedOriginsMiddleware(lambda req: None)
                 middleware(request)
 
-                # Check that the database-configured origins are trusted even when DEBUG=False
+                # HTTPS database origins are trusted in production; legacy insecure
+                # HTTP entries must not remain trusted merely because they predate
+                # the admin-side HTTPS validation.
                 self.assertIn("https://db-configured-domain.com", settings.CSRF_TRUSTED_ORIGINS)
-                self.assertIn("http://another-db-domain.com", settings.CSRF_TRUSTED_ORIGINS)
+                self.assertNotIn("http://another-db-domain.com", settings.CSRF_TRUSTED_ORIGINS)
 
         finally:
             # Restore original settings and clear database setting
@@ -760,6 +783,41 @@ class DynamicCsrfMiddlewareTestCase(TestCase):
             settings_obj = SystemSettings.get_or_create_settings()
             settings_obj.csrf_trusted_origins = ""
             settings_obj.save()
+
+    def test_dynamic_csrf_middleware_database_origins_parse_multiline_and_reject_malformed(self):
+        original_origins = list(settings.CSRF_TRUSTED_ORIGINS)
+        try:
+            settings_obj = SystemSettings.get_or_create_settings()
+            settings_obj.csrf_trusted_origins = (
+                "https://first.example.com, https://second.example.com\n"
+                "https://third.example.com\n"
+                "https://user@bad.example.com\n"
+                "https://path.example.com/bad"
+            )
+            settings_obj.save()
+
+            from core.middleware import DynamicCsrfTrustedOriginsMiddleware
+
+            DynamicCsrfTrustedOriginsMiddleware._db_origins_loaded = False
+            DynamicCsrfTrustedOriginsMiddleware._last_query_time = 0.0
+            middleware = DynamicCsrfTrustedOriginsMiddleware(lambda req: None)
+            middleware(RequestFactory().post("/"))
+
+            for origin in (
+                "https://first.example.com",
+                "https://second.example.com",
+                "https://third.example.com",
+            ):
+                self.assertIn(origin, settings.CSRF_TRUSTED_ORIGINS)
+            self.assertNotIn("https://user@bad.example.com", settings.CSRF_TRUSTED_ORIGINS)
+            self.assertNotIn("https://path.example.com/bad", settings.CSRF_TRUSTED_ORIGINS)
+        finally:
+            settings.CSRF_TRUSTED_ORIGINS = original_origins
+            settings_obj = SystemSettings.get_or_create_settings()
+            settings_obj.csrf_trusted_origins = ""
+            settings_obj.save()
+            DynamicCsrfTrustedOriginsMiddleware._db_origins_loaded = False
+            DynamicCsrfTrustedOriginsMiddleware._last_query_time = 0.0
 
     def test_dynamic_csrf_middleware_allowed_hosts_reconciles_db_origins(self):
         """DB-configured origin hosts must leave ALLOWED_HOSTS once removed from settings."""
@@ -907,7 +965,8 @@ class DynamicCsrfMiddlewareTestCase(TestCase):
         middleware = DynamicCsrfTrustedOriginsMiddleware(lambda req: "ok")
 
         with patch(
-            "extractor.models.SystemSettings.get_or_create_settings", side_effect=RuntimeError("DB unreachable")
+            "extractor.models.SystemSettings.get_or_create_settings",
+            side_effect=__import__("django.db", fromlist=["OperationalError"]).OperationalError("DB unreachable"),
         ):
             response = middleware(request)
             self.assertEqual(response, "ok")
@@ -1115,6 +1174,17 @@ class StableSupabaseIdentityTestCase(TestCase):
 
         with self.settings(SURREALDB_OFFLINE=False):
             self.assertEqual(get_request_actor_id(request), "c955747c-322f-4e92-b933-5bca794710b3")
+
+    def test_production_session_missing_supabase_subject_is_logged_out(self):
+        user = User.objects.create_user(username="stale-owner", password="password123")
+        self.client.force_login(user)
+
+        with self.settings(SURREALDB_OFFLINE=False), patch("extractor.utils.log_audit_event"):
+            response = self.client.get(reverse("dashboard"))
+
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(reverse("login"), response["Location"])
+        self.assertNotIn("_auth_user_id", self.client.session)
 
     def test_request_actor_id_keeps_local_id_for_explicit_offline_mode(self):
         user = User.objects.create_user(username="offline-owner", password="password123")
@@ -1504,6 +1574,18 @@ class UserIsolationDashboardAndRAGTestCase(TestCase):
         self.assertIn(self.doc_a.title, response.content.decode("utf-8"))
 
 
+class TurnstileDispatchContractTests(TestCase):
+    @override_settings(CF_TURNSTILE_SITE_KEY="site-key", CF_TURNSTILE_SECRET_KEY="secret")
+    @patch("urllib.request.urlopen")
+    def test_view_precheck_does_not_redeem_single_use_token(self, mock_urlopen):
+        from extractor.views.view_auth import _turnstile_token_error
+
+        request = MagicMock(POST={"cf-turnstile-response": "single-use-token"})
+
+        self.assertIsNone(_turnstile_token_error(request))
+        mock_urlopen.assert_not_called()
+
+
 class SecurityAuthTestCase(TestCase):
     """Verifies that various authentication, registration, recovery, and settings input checks are secure."""
 
@@ -1619,6 +1701,45 @@ class SecurityAuthTestCase(TestCase):
             )
             self.assertEqual(response.status_code, 200)
             self.assertContains(response, "the authentication service rejected the request")
+
+    @patch("urllib.request.urlopen")
+    def test_forgot_password_provider_outage_does_not_claim_recovery_link(self, mock_urlopen):
+        import io
+        import urllib.error
+
+        mock_urlopen.side_effect = urllib.error.HTTPError(
+            "https://project.supabase.co/auth/v1/recover",
+            503,
+            "Service Unavailable",
+            {},
+            io.BytesIO(b'{"message":"upstream down"}'),
+        )
+        with self.settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="mock-public-key"):
+            response = self.client.post(reverse("forgot_password"), {"email": "test@example.com"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "authentication service is temporarily unavailable")
+        self.assertNotContains(response, "If an account exists for that address")
+        self.assertNotContains(response, "upstream down")
+
+    @patch("urllib.request.urlopen")
+    def test_forgot_password_credential_error_remains_enumeration_safe(self, mock_urlopen):
+        import io
+        import urllib.error
+
+        mock_urlopen.side_effect = urllib.error.HTTPError(
+            "https://project.supabase.co/auth/v1/recover",
+            400,
+            "Bad Request",
+            {},
+            io.BytesIO(b'{"message":"user not found"}'),
+        )
+        with self.settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="mock-public-key"):
+            response = self.client.post(reverse("forgot_password"), {"email": "test@example.com"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "If an account exists for that address")
+        self.assertNotContains(response, "user not found")
 
     @patch("urllib.request.urlopen")
     def test_forgot_password_scheme_validation(self, mock_urlopen):
@@ -1804,7 +1925,7 @@ class BulkDocumentActionTestCase(TestCase):
     """Verifies bulk reprocess/restart and bulk deletion actions."""
 
     def setUp(self):
-        self.password = "T00rP@ssw0rd!"
+        self.password = uuid.uuid4().hex
         self.user_email = "scholar.test@example.com"
         self.username = "scholar.test"
         self.user = User.objects.create_user(username=self.username, email=self.user_email, password=self.password)
@@ -1945,7 +2066,7 @@ class CoreDesignHardeningTests(TestCase):
     def setUp(self):
         self.username = "test_user_hardening"
         self.email = "test_hardening@example.com"
-        self.password = "Secr3tPass!"
+        self.password = uuid.uuid4().hex
         self.user = User.objects.create_user(username=self.username, email=self.email, password=self.password)
         self.client.force_login(self.user)
 
@@ -2142,6 +2263,40 @@ class SupabaseSessionExchangeTestCase(TestCase):
         self.assertEqual(response.status_code, 413)
         self.assertEqual(response.json().get("error"), "Request body too large.")
 
+    def test_session_exchange_non_string_access_token_returns_400(self):
+        import json
+
+        response = self.client.post(
+            reverse("supabase_session_exchange"),
+            data=json.dumps({"access_token": {"token": "not-a-string"}}),
+            content_type="application/json",
+            REMOTE_ADDR="198.51.100.41",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json().get("error"), "Missing access token.")
+
+    @patch("urllib.request.urlopen")
+    def test_session_exchange_network_error_returns_503(self, mock_urlopen):
+        import json
+        import urllib.error
+
+        mock_urlopen.side_effect = urllib.error.URLError("network unreachable")
+
+        with self.settings(
+            SUPABASE_URL="https://project.supabase.co",
+            SUPABASE_PUBLIC_KEY="mock-public-key",
+            ADMIN_EMAIL="",
+        ):
+            response = self.client.post(
+                reverse("supabase_session_exchange"),
+                data=json.dumps({"access_token": "any-token"}),
+                content_type="application/json",
+                REMOTE_ADDR="198.51.100.42",
+            )
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.json().get("error"), "Authentication service unavailable.")
+
     @patch("urllib.request.urlopen")
     def test_session_exchange_provider_outage_returns_503(self, mock_urlopen):
         """Supabase 429/5xx during token validation must not masquerade as a 401 bad token."""
@@ -2308,7 +2463,8 @@ class ViewsExceptionPathsTestCase(TestCase):
                 "test@example.com", "https://sub.supabase.co", "key", "http://app", ""
             )
             self.assertFalse(success)
-            self.assertIn("Rate limit exceeded", msg)
+            self.assertIn("temporarily unavailable", msg)
+            self.assertNotIn("Rate limit exceeded", msg)
 
         # Test generic Exception (Finding 11: network error sanitized to prevent leaking internals)
         with patch("urllib.request.urlopen", side_effect=TimeoutError("Request timed out")):

@@ -172,6 +172,21 @@ def _is_ip_in_google_cidrs(ip_str: str) -> bool:
     return False
 
 
+def _forwarded_client_ip(x_forwarded_for: str) -> str:
+    """Return the rightmost non-private valid forwarded IP, mirroring proxy client resolution."""
+    valid: list[tuple[str, bool]] = []
+    for raw in x_forwarded_for.split(","):
+        try:
+            parsed = ipaddress.ip_address(raw.strip())
+        except ValueError:
+            continue
+        valid.append((str(parsed), parsed.is_private))
+    for ip_str, private in reversed(valid):
+        if not private:
+            return ip_str
+    return valid[-1][0] if valid else ""
+
+
 def _extract_candidate_ips(request: HttpRequest) -> list[str]:
     raw_remote = request.META.get("REMOTE_ADDR", "").strip()
     x_forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR", "")
@@ -190,7 +205,9 @@ def _extract_candidate_ips(request: HttpRequest) -> list[str]:
             is_private = True
 
     if is_private:
-        candidate_ips.extend([ip.strip() for ip in x_forwarded_for.split(",") if ip.strip()])
+        client_ip = _forwarded_client_ip(x_forwarded_for)
+        if client_ip:
+            candidate_ips.append(client_ip)
     return candidate_ips
 
 
@@ -269,7 +286,7 @@ class CloudTaskHandlerView(View):
 
         try:
             payload = json.loads(body) if body else {}
-        except json.JSONDecodeError:
+        except json.JSONDecodeError, RecursionError:
             return JsonResponse({"error": "Invalid JSON payload"}, status=400)
 
         if not isinstance(payload, dict):

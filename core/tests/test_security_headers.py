@@ -1,9 +1,16 @@
 from django.test import SimpleTestCase, override_settings
 
 from core.middleware import build_content_security_policy
+from core.settings import is_cloudflare_access_wildcard
 
 
 class ContentSecurityPolicyTests(SimpleTestCase):
+    def test_cloudflare_access_registerable_wildcard_detection(self):
+        for value in (".cloudflareaccess.com", "*.cloudflareaccess.com", "https://*.cloudflareaccess.com"):
+            self.assertTrue(is_cloudflare_access_wildcard(value))
+        for value in ("team.cloudflareaccess.com", "https://team.cloudflareaccess.com", "example.com"):
+            self.assertFalse(is_cloudflare_access_wildcard(value))
+
     def test_policy_restricts_active_content_and_embedding(self):
         policy = build_content_security_policy(debug=False)
 

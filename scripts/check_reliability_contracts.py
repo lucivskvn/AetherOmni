@@ -57,6 +57,21 @@ def _check_infra_contracts(
     )
     if ":latest" in service_manifest or ":latest" in worker_manifest:
         errors.append("Cloud Run service manifests must not deploy :latest container images.")
+    if "https://*.run.app" in service_manifest or "https://*.run.app" in worker_manifest:
+        errors.append("Cloud Run service manifests must not trust the shared run.app wildcard for CSRF.")
+    if "TRUSTED_PROXY_CIDRS" not in service_manifest or "TRUSTED_PROXY_CIDRS" not in worker_manifest:
+        errors.append("Cloud Run service manifests must configure explicit trusted proxy CIDRs.")
+    broad_proxy_tokens = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+    deployment_text = "\n".join((service_manifest, worker_manifest, cloudbuild, pulumi))
+    if any(token in deployment_text for token in broad_proxy_tokens):
+        errors.append("Cloud Run trusted proxy configuration must not re-encode broad private-network trust.")
+    if "*.cloudflareaccess.com" in deployment_text or ",.cloudflareaccess.com" in deployment_text:
+        errors.append("Production trust configuration must not include registerable Cloudflare Access wildcards.")
+    turnstile_surfaces = (service_manifest, worker_manifest, cloudbuild, pulumi)
+    if any("CF_TURNSTILE_SECRET_KEY" in surface for surface in turnstile_surfaces):
+        errors.append(
+            "The Turnstile secret must remain in Supabase GoTrue configuration, not Django deployment surfaces, because tokens are single-use."
+        )
     _require(
         errors,
         service_manifest,
@@ -72,8 +87,14 @@ def _check_infra_contracts(
     _require(
         errors,
         cloudbuild,
-        ("--memory=1Gi", "--memory=2Gi", "--no-allow-unauthenticated", "DATABASE_URL=SUPABASE_DATABASE_URL:latest"),
-        "Cloud Build must retain memory floors, a private worker, and a required Supabase database secret.",
+        (
+            "--memory=1Gi",
+            "--memory=2Gi",
+            "--no-allow-unauthenticated",
+            "DATABASE_URL=SUPABASE_DATABASE_URL:latest",
+            "TRUSTED_PROXY_CIDRS=",
+        ),
+        "Cloud Build must retain memory floors, a private worker, explicit trusted proxy CIDRs, and a required Supabase database secret.",
     )
     _require(
         errors,
@@ -218,6 +239,18 @@ def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> 
     _require(errors, settings, ("SURREAL_EXECUTOR_WORKERS", "max(1,"), "Executor worker count must be positive.")
     _require(
         errors,
+        settings,
+        ("SupabaseSubjectSessionMiddleware", "ForcePasswordChangeMiddleware"),
+        "Production sessions missing supabase_user_id must be invalidated before other authenticated application middleware.",
+    )
+    _require(
+        errors,
+        settings,
+        ("_validate_runtime_debug_flag", "DJANGO_DEBUG cannot be enabled for production Cloud Run deployments"),
+        "Cloud Run startup must reject DJANGO_DEBUG instead of disabling production authentication and transport guards.",
+    )
+    _require(
+        errors,
         surreal,
         ("def claim_document_for_reembedding", "if task_name:", "cancel_requested != true"),
         "Re-embedding claims must fence named tasks and reject cancellations.",
@@ -300,6 +333,8 @@ def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> 
         ("gotrue_meta_security", "SUPABASE_CONFIRM_EMAIL_REQUIRED", "email_confirmed_at"),
         "Supabase Auth must forward CAPTCHA and enforce configured email confirmation.",
     )
+    if "verify_turnstile_token" in views + auth:
+        errors.append("Single-use Turnstile tokens must not be redeemed before Supabase GoTrue verification.")
     _require(
         errors,
         auth,

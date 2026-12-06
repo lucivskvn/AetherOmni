@@ -206,6 +206,36 @@ class ProvenanceIngestTests(TestCase):
         mock_extract.assert_called_once()
         mock_create.assert_called_once()
 
+    def test_eventarc_deeply_nested_json_rejected_as_invalid_payload(self):
+        nesting = 100_000
+        request = self.factory.post(
+            "/internal/events/gcs-raw/",
+            data=("[" * nesting) + ("]" * nesting),
+            content_type="application/json",
+        )
+
+        payload, _event_type, error_response = eventarc_gcs._parse_eventarc_payload(request)
+
+        self.assertIsNone(payload)
+        self.assertEqual(error_response.status_code, 400)
+        self.assertEqual(json.loads(error_response.content).get("error"), "Invalid Eventarc JSON payload")
+
+    def test_eventarc_deeply_nested_pubsub_payload_rejected_as_invalid_envelope(self):
+        import base64
+
+        nesting = 100_000
+        inner = ("[" * nesting) + ("]" * nesting)
+        outer = {"message": {"data": base64.b64encode(inner.encode("utf-8")).decode("ascii")}}
+        request = self.factory.post(
+            "/internal/events/gcs-raw/", data=json.dumps(outer), content_type="application/json"
+        )
+
+        payload, _event_type, error_response = eventarc_gcs._parse_eventarc_payload(request)
+
+        self.assertIsNone(payload)
+        self.assertEqual(error_response.status_code, 400)
+        self.assertEqual(json.loads(error_response.content).get("error"), "Invalid Eventarc envelope")
+
     def test_eventarc_gcs_raw_view_unwraps_cloudevent_and_pubsub_envelopes(self):
         import base64
         import json
@@ -448,6 +478,17 @@ class ProvenanceIngestTests(TestCase):
         self.assertEqual(args[0], "digitalize_gcs_object")
         self.assertEqual(kwargs["countdown"], eventarc_gcs.DEFERRED_DIGITALIZATION_COUNTDOWN)
         self.assertEqual(args[1]["name"], "raw/ephemeral/u1/spec/doc.pdf")
+
+    @override_settings(DEBUG=False)
+    def test_deferred_digitalization_drops_permanent_event_error(self):
+        """Permanent validation failures must not consume Cloud Tasks retries forever."""
+        task_payload = {
+            "bucket": "korda-media",
+            "name": "raw/ephemeral/u1/spec/doc.pdf",
+            "event": {"bucket": "korda-media", "name": "raw/ephemeral/u1/spec/doc.pdf"},
+        }
+        with patch.object(eventarc_gcs, "_digitalize_gcs_object", side_effect=ValueError("invalid metadata")):
+            eventarc_gcs.digitalize_gcs_object_task(task_payload)
 
     @override_settings(DEBUG=False)
     def test_deferred_digitalization_drops_invalid_payload(self):

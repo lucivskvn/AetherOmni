@@ -44,7 +44,7 @@ def parse_json_dict_body(request) -> tuple[dict | None, JsonResponse | None]:
             if len(raw_body) > MAX_JSON_BODY_BYTES:
                 return None, JsonResponse({"error": "Request body too large."}, status=413)
         body = json.loads(raw_body) if raw_body else {}
-    except UnicodeDecodeError, json.JSONDecodeError:
+    except UnicodeDecodeError, json.JSONDecodeError, RecursionError:
         return None, JsonResponse({"error": ERR_INVALID_JSON_PAYLOAD}, status=400)
     if not isinstance(body, dict):
         return None, JsonResponse({"error": "JSON object required."}, status=400)

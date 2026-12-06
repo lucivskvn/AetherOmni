@@ -38,8 +38,10 @@ Structured app logs carry `trace_id`, `doc_id`, `media_type`, `step`,
 - 403 `Default password change required`: the seeded admin still uses `admin`;
   sign in and complete the forced password change (see
   `core/middleware.py::ForcePasswordChangeMiddleware`).
-- Supabase auth failures: verify `SUPABASE_URL`/`SUPABASE_PUBLIC_KEY` secrets
-  and that Turnstile site/secret keys are paired (`CF_TURNSTILE_SITE_KEY`).
+- Supabase auth failures: verify `SUPABASE_URL`/`SUPABASE_PUBLIC_KEY` secrets,
+  the public `CF_TURNSTILE_SITE_KEY`, and that the paired secret is configured in
+  Supabase GoTrue. Do not mount the Turnstile secret into Django or verify the
+  single-use token before GoTrue.
 
 ## 429 / 503 / 504 — quota, rate limits, timeouts
 

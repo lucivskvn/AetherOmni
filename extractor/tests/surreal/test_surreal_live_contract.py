@@ -25,7 +25,7 @@ from django.test import SimpleTestCase, override_settings
 
 from extractor import surreal_db as sdb
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 SCHEMA_PATH = ROOT / "schema.surql"
 LIVE_TEST_ENABLED = os.getenv("SURREAL_LIVE_TEST") == "1" and shutil.which("surreal") is not None
 

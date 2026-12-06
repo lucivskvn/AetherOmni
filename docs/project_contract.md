@@ -10,7 +10,8 @@ planned. It supersedes contradictory capability or compliance claims elsewhere.
 ## Supported user journey
 
 1. A user authenticates with Supabase Auth using password, registration, or
-   recovery flows. Turnstile is enforced when configured.
+   recovery flows. Turnstile tokens are forwarded to Supabase GoTrue, the sole
+   CAPTCHA verifier, because Cloudflare tokens are single-use.
 2. An authenticated user uploads a supported file within the server-side size
    limit.
 3. The web service creates an owned document record and queues processing for
@@ -32,7 +33,9 @@ file will be processed successfully.
   application and relational models.
 - The Supabase subject UUID is used as the production actor identifier for
   tenant-scoped SurrealDB records and request rate-limit keys. Django user IDs
-  remain relational implementation details.
+  remain relational implementation details and are accepted only in explicit
+  offline mode. Production sessions missing `supabase_user_id` are invalidated
+  and forced through reauthentication rather than falling back to a local ID.
 - Server-side ownership checks are required for document views, deletion,
   export, task processing, cache reads, and RAG retrieval.
 - GitHub OAuth requires Supabase provider configuration and redirect allowlists;

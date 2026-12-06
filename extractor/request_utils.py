@@ -25,61 +25,78 @@ from untrusted clients cannot forge the recorded client address.
 from __future__ import annotations
 
 import ipaddress
+import logging
+import re
 from typing import Any
+
+from django.conf import settings
 
 APPLICATION_JSON = "application/json"
 
 # System-settings dict key for the admin-configured CSRF trusted-origins list.
 KEY_CSRF_TRUSTED_ORIGINS = "csrf_trusted_origins"
+logger = logging.getLogger(__name__)
+_PROXY_TOKEN_SPLIT = re.compile(r"[,|\s]+")
 
 
-def _is_internal_proxy_addr(addr: Any) -> bool:
-    if addr.is_loopback or addr.is_link_local:
-        return True
-    packed = addr.packed
-    if addr.version == 4:
-        return (
-            packed[0] == 10 or (packed[0] == 172 and 16 <= packed[1] <= 31) or (packed[0] == 192 and packed[1] == 168)
-        )
-    return (packed[0] & 0xFE) == 0xFC
+def _configured_proxy_networks() -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    raw = getattr(settings, "TRUSTED_PROXY_CIDRS", ("127.0.0.0/8", "::1/128"))
+    if raw is None:
+        return ()
+    try:
+        tokens = _PROXY_TOKEN_SPLIT.split(raw) if isinstance(raw, str) else list(raw)
+    except TypeError:
+        return ()
+    networks = []
+    for token in tokens:
+        token = str(token).strip()
+        if not token:
+            continue
+        try:
+            networks.append(ipaddress.ip_network(token, strict=False))
+        except ValueError:
+            logger.warning("[ClientIP] Ignoring invalid trusted proxy CIDR entry.")
+    return tuple(networks)
 
 
-def _is_trusted_proxy_ip(ip_str: str) -> bool:
-
+def _is_ip_in_networks(ip_str: str, networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]) -> bool:
     try:
         addr = ipaddress.ip_address(ip_str)
     except ValueError:
         return False
-    return _is_internal_proxy_addr(addr)
+    return any(addr in network for network in networks)
 
 
-def _parse_valid_ip(raw_token: str) -> tuple[str, bool] | None:
+def _parse_valid_ip(raw_token: str) -> str | None:
 
     candidate = raw_token.strip()
     if not candidate:
         return None
     try:
-        addr = ipaddress.ip_address(candidate)
+        return str(ipaddress.ip_address(candidate))
     except ValueError:
         return None
-    return str(addr), _is_internal_proxy_addr(addr)
 
 
 def get_client_ip(request: Any) -> str:
     """Extract the true client IP, ignoring spoofed X-Forwarded-For from untrusted peers."""
     remote_addr = str(request.META.get("REMOTE_ADDR", "127.0.0.1")).strip() or "127.0.0.1"
     x_forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR")
-    if not x_forwarded_for or not _is_trusted_proxy_ip(remote_addr):
+    trusted_networks = _configured_proxy_networks()
+    if not x_forwarded_for or not _is_ip_in_networks(remote_addr, trusted_networks):
         return remote_addr
 
     parsed = [res for part in str(x_forwarded_for).split(",") if (res := _parse_valid_ip(part)) is not None]
     if not parsed:
         return remote_addr
 
-    for ip_str, is_internal in reversed(parsed):
-        if not is_internal:
+    # Walk inward past configured proxy hops only. Private/network-local XFF
+    # entries are not inherently trusted: outside Cloud Run they may be direct
+    # clients capable of spoofing the chain.
+    for ip_str in reversed(parsed):
+        if not _is_ip_in_networks(ip_str, trusted_networks):
             return ip_str
-    return parsed[-1][0]
+    return parsed[-1]
 
 
 def is_staff_or_admin(user: Any) -> bool:
