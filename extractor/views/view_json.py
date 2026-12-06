@@ -6,6 +6,7 @@ from typing import Any
 from django.core.serializers.json import DjangoJSONEncoder
 from django.http import JsonResponse
 
+from extractor.json_security import json_nesting_within_budget
 from extractor.utils import ISO_8601_FORMAT, parse_datetime  # noqa: F401
 
 
@@ -43,6 +44,8 @@ def parse_json_dict_body(request) -> tuple[dict | None, JsonResponse | None]:
             raw_body = request.read(MAX_JSON_BODY_BYTES + 1)
             if len(raw_body) > MAX_JSON_BODY_BYTES:
                 return None, JsonResponse({"error": "Request body too large."}, status=413)
+        if raw_body and not json_nesting_within_budget(raw_body):
+            raise json.JSONDecodeError("JSON nesting depth exceeded", raw_body.decode("utf-8", errors="replace"), 0)
         body = json.loads(raw_body) if raw_body else {}
     except UnicodeDecodeError, json.JSONDecodeError, RecursionError:
         return None, JsonResponse({"error": ERR_INVALID_JSON_PAYLOAD}, status=400)

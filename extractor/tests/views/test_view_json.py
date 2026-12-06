@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from django.test import SimpleTestCase
 
+from extractor.json_security import json_nesting_within_budget
 from extractor.views import view_json
 
 
@@ -75,6 +76,20 @@ class ParseJsonDictBodyTests(SimpleTestCase):
         body, err = view_json.parse_json_dict_body(req)
         self.assertIsNone(body)
         self.assertEqual(err.status_code, 400)
+
+    def test_nesting_guard_enforces_configured_boundary(self):
+        accepted = ("[" * 64) + "0" + ("]" * 64)
+        rejected = ("[" * 65) + "0" + ("]" * 65)
+
+        self.assertTrue(json_nesting_within_budget(accepted))
+        self.assertFalse(json_nesting_within_budget(rejected))
+
+    def test_nesting_guard_ignores_brackets_inside_strings(self):
+        payload = json.dumps({"text": "[" * 1_000 + "{" * 1_000, "ok": True}).encode()
+        req = self._request(body=payload)
+        body, err = view_json.parse_json_dict_body(req)
+        self.assertIsNone(err)
+        self.assertEqual(body["ok"], True)
 
     def test_non_dict_json_rejected(self):
         req = self._request(body=b"[1, 2, 3]")

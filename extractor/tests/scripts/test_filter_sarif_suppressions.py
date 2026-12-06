@@ -35,7 +35,7 @@ class FilterSarifSuppressionsTests(SimpleTestCase):
             sarif_filter.filter_suppressed_results({"runs": [{"results": {}}]})
 
     def test_main_filters_in_place_atomically(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmpdir:
             sarif_path = Path(tmpdir) / "semgrep.sarif"
             sarif_path.write_text(
                 json.dumps({"runs": [{"results": [{"ruleId": "x", "suppressions": [{"kind": "inSource"}]}]}]}),
@@ -74,7 +74,7 @@ class FilterSarifSuppressionsTests(SimpleTestCase):
         self.assertEqual(sarif_filter.python_syntax_error_paths(payload), ["extractor/currency.py"])
 
     def test_main_fails_when_python_source_cannot_be_parsed(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmpdir:
             sarif_path = Path(tmpdir) / "semgrep.sarif"
             sarif_path.write_text(
                 json.dumps(
@@ -103,8 +103,47 @@ class FilterSarifSuppressionsTests(SimpleTestCase):
 
             self.assertEqual(sarif_filter.main([str(sarif_path)]), 1)
 
-    def test_main_rejects_malformed_json(self):
+    def test_main_accepts_system_temp_semgrep_path(self):
         with tempfile.TemporaryDirectory() as tmpdir:
+            sarif_path = Path(tmpdir) / "semgrep.sarif"
+            sarif_path.write_text(json.dumps({"runs": []}), encoding="utf-8")
+
+            self.assertEqual(sarif_filter.main([str(sarif_path)]), 0)
+
+    def test_main_rejects_input_outside_allowed_roots(self):
+        with tempfile.TemporaryDirectory(dir=Path.home()) as outside:
+            sarif_path = Path(outside) / "semgrep.sarif"
+            sarif_path.write_text(json.dumps({"runs": []}), encoding="utf-8")
+
+            self.assertEqual(sarif_filter.main([str(sarif_path)]), 1)
+
+    def test_main_rejects_nonstandard_sarif_filename(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sarif_path = Path(tmpdir) / "filtered.sarif"
+            sarif_path.write_text(json.dumps({"runs": []}), encoding="utf-8")
+
+            self.assertEqual(sarif_filter.main([str(sarif_path)]), 1)
+
+    def test_main_rejects_output_outside_allowed_roots(self):
+        with tempfile.TemporaryDirectory() as inside, tempfile.TemporaryDirectory(dir=Path.home()) as outside:
+            input_path = Path(inside) / "semgrep.sarif"
+            output_path = Path(outside) / "semgrep.sarif"
+            input_path.write_text(json.dumps({"runs": []}), encoding="utf-8")
+
+            self.assertEqual(sarif_filter.main([str(input_path), str(output_path)]), 1)
+            self.assertFalse(output_path.exists())
+
+    def test_main_rejects_symlink_escape(self):
+        with tempfile.TemporaryDirectory() as inside, tempfile.TemporaryDirectory(dir=Path.home()) as outside:
+            outside_path = Path(outside) / "semgrep.sarif"
+            outside_path.write_text(json.dumps({"runs": []}), encoding="utf-8")
+            link_path = Path(inside) / "semgrep.sarif"
+            link_path.symlink_to(outside_path)
+
+            self.assertEqual(sarif_filter.main([str(link_path)]), 1)
+
+    def test_main_rejects_malformed_json(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmpdir:
             sarif_path = Path(tmpdir) / "semgrep.sarif"
             sarif_path.write_text("not json", encoding="utf-8")
 

@@ -217,6 +217,8 @@ def _load_contract_sources() -> dict[str, str]:
         "settings_normalizer": _read("scripts/normalize_system_settings.py"),
         "surreal_schema": _read("schema.surql"),
         "sonar_autoscan": _read(".sonarcloud.properties"),
+        "json_security": _read("extractor/json_security.py"),
+        "eventarc": _read("extractor/eventarc_gcs.py"),
         "tasks_source": "\n".join(_read(path) for path in task_paths),
     }
 
@@ -234,6 +236,8 @@ def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> 
     models = sources["models"]
     settings_normalizer = sources["settings_normalizer"]
     surreal_schema = sources["surreal_schema"]
+    json_security = sources["json_security"]
+    eventarc = sources["eventarc"]
     tasks_source = sources["tasks_source"]
 
     _require(errors, settings, ("SURREAL_EXECUTOR_WORKERS", "max(1,"), "Executor worker count must be positive.")
@@ -249,6 +253,19 @@ def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> 
         ("_validate_runtime_debug_flag", "DJANGO_DEBUG cannot be enabled for production Cloud Run deployments"),
         "Cloud Run startup must reject DJANGO_DEBUG instead of disabling production authentication and transport guards.",
     )
+    _require(
+        errors,
+        json_security,
+        ("MAX_JSON_NESTING_DEPTH", "json_nesting_within_budget", "_next_lexer_state"),
+        "JSON request parsing must enforce a deterministic nesting-depth budget independent of the process C stack.",
+    )
+    for boundary_name, boundary_source in (
+        ("JSON views", views),
+        ("Cloud Tasks", tasks_source),
+        ("Eventarc", eventarc),
+    ):
+        if "json_nesting_within_budget" not in boundary_source:
+            errors.append(f"{boundary_name} must apply the shared JSON nesting-depth budget before json.loads.")
     _require(
         errors,
         surreal,

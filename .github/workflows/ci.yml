@@ -170,7 +170,7 @@ jobs:
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
           python -m venv .semgrep-venv
           .semgrep-venv/bin/pip install --no-cache-dir --only-binary :all: --upgrade pip==26.0.1 --quiet
-          .semgrep-venv/bin/pip install --no-cache-dir --only-binary :all: semgrep==1.176.1 --quiet
+          .semgrep-venv/bin/pip install --no-cache-dir --only-binary :all: semgrep==1.187.0 --quiet
 
       - name: Dependency Manifest Drift Gate
         run: |

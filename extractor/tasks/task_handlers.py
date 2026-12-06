@@ -31,6 +31,7 @@ from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
 from extractor.documents.document_record import DocumentRecord
+from extractor.json_security import json_nesting_within_budget
 from extractor.oidc import verify_oidc_token
 from extractor.task_state import (
     CANCEL_REQUESTED,
@@ -285,6 +286,8 @@ class CloudTaskHandlerView(View):
             return JsonResponse({"error": "Payload exceeds 1MB limit"}, status=400)
 
         try:
+            if body and not json_nesting_within_budget(body):
+                raise json.JSONDecodeError("JSON nesting depth exceeded", body.decode("utf-8", errors="replace"), 0)
             payload = json.loads(body) if body else {}
         except json.JSONDecodeError, RecursionError:
             return JsonResponse({"error": "Invalid JSON payload"}, status=400)
