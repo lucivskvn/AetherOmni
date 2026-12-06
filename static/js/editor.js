@@ -433,39 +433,60 @@ function _handleList(line, state, pushHtml) {
     return false;
 }
 
-function _handleTable(line, state, pushHtml) {
-    if (line.trim().startsWith('|') && line.trim().endsWith('|')) {
-        if (!state.inTable) {
-            pushHtml('<div class="table-container"><table>');
-            state.inTable = true;
-            state.tableHasHead = false;
-            state.tableHeadEmitted = false;
-        }
-        const isDivider = line.replace(/[|\s-:]/g, '').length === 0;
-        if (isDivider) {
-            if (!state.tableHasHead) {
-                if (state.tableHeadEmitted) pushHtml('</thead>');
-                pushHtml('<tbody>');
-                state.tableHasHead = true;
-            }
-            return true;
-        }
-        const cells = line.split('|').map(s => s.trim()).filter((s, i, arr) => !(i === 0 && s === '') && !(i === arr.length - 1 && s === ''));
-        if (!state.tableHasHead) {
-            pushHtml('<thead><tr>');
-            state.tableHeadEmitted = true;
-            cells.forEach(c => pushHtml('<th>' + parseInline(c) + '</th>'));
-            pushHtml('</tr>');
-        } else {
-            pushHtml('<tr>');
-            cells.forEach(c => pushHtml('<td>' + parseInline(c) + '</td>'));
-            pushHtml('</tr>');
-        }
-        return true;
-    } else if (state.inTable) {
-        pushHtml(_closeTableTags(state)); state.inTable = false; state.tableHasHead = false; state.tableHeadEmitted = false;
+function _openTableIfNeeded(state, pushHtml) {
+    if (state.inTable) return;
+    pushHtml('<div class="table-container"><table>');
+    state.inTable = true;
+    state.tableHasHead = false;
+    state.tableHeadEmitted = false;
+}
+
+function _handleTableDivider(state, pushHtml) {
+    if (!state.tableHasHead) {
+        if (state.tableHeadEmitted) pushHtml('</thead>');
+        pushHtml('<tbody>');
+        state.tableHasHead = true;
     }
-    return false;
+    return true;
+}
+
+function _tableCells(line) {
+    return line
+        .split('|')
+        .map(s => s.trim())
+        .filter((s, i, arr) => !(i === 0 && s === '') && !(i === arr.length - 1 && s === ''));
+}
+
+function _emitTableRow(cells, state, pushHtml) {
+    if (!state.tableHasHead && !state.tableHeadEmitted) {
+        pushHtml('<thead>');
+        state.tableHeadEmitted = true;
+    }
+    const cellTag = state.tableHasHead ? 'td' : 'th';
+    pushHtml('<tr>');
+    cells.forEach(c => pushHtml('<' + cellTag + '>' + parseInline(c) + '</' + cellTag + '>'));
+    pushHtml('</tr>');
+}
+
+function _closeTable(state, pushHtml) {
+    pushHtml(_closeTableTags(state));
+    state.inTable = false;
+    state.tableHasHead = false;
+    state.tableHeadEmitted = false;
+}
+
+function _handleTable(line, state, pushHtml) {
+    const isTableLine = line.trim().startsWith('|') && line.trim().endsWith('|');
+    if (!isTableLine) {
+        if (state.inTable) _closeTable(state, pushHtml);
+        return false;
+    }
+
+    _openTableIfNeeded(state, pushHtml);
+    const isDivider = line.replace(/[|\s-:]/g, '').length === 0;
+    if (isDivider) return _handleTableDivider(state, pushHtml);
+    _emitTableRow(_tableCells(line), state, pushHtml);
+    return true;
 }
 
 function _closeTableTags(state) {
@@ -477,7 +498,7 @@ function _closeTableTags(state) {
 function _closeOpenBlocks(state, pushHtml) {
     if (state.inList) { pushHtml('</' + state.listType + '>'); state.inList = false; state.listType = null; }
     if (state.inBlockquote) { pushHtml('</blockquote>'); state.inBlockquote = false; }
-    if (state.inTable) { pushHtml(_closeTableTags(state)); state.inTable = false; state.tableHasHead = false; state.tableHeadEmitted = false; }
+    if (state.inTable) { _closeTable(state, pushHtml); }
 }
 
 function processBlockElement(line, state, htmlBuilder) {

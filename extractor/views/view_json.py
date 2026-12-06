@@ -1,0 +1,66 @@
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from django.core.serializers.json import DjangoJSONEncoder
+from django.http import JsonResponse
+
+from extractor.json_security import json_nesting_within_budget
+from extractor.utils import ISO_8601_FORMAT, parse_datetime  # noqa: F401
+
+
+class AetherJSONEncoder(DjangoJSONEncoder):
+    """Custom JSON encoder that gracefully handles SurrealDB RecordIDs and custom objects."""
+
+    def default(self, obj):
+        try:
+            return super().default(obj)
+        except TypeError:
+            return str(obj)
+
+
+ERR_INVALID_JSON_PAYLOAD = "Invalid JSON payload."
+
+ERR_SERVICE_UNAVAILABLE = "Service temporarily unavailable."
+ERR_RATE_LIMIT = "Rate limit exceeded."
+ERR_BUDGET_EXCEEDED = "Monthly spend budget exceeded."
+
+MAX_JSON_BODY_BYTES = 1024 * 1024
+
+
+def parse_json_dict_body(request) -> tuple[dict | None, JsonResponse | None]:
+
+    content_length = request.META.get("CONTENT_LENGTH", "")
+    if content_length.isdigit() and int(content_length) > MAX_JSON_BODY_BYTES:
+        return None, JsonResponse({"error": "Request body too large."}, status=413)
+
+    try:
+        if content_length.isdigit():
+            raw_body = request.body
+        else:
+            # Chunked or missing Content-Length: bound the read ourselves so the
+            # 1 MiB cap still applies instead of relying on DATA_UPLOAD_MAX_MEMORY_SIZE.
+            raw_body = request.read(MAX_JSON_BODY_BYTES + 1)
+            if len(raw_body) > MAX_JSON_BODY_BYTES:
+                return None, JsonResponse({"error": "Request body too large."}, status=413)
+        if raw_body and not json_nesting_within_budget(raw_body):
+            raise json.JSONDecodeError("JSON nesting depth exceeded", raw_body.decode("utf-8", errors="replace"), 0)
+        body = json.loads(raw_body) if raw_body else {}
+    except UnicodeDecodeError, json.JSONDecodeError, RecursionError:
+        return None, JsonResponse({"error": ERR_INVALID_JSON_PAYLOAD}, status=400)
+    if not isinstance(body, dict):
+        return None, JsonResponse({"error": "JSON object required."}, status=400)
+    return body, None
+
+
+def parse_positive_int(raw: Any, *, default: int = 5, min_val: int = 1, max_val: int = 30) -> int | None:
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        return None
+    try:
+        val = int(raw)
+    except TypeError, ValueError, OverflowError:
+        return None
+    return max(min_val, min(val, max_val))

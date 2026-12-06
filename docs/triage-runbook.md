@@ -38,8 +38,10 @@ Structured app logs carry `trace_id`, `doc_id`, `media_type`, `step`,
 - 403 `Default password change required`: the seeded admin still uses `admin`;
   sign in and complete the forced password change (see
   `core/middleware.py::ForcePasswordChangeMiddleware`).
-- Supabase auth failures: verify `SUPABASE_URL`/`SUPABASE_PUBLIC_KEY` secrets
-  and that Turnstile site/secret keys are paired (`CF_TURNSTILE_SITE_KEY`).
+- Supabase auth failures: verify `SUPABASE_URL`/`SUPABASE_PUBLIC_KEY` secrets,
+  the public `CF_TURNSTILE_SITE_KEY`, and that the paired secret is configured in
+  Supabase GoTrue. Do not mount the Turnstile secret into Django or verify the
+  single-use token before GoTrue.
 
 ## 429 / 503 / 504 — quota, rate limits, timeouts
 
@@ -54,12 +56,12 @@ Structured app logs carry `trace_id`, `doc_id`, `media_type`, `step`,
   ```
 
 - **LLM provider 429/503:** Vertex AI / Gemini quota or transient outage.
-  `extractor/llm_gateway.py` retries with backoff; persistent failures mark
+  `extractor/llm/llm_transport.py` retries with backoff; persistent failures mark
   the document `FAILED` with `error_message`. Check spend ledger before
   assuming quota — `MONTHLY_BUDGET_USD` cap also produces budget-exceeded
   failures by design.
 - **504 / task timeout:** Cloud Tasks dispatch deadline is 1740s
-  (`extractor/cloud_tasks.py`) against a Cloud Run worker `timeout=1800s`.
+  (`extractor/tasks/cloud_tasks.py`) against a Cloud Run worker `timeout=1800s`.
   Pipelines past the ~25-minute heartbeat budget are treated as dead by the
   stale-task reaper — check `latency_ms` on the failing step and queue retry
   policy (`infra/pulumi/__main__.py` `QueueRetryConfigArgs`).

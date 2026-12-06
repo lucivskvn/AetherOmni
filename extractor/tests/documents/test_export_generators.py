@@ -1,0 +1,343 @@
+import io
+import zipfile
+from unittest.mock import MagicMock, patch
+
+from django.test import TestCase, override_settings
+
+from extractor.documents import export_generators
+from extractor.models import SourceDocument
+
+
+class ExportGeneratorsTestCase(TestCase):
+    """Direct unit tests for export_generators.py functions."""
+
+    @patch("extractor.documents.document_projection.wrap_surreal_doc", return_value="wrapped")
+    @patch("extractor.documents.export_generators.is_offline", return_value=False)
+    def test_surreal_export_rejects_numeric_django_owner_in_production(self, _mock_offline, _mock_wrap):
+        user = MagicMock(id=7, is_staff=False, is_superuser=False)
+        raw_doc = {"status": "COMPLETED", "uploaded_by_id": "7"}
+
+        self.assertIsNone(export_generators._surreal_doc_to_export(raw_doc, user, "", {}))
+
+    @patch("extractor.documents.document_projection.wrap_surreal_doc", return_value="wrapped")
+    @patch("extractor.documents.export_generators.is_offline", return_value=True)
+    def test_surreal_export_allows_numeric_django_owner_only_offline(self, _mock_offline, _mock_wrap):
+        user = MagicMock(id=7, is_staff=False, is_superuser=False)
+        raw_doc = {"status": "COMPLETED", "uploaded_by_id": "7"}
+
+        self.assertEqual(export_generators._surreal_doc_to_export(raw_doc, user, "7", {}), "wrapped")
+
+    @patch("extractor.documents.export_generators.slugify")
+    def test_process_zip_doc(self, mock_slugify):
+        mock_slugify.side_effect = lambda x, **k: x.lower()
+        seen_lang_paths = set()
+        seen_author_paths = set()
+        manifest = {"documents": []}
+        master_content = []
+
+        # Create a mock document
+        doc = MagicMock(spec=SourceDocument)
+        doc.id = 123
+        doc.language = "Arabic"
+        doc.author = "Ibn Khaldun"
+        doc.title = "Muqaddimah"
+        doc.document_type = "PDF"
+        doc.original_filename = "muqaddimah.pdf"
+        doc.page_count = 500
+        doc.cost_usd = 0.05
+        doc.file_hash = "abc123hash"
+        doc.publisher = "Dar al-Kutub"
+        doc.publication_year = "1377"
+        doc.doi = "10.1000/muqaddimah"
+        doc.license_type = "Public Domain"
+        doc.refined_markdown = "# Introduction"
+
+        zip_buffer = io.BytesIO()
+        with zipfile.ZipFile(zip_buffer, "w") as zip_file:
+            ctx = export_generators.ZipExportContext(
+                seen_lang_paths=seen_lang_paths,
+                seen_author_paths=seen_author_paths,
+                manifest=manifest,
+                master_content=master_content,
+                zip_file=zip_file,
+            )
+            export_generators._process_zip_doc(
+                idx=0,
+                doc=doc,
+                ctx=ctx,
+            )
+
+        # Check path additions and manifest attributes
+        self.assertEqual(len(seen_lang_paths), 1)
+        self.assertEqual(len(seen_author_paths), 1)
+        self.assertEqual(len(manifest["documents"]), 1)
+        self.assertEqual(manifest["documents"][0]["publisher"], "Dar al-Kutub")
+        self.assertEqual(manifest["documents"][0]["doi"], "10.1000/muqaddimah")
+        self.assertEqual(manifest["documents"][0]["license_type"], "Public Domain")
+        master_str = "".join(master_content)
+        self.assertIn("Introduction", master_str)
+        self.assertIn("**Publisher:** Dar al-Kutub", master_str)
+        self.assertIn("**Publication Year:** 1377", master_str)
+        self.assertIn("**DOI:** 10.1000/muqaddimah", master_str)
+        self.assertIn("**License:** Public Domain", master_str)
+
+    @patch("extractor.documents.export_generators.slugify")
+    @patch("extractor.models.SourceDocument.objects.filter")
+    def test_generate_curated_zip_bundle(self, mock_filter, mock_slugify):
+        mock_slugify.side_effect = lambda x, **k: x.lower()
+
+        doc = MagicMock(spec=SourceDocument)
+        doc.id = 456
+        doc.language = "English"
+        doc.author = "Shakespeare"
+        doc.title = "Hamlet"
+        doc.document_type = "TXT"
+        doc.original_filename = "hamlet.txt"
+        doc.page_count = 100
+        doc.cost_usd = 0.01
+        doc.file_hash = "xyz987hash"
+        doc.refined_markdown = "To be or not to be"
+        doc.raw_markdown = None
+
+        mock_filter.return_value = [doc]
+
+        zip_bytes = export_generators.generate_curated_zip_bundle([456])
+        self.assertTrue(len(zip_bytes) > 0)
+
+        # Read the generated zip
+        zip_file = zipfile.ZipFile(io.BytesIO(zip_bytes))
+        namelist = zip_file.namelist()
+        self.assertTrue(any("Language/english" in name for name in namelist))
+        self.assertTrue(any("Author/shakespeare" in name for name in namelist))
+        self.assertIn("manifest.json", namelist)
+        self.assertIn("master_archival_source.md", namelist)
+
+    def test_generate_curated_sqlite_bundle(self):
+        import sqlite3
+
+        with self.settings(SURREALDB_OFFLINE=True):
+            doc = SourceDocument.objects.create(
+                original_filename="sqlite_test.pdf",
+                file_hash="sqlite_hash_123",
+                title="The Art of Creed",
+                author="Scholar Ali",
+                language="ar",
+                status="COMPLETED",
+                refined_markdown="This is the foundational chapter on divine attributes and guidance.",
+            )
+            raw_db_bytes = export_generators.generate_curated_sqlite_bundle([doc.id])
+            self.assertIsInstance(raw_db_bytes, bytes)
+            self.assertTrue(len(raw_db_bytes) > 0)
+
+            # Connect and verify schema and FTS5 search
+            conn = sqlite3.connect(":memory:")
+            if hasattr(conn, "deserialize"):
+                conn.deserialize(raw_db_bytes)
+            else:
+                # Fallback for Python versions without deserialize
+                pass
+
+            # If deserialize succeeded, verify tables and FTS5 index
+            cursor = conn.cursor()
+            cursor.execute("SELECT name FROM sqlite_master WHERE type='table';")
+            tables = [r[0] for r in cursor.fetchall()]
+            self.assertIn("documents", tables)
+            self.assertIn("chunks", tables)
+            self.assertIn("chunks_fts", tables)
+
+            cursor.execute("SELECT * FROM chunks_fts WHERE chunks_fts MATCH 'attributes';")
+            fts_results = cursor.fetchall()
+            self.assertEqual(len(fts_results), 1)
+            conn.close()
+
+    def test_generate_curated_csv_bundle(self):
+        with self.settings(SURREALDB_OFFLINE=True):
+            doc = SourceDocument.objects.create(
+                original_filename="csv_test.pdf",
+                file_hash="csv_hash_123",
+                title="Historical Chronicles",
+                author="Historian Ahmad",
+                language="en",
+                status="COMPLETED",
+                raw_markdown="Chronicles of ancient kingdoms.",
+            )
+            csv_bytes = export_generators.generate_curated_csv_bundle([doc.id])
+            self.assertIsInstance(csv_bytes, bytes)
+            csv_text = csv_bytes.decode("utf-8")
+            self.assertIn("Historical Chronicles", csv_text)
+            self.assertIn("Historian Ahmad", csv_text)
+            self.assertIn("csv_hash_123", csv_text)
+
+    def test_sanitize_csv_cell_formula_injection(self):
+        # Standard formula prefixes
+        self.assertEqual(export_generators._sanitize_csv_cell("=SUM(A1:A10)"), "'=SUM(A1:A10)")
+        self.assertEqual(export_generators._sanitize_csv_cell("+cmd|' /C calc'!A0"), "'+cmd|' /C calc'!A0")
+        self.assertEqual(export_generators._sanitize_csv_cell("-2+3+cmd|' /C calc'!A0"), "'-2+3+cmd|' /C calc'!A0")
+        self.assertEqual(export_generators._sanitize_csv_cell("@SUM(1,2)"), "'@SUM(1,2)")
+
+        # Whitespace-prefixed formula payloads (space, tab, newline)
+        self.assertEqual(export_generators._sanitize_csv_cell("  =1+1"), "'  =1+1")
+        self.assertEqual(
+            export_generators._sanitize_csv_cell('\t=HYPERLINK("http://evil.com")'), '\'\t=HYPERLINK("http://evil.com")'
+        )
+        self.assertEqual(export_generators._sanitize_csv_cell("   +1234"), "'   +1234")
+
+        # Safe values should remain unchanged
+        self.assertEqual(export_generators._sanitize_csv_cell("Normal Document Title"), "Normal Document Title")
+        self.assertEqual(export_generators._sanitize_csv_cell(12345), 12345)
+        self.assertIsNone(export_generators._sanitize_csv_cell(None))
+
+    def test_generate_sft_dataset_pairs_and_jsonl_bundle(self):
+        with self.settings(SURREALDB_OFFLINE=True):
+            doc = SourceDocument.objects.create(
+                original_filename="sft_sample.pdf",
+                file_hash="sft_hash_123",
+                title="Instruction Theory",
+                author="Dr. Turing",
+                language="en",
+                status="COMPLETED",
+                refined_markdown="# Chapter 1\nMachine reasoning algorithms and their architectures.",
+            )
+            pairs = export_generators.generate_sft_dataset_pairs([doc.id], limit=10)
+            self.assertIsInstance(pairs, list)
+            self.assertGreaterEqual(len(pairs), 1)
+            self.assertIn("prompt", pairs[0])
+            self.assertIn("completion", pairs[0])
+            self.assertIn("messages", pairs[0])
+
+            jsonl_bytes = export_generators.generate_sft_jsonl_bundle([doc.id])
+            self.assertIsInstance(jsonl_bytes, bytes)
+            jsonl_str = jsonl_bytes.decode("utf-8")
+            self.assertIn("Instruction Theory", jsonl_str)
+
+            # Verify legal metadata fields in SFT pairs
+            doc_legal = SourceDocument.objects.create(
+                original_filename="legal_sft.pdf",
+                file_hash="legal_sft_hash_456",
+                title="Legal Research Protocol",
+                author="Prof. Scholar",
+                publisher="MIT Press",
+                publication_year="2026",
+                license_type="Apache-2.0",
+                doi="10.1145/sft.2026",
+                language="en",
+                status="COMPLETED",
+                refined_markdown="# Legal Chapter\nJurisprudence and computational legal modeling.",
+            )
+            pairs_legal = export_generators.generate_sft_dataset_pairs([doc_legal.id], limit=5)
+            self.assertEqual(pairs_legal[0]["metadata"]["publisher"], "MIT Press")
+            self.assertEqual(pairs_legal[0]["metadata"]["publication_year"], "2026")
+            self.assertEqual(pairs_legal[0]["metadata"]["license_type"], "Apache-2.0")
+            self.assertEqual(pairs_legal[0]["metadata"]["doi"], "10.1145/sft.2026")
+
+            # Assert ValueError when no completed documents exist
+            with self.assertRaises(ValueError) as ctx:
+                export_generators.generate_sft_dataset_pairs([99999])
+            self.assertIn("No completed documents", str(ctx.exception))
+
+    def test_insert_sqlite_chunks_batching_and_special_chars(self):
+        import sqlite3
+
+        class DummyDoc:
+            doc_uuid = "doc-special-123"
+            title = "O'Connor & Special <Characters> -- SQL Injection Test"
+            author = "Author's Name & Co."
+            refined_markdown = (
+                "Chunk 1 with single quotes and double quotes. "
+                + ("A" * 1000)
+                + "\n\n---\n\nChunk 2 with ? parameters and % percent signs. "
+                + ("B" * 1000)
+            )
+
+        conn = sqlite3.connect(":memory:")
+        cursor = conn.cursor()
+        export_generators._init_sqlite_export_schema(cursor)
+
+        doc = DummyDoc()
+        doc_uuid = export_generators._insert_sqlite_document(cursor, doc)
+        export_generators._insert_sqlite_chunks(cursor, doc, doc_uuid)
+        conn.commit()
+
+        cursor.execute(
+            "SELECT doc_uuid, chunk_index, page_number, chapter_title, anchor_id, content FROM chunks WHERE doc_uuid = ?;",
+            (doc_uuid,),
+        )
+        chunks = cursor.fetchall()
+        self.assertEqual(len(chunks), 2)
+        self.assertEqual(chunks[0][0], doc_uuid)
+        self.assertIn("single quotes", chunks[0][5])
+        self.assertIn("parameters", chunks[1][5])
+
+        cursor.execute("SELECT content, title, author FROM chunks_fts WHERE doc_uuid = ?;", (doc_uuid,))
+        fts_chunks = cursor.fetchall()
+        self.assertEqual(len(fts_chunks), 2)
+        self.assertEqual(fts_chunks[0][1], doc.title)
+        self.assertEqual(fts_chunks[0][2], doc.author)
+
+        conn.close()
+
+    @patch("extractor.documents.export_generators._iter_all_doc_chunks")
+    def test_insert_sqlite_chunks_flushes_bounded_batches(self, iter_all_doc_chunks):
+        import sqlite3
+
+        class DummyDoc:
+            doc_uuid = "bounded-batch-doc"
+            title = "Bounded batches"
+            author = "Test author"
+
+        iter_all_doc_chunks.return_value = [{"chunk_index": index, "content": f"chunk {index}"} for index in range(501)]
+        conn = sqlite3.connect(":memory:")
+        cursor = conn.cursor()
+        export_generators._init_sqlite_export_schema(cursor)
+
+        export_generators._insert_sqlite_chunks(cursor, DummyDoc(), "bounded-batch-doc")
+        conn.commit()
+
+        self.assertEqual(cursor.execute("SELECT COUNT(*) FROM chunks").fetchone()[0], 501)
+        self.assertEqual(cursor.execute("SELECT COUNT(*) FROM chunks_fts").fetchone()[0], 501)
+        conn.close()
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    @patch("extractor.documents.export_generators._get_offline_docs")
+    def test_export_max_documents_limit_enforced(self, mock_get_docs):
+        dummy_docs = [MagicMock(cost_usd=0.0, page_count=1) for _ in range(1001)]
+        mock_get_docs.return_value = dummy_docs
+
+        with self.assertRaises(ValueError) as ctx:
+            export_generators.generate_curated_zip_bundle(["doc"] * 1001)
+        self.assertIn("Export batch exceeds maximum document limit of 1000 items.", str(ctx.exception))
+
+        with self.assertRaises(ValueError) as ctx:
+            export_generators.generate_curated_csv_bundle(["doc"] * 1001)
+        self.assertIn("Export batch exceeds maximum document limit of 1000 items.", str(ctx.exception))
+
+        with self.assertRaises(ValueError) as ctx:
+            export_generators.generate_curated_sqlite_bundle(["doc"] * 1001)
+        self.assertIn("Export batch exceeds maximum document limit of 1000 items.", str(ctx.exception))
+
+        with self.assertRaises(ValueError) as ctx:
+            export_generators.generate_sft_dataset_pairs(["doc"] * 1001)
+        self.assertIn("Export batch exceeds maximum document limit of 1000 items.", str(ctx.exception))
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    @patch("extractor.documents.export_generators._get_offline_docs")
+    def test_export_total_content_byte_budget_enforced(self, mock_get_docs):
+        """Cumulative uncompressed content must stay under the memory budget."""
+        big_doc = MagicMock(cost_usd=0.0, page_count=1)
+        big_doc.refined_markdown = "x" * 2048
+        big_doc.raw_markdown = None
+        big_doc.id = 1
+        mock_get_docs.return_value = [big_doc]
+
+        with (
+            patch("extractor.documents.export_generators.EXPORT_MAX_TOTAL_CONTENT_BYTES", 1024),
+            self.assertRaises(ValueError) as ctx,
+        ):
+            export_generators.generate_curated_zip_bundle(["doc"])
+        self.assertIn("maximum total content size", str(ctx.exception))
+
+        with (
+            patch("extractor.documents.export_generators.EXPORT_MAX_TOTAL_CONTENT_BYTES", 1024),
+            self.assertRaises(ValueError),
+        ):
+            export_generators.generate_curated_sqlite_bundle(["doc"])

@@ -1,6 +1,6 @@
 {
     "sonarlint.connectedMode.project": {
-        "connectionId": "SonarQube-Fainko",
+        "connectionId": "esbpcs",
         "projectKey": "lucivskvn_AetherOmni"
     }
 }

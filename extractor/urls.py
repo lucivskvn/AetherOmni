@@ -3,12 +3,14 @@ from __future__ import annotations
 from django.contrib.auth import views as auth_views
 from django.urls import path, reverse_lazy
 
-from extractor import task_handlers, views
+from extractor import eventarc_gcs, views
 from extractor.forms import TurnstileAuthenticationForm
+from extractor.tasks import task_handlers
 from extractor.utils import ROUTE_PW_CHANGE_DONE
 
 urlpatterns = [
     path("favicon.ico", views.favicon_view, name="favicon"),
+    path("healthz", views.healthz_view, name="healthz"),
     path("release/", views.release_metadata_view, name="release_metadata"),
     path(
         "login/",
@@ -64,7 +66,7 @@ urlpatterns = [
     # Cloud Tasks internal webhook receiver (CSRF-exempt, OIDC-verified)
     path("internal/tasks/<str:task_name>/", task_handlers.CloudTaskHandlerView.as_view(), name="cloud_task_handler"),
     # Eventarc GCS raw/ object finalization receiver (CSRF-exempt, OIDC-verified)
-    path("internal/events/gcs-raw/", task_handlers.EventarcGCSRawView.as_view(), name="eventarc_gcs_raw"),
+    path("internal/events/gcs-raw/", eventarc_gcs.EventarcGCSRawView.as_view(), name="eventarc_gcs_raw"),
     # Client-side Supabase OAuth session exchange endpoint
     path(
         "api/auth/supabase-session/",

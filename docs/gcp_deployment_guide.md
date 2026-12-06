@@ -8,7 +8,7 @@ This guide describes how to provision, configure, build, and deploy the **KORDA*
 
 The production system consists of:
 
-1. **Cloud Run Service (`korda-web`)**: Handles user HTTP traffic and serves dashboard/login pages. Production users, sessions, audit logs, spend history, and settings persist in Supabase PostgreSQL; document ownership and retrieval use stable Supabase Auth subject UUIDs in SurrealDB.
+1. **Cloud Run Service (`korda-web`)**: Handles user HTTP traffic and serves dashboard/login pages. Production users, sessions, audit logs, spend history, and settings persist in Supabase PostgreSQL; document ownership and retrieval use stable Supabase Auth subject UUIDs in SurrealDB. Production sessions missing `supabase_user_id` are invalidated and forced through reauthentication rather than falling back to local Django IDs.
 2. **Cloud Run Service (`korda-worker`)**: Private worker instance that processes heavy background OCR, visual diagram processing, and RAG ingestion; only Cloud Tasks OIDC delivery is authorized.
 3. **Google Cloud Tasks Queue (`extractor-tasks-v2`)**: Orchestrates background document processing. Tasks are dispatched from `web` to Cloud Tasks, which trigger HTTP POST callbacks targeting the `/internal/tasks/<task_name>/` endpoint on the `worker` service.
 4. **Remote SurrealDB (RPC via WebSockets)**: Deployed as a secure, standalone service (configured via `SURREAL_URL` WebSocket RPC). Production configuration must use `wss://`; the application rejects unencrypted transport outside debug/offline environments. It serves as the primary database store for all document metadata (`SourceDocument`), compliance audit logs (`AuditLog`), system settings (`SystemSettings`), vector chunk databases (`chunks`), and semantic search caches (`rag_cache`).
@@ -35,6 +35,12 @@ SurrealDB CLI; SurrealQL validation is blocking, so a missing validator or
 invalid schema stops the build. Pulumi requires the computed semantic release
 version and matching image tag; missing, mismatched, or floating `latest`
 inputs fail closed.
+
+Scanner setup and analyzer boundaries are maintained in
+[scanner_setup.md](scanner_setup.md). The deployment-relevant
+boundary is that SonarCloud evidence describes the analyzed remote revision, so
+Cloud Build must wait for the exact commit's hosted SonarCloud check instead of
+treating a local secrets scan or an unpushed worktree as deployment evidence.
 
 ---
 
@@ -157,7 +163,7 @@ gcloud tasks queues create ${QUEUE_NAME} \
 
 ---
 
-## 4. Security & IAM Configuration
+## 5. Security & IAM Configuration
 
 To follow security best practices (OWASP/SOC2 compliance), create a dedicated service account for Cloud Run services.
 
@@ -190,7 +196,7 @@ gcloud projects add-iam-policy-binding ${PROJECT_ID} \
 
 ---
 
-## 4. Secret Manager Configuration
+## 6. Secret Manager Configuration
 
 Store sensitive credentials in Secret Manager.
 
@@ -233,6 +239,11 @@ echo -n "YOUR_SUPABASE_SERVICE_ROLE_KEY" | gcloud secrets versions add SUPABASE_
 # 6. Cloudflare Turnstile Bot Defense
 gcloud secrets create CF_TURNSTILE_SITE_KEY --replication-policy="automatic"
 echo -n "YOUR_CF_TURNSTILE_SITE_KEY" | gcloud secrets versions add CF_TURNSTILE_SITE_KEY --data-file=-
+
+Configure the paired Turnstile secret in Supabase Dashboard → Authentication →
+Bot and Abuse Protection. Do not mount that secret into Django or call Cloudflare
+siteverify before forwarding the token: Turnstile tokens are single-use, and
+Supabase GoTrue must be the sole verifier for signup, login, and recovery.
 
 # 7. Sentry Observability DSN (optional)
 gcloud secrets create SENTRY_DSN --replication-policy="automatic"
@@ -289,33 +300,45 @@ done
 
 > [!IMPORTANT]
 > **Production Sentry Release Tracking**: When `SENTRY_DSN` is configured in production (`DEBUG=False`), Cloud Run deployments must receive a non-empty `RELEASE_VERSION` environment variable (e.g. derived via `python scripts/update_docs.py --print-version` during Cloud Build). If `RELEASE_VERSION` is missing or whitespace-only, Django will fail fast with `ImproperlyConfigured` on startup.
+>
+> **Sentry SDK privacy compatibility**: sentry-python 3.x removed `send_default_pii` and made request/user/AI data collection more permissive by default. The application must feature-detect the installed SDK and use `data_collection` on 3.x so personal data remains disabled unless `SENTRY_SEND_DEFAULT_PII` is explicitly enabled. Do not fix startup `Unknown option 'send_default_pii'` errors by merely deleting the privacy control.
+>
+> **Supabase transport**: production `SUPABASE_URL` must use `https://`; startup fails closed for plaintext or malformed origins. Self-hosted HTTP is only a DEBUG/local exception. Cloud Run startup also fails closed if `DJANGO_DEBUG=True`, so DEBUG-only authentication, OIDC, tunnel-origin, and plaintext exceptions cannot be enabled in the managed runtime.
 
 ---
 
-## 5. Build Container Images
+## 7. Cloud Build Pipeline Contract
 
-Use Google Cloud Build to build and push your Docker container:
-
-```bash
-RELEASE_VERSION=$(python scripts/update_docs.py --print-version)
-DEPLOY_COMMIT_SHA=$(git rev-parse HEAD)
-gcloud builds submit https://github.com/lucivskvn/AetherOmni.git \
-  --git-source-revision="${DEPLOY_COMMIT_SHA}" --config infra/gcp/cloudbuild.yaml \
-  --substitutions="COMMIT_SHA=${DEPLOY_COMMIT_SHA},_RELEASE_VERSION=${RELEASE_VERSION},_DEPLOY_COMMIT_SHA=${DEPLOY_COMMIT_SHA},_APP_URL=https://your-public-app.example"
-```
+Cloud Build is the reviewed build and deployment pipeline. Use the single submission command in [Deploying to Cloud Run](#9-deploying-to-cloud-run); this section records the pipeline contract rather than duplicating that command.
 
 Cloud Build resolves the current Cloud Run web and worker URLs before deployment,
 sets `GOOGLE_CLOUD_PROJECT` for Vertex AI ADC, and passes `WORKER_URL` to both
 services. The web process must only enqueue tasks; it must not run production
-ingestion locally when the worker routing configuration is missing. Set `_APP_URL`
-to the public origin that is allow-listed in Supabase Auth so confirmation and
-recovery links return to the browser-facing login page.
+ingestion locally when the worker routing configuration is missing. Production
+CSRF origins must be exact service or custom origins; do not reintroduce the
+shared `https://*.run.app` wildcard in service manifests or deploy environment
+variables. Additional hostnames and CSRF origins are empty by default; configure
+only exact deployment-owned entries through `_EXTRA_ALLOWED_HOSTS`,
+`_EXTRA_CSRF_ORIGINS`, or the corresponding Pulumi stack values. Cloudflare
+Access team origins must be exact `https://<team>.cloudflareaccess.com` values;
+the registerable shared wildcard is rejected by application settings and the
+reliability contract. Cloud Run also sets `TRUSTED_PROXY_CIDRS` explicitly for its
+link-local ingress path; keep the pipe-separated value intact because comma and
+semicolon are Cloud Run batch-environment delimiters. Reviewed internal proxy
+topologies may override `_TRUSTED_PROXY_CIDRS` with narrow proxy CIDRs, but
+must not re-encode broad RFC1918 trust. Non-Cloud-Run deployments must replace
+it with their own narrow proxy CIDRs rather than trusting every RFC1918 client.
+When the browser-facing origin differs from the derived Cloud
+Run or custom-domain URL, add the optional `_APP_URL` substitution to the single
+deployment command and use the public origin allow-listed in Supabase Auth so
+confirmation and recovery links return to the login page.
 
 Push-triggered Cloud Build checkouts are shallow by default. The reviewed build
 configuration unshallows Git history before computing the commit-count patch so
 its image tag and `RELEASE_VERSION` match the SonarCloud analysis version. Manual
 source uploads must pass `_RELEASE_VERSION` and `_DEPLOY_COMMIT_SHA` explicitly
-as shown above. The latter must identify a commit with a successful quality gate.
+as shown in [Deploying to Cloud Run](#9-deploying-to-cloud-run). The latter must
+identify a commit with a successful quality gate.
 
 Cloud Build may construct and publish the immutable image while GitHub Actions
 analyzes the same commit, but the web and worker deployment steps wait for that
@@ -344,7 +367,7 @@ stops if spend-ledger persistence fails.
 
 ---
 
-## 6. SurrealDB Setup and HNSW Vector Indexes
+## 8. SurrealDB Setup and HNSW Vector Indexes
 
 ### Automated Schema Bootstrap
 
@@ -513,7 +536,7 @@ DEFINE INDEX IF NOT EXISTS idx_rate_limits_exp ON rate_limits FIELDS expires_at;
 
 ---
 
-## 7. Deploying to Cloud Run
+## 9. Deploying to Cloud Run
 
 We deploy both the `web` service and the `worker` service. Deployments are managed declaratively using Knative service specifications in `service.yaml` and `service-worker.yaml` (which reference Secret Manager for credentials).
 
@@ -540,6 +563,7 @@ After deploying the worker and web service, Cloud Build calls the web service’
 `/release/` endpoint and fails unless its release version and commit SHA match the
 computed build identity. This runtime response—not static README text—is the source
 of truth for a deployed release.
+ `/healthz` is a separate public liveness endpoint that intentionally avoids the settings/database backend so a data-plane outage does not make Cloud Run replace an otherwise serving process.
 
 ```bash
 # Run the pipeline to build and deploy web + worker services
@@ -559,23 +583,17 @@ provisioning and reconciliation path after infrastructure import and preview.
 
 ---
 
-## 8. Continuous Updates & Redeployment
+## 10. Continuous Updates & Redeployment
 
-Whenever you update your code, run the local verification suite first. Its differential pre-commit gate runs Bandit, Semgrep, AST-Grep, and ShellCheck on relevant changed files and rejects newly added unreasoned suppressions. Pipeline failures propagate through output capture, so a failed test cannot be reported as successful. GitHub-managed CodeQL and the SonarCloud GitHub integration publish their own code-scanning results; Automatic Analysis reads `.sonarcloud.properties` for the Python runtime and test scope. CI blocks on repository-native shift-left checks, Semgrep SARIF publication, zizmor, dependency review, and the test suite with coverage without resubmitting a duplicate SonarCloud scan. OpenSSF Scorecard reports supply-chain posture on the default branch without blocking delivery. Cloud Build automatically builds the immutable container, but updates both Cloud Run services only after the exact commit's required SonarCloud check succeeds:
+Whenever you update your code, run the local verification suite first. Its differential pre-commit gate runs Bandit, Semgrep, AST-Grep, and ShellCheck on relevant changed files and rejects newly added unreasoned suppressions. Pipeline failures propagate through output capture, so a failed test cannot be reported as successful. Scanner configuration and analyzer boundaries are owned by [scanner_setup.md](scanner_setup.md). GitHub-managed CodeQL and the SonarCloud GitHub integration publish their own code-scanning results; CI blocks on repository-native shift-left checks, filtered Semgrep SARIF publication, zizmor, dependency review, and the test suite with coverage without resubmitting a duplicate SonarCloud scan. OpenSSF Scorecard reports supply-chain posture on the default branch without blocking delivery. Cloud Build automatically builds the immutable container, but updates both Cloud Run services only after the exact commit's required SonarCloud check succeeds:
 
 CI installs application checks from the committed `uv.lock` and keeps dependency-divergent Python security scanners such as Semgrep in an isolated environment. Workflow-security scanners check out the repository before auditing it so an empty runner workspace cannot produce a false failure. Cloud Build resolves the pushed image digest once and uses that same immutable reference for both Syft SBOM generation and Artifact Registry attachment. The SBOM step uses Syft's pinned BusyBox-enabled non-root image and `/busybox/sh` because the default image is shell-less; it writes only to a dedicated writable SBOM directory rather than changing permissions on the full workspace. AST-Grep is invoked through its pinned official npm CLI because the similarly named Python package does not expose a command-line executable. This preserves reproducible application tests and keeps all required scanner results blocking.
 
-```bash
-RELEASE_VERSION=$(python scripts/update_docs.py --print-version)
-DEPLOY_COMMIT_SHA=$(git rev-parse HEAD)
-gcloud builds submit https://github.com/lucivskvn/AetherOmni.git \
-  --git-source-revision="${DEPLOY_COMMIT_SHA}" --config infra/gcp/cloudbuild.yaml \
-  --substitutions="COMMIT_SHA=${DEPLOY_COMMIT_SHA},_RELEASE_VERSION=${RELEASE_VERSION},_DEPLOY_COMMIT_SHA=${DEPLOY_COMMIT_SHA}"
-```
+Use the same reviewed Cloud Build submission shown in [Deploying to Cloud Run](#9-deploying-to-cloud-run); do not maintain a second copy of the deployment command here.
 
 ---
 
-## 9. MCP Triage & Diagnostic Observability
+## 11. MCP Triage & Diagnostic Observability
 
 AI agents and platform operators leverage Model Context Protocol (MCP) servers for live, zero-overhead diagnostic triage across the deployment lifecycle:
 
@@ -588,7 +606,7 @@ AI agents and platform operators leverage Model Context Protocol (MCP) servers f
 
 ---
 
-## 10. Intra-Region & Inter-Service Network Cost Optimization
+## 12. Intra-Region & Inter-Service Network Cost Optimization
 
 To control regional placement and assess transfer costs:
 
@@ -597,7 +615,7 @@ To control regional placement and assess transfer costs:
    - Review current transfer pricing for the configured resource and queue regions; an independently placed queue does not imply that every data path is free.
 
 2. **Vertex AI Multimodal Regional Gateway Routing (Latency-Ranked)**:
-   - `extractor/llm_gateway.py` evaluates the local region **SG (`asia-southeast1` Singapore)** first for all Vertex AI Gemini 2.5 Flash and Flash-Lite inference calls.
+   - `extractor/llm/llm_transport.py` evaluates the local region **SG (`asia-southeast1` Singapore)** first for all Vertex AI Gemini 2.5 Flash and Flash-Lite inference calls.
    - Cross-regional fallbacks cascade in strict order of network latency, data privacy, and carbon footprint:
      1. **SG** (`asia-southeast1` — Singapore: primary APAC hub with full Gemini 2.5 Flash support)
      2. **EU** (`europe-west9` / `europe-west4` — Paris/Netherlands: GDPR-compliant EU hubs)

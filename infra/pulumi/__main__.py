@@ -357,6 +357,10 @@ worker_task_base_url = f"https://{worker_service_name}-{project_info.number}.{re
 
 common_env = [
     gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="WORKER_URL", value=worker_task_base_url),
+    gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(
+        name="TRUSTED_PROXY_CIDRS",
+        value="169.254.0.0/16",
+    ),
     gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="DJANGO_DEBUG", value="False"),
     gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="RELEASE_VERSION", value=release_version),
     gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="GCP_PROJECT_ID", value=project),

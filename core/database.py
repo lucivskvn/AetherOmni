@@ -28,12 +28,17 @@ def database_config_from_url(database_url: str) -> dict[str, object]:
     }
     options = {k: v for k, v in raw_options.items() if k in allowed_option_keys}
     sslmode = options.get("sslmode", raw_options.get("sslmode", "require")).lower()
-    if sslmode in {"disable", "allow", "prefer"}:
+    if sslmode not in {"require", "verify-ca", "verify-full"}:
         raise ImproperlyConfigured("DATABASE_URL must require TLS (sslmode=require or stronger).")
     options["sslmode"] = sslmode
-    port_val = parsed.port or 5432
-    if not (1 <= port_val <= 65535):
-        raise ImproperlyConfigured("DATABASE_URL port must be between 1 and 65535.")
+    port_error = "DATABASE_URL port must be between 1 and 65535."
+    try:
+        parsed_port = parsed.port
+    except ValueError:
+        raise ImproperlyConfigured(port_error) from None
+    if parsed_port == 0:
+        raise ImproperlyConfigured(port_error)
+    port_val = parsed_port if parsed_port is not None else 5432
 
     return {
         "ENGINE": "django.db.backends.postgresql",

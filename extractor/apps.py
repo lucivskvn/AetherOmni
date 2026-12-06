@@ -81,7 +81,7 @@ class ExtractorConfig(AppConfig):
                 return
             while not self._shutdown_event.is_set():
                 try:
-                    from extractor.tasks import reap_stale_tasks
+                    from extractor.tasks.tasks_maintenance import reap_stale_tasks
 
                     reaped = reap_stale_tasks()
                     if reaped:
@@ -103,7 +103,7 @@ class ExtractorConfig(AppConfig):
                 return
             while not self._shutdown_event.is_set():
                 try:
-                    from extractor.tasks import cleanup_expired_documents_task
+                    from extractor.tasks.tasks_maintenance import cleanup_expired_documents_task
 
                     cleanup_expired_documents_task()
                 except Exception as cleanup_err:

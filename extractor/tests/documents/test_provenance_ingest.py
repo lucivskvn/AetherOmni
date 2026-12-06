@@ -1,0 +1,528 @@
+import json
+from unittest.mock import MagicMock, patch
+
+from django.test import RequestFactory, TestCase, override_settings
+
+from extractor import eventarc_gcs
+from extractor.documents import compiler
+from extractor.llm import llm_stages
+from extractor.rag import core as rag
+from extractor.surreal import surreal_offline_store
+
+
+class ProvenanceIngestTests(TestCase):
+    def setUp(self):
+        self.factory = RequestFactory()
+
+    def test_extract_anchors_from_gcs_uri_uses_part_from_uri_and_minimal_thinking(self):
+        mock_part = MagicMock()
+        mock_response = MagicMock()
+        mock_response.text = json.dumps(
+            {
+                "title": "Cloud Architecture",
+                "anchors": [
+                    {
+                        "quote": "Scale to zero eliminates idle compute spend.",
+                        "page_num": 4,
+                        "section_heading": "2.1 Cost Model",
+                        "start_sec": None,
+                        "end_sec": None,
+                        "figure_id": None,
+                    }
+                ],
+            }
+        )
+        mock_response.usage_metadata = MagicMock(prompt_token_count=120, candidates_token_count=45)
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = mock_response
+
+        with (
+            patch.object(llm_stages, "get_ocr_vertex_client", return_value=mock_client),
+            patch.object(llm_stages.types.Part, "from_uri", return_value=mock_part) as mock_from_uri,
+        ):
+            result = llm_stages.extract_anchors_from_gcs_uri(
+                "gs://proj-media-korda/raw/ephemeral/u1/doc/file.pdf",
+                "application/pdf",
+                dense_mode=False,
+            )
+
+        mock_from_uri.assert_called_once_with(
+            file_uri="gs://proj-media-korda/raw/ephemeral/u1/doc/file.pdf",
+            mime_type="application/pdf",
+        )
+        self.assertEqual(len(result["anchors"]), 1)
+        self.assertEqual(result["anchors"][0]["page_num"], 4)
+        self.assertEqual(result["anchors"][0]["section_heading"], "2.1 Cost Model")
+
+    def test_strict_librarian_search_returns_verbatim_anchors_zero_llm(self):
+        fake_anchors = [
+            {
+                "anchor_id": "anc-1",
+                "source_id": "src-1",
+                "doc_slug": "arch-spec",
+                "quote": "Cloud Run minInstanceCount must be 0.",
+                "page_num": 3,
+                "section_heading": "3.1 Scaling",
+                "bm25_rank": 1,
+                "hnsw_rank": 2,
+            }
+        ]
+        with (
+            patch("extractor.surreal_db.search_anchors_hybrid", return_value=fake_anchors),
+            patch("extractor.llm.llm_gateway.generate_llm_content_unified") as mock_llm,
+        ):
+            res = rag.strict_librarian_search("minInstanceCount", owner_id="u1", query_embedding=[0.1] * 768)
+
+        mock_llm.assert_not_called()
+        self.assertEqual(len(res["evidence"]), 1)
+        self.assertEqual(res["evidence"][0]["quote"], "Cloud Run minInstanceCount must be 0.")
+        self.assertEqual(res["evidence"][0]["coord"], "p.3 | 3.1 Scaling")
+
+    def test_markdown_compiler_emits_frontmatter_src_tags_and_splits_under_limit(self):
+        crystals = [
+            {
+                "crystal_id": "cry-1",
+                "doc_slug": "arch-spec",
+                "title": "Serverless Scaling",
+                "summary": "Cloud Run scales to zero when idle.",
+                "status": "verified",
+                "tags": ["cloud-run", "cost"],
+                "anchors": [
+                    {
+                        "anchor_id": "anc-1",
+                        "source_id": "src-1",
+                        "quote": "Cloud Run minInstanceCount must be 0.",
+                        "page_num": 3,
+                        "section_heading": "3.1 Scaling",
+                    }
+                ],
+            },
+            {
+                "crystal_id": "cry-2",
+                "doc_slug": "arch-spec",
+                "title": "Storage Lifecycle",
+                "summary": "Ephemeral buckets disable soft delete.",
+                "status": "verified",
+                "tags": ["gcs"],
+                "anchors": [
+                    {
+                        "anchor_id": "anc-2",
+                        "source_id": "src-1",
+                        "quote": "retentionDurationSeconds = 0.",
+                        "page_num": 5,
+                        "section_heading": "4.2 GCS",
+                    }
+                ],
+            },
+        ]
+        bundles = compiler.compile_markdown_bundles(crystals, bundle_title="KORDA KB", max_words_per_bundle=40)
+        self.assertGreaterEqual(len(bundles), 2)
+        for bundle in bundles:
+            self.assertTrue(bundle.startswith("---\n"))
+            self.assertIn("[SRC: src-1 |", bundle)
+            self.assertIn("> ", bundle)
+
+    def test_oversized_crystal_split_preserves_markdown_structure(self):
+        """Splitting an oversized section must keep line breaks — collapsing all
+        whitespace destroys headings, blockquotes, and lists."""
+        from extractor.documents.compiler import _split_oversized_section
+
+        section = "## Heading\n\n- item one\n- item two\n\n> quoted evidence\n" + "word " * 30
+        chunks = _split_oversized_section(section, max_words=20)
+        self.assertGreater(len(chunks), 1)
+        for chunk in chunks:
+            self.assertNotIn("## Heading - item", chunk)
+        joined = "\n".join(chunks)
+        self.assertIn("## Heading", joined)
+        self.assertIn("- item one", joined)
+        self.assertIn("> quoted evidence", joined)
+
+    def test_crystal_title_newlines_cannot_inject_headings(self):
+        from extractor.documents.compiler import compile_markdown_bundles
+
+        bundles = compile_markdown_bundles(
+            [
+                {
+                    "crystal_id": "c1",
+                    "title": "Legit\n## Injected Heading\nmore",
+                    "summary": "s",
+                    "doc_slug": "d",
+                    "anchors": [],
+                }
+            ]
+        )
+        body = bundles[0]
+        self.assertIn("## Legit ## Injected Heading more", body)
+        self.assertNotIn("\n## Injected Heading\n", body)
+
+    def test_format_anchor_coord_tolerates_non_numeric_timestamps(self):
+        coord = compiler.format_anchor_coord(
+            {"start_sec": "12.5", "end_sec": "not-a-number", "page_num": 2, "section_heading": "Intro"}
+        )
+        self.assertIn("p.2", coord)
+        self.assertIn("Intro", coord)
+        self.assertIn("12.5s", coord)
+        self.assertNotIn("nan", coord)
+        self.assertEqual(compiler.format_anchor_coord({"start_sec": True}), "loc:unindexed")
+        self.assertEqual(compiler.format_anchor_coord({}), "loc:unindexed")
+
+    @override_settings(DEBUG=False)
+    def test_eventarc_gcs_raw_view_ignores_non_raw_prefix_with_valid_oidc(self):
+        payload = json.dumps({"bucket": "b", "name": "exports/out.md"}).encode("utf-8")
+        request = self.factory.post("/internal/events/gcs-raw/", data=payload, content_type="application/json")
+        view = eventarc_gcs.EventarcGCSRawView()
+        with patch.object(eventarc_gcs, "verify_oidc_token", return_value=True):
+            resp = view.post(request)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(json.loads(resp.content)["status"], "ignored")
+
+    @override_settings(DEBUG=False, WORKER_URL="https://worker.example.run.app")
+    def test_eventarc_gcs_raw_view_verifies_audience_and_digitalizes(self):
+        payload = json.dumps(
+            {
+                "bucket": "korda-media",
+                "name": "raw/ephemeral/user-1/arch-spec/doc.pdf",
+                "contentType": "application/pdf",
+            }
+        ).encode("utf-8")
+        request = self.factory.post("/internal/events/gcs-raw/", data=payload, content_type="application/json")
+        view = eventarc_gcs.EventarcGCSRawView()
+        with (
+            patch.object(eventarc_gcs, "verify_oidc_token", return_value=True) as mock_oidc,
+            patch("extractor.surreal_db.upsert_source") as mock_upsert,
+            patch(
+                "extractor.llm.llm_stages.extract_anchors_from_gcs_uri",
+                return_value={"title": "Arch Spec", "anchors": [{"quote": "Zero-copy URI."}]},
+            ) as mock_extract,
+            patch("extractor.surreal_db.create_anchors_with_provenance", return_value=1) as mock_create,
+        ):
+            resp = view.post(request)
+        self.assertEqual(resp.status_code, 200)
+        data = json.loads(resp.content)
+        self.assertEqual(data["status"], "accepted")
+        self.assertEqual(data["anchors_created"], 1)
+        self.assertEqual(len(mock_oidc.call_args[0]), 2)
+        mock_upsert.assert_called_once()
+        mock_extract.assert_called_once()
+        mock_create.assert_called_once()
+
+    def test_eventarc_deeply_nested_json_rejected_as_invalid_payload(self):
+        nesting = 100_000
+        request = self.factory.post(
+            "/internal/events/gcs-raw/",
+            data=("[" * nesting) + ("]" * nesting),
+            content_type="application/json",
+        )
+
+        payload, _event_type, error_response = eventarc_gcs._parse_eventarc_payload(request)
+
+        self.assertIsNone(payload)
+        self.assertEqual(error_response.status_code, 400)
+        self.assertEqual(json.loads(error_response.content).get("error"), "Invalid Eventarc JSON payload")
+
+    def test_eventarc_deeply_nested_pubsub_payload_rejected_as_invalid_envelope(self):
+        import base64
+
+        nesting = 100_000
+        inner = ("[" * nesting) + ("]" * nesting)
+        outer = {"message": {"data": base64.b64encode(inner.encode("utf-8")).decode("ascii")}}
+        request = self.factory.post(
+            "/internal/events/gcs-raw/", data=json.dumps(outer), content_type="application/json"
+        )
+
+        payload, _event_type, error_response = eventarc_gcs._parse_eventarc_payload(request)
+
+        self.assertIsNone(payload)
+        self.assertEqual(error_response.status_code, 400)
+        self.assertEqual(json.loads(error_response.content).get("error"), "Invalid Eventarc envelope")
+
+    def test_eventarc_gcs_raw_view_unwraps_cloudevent_and_pubsub_envelopes(self):
+        import base64
+        import json
+
+        from django.test import RequestFactory, override_settings
+
+        rf = RequestFactory()
+        inner = {
+            "bucket": "test-bucket",
+            "name": "raw/ephemeral/user1/slug1/doc.pdf",
+            "contentType": "application/pdf",
+        }
+        ce_payload = {"type": "google.cloud.storage.object.v1.finalized", "data": inner}
+        pubsub_payload = {"message": {"data": base64.b64encode(json.dumps(inner).encode("utf-8")).decode("ascii")}}
+
+        with (
+            override_settings(DEBUG=True, GS_BUCKET_NAME="test-bucket"),
+            patch("extractor.llm.llm_stages.extract_anchors_from_gcs_uri", return_value={"anchors": []}),
+            patch("extractor.surreal_db.upsert_source", return_value={"source_id": "user1:slug1"}),
+        ):
+            r1 = eventarc_gcs.EventarcGCSRawView.as_view()(
+                rf.post("/internal/events/gcs-raw/", data=json.dumps(ce_payload), content_type="application/json")
+            )
+            r2 = eventarc_gcs.EventarcGCSRawView.as_view()(
+                rf.post("/internal/events/gcs-raw/", data=json.dumps(pubsub_payload), content_type="application/json")
+            )
+        self.assertEqual(r1.status_code, 200)
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(json.loads(r1.content)["status"], "accepted")
+        self.assertEqual(json.loads(r2.content)["status"], "accepted")
+
+    def test_surreal_check_error_and_last_non_null_result(self):
+        from extractor import surreal_db
+
+        with self.assertRaises(RuntimeError):
+            surreal_db.check_surreal_error([{"status": "OK", "result": None}, {"status": "ERR", "detail": "boom"}])
+
+        res = surreal_db.last_non_null_result(
+            [
+                {"status": "OK", "result": None},
+                {"status": "OK", "result": {"live_spent": 1.5, "cap": 10.0}},
+            ]
+        )
+        self.assertEqual(res, {"live_spent": 1.5, "cap": 10.0})
+
+    def test_strict_librarian_and_crystal_and_compile_views_offline_roundtrip(self):
+        import json
+        from types import SimpleNamespace
+
+        from django.test import RequestFactory, override_settings
+
+        from extractor import surreal_db, views
+        from extractor.views import view_common
+
+        surreal_offline_store.offline_korda_sources.clear()
+        surreal_offline_store.offline_korda_anchors.clear()
+        surreal_offline_store.offline_korda_crystals.clear()
+
+        rf = RequestFactory()
+        user = SimpleNamespace(is_authenticated=True, id=42, username="u42")
+        with override_settings(SURREALDB_OFFLINE=True):
+            surreal_db.upsert_source(
+                surreal_db.SourceUpsert(
+                    source_id="42:guide",
+                    doc_slug="guide",
+                    owner_id="42",
+                    title="Guide",
+                    mime_type="application/pdf",
+                    gcs_uri="gs://b/raw/latest/42/guide/g.pdf",
+                    sha256="abc",
+                )
+            )
+            surreal_db.create_anchors_with_provenance(
+                source_id="42:guide",
+                doc_slug="guide",
+                owner_id="42",
+                anchors=[{"anchor_id": "a1", "quote": "Zero-copy GCS URI extraction", "page_num": 2}],
+            )
+            with patch.object(view_common, "enforce_distributed_rate_limit", return_value=True):
+                req_lib = rf.post(
+                    "/api/v1/librarian/",
+                    data=json.dumps({"query": "Zero-copy GCS"}),
+                    content_type="application/json",
+                )
+                req_lib.user = user
+                lib_resp = views.StrictLibrarianAPIView.as_view()(req_lib)
+                self.assertEqual(lib_resp.status_code, 200)
+                self.assertGreaterEqual(len(json.loads(lib_resp.content)["evidence"]), 1)
+
+                req_crys = rf.post(
+                    "/api/v1/crystals/synthesize/",
+                    data=json.dumps(
+                        {
+                            "title": "GCS Zero Copy",
+                            "summary": "Avoids bytes copy.",
+                            "doc_slug": "guide",
+                            "anchor_ids": ["42:guide:a1"],
+                        }
+                    ),
+                    content_type="application/json",
+                )
+                req_crys.user = user
+                crys_resp = views.CrystalSynthesizeAPIView.as_view()(req_crys)
+                self.assertEqual(crys_resp.status_code, 200)
+
+                req_comp = rf.get("/api/v1/compile-markdown/?download=1")
+                req_comp.user = user
+                comp_resp = views.MarkdownCompileAPIView.as_view()(req_comp)
+                self.assertEqual(comp_resp.status_code, 200)
+                self.assertEqual(comp_resp["X-Content-Type-Options"], "nosniff")
+                self.assertIn("GCS Zero Copy", comp_resp.content.decode("utf-8"))
+
+    def test_compiler_splits_oversized_single_crystal(self):
+        from extractor.documents.compiler import compile_markdown_bundles
+
+        long_summary = " ".join(f"word{i}" for i in range(40))
+        bundles = compile_markdown_bundles(
+            [{"title": "Giant", "summary": long_summary, "doc_slug": "giant", "anchors": []}],
+            max_words_per_bundle=15,
+        )
+        self.assertGreaterEqual(len(bundles), 3)
+
+    def test_backup_surreal_rejects_insecure_url_and_empty_export(self):
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+
+        with (
+            patch.dict("os.environ", {"SURREAL_URL": "ws" + "://insecure.example.com", "BACKUP_BUCKET_NAME": "b"}),
+            self.assertRaises(CommandError),
+        ):
+            call_command("backup_surreal")
+
+        mock_resp = MagicMock()
+        mock_resp.iter_bytes.return_value = iter([b""])
+        mock_resp.raise_for_status.return_value = None
+        mock_resp.__enter__ = MagicMock(return_value=mock_resp)
+        mock_resp.__exit__ = MagicMock(return_value=False)
+
+        mock_writer = MagicMock()
+        mock_writer_ctx = MagicMock()
+        mock_writer_ctx.__enter__ = MagicMock(return_value=mock_writer)
+        mock_writer_ctx.__exit__ = MagicMock(return_value=False)
+        mock_blob = MagicMock()
+        mock_blob.open.return_value = mock_writer_ctx
+        mock_storage = MagicMock()
+        mock_storage.bucket.return_value.blob.return_value = mock_blob
+
+        with (
+            patch("httpx.stream", return_value=mock_resp),
+            patch("extractor.management.commands.backup_surreal.storage.Client", return_value=mock_storage),
+            patch.dict(
+                "os.environ",
+                {
+                    "SURREAL_URL": "wss://db.example.com",
+                    "BACKUP_BUCKET_NAME": "b",
+                    "SURREAL_USER": "u",
+                    "SURREAL_PASS": "p",
+                },
+            ),
+            self.assertRaises(CommandError),
+        ):
+            call_command("backup_surreal")
+
+    def test_eventarc_digitalize_increments_version_and_records_spend(self):
+        from django.test import override_settings
+
+        surreal_offline_store.offline_korda_sources.clear()
+        surreal_offline_store.offline_korda_anchors.clear()
+        payload = {
+            "bucket": "test-bucket",
+            "name": "raw/latest/u99/spec/doc.pdf",
+            "contentType": "application/pdf",
+            "metadata": {"sha256": "sha-v2"},
+        }
+        with (
+            override_settings(SURREALDB_OFFLINE=True),
+            patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
+            patch("extractor.eventarc_gcs._record_korda_spend") as mock_spend,
+            patch(
+                "extractor.llm.llm_stages.extract_anchors_from_gcs_uri",
+                return_value={
+                    "anchors": [{"quote": "v1", "page_num": 1}],
+                    "usage": {"input_tokens": 100, "output_tokens": 20, "cost_usd": 0.001},
+                },
+            ),
+        ):
+            r1 = eventarc_gcs._digitalize_gcs_object(payload, "test-bucket", "raw/latest/u99/spec/doc.pdf")
+            # A retry of the identical object (same gcs_uri + sha256) converges
+            # on the existing version; new content is required to bump it.
+            r2 = eventarc_gcs._digitalize_gcs_object(payload, "test-bucket", "raw/latest/u99/spec/doc.pdf")
+            payload_v3 = {**payload, "metadata": {"sha256": "sha-v3"}}
+            r3 = eventarc_gcs._digitalize_gcs_object(payload_v3, "test-bucket", "raw/latest/u99/spec/doc.pdf")
+        self.assertEqual(r1["version"], 1)
+        self.assertEqual(r2["version"], 1)
+        self.assertEqual(r3["version"], 2)
+        self.assertEqual(mock_spend.call_count, 3)
+
+    @override_settings(DEBUG=True, GS_BUCKET_NAME="korda-media")
+    def test_eventarc_budget_exceeded_is_acknowledged_not_retried(self):
+        """Budget exhaustion is permanent for the delivery; return 202, not a retryable 5xx."""
+        import json
+
+        from extractor import eventarc_gcs
+        from extractor.llm.llm_gateway import BudgetExceededException
+
+        payload = json.dumps(
+            {"bucket": "korda-media", "name": "raw/ephemeral/u1/spec/doc.pdf", "contentType": "application/pdf"}
+        ).encode("utf-8")
+        request = self.factory.post("/internal/events/gcs-raw/", data=payload, content_type="application/json")
+        with patch(
+            "extractor.llm.llm_gateway.enforce_monthly_budget",
+            side_effect=BudgetExceededException("cap reached"),
+        ):
+            resp = eventarc_gcs.EventarcGCSRawView.as_view()(request)
+        self.assertEqual(resp.status_code, 202)
+        self.assertEqual(json.loads(resp.content)["reason"], "monthly-budget-exceeded")
+
+    @override_settings(DEBUG=False)
+    def test_deferred_digitalization_reenqueues_on_budget_exceeded(self):
+        """A deferred digitalization task must re-arm itself while the budget is still exhausted."""
+        from extractor import eventarc_gcs
+        from extractor.llm.llm_gateway import BudgetExceededException
+
+        task_payload = {
+            "bucket": "korda-media",
+            "name": "raw/ephemeral/u1/spec/doc.pdf",
+            "event": {
+                "bucket": "korda-media",
+                "name": "raw/ephemeral/u1/spec/doc.pdf",
+                "contentType": "application/pdf",
+            },
+        }
+        with (
+            patch.object(eventarc_gcs, "_digitalize_gcs_object", side_effect=BudgetExceededException("cap")),
+            patch("extractor.tasks.cloud_tasks.enqueue") as mock_enqueue,
+        ):
+            eventarc_gcs.digitalize_gcs_object_task(task_payload)
+        mock_enqueue.assert_called_once()
+        args, kwargs = mock_enqueue.call_args
+        self.assertEqual(args[0], "digitalize_gcs_object")
+        self.assertEqual(kwargs["countdown"], eventarc_gcs.DEFERRED_DIGITALIZATION_COUNTDOWN)
+        self.assertEqual(args[1]["name"], "raw/ephemeral/u1/spec/doc.pdf")
+
+    @override_settings(DEBUG=False)
+    def test_deferred_digitalization_drops_permanent_event_error(self):
+        """Permanent validation failures must not consume Cloud Tasks retries forever."""
+        task_payload = {
+            "bucket": "korda-media",
+            "name": "raw/ephemeral/u1/spec/doc.pdf",
+            "event": {"bucket": "korda-media", "name": "raw/ephemeral/u1/spec/doc.pdf"},
+        }
+        with patch.object(eventarc_gcs, "_digitalize_gcs_object", side_effect=ValueError("invalid metadata")):
+            eventarc_gcs.digitalize_gcs_object_task(task_payload)
+
+    @override_settings(DEBUG=False)
+    def test_deferred_digitalization_drops_invalid_payload(self):
+
+        with patch.object(eventarc_gcs, "_digitalize_gcs_object") as mock_digitalize:
+            eventarc_gcs.digitalize_gcs_object_task({"bucket": "", "name": "", "event": None})
+        mock_digitalize.assert_not_called()
+
+
+class SourceIdNamespacingTests(TestCase):
+    """_namespaced_source_id must keep every caller-influenced id inside the owner's namespace."""
+
+    def test_bare_slug_is_namespaced(self):
+        # A source_id equal to doc_slug previously bypassed prefixing, keying
+        # the provenance record globally and colliding across owners.
+        self.assertEqual(
+            eventarc_gcs._namespaced_source_id("mydoc", "ownerA", "mydoc"),
+            "ownerA:mydoc",
+        )
+
+    def test_foreign_prefixed_id_is_namespaced(self):
+        self.assertEqual(
+            eventarc_gcs._namespaced_source_id("ownerB:mydoc", "ownerA", "mydoc"),
+            "ownerA:ownerB:mydoc",
+        )
+
+    def test_own_prefixed_id_is_unchanged(self):
+        self.assertEqual(
+            eventarc_gcs._namespaced_source_id("ownerA:custom", "ownerA", "mydoc"),
+            "ownerA:custom",
+        )
+
+    def test_missing_id_defaults_to_owner_slug(self):
+        self.assertEqual(
+            eventarc_gcs._namespaced_source_id(None, "ownerA", "mydoc"),
+            "ownerA:mydoc",
+        )

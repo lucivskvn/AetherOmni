@@ -1,0 +1,149 @@
+"""Unit tests for extractor.surreal.surreal_memory user-memory adapter."""
+
+import hashlib
+import os
+from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
+
+from django.test import SimpleTestCase
+
+from extractor.surreal import surreal_memory
+
+
+class MemoryTtlTests(SimpleTestCase):
+    def test_ttl_days_default(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(surreal_memory._memory_ttl_days(), 180)
+
+    def test_ttl_days_env_override(self):
+        with patch.dict(os.environ, {"USER_MEMORY_TTL_DAYS": "30"}):
+            self.assertEqual(surreal_memory._memory_ttl_days(), 30)
+
+    def test_ttl_days_invalid_falls_back(self):
+        with patch.dict(os.environ, {"USER_MEMORY_TTL_DAYS": "not-a-number"}):
+            self.assertEqual(surreal_memory._memory_ttl_days(), 180)
+
+    def test_ttl_days_clamped_to_minimum_one(self):
+        with patch.dict(os.environ, {"USER_MEMORY_TTL_DAYS": "0"}):
+            self.assertEqual(surreal_memory._memory_ttl_days(), 1)
+
+    def test_expires_at_is_future_bounded_by_ttl(self):
+        before = datetime.now(UTC)
+        expires = surreal_memory._memory_expires_at()
+        after = datetime.now(UTC)
+        expected_min = before + timedelta(days=1)
+        expected_max = after + timedelta(days=180)
+        self.assertGreaterEqual(expires, expected_min)
+        self.assertLessEqual(expires, expected_max)
+
+    def test_expires_at_is_future(self):
+        exp = surreal_memory._memory_expires_at()
+        self.assertGreater(exp, datetime.now(UTC))
+
+
+class UserMemoryWriteTests(SimpleTestCase):
+    def test_add_user_memory_is_idempotent_per_content(self):
+        """Same user+text must produce the same deterministic record key (AUD-370)."""
+        calls = []
+
+        def fake_run(sql, params=None):
+            calls.append((sql, params))
+            return []
+
+        with patch("extractor.surreal_db.run", side_effect=fake_run):
+            surreal_memory.add_user_memory("user-1", "likes green tea", [0.1] * 768)
+            surreal_memory.add_user_memory("user-1", "likes green tea", [0.1] * 768)
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][1]["mem_key"], calls[1][1]["mem_key"])
+        self.assertIn("UPSERT", calls[0][0])
+        self.assertIsInstance(calls[0][1]["expires_at"], datetime)
+
+    def test_add_user_memory_different_text_different_key(self):
+        keys = []
+
+        def fake_run(sql, params=None):
+            keys.append(params["mem_key"])
+            return []
+
+        with patch("extractor.surreal_db.run", side_effect=fake_run):
+            surreal_memory.add_user_memory("user-1", "likes green tea", [0.1] * 768)
+            surreal_memory.add_user_memory("user-1", "likes coffee", [0.1] * 768)
+
+        self.assertNotEqual(keys[0], keys[1])
+
+    @patch("extractor.surreal_db.run")
+    def test_deterministic_idempotent_key(self, mock_run):
+        surreal_memory.add_user_memory("user-1", "likes tea", [0.1, 0.2])
+        sql, params = mock_run.call_args[0]
+        expected_key = hashlib.sha256(b"user-1\x00likes tea").hexdigest()
+        self.assertEqual(params["mem_key"], expected_key)
+        self.assertIn("UPSERT", sql)
+        self.assertIn("type::record('user_memories'", sql)
+        self.assertIsNotNone(params["expires_at"])
+
+
+class SearchUserMemoriesTests(SimpleTestCase):
+    @patch("extractor.surreal_db.first_result", return_value=[{"memory_text": "m", "score": 0.1}])
+    @patch("extractor.surreal_db.run")
+    def test_knn_bounded_and_expiry_filtered(self, mock_run, _mock_first):
+        results = surreal_memory.search_user_memories("user-1", [0.0] * 4, limit=100)
+        sql = mock_run.call_args[0][0]
+        self.assertIn("<|50,40|>", sql)  # knn_k clamped
+        self.assertIn("expires_at > time::now()", sql)
+        self.assertIn("embedding != NONE", sql)
+        _, params = mock_run.call_args[0]
+        self.assertEqual(params["user_id"], "user-1")
+        self.assertEqual(params["limit"], 100)
+        self.assertEqual(len(results), 1)
+
+    @patch("extractor.surreal_db.first_result", return_value=[])
+    @patch("extractor.surreal_db.run")
+    def test_miss_returns_empty(self, _mock_run, _mock_first):
+        self.assertEqual(surreal_memory.search_user_memories("u", []), [])
+
+
+class UserMemoryQueryTests(SimpleTestCase):
+    def test_count_user_memories_returns_n(self):
+        with (
+            patch("extractor.surreal_db.run", return_value=[]),
+            patch("extractor.surreal_db.first_result", return_value=[{"n": 7}]),
+        ):
+            self.assertEqual(surreal_memory.count_user_memories("user-1"), 7)
+
+    def test_count_user_memories_empty_result(self):
+        with (
+            patch("extractor.surreal_db.run", return_value=[]),
+            patch("extractor.surreal_db.first_result", return_value=[]),
+        ):
+            self.assertEqual(surreal_memory.count_user_memories("user-1"), 0)
+
+    @patch("extractor.surreal_db.first_result", return_value=[{"n": 3}])
+    @patch("extractor.surreal_db.run")
+    def test_count_filters_expired(self, mock_run, _mock_first):
+        surreal_memory.count_user_memories("u1")
+        sql = mock_run.call_args[0][0]
+        self.assertIn("expires_at > time::now()", sql)
+
+    @patch("extractor.surreal_db.check_surreal_error")
+    @patch("extractor.surreal_db.run")
+    def test_purge_expired_user_memories_counts_then_deletes(self, mock_run, _mock_check):
+        # AUD-375 parity: count + delete run in one transaction via the shared
+        # _purge_expired_table helper, with NULL expires_at reaped as expired.
+        mock_run.return_value = [{"result": [{"n": 3}]}]
+
+        deleted = surreal_memory.purge_expired_user_memories()
+
+        self.assertEqual(deleted, 3)
+        self.assertEqual(mock_run.call_count, 1)
+        sql = mock_run.call_args[0][0]
+        self.assertIn("BEGIN TRANSACTION", sql)
+        self.assertIn("DELETE FROM user_memories", sql)
+        self.assertIn("expires_at IS NONE", sql)
+
+    def test_clear_user_memories_scopes_delete_to_user(self):
+        with patch("extractor.surreal_db.run", return_value=[]) as mock_run:
+            surreal_memory.clear_user_memories("user-42")
+        sql, params = mock_run.call_args[0]
+        self.assertIn("user_id = $user_id", sql)
+        self.assertEqual(params["user_id"], "user-42")

@@ -82,6 +82,14 @@ def main() -> int:
     check("SUPABASE_DATABASE_URL" in cloudbuild, "Cloud Build requires Supabase database secret")
     check("ADMIN_EMAIL" in settings_py or "ADMIN_EMAIL" in pulumi_main, "ADMIN_EMAIL admin authority present")
     check("SURREAL_NS" in pulumi_main and "SURREAL_DB" in pulumi_main, "namespace/database pinned by Pulumi")
+    check("TRUSTED_PROXY_CIDRS" in settings_py, "settings define explicit trusted proxy CIDRs")
+    check(
+        "TRUSTED_PROXY_CIDRS" in service_yaml
+        and "TRUSTED_PROXY_CIDRS" in worker_yaml
+        and "TRUSTED_PROXY_CIDRS" in cloudbuild
+        and "TRUSTED_PROXY_CIDRS" in pulumi_main,
+        "deployments configure explicit trusted proxy CIDRs",
+    )
 
     print()
     if FAILURES:

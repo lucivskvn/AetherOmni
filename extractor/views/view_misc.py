@@ -1,0 +1,51 @@
+from __future__ import annotations
+
+import logging
+
+from django.conf import settings
+from django.http import HttpResponse, JsonResponse
+from django.views.decorators.http import require_http_methods
+
+import extractor.views.view_common as view_common
+from extractor.context_processors import resolve_commit_sha, resolve_release_version
+from extractor.request_utils import is_superuser_only
+
+logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
+
+
+@require_http_methods(["GET", "HEAD"])
+def favicon_view(_request):
+    """Serve a lightweight transparent 204 No Content for favicon.ico requests."""
+    return HttpResponse(status=204, content_type="image/x-icon")
+
+
+@require_http_methods(["GET", "HEAD"])
+def healthz_view(_request):
+    """Return a cheap liveness response without touching external dependencies."""
+    return JsonResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
+
+
+@require_http_methods(["GET", "HEAD"])
+def release_metadata_view(_request):
+    """Expose the release identity injected into this running Cloud Run revision."""
+    return JsonResponse(
+        {"release_version": resolve_release_version(), "commit_sha": resolve_commit_sha()},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@require_http_methods(["GET"])
+def sentry_debug_view(request):
+    """Verification endpoint for testing Sentry exception and trace ingestion during development."""
+    is_super = is_superuser_only(getattr(request, "user", None))
+    if not settings.DEBUG and not is_super:
+        from django.http import HttpResponseForbidden
+
+        return HttpResponseForbidden("Sentry debug endpoint is restricted.")
+    try:
+        import sentry_sdk
+
+        sentry_sdk.set_tag("debug_endpoint", "sentry_debug_view")
+    except Exception as exc:
+        logger.debug("[SentryDebug] Failed to tag debug event: %s", exc)
+    raise ZeroDivisionError("Sentry verification debug error: division by zero trigger.")

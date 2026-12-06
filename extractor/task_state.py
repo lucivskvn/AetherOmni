@@ -2,6 +2,66 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
+from typing import TypedDict
+
+# Task-identity fence for the document pipeline: the Cloud Task name of the
+# delivery currently executing on this worker context. SurrealDB write fences
+# compare against it so a superseded worker cannot keep a dead document alive.
+document_task_name: ContextVar[str] = ContextVar("document_task_name", default="")
+
+
+class TaskPayload(TypedDict, total=False):
+    """Cloud Tasks delivery payload (JSON wire shape).
+
+    ``total=False`` because handlers receive heterogeneous payloads; only
+    the keys below are part of the shared vocabulary.
+    """
+
+    document_uuid: str
+    document_id: str
+    cloud_task_name: str
+    user_id: str
+    text: str
+
+
 CLOUD_TASK_NAME = "cloud_task_name"
 CANCEL_REQUESTED = "cancel_requested"
 PENDING_OPERATION = "pending_operation"
+
+# Document statuses that indicate pipeline work is still in flight; used by
+# failure paths and stale-task reaping to fence status-guarded updates.
+# Canonical document lifecycle status values. models.DocumentStatus reuses
+# these constants so the leaf-level IN_FLIGHT_STATUSES set and the Django
+# TextChoices share one source of truth without this module importing models.
+STATUS_PENDING = "PENDING"
+STATUS_EXTRACTING = "EXTRACTING"
+STATUS_REFINING = "REFINING"
+STATUS_EMBEDDING = "EMBEDDING"
+STATUS_COMPLETED = "COMPLETED"
+STATUS_FAILED = "FAILED"
+
+IN_FLIGHT_STATUSES = [STATUS_PENDING, STATUS_EXTRACTING, STATUS_REFINING, STATUS_EMBEDDING]
+
+# Cloud Tasks queue names for the document pipeline. Producers and consumers
+# must share these constants instead of raw literals so the wire vocabulary
+# has a single source of truth.
+PROCESS_DOCUMENT_TASK = "process_document"
+REEMBED_DOCUMENT_TASK = "reembed_document"
+
+# Task names that route through the document pipeline (process + re-embed).
+# Fencing and dispatch logic must use this set instead of ad-hoc literals.
+DOCUMENT_TASK_NAMES = frozenset({PROCESS_DOCUMENT_TASK, REEMBED_DOCUMENT_TASK})
+
+# Maintenance/auxiliary task names dispatched via /internal/tasks/<name>/.
+# Pulumi scheduler jobs (infra/pulumi/__main__.py) carry the same literals in
+# the job URI — that file cannot import Django, so keep the two in sync.
+CLEANUP_EXPIRED_DOCUMENTS_TASK = "cleanup_expired_documents"
+REAP_STALE_TASKS_TASK = "reap_stale_tasks"
+STORE_USER_MEMORY_TASK = "store_user_memory"
+DIGITALIZE_GCS_OBJECT_TASK = "digitalize_gcs_object"
+
+# Service-account email allowed to invoke OIDC-verified internal endpoints
+# (Cloud Tasks workers and Eventarc receivers). Read from settings/env by the
+# OIDC verification helpers in task_handlers/eventarc_gcs.
+ENV_CLOUD_TASKS_SA = "CLOUD_TASKS_SERVICE_ACCOUNT"

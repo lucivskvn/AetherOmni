@@ -7,20 +7,22 @@ import re
 import subprocess  # nosec B404
 import sys
 import urllib.request
+from typing import Any
 
-from extractor.utils import APPLICATION_JSON, KNATIVE_MIN_SCALE, validate_url_scheme
+from extractor.request_utils import APPLICATION_JSON
+from extractor.utils import KNATIVE_MIN_SCALE, validate_url_scheme
 
 logger = logging.getLogger(__name__)
 
-_GCP_TOKEN_RE = re.compile(r"^[a-z0-9][-a-z0-9_]{0,62}$")
+GCP_TOKEN_RE = re.compile(r"^[a-z0-9][-a-z0-9_]{0,62}$")
 
 
-def _sanitize_gcp_token(val: str | None, default: str = "") -> str:
+def sanitize_gcp_token(val: str | None, default: str = "") -> str:
     """Sanitize GCP project, region, or service identifier to safe alphanumeric tokens."""
     if not val:
         return default
     token = str(val).strip().lower()
-    if _GCP_TOKEN_RE.match(token):
+    if GCP_TOKEN_RE.match(token):
         return token
     # Strip any non-allowed characters, then any leading -/_ so the token is a
     # valid GCP identifier start (AUD-386).
@@ -65,7 +67,7 @@ def _collect_annotations(config: dict) -> list[dict]:
     return ann_dicts
 
 
-def extract_knative_scaling(config, default_min, default_max):
+def extract_knative_scaling(config: dict | None, default_min: int, default_max: int) -> tuple[int, int]:
     """Safely extracts min and max scaling values from Knative configuration.
 
     Supports both Knative standards and GCP-native (run.googleapis.com) annotations
@@ -98,7 +100,7 @@ def _query_metadata_server(path):
         )
         with urllib.request.urlopen(req, timeout=1) as response:  # nosec B310 # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- Fixed Google metadata host; path selected by internal callers.
             return response.read().decode("utf-8").strip()
-    except (OSError, TimeoutError) as meta_err:
+    except OSError as meta_err:
         logger.debug("[Deployment] Metadata server lookup for %s failed: %s", path, meta_err)
         return None
 
@@ -161,13 +163,16 @@ def _detect_production_gcp_project(project_id, region):
     return project_id, region, project_number
 
 
-def get_gcp_project_details():
+def get_gcp_project_details() -> dict[str, str | None]:
     """Retrieves the GCP project ID and region from environment variables
 
     or the local GCP Metadata Server.
     Returns None for project_id if not configured (no hardcoded fallback).
     Skips metadata server in DEBUG mode to avoid blocking local developers.
     Also falls back to local gcloud CLI config for ease of local development.
+
+    In non-DEBUG mode the metadata-server result is memoized into
+    ``_PRODUCTION_GCP_CACHE`` on first call; subsequent calls reuse it.
     """
     from django.conf import settings as django_settings
 
@@ -195,7 +200,7 @@ def get_gcp_project_details():
     }
 
 
-def get_gcp_access_token():
+def get_gcp_access_token() -> str | None:
     """
     Fetches an OAuth2 access token from the local GCP Metadata Server.
     Returns None immediately in DEBUG mode to avoid blocking local devs.
@@ -219,17 +224,17 @@ def get_gcp_access_token():
         return None
 
 
-def get_service_config(service_name):
+def get_service_config(service_name: str) -> dict[str, Any] | None:
     """
     Fetches the active Knative service JSON configuration.
     Uses Google REST API in production or falls back to 'gcloud' CLI locally.
     """
-    safe_service = _sanitize_gcp_token(service_name, "korda-web")
+    safe_service = sanitize_gcp_token(service_name, "korda-web")
     details = get_gcp_project_details()
-    project_id = _sanitize_gcp_token(details.get("project_id"))
+    project_id = sanitize_gcp_token(details.get("project_id"))
     raw_namespace = details.get("project_number") or details.get("project_id")
-    project_namespace = _sanitize_gcp_token(raw_namespace)
-    region = _sanitize_gcp_token(details.get("region"), "asia-southeast1")
+    project_namespace = sanitize_gcp_token(raw_namespace)
+    region = sanitize_gcp_token(details.get("region"), "asia-southeast1")
 
     if not project_id:
         raise ValueError("GCP Project ID is not configured.")
@@ -246,9 +251,9 @@ def get_service_config(service_name):
             body = he.read().decode("utf-8") if he.fp else ""
             logger.exception("GCP REST API describe HTTPError %d: %s for %s", he.code, body, safe_service)
             raise he
-        except Exception as e:
-            logger.exception(f"GCP REST API describe failed for {safe_service}.")
-            raise e
+        except Exception:
+            logger.exception("GCP REST API describe failed for %s.", safe_service)
+            raise
     else:
         # Local development fallback using gcloud CLI
         try:
@@ -268,8 +273,8 @@ def get_service_config(service_name):
             output = subprocess.check_output(cmd, stderr=subprocess.STDOUT, env=_get_subprocess_env(), timeout=30)  # nosec B603
             return json.loads(output.decode("utf-8"))
         except Exception as e:
-            logger.warning(f"Local gcloud describe failed for {safe_service}: {e}")
-            raise e
+            logger.warning("Local gcloud describe failed for %s: %s", safe_service, e)
+            raise
 
 
 def _clean_read_only_metadata(service_json):
@@ -304,17 +309,17 @@ def _ensure_annotations_spec(service_json):
         return service_json["spec"]["template"]["metadata"]["annotations"]
 
 
-def update_service_scale(service_name, min_scale, max_scale):
+def update_service_scale(service_name: str, min_scale: int, max_scale: int) -> dict[str, Any] | None:
     """
     Updates the scaling settings of a Cloud Run service (min and max scale).
     Uses GCP REST PUT API in production or falls back to local gcloud updates.
     """
-    safe_service = _sanitize_gcp_token(service_name, "korda-web")
+    safe_service = sanitize_gcp_token(service_name, "korda-web")
     details = get_gcp_project_details()
-    project_id = _sanitize_gcp_token(details.get("project_id"))
+    project_id = sanitize_gcp_token(details.get("project_id"))
     raw_namespace = details.get("project_number") or details.get("project_id")
-    project_namespace = _sanitize_gcp_token(raw_namespace)
-    region = _sanitize_gcp_token(details.get("region"), "asia-southeast1")
+    project_namespace = sanitize_gcp_token(raw_namespace)
+    region = sanitize_gcp_token(details.get("region"), "asia-southeast1")
 
     # 1. Fetch current service config first (required for Knative PUT updates)
     service_json = get_service_config(safe_service)
@@ -352,9 +357,9 @@ def update_service_scale(service_name, min_scale, max_scale):
             body = he.read().decode("utf-8") if he.fp else ""
             logger.exception("GCP REST API update HTTPError %d: %s for %s", he.code, body, safe_service)
             raise he
-        except Exception as e:
-            logger.exception(f"GCP REST API update failed for {safe_service}.")
-            raise e
+        except Exception:
+            logger.exception("GCP REST API update failed for %s.", safe_service)
+            raise
     else:
         # Local development fallback using gcloud CLI
         try:
@@ -376,9 +381,9 @@ def update_service_scale(service_name, min_scale, max_scale):
             ]
             output = subprocess.check_output(cmd, stderr=subprocess.STDOUT, env=_get_subprocess_env(), timeout=30)  # nosec B603
             return {"status": "success", "output": output.decode("utf-8")}
-        except Exception as e:
-            logger.exception(f"Local gcloud update failed for {safe_service}.")
-            raise e
+        except Exception:
+            logger.exception("Local gcloud update failed for %s.", safe_service)
+            raise
 
 
 def _parse_http_request_payload(entry):
@@ -415,9 +420,9 @@ def _parse_text_payload(entry):
 
 
 def _fallback_local_run_logs(service_name, region, project_id, limit):
-    safe_service = _sanitize_gcp_token(service_name, "korda-web")
-    safe_region = _sanitize_gcp_token(region, "asia-southeast1")
-    safe_project = _sanitize_gcp_token(project_id)
+    safe_service = sanitize_gcp_token(service_name, "korda-web")
+    safe_region = sanitize_gcp_token(region, "asia-southeast1")
+    safe_project = sanitize_gcp_token(project_id)
     try:
         cmd = [
             "gcloud",
@@ -445,8 +450,8 @@ def _fallback_local_run_logs(service_name, region, project_id, limit):
 
 
 def _get_service_logs_gcp(service_name, project_id, region, limit, token):
-    safe_service = _sanitize_gcp_token(service_name, "korda-web")
-    safe_project = _sanitize_gcp_token(project_id)
+    safe_service = sanitize_gcp_token(service_name, "korda-web")
+    safe_project = sanitize_gcp_token(project_id)
     url = "https://logging.googleapis.com/v2/entries:list"
     body = {
         "resourceNames": [f"projects/{safe_project}"],
@@ -483,9 +488,9 @@ def _get_service_logs_gcp(service_name, project_id, region, limit, token):
 
 
 def _get_service_logs_local(service_name, project_id, region, limit):
-    safe_service = _sanitize_gcp_token(service_name, "korda-web")
-    safe_project = _sanitize_gcp_token(project_id)
-    safe_region = _sanitize_gcp_token(region, "asia-southeast1")
+    safe_service = sanitize_gcp_token(service_name, "korda-web")
+    safe_project = sanitize_gcp_token(project_id)
+    safe_region = sanitize_gcp_token(region, "asia-southeast1")
     try:
         cmd = [
             "gcloud",
@@ -515,7 +520,7 @@ def _get_service_logs_local(service_name, project_id, region, limit):
         return _fallback_local_run_logs(safe_service, safe_region, safe_project, limit)
 
 
-def get_service_logs(service_name, limit=50):
+def get_service_logs(service_name: str, limit: int = 50) -> list[dict]:
     """
     Fetches the latest live logs from Google Cloud Logging API (production)
     or falls back to 'gcloud run services logs' (local).
@@ -541,7 +546,7 @@ def get_service_logs(service_name, limit=50):
         return _get_service_logs_local(service_name, project_id, region, limit)
 
 
-def run_qa_checks():
+def run_qa_checks() -> str:
     """
     Executes Ruff linting, formatting checks, and Django systems check
     within the workspace environment.
@@ -572,7 +577,7 @@ def run_qa_checks():
     except subprocess.TimeoutExpired:
         results.append("⚠️ [Ruff Formatter] Timed out after 30s; result inconclusive.\n")
     except FileNotFoundError:
-        logger.debug("[Audits] Ruff formatter binary not found during automated check pass.")
+        results.append("⚠️ [Ruff Formatter] Ruff not installed in host/container.\n")
 
     # 3. Django system check
     try:

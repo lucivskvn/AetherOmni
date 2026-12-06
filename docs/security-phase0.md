@@ -76,7 +76,7 @@ exists before building, using the same project-derived names as Pulumi.
 - `korda-worker`: **private** — deployed `--no-allow-unauthenticated`; invoked
   only via Cloud Tasks OIDC and Eventarc OIDC to `/internal/tasks/` and
   `/internal/events/gcs-raw/` (both CSRF-exempt but OIDC/token verified in
-  `extractor/task_handlers.py`).
+  `extractor/tasks/task_handlers.py`).
 - Both scale to zero (`min_instance_count=0`); the worker's memory floor
   (2Gi / pinned `GUNICORN_WORKERS`) is contract-checked in Pulumi, manifests,
   and Cloud Build flags.
@@ -84,11 +84,32 @@ exists before building, using the same project-derived names as Pulumi.
 ## 6. Application-layer boundaries
 
 - Supabase Auth subject UUID is the tenant key for documents, RAG, exports,
+  and rate limits; production sessions missing the subject are invalidated
+  rather than falling back to Django/SQLite IDs.
   rate limits; Django integer IDs are offline-only.
 - `ADMIN_EMAIL` is the only administrative authority; Supabase app metadata
   never grants Django superuser.
 - Credential inputs are never rendered for deployment-managed secrets.
 - Rate-limit backends fail closed; dedup is tenant-scoped.
+- `X-Forwarded-For` is trusted only when the direct peer belongs to explicit
+  `TRUSTED_PROXY_CIDRS`; RFC1918 or loopback network membership alone does not
+  make a client a trusted proxy. Cloud Run deployments trust only the platform link-local ingress range;
+  custom internal proxy topologies must declare their narrower proxy CIDRs
+  explicitly.
+- Turnstile tokens are single-use. Django requires token presence but must
+  never call Cloudflare siteverify before dispatch; the token is forwarded to
+  Supabase GoTrue, which is configured as the sole CAPTCHA verifier.
+- Extra deployment hosts and CSRF origins are empty by default and must be
+  exact deployment-owned entries. The registerable `*.cloudflareaccess.com`
+  wildcard is ignored by application settings even if legacy deployment
+  configuration still supplies it.
+- Persisted CSRF origins are constrained to bare HTTPS origins at both write
+  and consumption time. Middleware rejects legacy plaintext, credentialed,
+  malformed, or path-bearing entries rather than trusting stale database rows,
+  and accepts the same comma/newline separators as the settings form.
+- Cloud Run startup fails closed if `DJANGO_DEBUG=True`; DEBUG-only OIDC,
+  local authentication, tunnel-origin, and plaintext-transport exceptions are
+  local development controls and must never be selectable in production.
 - SurrealDB is the sole deletion-spend accounting authority in production;
   the Django ledger signal is offline-only (no double counting).
 

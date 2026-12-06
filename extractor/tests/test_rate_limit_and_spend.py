@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
 from extractor import surreal_db, views
+from extractor.views import view_exports
 
 
 class DistributedRateLimitAndSpendTestCase(SimpleTestCase):
@@ -31,13 +32,13 @@ class DistributedRateLimitAndSpendTestCase(SimpleTestCase):
         request.session = {}
 
         with patch("extractor.surreal_db.check_rate_limit_atomic", side_effect=RuntimeError("db down")):
-            allowed = views._reserve_export_rate_limit(request)
+            allowed = view_exports._reserve_export_rate_limit(request)
         self.assertFalse(allowed)
 
     @override_settings(SURREALDB_OFFLINE=False)
     def test_get_user_total_spend_uses_aggregate_query(self):
         since = datetime(2026, 11, 1, tzinfo=UTC)
-        with patch("extractor.surreal_db._run", return_value=[{"total": 4.25}]) as mock_run:
+        with patch("extractor.surreal_db.run", return_value=[{"total": 4.25}]) as mock_run:
             total = surreal_db.get_user_total_spend("user-123", since=since)
 
         self.assertEqual(total, Decimal("4.25"))

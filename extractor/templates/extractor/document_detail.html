@@ -411,11 +411,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
                 if (Array.isArray(data.pairs) && data.pairs.length) {
                     const escapeHtml = (str) => String(str ?? '')
-                        .replace(/&/g, '&amp;')
-                        .replace(/</g, '&lt;')
-                        .replace(/>/g, '&gt;')
-                        .replace(/"/g, '&quot;')
-                        .replace(/'/g, '&#39;');
+                        .replaceAll('&', '&amp;')
+                        .replaceAll('<', '&lt;')
+                        .replaceAll('>', '&gt;')
+                        .replaceAll('"', '&quot;')
+                        .replaceAll("'", '&#39;');
 
                     let html = '';
                     data.pairs.forEach((p, idx) => {

@@ -136,12 +136,15 @@ async function executeRagStream(url, onEvent) {
         if (!dataLine) return;
         const rawData = dataLine.slice(5).trim();
         if (!rawData || rawData === '[DONE]') return;
+        let event;
         try {
-            onEvent(JSON.parse(rawData));
+            event = JSON.parse(rawData);
         } catch (parseErr) {
             // A single malformed event must not abort the whole stream.
             console.warn('[RAG Stream] Skipping malformed SSE event:', parseErr);
+            return;
         }
+        onEvent(event);
     };
 
     try {
@@ -1586,12 +1589,11 @@ function initializeSupabaseRealtime() {
             .on(
                 'broadcast',
                 { event: 'status-changed' },
-                (message) => {
+                () => {
                     console.debug('[Realtime] Received document update broadcast event');
-                    // Hints are owner-scoped: ignore events for other tenants' documents
-                    // so one user's activity cannot trigger refreshes for everyone.
-                    const payload = message || {};
-                    if (payload.owner_id && viewerId && payload.owner_id !== viewerId) return;
+                    // Payloads are intentionally content-free hints. Tenancy is
+                    // represented by the subscribed topic, so every received hint
+                    // is already scoped to this viewer or the shared public corpus.
                     void poller.refresh();
                 }
             )

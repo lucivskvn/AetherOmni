@@ -1,0 +1,203 @@
+"""Generic SurrealDB document projection helpers.
+
+Leaf module owning document→object projection (build_users_map,
+build_synthetic_surreal_doc, wrap_surreal_doc) and identity/uuid helpers so
+export, task, and view layers share one boundary instead of reaching into
+view_* modules. ``view_common`` re-exports these names for the view layer.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Iterable
+from datetime import UTC, datetime
+from decimal import Decimal
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
+
+from django.core.exceptions import ValidationError
+
+from extractor.documents.document_record import DocumentRecord
+from extractor.surreal.surreal_offline_store import is_offline
+from extractor.utils import parse_datetime
+
+if TYPE_CHECKING:
+    from extractor.models import SourceDocument
+
+logger = logging.getLogger(__name__)
+
+
+def extract_clean_doc_uuid(doc_or_id: Any) -> str:
+    """Safely extract clean UUID string from dict, model, RecordID, or prefixed string."""
+    if not doc_or_id:
+        return ""
+    if hasattr(doc_or_id, "uuid"):
+        raw = str(doc_or_id.uuid)
+    elif hasattr(doc_or_id, "doc_uuid"):
+        raw = str(doc_or_id.doc_uuid)
+    elif hasattr(doc_or_id, "id"):
+        raw = str(doc_or_id.id)
+    elif isinstance(doc_or_id, dict):
+        raw = str(doc_or_id.get("doc_uuid") or doc_or_id.get("uuid") or doc_or_id.get("id") or "")
+    else:
+        raw = str(doc_or_id).strip()
+    if ":" in raw:
+        raw = raw.split(":", 1)[1]
+    return raw.strip()
+
+
+def parse_user_query_ids(needed_ids: set[str], pk_field: Any) -> list[Any]:
+    """Parse candidate user string IDs into valid primary key lookup types."""
+    query_ids = []
+    has_to_python = hasattr(pk_field, "to_python")
+    for uid_str in needed_ids:
+        if not has_to_python:
+            query_ids.append(uid_str)
+            continue
+        try:
+            query_ids.append(pk_field.to_python(uid_str))
+        except Exception as exc:
+            logger.debug("[Users Map] Failed to coerce user ID '%s' with pk field to_python: %s", uid_str, exc)
+    return query_ids
+
+
+def build_users_map(user_ids: Iterable[Any] | None = None, fallback_user: Any = None) -> dict[str, Any]:
+    """
+    Build a mapping of {str(user_id): user_obj} targeting only requested user_ids
+    instead of bulk-loading all users in the database.
+    """
+    from django.contrib.auth import get_user_model
+
+    user_model = get_user_model()
+    users_map = {}
+    if fallback_user and getattr(fallback_user, "is_authenticated", False):
+        users_map[str(fallback_user.id)] = fallback_user
+        actor_id = getattr(fallback_user, "actor_id", None)
+        if actor_id:
+            users_map[str(actor_id)] = fallback_user
+
+    if user_ids is None:
+        raise ValueError("build_users_map requires an explicit user_ids collection")
+
+    needed_ids = {str(uid) for uid in user_ids if uid and str(uid) not in users_map}
+    if not needed_ids:
+        return users_map
+
+    try:
+        query_ids = parse_user_query_ids(needed_ids, user_model._meta.pk)
+        if query_ids:
+            for pk_val, user_obj in user_model.objects.in_bulk(query_ids).items():
+                users_map[str(pk_val)] = user_obj
+    except Exception as exc:
+        logger.debug("[Users Map] Scoped user query skipped: %s", exc)
+
+    return users_map
+
+
+def get_offline_surreal_doc(doc_uuid: str | None) -> SourceDocument | None:
+    from extractor.models import SourceDocument
+
+    try:
+        return SourceDocument.objects.get(uuid=doc_uuid)
+    except SourceDocument.DoesNotExist, ValueError, TypeError, ValidationError:
+        logger.warning("[SurrealDB Wrapper] SourceDocument with doc_uuid=%s not found in database.", doc_uuid)
+        return None
+
+
+def build_synthetic_surreal_doc(raw_doc: DocumentRecord, users_map: dict[str, Any] | None = None) -> SimpleNamespace:
+    from extractor.models import SourceDocument
+
+    doc_obj = SimpleNamespace()
+    doc_uuid = raw_doc.get("doc_uuid") or raw_doc.get("id")
+    doc_obj.id = doc_uuid
+    doc_obj.uuid = doc_uuid
+    doc_obj.doc_uuid = doc_uuid
+    doc_obj.file = raw_doc.get("file")
+    doc_obj.file_hash = raw_doc.get("file_hash")
+    doc_obj.original_filename = raw_doc.get("original_filename")
+    doc_obj.title = raw_doc.get("title")
+    doc_obj.author = raw_doc.get("author")
+    doc_obj.language = raw_doc.get("language")
+    doc_obj.document_type = raw_doc.get("document_type")
+    doc_obj.status = raw_doc.get("status")
+    doc_obj.cost_usd = Decimal(str(raw_doc.get("cost_usd") if raw_doc.get("cost_usd") is not None else 0.0))
+    doc_obj.page_count = raw_doc.get("page_count") if raw_doc.get("page_count") is not None else 0
+    doc_obj.input_tokens = raw_doc.get("input_tokens") if raw_doc.get("input_tokens") is not None else 0
+    doc_obj.output_tokens = raw_doc.get("output_tokens") if raw_doc.get("output_tokens") is not None else 0
+    doc_obj.raw_markdown = raw_doc.get("raw_markdown")
+    doc_obj.refined_markdown = raw_doc.get("refined_markdown")
+    doc_obj.yaml_metadata = raw_doc.get("yaml_metadata")
+    doc_obj.qa_dataset = raw_doc.get("qa_dataset")
+    doc_obj.semantic_signature = raw_doc.get("semantic_signature")
+    doc_obj.publisher = raw_doc.get("publisher") or ""
+    doc_obj.publication_year = str(raw_doc.get("publication_year") or "")
+    doc_obj.license_type = raw_doc.get("license_type") or ""
+    doc_obj.doi = raw_doc.get("doi") or ""
+    doc_obj.error_message = raw_doc.get("error_message")
+    doc_obj.retry_count = raw_doc.get("retry_count", 0)
+
+    # Missing/corrupt timestamps surface as the epoch sentinel rather than
+    # "now" so they cannot be misattributed to the current budget month.
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    doc_obj.created_at = parse_datetime(raw_doc.get("created_at")) or epoch
+    doc_obj.updated_at = parse_datetime(raw_doc.get("updated_at")) or epoch
+    doc_obj.expires_at = parse_datetime(raw_doc.get("expires_at")) if raw_doc.get("expires_at") else None
+
+    uid = raw_doc.get("uploaded_by_id")
+    doc_obj.uploaded_by_id = uid
+    doc_obj.uploaded_by = users_map.get(uid) if (users_map and uid in users_map) else None
+
+    status_display_map = dict(SourceDocument.STATUS_CHOICES)
+    doc_obj.get_status_display = lambda: status_display_map.get(doc_obj.status, str(doc_obj.status or "").title())
+    return doc_obj
+
+
+def resolve_user_by_id(uploaded_by_id: Any) -> Any | None:
+    """
+    Safely resolve a Django User instance from uploaded_by_id.
+
+    Only numeric Django integer PKs resolve; Supabase Auth subject UUIDs
+    intentionally return None. Callers that key persistent records by the
+    request actor (e.g. user memories) rely on this — resolving UUIDs here
+    would silently re-key those records.
+    """
+    if not uploaded_by_id:
+        return None
+    from django.contrib.auth import get_user_model
+
+    user_model = get_user_model()
+    # Try integer lookup if uploaded_by_id is numeric
+    val_str = str(uploaded_by_id).strip()
+    if val_str.isdigit():
+        return user_model.objects.filter(id=int(val_str)).first()
+    return None
+
+
+def doc_owner_id(doc: Any) -> str | None:
+    """Return the uploaded_by_id owner key from a raw dict or wrapped document."""
+    if isinstance(doc, dict):
+        return doc.get("uploaded_by_id")
+    return getattr(doc, "uploaded_by_id", None)
+
+
+def wrap_surreal_doc(
+    raw_doc: DocumentRecord | None, users_map: dict[str, Any] | None = None
+) -> SourceDocument | SimpleNamespace | None:
+    if not raw_doc:
+        return None
+
+    if is_offline():
+        offline_doc = get_offline_surreal_doc(raw_doc.get("doc_uuid") or raw_doc.get("id"))
+        if offline_doc is not None:
+            return offline_doc
+
+    return build_synthetic_surreal_doc(raw_doc, users_map)
+
+
+def render_sanitized_markdown(markdown_text: str) -> str:
+    """Render Markdown only after render_markdown_to_html applies HTML sanitization."""
+    from django.utils.safestring import mark_safe
+
+    from extractor.documents.file_markup import render_markdown_to_html
+
+    return mark_safe(render_markdown_to_html(markdown_text))  # nosec B308 B703 # nosemgrep: python.django.security.audit.avoid-mark-safe.avoid-mark-safe -- render_markdown_to_html applies the bleach allowlist before marking sanitized HTML safe.

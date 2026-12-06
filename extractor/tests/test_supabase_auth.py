@@ -45,6 +45,24 @@ class SupabaseAuthBackendSecurityTests(TestCase):
         self.assertFalse(self.user.is_superuser)
         self.assertFalse(self.user.is_staff)
 
+    @override_settings(
+        SUPABASE_URL="https://project.supabase.co",
+        SUPABASE_PUBLIC_KEY="public-key",
+        CF_TURNSTILE_SITE_KEY="site-key",
+        CF_TURNSTILE_SECRET_KEY="secret",
+    )
+    @patch("urllib.request.urlopen")
+    def test_turnstile_token_is_not_redeemed_before_supabase_dispatch(self, mock_urlopen):
+        mock_urlopen.return_value = self._successful_response(is_admin=False)
+        request = MagicMock(POST={"cf-turnstile-response": "single-use-token"})
+
+        authenticated = SupabaseAuthBackend().authenticate(request, username=self.email, password=self.password)
+
+        self.assertEqual(authenticated.pk, self.user.pk)
+        requested_urls = [call.args[0].full_url for call in mock_urlopen.call_args_list]
+        self.assertFalse(any("challenges.cloudflare.com" in url for url in requested_urls))
+        self.assertTrue(any("supabase" in url for url in requested_urls))
+
     @override_settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="public-key")
     @patch("urllib.request.urlopen")
     def test_configured_supabase_failure_never_falls_back_to_local_password(self, mock_urlopen):
@@ -88,7 +106,7 @@ class SupabaseAuthBackendSecurityTests(TestCase):
 
     def test_emailless_supabase_identity_fails_closed(self):
         """Account sync must reject identities with no usable email instead of crashing on None."""
-        from extractor.auth import _sync_supabase_user
+        from extractor.auth import sync_supabase_user
 
         with self.assertRaises(ValueError):
-            _sync_supabase_user(None, {"user": {"id": "phone-user", "email": None}}, None)
+            sync_supabase_user(None, {"user": {"id": "phone-user", "email": None}}, None)

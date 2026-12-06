@@ -89,7 +89,7 @@ Proposed items are intentionally not represented as shipped capabilities. Their 
 
 ## Architecture
 
-KORDA uses Django for the web workspace, Supabase Auth and PostgreSQL for identity, and SurrealDB for high-throughput document and vector operations. Cloud Tasks dispatches ingestion to a private Cloud Run worker. The production deployment uses Pulumi-managed GCP resources and immutable container images.
+KORDA uses Django for the web workspace, Supabase Auth and PostgreSQL for identity, and SurrealDB for high-throughput document and vector operations. Production tenant ownership uses stable Supabase subject UUIDs; sessions missing that subject are invalidated rather than falling back to local database IDs. Cloud Tasks dispatches ingestion to a private Cloud Run worker. The production deployment uses Pulumi-managed GCP resources and immutable container images.
 
 ```text
 Browser → Django workspace → Cloud Tasks → private worker
@@ -113,6 +113,16 @@ python manage.py migrate
 python manage.py runserver
 ```
 
+Enable the repository verification hooks for this checkout and use the canonical gates before committing:
+
+```bash
+git config core.hooksPath .githooks
+bash run_checks.sh --fast   # documentation or chore-only changes
+bash run_checks.sh          # source, workflow, deployment, or security changes
+```
+
+Scanner setup, SonarCloud scope synchronization, IDE binding, MCP constraints, Semgrep parity, and Desloppify runtime requirements are maintained in [docs/scanner_setup.md](docs/scanner_setup.md). Follow that canonical reference instead of copying scanner instructions into other documents.
+
 For offline development, set `SURREALDB_OFFLINE=True`; this uses the local SQLite database `db.sqlite3` and does not require `DATABASE_URL` or SurrealDB credentials. Production configuration is documented in the [GCP deployment guide](docs/gcp_deployment_guide.md).
 
 To run the full local stack (web + SurrealDB) with Docker Compose instead:
@@ -132,9 +142,9 @@ Run the complete local gate before committing source, UI, workflow, or infrastru
 bash run_checks.sh
 ```
 
-`bash run_checks.sh` is the local lint, type, test, and security gate. Required local scanners must fail closed when unavailable; a skipped tool does not count as a pass. GitHub Actions adds Dependency Review, CodeQL, Semgrep SARIF, and zizmor; SonarCloud runs its separate hosted analysis using `.sonarcloud.properties` for the Python runtime and test scope. Cloud Build validates required secrets before building and infrastructure before deployment, then requires commit-scoped passing SonarCloud, CodeQL, and Semgrep results before deployment. CI installs application checks from the committed `uv.lock`, keeps Semgrep isolated, and checks out the repository before workflow-security analysis. Production images receive an SPDX SBOM generated with pinned non-root Syft in a dedicated writable SBOM directory and attached to the same resolved Artifact Registry digest.
+`bash run_checks.sh` is the local lint, type, test, and security gate. Required local scanners must fail closed when unavailable; a skipped tool does not count as a pass. Scanner configuration, hosted-analysis scope, parity constraints, and analyzer limitations are maintained in [docs/scanner_setup.md](docs/scanner_setup.md). GitHub Actions adds Dependency Review, CodeQL, filtered Semgrep SARIF, and zizmor; Cloud Build validates required secrets and infrastructure, then requires commit-scoped passing SonarCloud, CodeQL, and Semgrep results before deployment. Production images receive an SPDX SBOM generated with pinned non-root Syft in a dedicated writable SBOM directory and attached to the same resolved Artifact Registry digest.
 
-Report suspected vulnerabilities privately through the process in [SECURITY.md](SECURITY.md). Production SurrealDB connections require encrypted `wss://` transport; unencrypted connections remain limited to explicit local development.
+Report suspected vulnerabilities privately through the process in [SECURITY.md](SECURITY.md). Production Cloud Run startup rejects `DJANGO_DEBUG=True`, and production SurrealDB connections require encrypted `wss://` transport; unencrypted connections remain limited to explicit local development. Client-IP resolution trusts forwarded headers only from explicit `TRUSTED_PROXY_CIDRS`; Cloud Run limits direct-peer forwarding trust to the platform link-local ingress range through deployment configuration rather than treating every private-network peer as a proxy; custom internal proxy topologies must declare narrower explicit CIDRs. Persisted CSRF origins are likewise limited to validated bare HTTPS origins, including when older database rows are read. Production Turnstile tokens are forwarded to Supabase GoTrue as the sole CAPTCHA verifier because Cloudflare tokens are single-use; Django must never redeem them before dispatch. Extra deployment origins default empty, must be exact deployment-owned entries, and must not use registerable shared-service wildcards.
 
 ## Contributing
 
@@ -142,16 +152,7 @@ Keep changes focused, preserve tenant boundaries and task-identity fencing, and 
 
 ## Cloud Tasks deployment authentication
 
-Use the deterministic Cloud Run worker service URL derived from the project
-number and resource region as `WORKER_URL` on both services, including the
-worker itself. OIDC audiences must be the service root URL, without handler
-paths. Dispatch fails closed without the configured signing identity.
-Pulumi provisions a dedicated task invoker with worker-scoped invocation;
-only the runtime account and Cloud Tasks service agent receive account-scoped
-`roles/iam.serviceAccountUser` on that identity. Cloud Build verifies these
-metadata-only IAM prerequisites before deployment and requires enabled latest
-versions of deployment secrets without accessing their values.
-Keep text checkouts in LF format for consistent Windows, WSL, and CI behavior.
+The worker dispatch and OIDC authentication contract is documented in the [GCP deployment guide](docs/gcp_deployment_guide.md#cloud-tasks-deployment-authentication).
 
 ## License
 

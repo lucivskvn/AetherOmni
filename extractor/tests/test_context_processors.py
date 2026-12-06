@@ -1,4 +1,5 @@
 import os
+from unittest.mock import patch
 
 from django.conf import settings
 from django.test import RequestFactory, TestCase, override_settings
@@ -24,7 +25,7 @@ class SystemSettingsContextProcessorTestCase(TestCase):
         injected into the template context.
         """
         # Clear or set environment variables for deterministic testing
-        with patch_environ({"RELEASE_VERSION": "v1.2.3", "COMMIT_SHA": "497a1f8"}):
+        with patch.dict(os.environ, {"RELEASE_VERSION": "v1.2.3", "COMMIT_SHA": "497a1f8"}):
             context = system_settings(self.request)
 
             # Check context keys and values
@@ -39,11 +40,11 @@ class SystemSettingsContextProcessorTestCase(TestCase):
     @override_settings(SUPABASE_URL="https://test-supabase-url.co", SUPABASE_PUBLIC_KEY="test-pub-key-123")
     def test_existing_settings_record(self):
         """
-        Verify that if a SystemSettings record already exists, get_settings() retrieves
+        Verify that if a SystemSettings record already exists, get_or_create_settings() retrieves
         it correctly, and any changes on the record are populated in the template context.
         """
         # Retrieve the singleton or create it, then update a field
-        settings_obj = SystemSettings.get_settings()
+        settings_obj = SystemSettings.get_or_create_settings()
         settings_obj.selected_model = "gemini-1.5-pro"
         settings_obj.save()
 
@@ -67,52 +68,24 @@ class SystemSettingsContextProcessorTestCase(TestCase):
         self.assertEqual(context["SUPABASE_URL"], "")
         self.assertEqual(context["SUPABASE_PUBLIC_KEY"], "")
 
+    def test_settings_backend_failure_returns_displayless_context(self):
+        """Display context degrades while security enforcement callers fail closed."""
+        with patch(
+            "extractor.models.SystemSettings.get_or_create_settings",
+            side_effect=RuntimeError("settings backend unavailable"),
+        ):
+            context = system_settings(self.request)
+
+        self.assertIsNone(context["system_settings"])
+        self.assertIn("SUPABASE_URL", context)
+
     def test_missing_env_release_version(self):
         """
         Edge case: verify that when RELEASE_VERSION is missing from os.environ AND
         the VERSION file is not readable, the processor falls back to a valid
         semantic-version sentinel.
         """
-        with patch_environ_deleted("RELEASE_VERSION"), override_settings(BASE_DIR="/nonexistent-path-for-test"):
+        with patch.dict(os.environ), override_settings(BASE_DIR="/nonexistent-path-for-test"):
+            os.environ.pop("RELEASE_VERSION", None)
             context = system_settings(self.request)
             self.assertEqual(context["RELEASE_VERSION"], "0.0.0")
-
-
-class patch_environ:
-    """Helper context manager to temporarily patch os.environ with test values."""
-
-    def __init__(self, update_dict):
-        self.update_dict = update_dict
-        self.original_vals = {}
-
-    def __enter__(self):
-        for k, v in self.update_dict.items():
-            self.original_vals[k] = os.environ.get(k)
-            os.environ[k] = v
-        return self
-
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        for k, v in self.original_vals.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-
-
-class patch_environ_deleted:
-    """Helper context manager to temporarily delete keys from os.environ."""
-
-    def __init__(self, *keys):
-        self.keys = keys
-        self.original_vals = {}
-
-    def __enter__(self):
-        for k in self.keys:
-            self.original_vals[k] = os.environ.get(k)
-            os.environ.pop(k, None)
-        return self
-
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        for k, v in self.original_vals.items():
-            if v is not None:
-                os.environ[k] = v

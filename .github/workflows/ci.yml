@@ -170,7 +170,7 @@ jobs:
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
           python -m venv .semgrep-venv
           .semgrep-venv/bin/pip install --no-cache-dir --only-binary :all: --upgrade pip==26.0.1 --quiet
-          .semgrep-venv/bin/pip install --no-cache-dir --only-binary :all: semgrep==1.176.1 --quiet
+          .semgrep-venv/bin/pip install --no-cache-dir --only-binary :all: semgrep==1.187.0 --quiet
 
       - name: Dependency Manifest Drift Gate
         run: |
@@ -315,6 +315,10 @@ jobs:
           done
           cat semgrep.log 2>/dev/null || true
           exit "$(cat semgrep.exit 2>/dev/null || echo 1)"
+
+      - name: Filter source-suppressed Semgrep SARIF results
+        if: always() && hashFiles('semgrep.sarif') != ''
+        run: python scripts/filter_sarif_suppressions.py semgrep.sarif semgrep.sarif
 
       - name: Publish Semgrep SARIF to GitHub code scanning
         if: |

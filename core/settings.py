@@ -3,6 +3,7 @@ import logging.config
 import os
 import sys
 import tempfile
+import urllib.parse
 from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
@@ -30,6 +31,15 @@ SURREALDB_OFFLINE = TESTING or os.getenv("SURREALDB_OFFLINE", "False").lower() i
 # ── Core Security ──────────────────────────────────────────────────────────────
 
 DEBUG = os.getenv("DJANGO_DEBUG", "False").lower() in ("true", "1", "t")
+
+
+def _validate_runtime_debug_flag(*, debug: bool, is_cloud_run: bool) -> None:
+    """Reject debug mode in managed production runtime."""
+    if is_cloud_run and debug:
+        raise ImproperlyConfigured("DJANGO_DEBUG cannot be enabled for production Cloud Run deployments.")
+
+
+_validate_runtime_debug_flag(debug=DEBUG, is_cloud_run=bool(os.getenv("K_SERVICE")))
 
 # ── Logging Configuration ─────────────────────────────────────────────────────
 if TESTING:
@@ -149,6 +159,17 @@ if app_url:
     if parsed_host and parsed_host not in ALLOWED_HOSTS:
         ALLOWED_HOSTS.append(parsed_host)
 
+
+def is_cloudflare_access_wildcard(value: str) -> bool:
+    """True for the registerable Cloudflare Access wildcard, not exact team hosts."""
+    normalized = value.strip().lower().rstrip(".")
+    if "://" in normalized:
+        normalized = urllib.parse.urlparse(normalized).hostname or ""
+    return normalized.removeprefix("*.").removeprefix(".") == "cloudflareaccess.com" and (
+        normalized.startswith(("*.", "."))
+    )
+
+
 # Extra allowed hosts are deployment-specific and must be supplied via env.
 # Never default to registerable wildcards: *.cloudflareaccess.com subdomains
 # are claimable by any Cloudflare Zero Trust team, which would let an
@@ -156,6 +177,9 @@ if app_url:
 # (CSRF_TRUSTED_ORIGINS is derived from ALLOWED_HOSTS below).
 extra_hosts_env = os.getenv("EXTRA_ALLOWED_HOSTS", "")
 for extra_host in [h.strip() for h in extra_hosts_env.split(",") if h.strip()]:
+    if is_cloudflare_access_wildcard(extra_host):
+        logger.warning("[Security] Ignoring registerable Cloudflare Access wildcard in EXTRA_ALLOWED_HOSTS.")
+        continue
     if extra_host not in ALLOWED_HOSTS:
         ALLOWED_HOSTS.append(extra_host)
 
@@ -179,15 +203,20 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    "core.middleware.ContentSecurityPolicyMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     # GZIP Compression Middleware (Compresses outputs by up to 80% dynamically)
     "django.middleware.gzip.GZipMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
+    # Must precede CsrfViewMiddleware: it rebuilds CSRF_TRUSTED_ORIGINS and
+    # ALLOWED_HOSTS from SystemSettings on each request and patches the CSRF
+    # middleware's origin check at import time (core/middleware.py).
     "core.middleware.DynamicCsrfTrustedOriginsMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "core.middleware.SupabaseSubjectSessionMiddleware",
     "core.middleware.ForcePasswordChangeMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
@@ -280,8 +309,6 @@ os.makedirs(os.path.join(BASE_DIR, "static"), exist_ok=True)
 # ── File Storage (GCS) ────────────────────────────────────────────────────────
 
 GS_BUCKET_NAME = os.getenv("GS_BUCKET_NAME", "").strip() or None
-
-import sys
 
 if "test" in sys.argv or "test_coverage" in sys.argv:
     GS_BUCKET_NAME = None
@@ -377,16 +404,27 @@ CLOUD_TASKS_SERVICE_ACCOUNT = os.getenv("CLOUD_TASKS_SERVICE_ACCOUNT", "")
 
 # ── Supabase Realtime ─────────────────────────────────────────────────────────
 
-SUPABASE_URL = os.getenv("SUPABASE_URL", "")
+
+def _validated_supabase_url(raw_url: str, *, debug: bool) -> str:
+    """Validate the public Supabase origin without exposing its value."""
+    supabase_url = raw_url.strip()
+    if not supabase_url:
+        return ""
+    parsed = urllib.parse.urlsplit(supabase_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ImproperlyConfigured("SUPABASE_URL must be a valid HTTP(S) origin.")
+    if not debug and parsed.scheme != "https":
+        raise ImproperlyConfigured("SUPABASE_URL must use https:// outside DEBUG mode.")
+    return supabase_url
+
+
+SUPABASE_URL = _validated_supabase_url(os.getenv("SUPABASE_URL", ""), debug=DEBUG)
 SUPABASE_PUBLIC_KEY = os.getenv("SUPABASE_PUBLIC_KEY", "")
 
-# Cloudflare Turnstile — site key is public (safe to render in templates)
+# Cloudflare Turnstile — site key is public (safe to render in templates).
+# The paired secret intentionally stays in Supabase GoTrue configuration rather
+# than Django: Turnstile tokens are single-use and GoTrue is the sole verifier.
 CF_TURNSTILE_SITE_KEY = os.getenv("CF_TURNSTILE_SITE_KEY", "")
-# Optional: when set, the widget token is verified server-side against
-# Cloudflare siteverify before the request reaches Supabase GoTrue. Without it,
-# only token presence is checked locally and GoTrue captcha config is the sole
-# verifier (AUD-296).
-CF_TURNSTILE_SECRET_KEY = os.getenv("CF_TURNSTILE_SECRET_KEY", "")
 
 # Run periodic database maintenance only on the single-worker maintenance service.
 ENABLE_PERIODIC_MAINTENANCE = os.getenv("ENABLE_PERIODIC_MAINTENANCE", "False").lower() in ("true", "1", "yes")
@@ -417,7 +455,13 @@ CSRF_TRUSTED_ORIGINS = []
 # 1. Add custom origins defined in environment variable
 csrf_origins = os.getenv("DJANGO_CSRF_TRUSTED_ORIGINS", "")
 if csrf_origins:
-    CSRF_TRUSTED_ORIGINS.extend([o.strip() for o in csrf_origins.split(",") if o.strip()])
+    for origin in [o.strip() for o in csrf_origins.split(",") if o.strip()]:
+        if is_cloudflare_access_wildcard(origin):
+            logger.warning(
+                "[Security] Ignoring registerable Cloudflare Access wildcard in DJANGO_CSRF_TRUSTED_ORIGINS."
+            )
+            continue
+        CSRF_TRUSTED_ORIGINS.append(origin)
 
 # 2. Auto-append APP_URL so initial login is never blocked by CSRF
 _app_url = APP_URL.rstrip("/")
@@ -474,6 +518,10 @@ if DEBUG:
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 USE_X_FORWARDED_HOST = True
 USE_X_FORWARDED_PORT = True
+# X-Forwarded-For is trusted only when the direct peer belongs to this explicit
+# proxy CIDR set. Use pipe separators because Cloud Run's comma/semicolon env-var
+# batch syntax treats those characters as delimiters.
+TRUSTED_PROXY_CIDRS = os.getenv("TRUSTED_PROXY_CIDRS", "127.0.0.0/8|::1/128")
 
 # In production, enforce SSL and secure cookies (fully configurable via environment variables)
 SECURE_CONTENT_TYPE_NOSNIFF = True
@@ -491,8 +539,10 @@ if not DEBUG:
     SECURE_HSTS_INCLUDE_SUBDOMAINS = os.getenv("SECURE_HSTS_INCLUDE_SUBDOMAINS", "True").lower() == "true"
     SECURE_HSTS_PRELOAD = os.getenv("SECURE_HSTS_PRELOAD", "True").lower() == "true"
 
-    if not CSRF_TRUSTED_ORIGINS:
-        CSRF_TRUSTED_ORIGINS.append("https://*.run.app")
+    # No implicit run.app wildcard: every Cloud Run customer shares that suffix.
+    # Exact service/custom origins are supplied by APP_URL, CUSTOM_DOMAIN,
+    # DJANGO_CSRF_TRUSTED_ORIGINS, and EXTRA_CSRF_ORIGINS; a deployment without
+    # one must fail closed rather than trust unrelated tenants' origins.
 
     # Cloudflare Access & Extra trusted origins dynamically sourced
     # Cloudflare Access origins must be opted into per deployment: any
@@ -548,6 +598,19 @@ GCP_REGION = os.getenv("GCP_REGION") or os.getenv("GOOGLE_CLOUD_LOCATION") or "a
 GCP_QUEUE_LOCATION = os.getenv("GCP_QUEUE_LOCATION") or GCP_REGION
 VERTEX_API_KEY = os.getenv("VERTEX_API_KEY")
 
+# Ordered Vertex AI regions tried when a model is unavailable in the primary
+# region (GCP_REGION). Override with a comma-separated
+# VERTEX_REGION_FALLBACK_CHAIN env var; defaults prioritize APAC latency,
+# EU GDPR hubs, then the low-carbon Canadian region.
+VERTEX_REGION_FALLBACK_CHAIN = [
+    region.strip() for region in os.getenv("VERTEX_REGION_FALLBACK_CHAIN", "").split(",") if region.strip()
+] or [
+    "asia-southeast1",  # SG: Singapore — primary APAC hub with full Gemini 2.5 Flash support
+    "europe-west9",  # EU: Paris — GDPR compliant high-capacity hub
+    "europe-west4",  # EU: Netherlands — secondary EU fallback
+    "northamerica-northeast1",  # CA: Montreal — Canadian on-par data privacy hub
+]
+
 
 # ── Authentication Gateway ────────────────────────────────────────────────────
 
@@ -562,11 +625,42 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # ── Observability & Monitoring (Sentry) ───────────────────────────────────────
 
+
+def _sentry_privacy_options(send_pii: bool, supports_data_collection: bool) -> dict[str, object]:
+    """Return version-compatible Sentry data-collection options.
+
+    sentry-python 3.x removed send_default_pii and made collection permissive
+    by default. When the operator has not explicitly opted in to PII, keep the
+    restrictive v2 behavior through the v3 data_collection replacement.
+    """
+    if not supports_data_collection:
+        return {"send_default_pii": send_pii}
+    if send_pii:
+        return {}
+    sensitive_terms = ["forwarded", "-ip", "remote-", "via", "-user", "api_key", "secret", "credential"]
+    return {
+        "data_collection": {
+            "user_info": False,
+            "http_bodies": [],
+            "graphql": {"document": False, "variables": False},
+            "gen_ai": {"inputs": False, "outputs": False},
+            "mcp": {"inputs": False, "outputs": False},
+            "database_query_data": False,
+            "queues": False,
+            "stack_frame_variables": {"mode": "denylist", "terms": sensitive_terms},
+            "http_headers": {"request": {"mode": "denylist", "terms": sensitive_terms}},
+            "cookies": {"mode": "denylist", "terms": sensitive_terms},
+            "url_query_params": {"mode": "denylist", "terms": sensitive_terms},
+        }
+    }
+
+
 SENTRY_DSN = os.getenv("SENTRY_DSN")
 if SENTRY_DSN:
     try:
         import sentry_sdk
         from django.core.exceptions import ImproperlyConfigured
+        from sentry_sdk.consts import DEFAULT_OPTIONS as SENTRY_DEFAULT_OPTIONS
         from sentry_sdk.integrations.django import DjangoIntegration
         from sentry_sdk.integrations.logging import LoggingIntegration
 
@@ -594,7 +688,6 @@ if SENTRY_DSN:
             "dsn": SENTRY_DSN,
             "integrations": [DjangoIntegration(), logging_integration],
             "traces_sample_rate": traces_rate,
-            "send_default_pii": send_pii,
             "release": f"korda@{release_ver}",
             "environment": "production" if not DEBUG else "development",
             "ignore_errors": [PermissionDenied, Http404],
@@ -602,6 +695,9 @@ if SENTRY_DSN:
         if profile_session_rate > 0.0:
             sentry_kwargs["profile_session_sample_rate"] = profile_session_rate
             sentry_kwargs["profile_lifecycle"] = os.getenv("SENTRY_PROFILE_LIFECYCLE", "trace")
+        sentry_kwargs.update(
+            _sentry_privacy_options(send_pii, supports_data_collection="data_collection" in SENTRY_DEFAULT_OPTIONS)
+        )
 
         sentry_sdk.init(**sentry_kwargs)  # type: ignore[arg-type]
         logger.info("[Observability] Sentry release tracking active (release=%s).", release_ver)

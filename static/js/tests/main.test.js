@@ -964,6 +964,26 @@ describe('initializeRAGSearch Flow', () => {
     expect(document.getElementById('rag-answer').innerHTML).toBe('Safe &lt;answer&gt;');
     expect(document.getElementById('rag-sources-list').textContent).toContain('Streaming Source');
   });
+
+  it('surfaces server-sent SSE error events instead of swallowing them', async () => {
+    initializeRAGSearch();
+    document.getElementById('rag-query').value = 'Stream the failure';
+    const encoder = new TextEncoder();
+    const stream = new globalThis.ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"error":"provider failed"}\n\n'));
+        controller.close();
+      },
+    });
+    globalThis.fetch.mockResolvedValueOnce({ ok: true, body: stream });
+
+    document.getElementById('rag-search-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('.alert-container')?.textContent).toContain('provider failed');
+    expect(document.getElementById('rag-loader').style.display).not.toBe('block');
+  });
 });
 
 // ---------------------------------------------------------------------------

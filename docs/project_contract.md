@@ -10,7 +10,8 @@ planned. It supersedes contradictory capability or compliance claims elsewhere.
 ## Supported user journey
 
 1. A user authenticates with Supabase Auth using password, registration, or
-   recovery flows. Turnstile is enforced when configured.
+   recovery flows. Turnstile tokens are forwarded to Supabase GoTrue, the sole
+   CAPTCHA verifier, because Cloudflare tokens are single-use.
 2. An authenticated user uploads a supported file within the server-side size
    limit.
 3. The web service creates an owned document record and queues processing for
@@ -32,7 +33,9 @@ file will be processed successfully.
   application and relational models.
 - The Supabase subject UUID is used as the production actor identifier for
   tenant-scoped SurrealDB records and request rate-limit keys. Django user IDs
-  remain relational implementation details.
+  remain relational implementation details and are accepted only in explicit
+  offline mode. Production sessions missing `supabase_user_id` are invalidated
+  and forced through reauthentication rather than falling back to a local ID.
 - Server-side ownership checks are required for document views, deletion,
   export, task processing, cache reads, and RAG retrieval.
 - GitHub OAuth requires Supabase provider configuration and redirect allowlists;
@@ -78,13 +81,20 @@ until `SUPABASE_DATABASE_URL` exists and a new Cloud Run revision binds it as
 - Uploaded content, extracted text, prompts, embeddings, answers, and audit
   metadata are sensitive and must not be logged unnecessarily or crossed between
   tenants.
+- Application responses carry a baseline Content Security Policy. The current
+  `unsafe-inline` script/style allowance is a documented transitional constraint
+  of the template layer, not the desired end state.
+- Production Supabase endpoints must use HTTPS. Local self-hosted HTTP is a
+  DEBUG-only exception and does not receive an insecure websocket allowance.
+- `/healthz` is public read-only liveness and must not depend on the settings
+  or database backend; `/release/` remains the deployed-version authority.
 
 ## Delivery contract
 
 1. Run the local gate before commit or PR work; run the full gate for source,
    security, workflow, or infrastructure changes.
 2. GitHub PR checks provide blocking shift-left security and quality feedback.
-   SonarCloud analyzes pull requests and protected branch pushes; its quality
+   SonarCloud analyzes pull requests and default-branch pushes; its quality
    gate is release evidence, not a substitute for the local gate.
 3. Cloud Build computes release metadata from the verified commit, waits for its
    successful mainline quality gate, checks only the existence of the required
