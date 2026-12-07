@@ -141,3 +141,13 @@ class GuidanceDeduplicationTestCase(SimpleTestCase):
             ),
             1,
         )
+
+    def test_remote_delivery_guidance_matches_protected_main_contract(self):
+        agents = read("AGENTS.md")
+        self.assertIn("push a topic branch and open an auto-merge PR", agents)
+        self.assertNotIn("push to `origin main` or open a PR", agents)
+        self.assertIn("gh pr merge --auto --squash --delete-branch", agents)
+        self.assertNotIn('gh pr create --title "<type>(<scope>): <description>" --body "<summary>" --auto', agents)
+        skill = read(".agents/skills/aetheromni-delivery/SKILL.md")
+        self.assertIn("gh pr merge --auto --squash --delete-branch", skill)
+        self.assertNotIn('--body "<summary>" --auto', skill)

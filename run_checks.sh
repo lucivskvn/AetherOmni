@@ -321,7 +321,7 @@ if [[ "$DOCS_ONLY" = true ]]; then
 
     "$PYTHON_BIN" scripts/update_docs.py || exit 1
     echo -e "${GREEN}======================================================================${NC}"
-    echo -e "${GREEN} ✅ DIFFERENTIAL FAST VERIFICATION PASSED CLEANLY (<0.3s)!           ${NC}"
+    echo -e "${GREEN} ✅ DIFFERENTIAL FAST VERIFICATION PASSED CLEANLY!                  ${NC}"
     echo -e "${GREEN}======================================================================${NC}"
     exit 0
 fi

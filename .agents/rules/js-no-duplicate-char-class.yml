@@ -1,6 +1,10 @@
 id: js-no-duplicate-char-class
 message: "Simplify regular expression character class - remove duplicate characters (S5869)."
-severity: warning
+# Disabled: ast-grep metavariable constraints cannot parse JavaScript regex
+# character-class semantics or use backreferences, so the broad pattern below
+# matched valid regexes and produced false-positive warnings. Keep the rule id
+# as a disabled tombstone rather than emitting misleading diagnostics.
+severity: "off"
 language: JavaScript
 rule:
   pattern: /$REGEX/

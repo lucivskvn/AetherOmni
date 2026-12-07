@@ -27,6 +27,9 @@ AUTHENTICATION_FAILED_MESSAGE = "Authentication failed."
 AUTHENTICATION_SERVICE_UNAVAILABLE_MESSAGE = "Authentication service unavailable."
 AUTH_PROVIDER_UNAVAILABLE_DETAIL = "the authentication service is temporarily unavailable. Please try again later."
 AUTH_NETWORK_ERROR_DETAIL = "A network error occurred. Please try again later."
+ACCOUNT_RECOVERY_NEUTRAL_MESSAGE = (
+    "If an account exists for that address, a recovery link has been sent. Please check your email inbox."
+)
 
 
 def _turnstile_token_error(request) -> str | None:
@@ -240,10 +243,7 @@ def _report_recovery_failure(request, error_msg: str | None) -> None:
     # Collapse credential/account provider errors: distinguishable responses
     # enable account enumeration on the recover endpoint (AUD-276).
     logger.warning("[Auth] Account recovery failed for submitted address: %s", error_msg)
-    messages.error(
-        request,
-        "If an account exists for that address, a recovery link has been sent. Please check your email inbox.",
-    )
+    messages.error(request, ACCOUNT_RECOVERY_NEUTRAL_MESSAGE)
 
 
 @require_http_methods(["GET", "POST"])
@@ -281,7 +281,7 @@ def forgot_password_view(request):
         captcha_token = request.POST.get("cf-turnstile-response", "")
         success, error_msg = _send_supabase_recovery(email, supabase_url, supabase_key, app_url, captcha_token)
         if success:
-            messages.success(request, "Password recovery link has been sent! Please check your email inbox.")
+            messages.success(request, ACCOUNT_RECOVERY_NEUTRAL_MESSAGE)
             return redirect("login")
         _report_recovery_failure(request, error_msg)
 

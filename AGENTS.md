@@ -92,7 +92,7 @@ explicitly before applying them.
 
 ### 4. Automated Cloud SAST & Quality Gate (SonarCloud & Semgrep)
 
-- Once `run_checks.sh` passes locally and the user approves remote pushing, push to `origin main` or open a PR.
+- Once `run_checks.sh` passes locally and the user approves remote delivery, push a topic branch and open an auto-merge PR. Direct pushes to protected `main` are expected to be rejected because required commit-status checks cannot exist before the ref update.
 - The 2-phase GitHub Actions pipeline will automatically trigger:
      1. Pre-Scan Validation — blocking Hadolint + shell script syntax check
      2. Shift-Left Security — runs Ruff, ESLint, strict Sonar-aligned YAML linting, AST-Grep regex rules, Semgrep, Bandit, and tests with coverage.
@@ -112,10 +112,11 @@ Scanner setup and analyzer boundaries are maintained in `docs/scanner_setup.md`.
 
 - The repository is configured with `allow_auto_merge = true` and `allow_update_branch = true` alongside strict required status checks (`required_status_checks.strict = true`), required conversation resolution, and linear history.
 - The auto-sync workflow must set `GH_REPO` to the current repository before invoking `gh`, compare each PR base SHA with its target branch, and fail visibly on refresh, conflict, or auto-merge errors. A green lifecycle job is evidence that it acted, not merely that its shell script exited.
-- When the user commands opening a Pull Request, use the GitHub CLI with `--auto --squash --delete-branch`:
+- When the user commands opening a Pull Request, create it with the GitHub CLI and then enable native auto-merge as a separate merge operation; `gh pr create` does not accept merge-strategy flags:
 
   ```bash
-  gh pr create --title "<type>(<scope>): <description>" --body "<summary>" --auto --squash --delete-branch
+  gh pr create --title "<type>(<scope>): <description>" --body "<summary>"
+  gh pr merge --auto --squash --delete-branch
   ```
 
 - GitHub will automatically keep the PR branch synchronized with `main` and execute the squash-merge only when required checks pass and required conversations are resolved. Green checks alone are insufficient when the merge state remains blocked; inspect unresolved scanner/review threads and resolve only fixed findings or evidence-backed false positives with a technical reason.

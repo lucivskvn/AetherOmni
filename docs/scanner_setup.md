@@ -62,6 +62,7 @@ This is the canonical scanner reference for AetherOmni. `AGENTS.md` defines cros
 ## Other analyzer parity
 
 - `run_checks.sh` also derives the pinned ast-grep and SurrealDB CLI versions from `.github/workflows/ci.yml` before their respective scans. Treat mismatches as local setup drift and align the tool with the workflow pin rather than accepting a false-passing or non-comparable result.
+- AST-grep rewrite fixes must preserve JavaScript regex literals and replacement semantics. The `js-prefer-replaceall` rewrite therefore emits `replaceAll(/pattern/g, ...)`, not a stringified pattern; HTML entity escaping chains are excluded because their ordered sanitization is governed separately. `js-no-duplicate-char-class` is a disabled tombstone because generic ast-grep patterns cannot evaluate duplicate characters inside regex character classes without producing false positives.
 - Use the CI workflow as the source of truth for those pins. Do not hardcode the current versions in documentation; repair commands must substitute the version reported by the gate.
 
 ## Desloppify

@@ -4,4 +4,10 @@ severity: warning
 language: JavaScript
 rule:
   pattern: $STR.replace(/$PAT/g, $REPL)
-fix: $STR.replaceAll('$PAT', $REPL)
+constraints:
+  # HTML entity escaping chains are intentionally ordered and are covered by a
+  # separate blocking sanitization rule; do not rewrite them as a style fix.
+  REPL:
+    not:
+      regex: "^['\\\"]&"
+fix: $STR.replaceAll(/$PAT/g, $REPL)

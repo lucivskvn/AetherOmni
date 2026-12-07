@@ -1703,6 +1703,19 @@ class SecurityAuthTestCase(TestCase):
             self.assertContains(response, "the authentication service rejected the request")
 
     @patch("urllib.request.urlopen")
+    def test_forgot_password_success_uses_enumeration_safe_wording(self, mock_urlopen):
+        mock_response = MagicMock()
+        mock_response.__enter__.return_value = mock_response
+        mock_urlopen.return_value = mock_response
+
+        with self.settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="mock-public-key"):
+            response = self.client.post(reverse("forgot_password"), {"email": "test@example.com"}, follow=True)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "If an account exists for that address")
+        self.assertNotContains(response, "Password recovery link has been sent!")
+
+    @patch("urllib.request.urlopen")
     def test_forgot_password_provider_outage_does_not_claim_recovery_link(self, mock_urlopen):
         import io
         import urllib.error
