@@ -15,7 +15,15 @@ This is the canonical scanner reference for AetherOmni. `AGENTS.md` defines cros
 - This repository uses SonarCloud organization `esbpcs` and project `lucivskvn_AetherOmni`.
 - Use a user token held in the Sonar CLI keychain. Never copy tokens into shell startup files or reuse tokens across servers.
 - If a stale process exports another server or token, invoke `env -u SONARQUBE_CLI_TOKEN -u SONARQUBE_CLI_SERVER sonar` and confirm `sonar auth status` before relying on results.
+- Reauthenticate the CLI against the required server with the browser flow when the active connection is missing or points elsewhere:
+
+  ```bash
+  env -u SONARQUBE_CLI_TOKEN -u SONARQUBE_CLI_SERVER sonar auth login --server https://sonarcloud.io --org esbpcs
+  ```
+
+  Complete the provider sign-in personally; agents must not request, print, or inspect the token stored by the operating-system keychain.
 - Keep `.vscode/settings.json` bound to SonarCloud connection ID `esbpcs` and project `lucivskvn_AetherOmni`. Create the matching IDE connection in user settings or secure storage; never commit its token or bind this repository to a self-hosted server.
+- Keep `.sonar-config.json` committed as the shared CLI/IDE project binding. It names only the project key, root path, SonarCloud EU region, and organization; it must never contain a token. Validate binding discovery with `sonar link list --path .` after changing it.
 - SonarCloud Automatic Analysis reads `.sonarcloud.properties`, not `sonar-project.properties`. It covers default-branch pushes and pull requests, does not analyze arbitrary non-PR feature branches, and does not import coverage reports.
 - `.sonarcloud.properties` supports simple paths only. Wildcard scope and duplication settings belong in SonarCloud project settings and are synchronized from `sonar-project.properties` with:
 
@@ -24,21 +32,22 @@ This is the canonical scanner reference for AetherOmni. `AGENTS.md` defines cros
   ```
 
   Omit `--apply` for a read-only drift check. Keep exclusions limited to generated or runtime artifacts rather than hiding source, migrations, workflows, scripts, or infrastructure.
-- The sync script reads the Sonar CLI keychain by default. `SONARCLOUD_TOKEN` is only for ephemeral non-interactive use and must never be written to startup files or printed.
+- The sync script uses the authenticated Sonar CLI as an API proxy by default and verifies that the active connection is SonarCloud before reading or writing settings; it never asks the CLI to print the token. `SONARCLOUD_TOKEN` is only for ephemeral non-interactive use and must never be written to startup files or printed.
 - SonarCloud quality gates and issue lists describe the analyzed remote revision. They do not certify an unpushed worktree, and a passing quality gate is not proof that all existing issues are absent.
 - Without a Vortex entitlement, `sonar analyze` provides local secrets detection but not local project code analysis. Do not treat a successful exit as a clean code scan; use the GitHub SonarCloud integration for authoritative code analysis.
 
 ## Sonar MCP operation
 
-- Configure the Sonar MCP server read-only and pin its container image by immutable digest. The CLI-generated launcher currently pulls a floating image tag, so do not treat it as supply-chain pinned.
-- Do not mount a workspace or infer a project key in the long-lived global server. Pass this repository's project key explicitly so one session cannot contaminate another project; use project search when the intended project is uncertain rather than guessing.
+- Do not run `sonar integrate devin --non-interactive` as a repository setup step. That mode accepts every offered component, while the generated MCP entry runs `sonar run mcp` without explicit read-only or project arguments. The current CLI launcher also starts the unversioned `sonarsource/sonarqube-mcp` image with `--pull=always`, so it does not satisfy this repository's immutable-container or project-isolation requirements.
+- Enable the Sonar MCP only when it is configured read-only, pinned by immutable image digest, and bound explicitly to `lucivskvn_AetherOmni`. Do not mount a workspace or infer a project key in a long-lived global server; use project search when the intended project is uncertain rather than guessing.
+- The Devin secrets-detection hooks are separate from the MCP and Vortex components. If global Devin hooks are desired, install them interactively after SonarCloud authentication and explicitly decline components that do not satisfy this section.
 - Use the MCP for read-only project, issue, hotspot, measure, branch, pull-request, and quality-gate retrieval. Do not assume issue-transition, mutation, or write tools are available.
 - Use `branch` for branch-based analysis and `pullRequest` only for a SonarCloud pull-request key; never pass a Git branch name to a pull-request parameter.
 - Remote results reflect completed server analysis and can lag local edits. Do not use them to verify a just-created local fix before a remote analysis exists, and treat snippet or single-file analysis as advisory rather than a substitute for hosted analysis or `run_checks.sh`.
 
 ## Semgrep
 
-- The canonical Semgrep gate is the configured scan in `run_checks.sh`; CI installs its pinned version in an isolated environment. When using local output to remediate scanner findings, keep the local Semgrep installation at the same version as CI; tool-version drift is not evidence of a code regression. The CI pin must fully parse the repository's active Python grammar, including PEP 758 exception syntax in Python 3.14-targeted code, before its result is treated as authoritative.
+- The canonical Semgrep gate is the configured scan in `run_checks.sh`; CI installs its pinned version in an isolated environment. `run_checks.sh` derives that pin from `.github/workflows/ci.yml` and fails before scanning when the local `semgrep` executable version differs. Repair local drift with `uv tool install --force 'semgrep==<ci-version>'` rather than scanning with a mismatched parser; tool-version drift is not evidence of a code regression. The CI pin must fully parse the repository's active Python grammar, including PEP 758 exception syntax in Python 3.14-targeted code, before its result is treated as authoritative.
 - For a local version-parity smoke test, derive the CI version from `.github/workflows/ci.yml` and run:
 
   ```bash
@@ -50,8 +59,25 @@ This is the canonical scanner reference for AetherOmni. `AGENTS.md` defines cros
 - GitHub code scanning does not honor SARIF `suppressions` as dismissal authority. Before upload, CI removes only results that Semgrep itself marked as suppressed in source; unsuppressed results remain blocking. Do not bypass that filter or upload the raw SARIF.
 - Semgrep Pro cross-file scans require `semgrep install-semgrep-pro` and a single directory target. Their rule behavior differs from OSS-only and CI scans, so report Pro results separately rather than claiming CI parity.
 
+## Other analyzer parity
+
+- `run_checks.sh` also derives the pinned ast-grep and SurrealDB CLI versions from `.github/workflows/ci.yml` before their respective scans. Treat mismatches as local setup drift and align the tool with the workflow pin rather than accepting a false-passing or non-comparable result.
+- Use the CI workflow as the source of truth for those pins. Do not hardcode the current versions in documentation; repair commands must substitute the version reported by the gate.
+
 ## Desloppify
 
-- Install or repair Desloppify in its isolated Python runtime with the project interpreter and Pillow so `docs/scorecard.png` can be generated. A scan that fails to write the scorecard is not setup-complete.
+- Install or repair Desloppify in an isolated `uv` tool environment using the project interpreter and Pillow:
+
+  ```bash
+  uv tool install --force --python "$PWD/.venv/bin/python" --with pillow desloppify
+  ```
+
+- Use the explicit tracked scorecard path for every scan rather than depending on ignored machine-local `.desloppify` configuration:
+
+  ```bash
+  desloppify scan --badge-path docs/scorecard.png
+  ```
+
+  A scan that writes only the default root-level `scorecard.png` is not setup-complete because that artifact is ignored and is not the tracked project badge.
 - Never hardcode Desloppify scores in Markdown; use the generated `docs/scorecard.png` artifact.
 - Do not force a fresh scan or reset plan state without explicit user authorization because those operations reset plan-cycle state.

@@ -57,4 +57,4 @@ RBAC, graph RAG, or autonomous agents.
 
 ## MCP Triage & Diagnostic Tooling
 
-Use available MCP servers for grounded diagnostics when they match the task. The deployment diagnostic catalog is owned by `docs/gcp_deployment_guide.md`; Sonar MCP operation is owned by `.github/instructions/sonarqube_mcp.instructions.md` and `docs/scanner_setup.md`. Do not mirror those catalogs here.
+Use available MCP servers for grounded diagnostics when they match the task. The deployment diagnostic catalog is owned by `docs/gcp_deployment_guide.md`; Sonar MCP operation is owned by `docs/scanner_setup.md`. Do not mirror those catalogs here.

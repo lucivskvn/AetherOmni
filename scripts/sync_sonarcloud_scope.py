@@ -13,6 +13,8 @@ import argparse
 import base64
 import json
 import os
+import shutil
+import subprocess  # nosec B404
 import sys
 import urllib.error
 import urllib.parse
@@ -74,30 +76,81 @@ def load_project_key(path: Path = PROPERTIES_FILE) -> str:
     raise ScopeSyncError("sonar.projectKey is missing from sonar-project.properties.")
 
 
-def load_token() -> str:
-    token = os.environ.get("SONARCLOUD_TOKEN", "").strip()
-    if token:
-        return token
-    keychain = Path(
-        os.environ.get(
-            "SONARQUBE_CLI_KEYCHAIN_FILE",
-            str(Path.home() / ".sonar" / "sonarqube-cli" / "keychain.json"),
-        )
-    )
+def load_token() -> str | None:
+    return os.environ.get("SONARCLOUD_TOKEN", "").strip() or None
+
+
+def _sonar_cli_path() -> str:
+    executable = shutil.which("sonar")
+    if not executable:
+        raise ScopeSyncError("SonarQube CLI is unavailable; install it or set SONARCLOUD_TOKEN for ephemeral use.")
+    return executable
+
+
+def _run_sonar_api(method: str, endpoint: str) -> dict[str, Any]:
+    command = [_sonar_cli_path(), "api", method, endpoint]
     try:
-        payload = json.loads(keychain.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise ScopeSyncError("No SonarCloud token is available in SONARCLOUD_TOKEN or the Sonar CLI keychain.") from exc
-    tokens = payload.get("tokens")
-    if not isinstance(tokens, dict):
-        raise ScopeSyncError("The Sonar CLI keychain does not contain a token map.")
-    token = tokens.get("sonarcloud.io", "")
-    if not isinstance(token, str) or not token.strip():
-        raise ScopeSyncError("The Sonar CLI keychain does not contain a sonarcloud.io token.")
-    return token.strip()
+        completed = subprocess.run(  # nosec B603
+            command,
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ScopeSyncError("SonarQube CLI API request could not be completed.") from exc
+    if completed.returncode != 0:
+        detail = completed.stderr.strip().replace("\n", " ")[:300]
+        raise ScopeSyncError(f"SonarQube CLI API request failed: {detail or 'no error detail'}")
+    raw = completed.stdout.strip()
+    if not raw:
+        return {}
+    try:
+        payload = json.loads(raw)
+    except ValueError as exc:
+        raise ScopeSyncError("SonarQube CLI API returned invalid JSON.") from exc
+    if not isinstance(payload, dict):
+        raise ScopeSyncError("SonarQube CLI API returned an unexpected payload.")
+    return payload
 
 
-def _request(path: str, token: str, data: list[tuple[str, str]] | None = None) -> dict[str, Any]:
+def _verify_cli_sonarcloud_connection() -> None:
+    command = [_sonar_cli_path(), "auth", "status", "--format", "json"]
+    try:
+        completed = subprocess.run(  # nosec B603
+            command,
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=20,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ScopeSyncError("SonarQube CLI authentication status could not be verified.") from exc
+    if completed.returncode != 0:
+        raise ScopeSyncError(
+            "SonarQube CLI is not authenticated; run the SonarCloud login flow documented in docs/scanner_setup.md."
+        )
+    try:
+        status = json.loads(completed.stdout)
+    except ValueError as exc:
+        raise ScopeSyncError("SonarQube CLI returned invalid authentication status JSON.") from exc
+    if status.get("status") != "connected" or status.get("server") != "https://sonarcloud.io":
+        raise ScopeSyncError(
+            "SonarQube CLI must be actively connected to https://sonarcloud.io before synchronizing project scope."
+        )
+
+
+def _request(path: str, token: str | None, data: list[tuple[str, str]] | None = None) -> dict[str, Any]:
+    if not token:
+        _verify_cli_sonarcloud_connection()
+        endpoint = f"/api/{path}"
+        method = "get"
+        if data is not None:
+            method = "post"
+            separator = "&" if "?" in endpoint else "?"
+            endpoint = f"{endpoint}{separator}{urllib.parse.urlencode(data)}"
+        return _run_sonar_api(method, endpoint)
+
     credentials = base64.b64encode(f"{token}:".encode()).decode()
     body = urllib.parse.urlencode(data).encode() if data is not None else None
     request = urllib.request.Request(
@@ -126,7 +179,7 @@ def _request(path: str, token: str, data: list[tuple[str, str]] | None = None) -
     return payload
 
 
-def current_scope(project_key: str, token: str) -> dict[str, list[str]]:
+def current_scope(project_key: str, token: str | None) -> dict[str, list[str]]:
     query = urllib.parse.urlencode({"component": project_key, "keys": ",".join(SCOPE_KEYS)})
     payload = _request(f"settings/values?{query}", token)
     entries = []
@@ -148,7 +201,7 @@ def current_scope(project_key: str, token: str) -> dict[str, list[str]]:
     return current
 
 
-def apply_scope(project_key: str, token: str, desired: dict[str, list[str]]) -> None:
+def apply_scope(project_key: str, token: str | None, desired: dict[str, list[str]]) -> None:
     for key in SCOPE_KEYS:
         data = [("component", project_key), ("key", key), *[("values", value) for value in desired[key]]]
         _request("settings/set", token, data)

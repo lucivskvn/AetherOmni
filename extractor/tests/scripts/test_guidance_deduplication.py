@@ -62,6 +62,41 @@ class GuidanceDeduplicationTestCase(SimpleTestCase):
     def test_orphan_duplicate_agent_context_is_removed(self):
         self.assertFalse((ROOT / "docs" / "Agent_Context.md").exists())
 
+    def test_removed_duplicate_guidance_files_stay_removed(self):
+        for relative_path in (
+            ".cursorrules",
+            ".github/copilot-instructions.md",
+            ".github/instructions/sonarqube_mcp.instructions.md",
+            ".agents/skills/aetheromni-delivery/agents/openai.yaml",
+        ):
+            self.assertFalse((ROOT / relative_path).exists(), relative_path)
+        self.assertNotIn(
+            "sonarqube_mcp.instructions.md",
+            read(".agents/skills/aetheromni-delivery/SKILL.md"),
+        )
+
+    def test_desloppify_scorecard_path_is_explicit_in_guidance(self):
+        invocation = "desloppify scan --badge-path docs/scorecard.png"
+        for relative_path in (
+            "AGENTS.md",
+            ".agents/skills/desloppify/SKILL.md",
+            "docs/scanner_setup.md",
+        ):
+            self.assertIn(invocation, read(relative_path), relative_path)
+
+    def test_scanner_gates_enforce_ci_version_parity(self):
+        checks = read("run_checks.sh")
+        for function_name in (
+            "verify_semgrep_ci_parity",
+            "verify_ast_grep_ci_parity",
+            "verify_surreal_ci_parity",
+        ):
+            self.assertIn(function_name, checks)
+        self.assertIn("semgrep==[0-9]", checks)
+        self.assertIn("semgrep==$ci_version", checks)
+        self.assertIn("@ast-grep/cli@", checks)
+        self.assertIn("download\\.surrealdb\\.com/v", checks)
+
     def test_agents_does_not_mirror_prompt_or_scanner_protocols(self):
         agents = read("AGENTS.md")
         self.assertNotIn("Standardized AI Agent Prompt & Steering Template", agents)

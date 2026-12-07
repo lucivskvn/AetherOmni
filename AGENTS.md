@@ -87,7 +87,7 @@ explicitly before applying them.
 
 ### 3. Desloppify Codebase Health & Sensor Audit
 
-- Run `desloppify scan` to audit structural complexity, responsibility cohesion, dependency cycles, duplicate logic, and code health metrics. Use `.agents/skills/desloppify/SKILL.md` for scan triage; repository rules override generic scanner workflows.
+- Run `desloppify scan --badge-path docs/scorecard.png` to audit structural complexity, responsibility cohesion, dependency cycles, duplicate logic, and code health metrics while regenerating the tracked scorecard. Use `.agents/skills/desloppify/SKILL.md` for scan triage; repository rules override generic scanner workflows.
 - Use the generated `docs/scorecard.png` as the source of truth for health status. Runtime setup, scorecard-generation requirements, and scan-state reset boundaries are owned by `docs/scanner_setup.md`.
 
 ### 4. Automated Cloud SAST & Quality Gate (SonarCloud & Semgrep)
