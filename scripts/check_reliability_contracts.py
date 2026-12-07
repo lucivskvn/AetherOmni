@@ -61,7 +61,12 @@ def _check_infra_contracts(
         errors.append("Cloud Run service manifests must not trust the shared run.app wildcard for CSRF.")
     if "TRUSTED_PROXY_CIDRS" not in service_manifest or "TRUSTED_PROXY_CIDRS" not in worker_manifest:
         errors.append("Cloud Run service manifests must configure explicit trusted proxy CIDRs.")
-    broad_proxy_tokens = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+    broad_proxy_tokens = (
+        "10.0.0.0/8",  # NOSONAR python:S1313 -- private CIDR denylist needle, not a trusted endpoint
+        "172.16.0.0/12",  # NOSONAR python:S1313 -- private CIDR denylist needle, not a trusted endpoint
+        "192.168.0.0/16",  # NOSONAR python:S1313 -- private CIDR denylist needle, not a trusted endpoint
+        "fc00::/7",
+    )
     deployment_text = "\n".join((service_manifest, worker_manifest, cloudbuild, pulumi))
     if any(token in deployment_text for token in broad_proxy_tokens):
         errors.append("Cloud Run trusted proxy configuration must not re-encode broad private-network trust.")

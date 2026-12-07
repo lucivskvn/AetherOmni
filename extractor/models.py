@@ -188,7 +188,7 @@ class SystemSettings(models.Model):
                 except Exception as e:
                     # A malformed remote payload must not silently degrade to
                     # Django defaults (e.g. the $10 budget fallback) in prod.
-                    logger.error("[SystemSettings] Malformed SurrealDB settings payload: %s", e)
+                    logger.exception("[SystemSettings] Malformed SurrealDB settings payload: %s", e)
                     if not is_offline():
                         raise RuntimeError(
                             "System settings payload is malformed; refusing to fall back to local defaults."

@@ -84,6 +84,17 @@ class GuidanceDeduplicationTestCase(SimpleTestCase):
         ):
             self.assertIn(invocation, read(relative_path), relative_path)
 
+    def test_legacy_verification_shim_is_frozen_and_not_promoted(self):
+        self.assertTrue((ROOT / "scripts" / "verify-pipeline.sh").exists())
+        self.assertIn("frozen", read("AGENTS.md"))
+        for relative_path in (
+            "README.md",
+            "docs/gcp_deployment_guide.md",
+            ".agents/skills/aetheromni-delivery/SKILL.md",
+            ".github/workflows/ci.yml",
+        ):
+            self.assertNotIn("verify-pipeline.sh", read(relative_path), relative_path)
+
     def test_scanner_gates_enforce_ci_version_parity(self):
         checks = read("run_checks.sh")
         for function_name in (

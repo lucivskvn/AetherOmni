@@ -2,7 +2,7 @@ from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
 
-from scripts.migrate_surreal_namespace import SurrealNamespaceMigrator
+from scripts.migrate_surreal_namespace import _RECORD_ID_VALUE, SurrealNamespaceMigrator
 
 
 class MigrateSurrealNamespaceTestCase(SimpleTestCase):
@@ -92,6 +92,10 @@ class MigrateSurrealNamespaceTestCase(SimpleTestCase):
         self.assertIn("RELATE anchor:a1->anchored_in->source:s1", statements[0])
         self.assertIn('extracted_at: type::datetime("2026-01-02T03:04:05Z")', statements[0])
         self.assertNotIn('"in"', statements[0])
+
+    def test_record_id_validation_remains_ascii_while_using_concise_classes(self):
+        self.assertIsNotNone(_RECORD_ID_VALUE.fullmatch("documents:doc-1_2"))
+        self.assertIsNone(_RECORD_ID_VALUE.fullmatch("documents:café"))
 
     def test_build_batch_statements_rejects_unsafe_ids(self):
         with self.assertRaises(ValueError):

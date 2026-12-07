@@ -27,9 +27,8 @@ Before a deployment that changes the `system_settings` contract, run `python scr
 
 Use `bash run_checks.sh` for local delivery verification. Required linters,
 type checks, and security scanners must fail closed when missing; skipped tools
-do not constitute a successful gate. The retained
-`scripts/verify-pipeline.sh` command only delegates to that gate for backward
-compatibility; it performs no Git synchronization, remote scan, or deployment.
+do not constitute a successful gate. Do not document or automate alternate
+verification entrypoints.
 GitHub Actions pin a supported Ubuntu LTS runner label and install a versioned
 SurrealDB CLI; SurrealQL validation is blocking, so a missing validator or
 invalid schema stops the build. Pulumi requires the computed semantic release

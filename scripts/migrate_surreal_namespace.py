@@ -85,7 +85,7 @@ DATETIME_FIELDS = {
     "window_start",
     "extracted_at",
 }
-_RECORD_ID_VALUE = re.compile(r"^[A-Za-z0-9_]+:[A-Za-z0-9_.\-\u27e8\u27e9]+$")
+_RECORD_ID_VALUE = re.compile(r"^\w+:[\w.\-\u27e8\u27e9]+$", re.ASCII)
 
 
 class SurrealNamespaceMigrator:

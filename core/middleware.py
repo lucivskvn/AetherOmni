@@ -27,6 +27,8 @@ from django.utils.functional import cached_property
 
 logger = logging.getLogger(__name__)
 
+HEALTHCHECK_PATH = "/healthz"
+
 # Patch CsrfViewMiddleware to make its cached properties dynamic.
 # This is necessary because settings.CSRF_TRUSTED_ORIGINS can be modified dynamically
 # by DynamicCsrfTrustedOriginsMiddleware, but CsrfViewMiddleware caches
@@ -271,7 +273,7 @@ class DynamicCsrfTrustedOriginsMiddleware:
         # should make application pages fail closed, not make Cloud Run kill a
         # serving process. The health endpoint is read-only and performs no
         # CSRF-sensitive work, so it bypasses dynamic origin hydration.
-        if request.path == "/healthz":
+        if request.path == HEALTHCHECK_PATH:
             return self.get_response(request)
 
         # 1. Capture base static origins from settings if not already cached
@@ -405,7 +407,7 @@ class SupabaseSubjectSessionMiddleware:
         return (
             path in repair_paths
             or path.startswith(("/static/", "/media/", "/internal/tasks/"))
-            or path in ("/healthz", "/release/")
+            or path in (HEALTHCHECK_PATH, "/release/")
         )
 
     def __call__(self, request):
@@ -462,7 +464,7 @@ class ForcePasswordChangeMiddleware:
         return (
             any(path == p for p in allowed_paths)
             or path.startswith(("/static/", "/media/", "/internal/tasks/"))
-            or path in ("/healthz", "/release/")
+            or path in (HEALTHCHECK_PATH, "/release/")
             or "favicon.ico" in path
         )
 
