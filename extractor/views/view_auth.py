@@ -24,8 +24,12 @@ logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 TEMPLATE_REGISTER = "extractor/register.html"
 TEMPLATE_FORGOT_PASSWORD = "extractor/forgot_password.html"  # nosec B105
 AUTHENTICATION_FAILED_MESSAGE = "Authentication failed."
+AUTHENTICATION_SERVICE_UNAVAILABLE_MESSAGE = "Authentication service unavailable."
 AUTH_PROVIDER_UNAVAILABLE_DETAIL = "the authentication service is temporarily unavailable. Please try again later."
 AUTH_NETWORK_ERROR_DETAIL = "A network error occurred. Please try again later."
+ACCOUNT_RECOVERY_NEUTRAL_MESSAGE = (
+    "If an account exists for that address, a recovery link has been sent. Please check your email inbox."
+)
 
 
 def _turnstile_token_error(request) -> str | None:
@@ -239,10 +243,7 @@ def _report_recovery_failure(request, error_msg: str | None) -> None:
     # Collapse credential/account provider errors: distinguishable responses
     # enable account enumeration on the recover endpoint (AUD-276).
     logger.warning("[Auth] Account recovery failed for submitted address: %s", error_msg)
-    messages.error(
-        request,
-        "If an account exists for that address, a recovery link has been sent. Please check your email inbox.",
-    )
+    messages.error(request, ACCOUNT_RECOVERY_NEUTRAL_MESSAGE)
 
 
 @require_http_methods(["GET", "POST"])
@@ -280,7 +281,7 @@ def forgot_password_view(request):
         captcha_token = request.POST.get("cf-turnstile-response", "")
         success, error_msg = _send_supabase_recovery(email, supabase_url, supabase_key, app_url, captcha_token)
         if success:
-            messages.success(request, "Password recovery link has been sent! Please check your email inbox.")
+            messages.success(request, ACCOUNT_RECOVERY_NEUTRAL_MESSAGE)
             return redirect("login")
         _report_recovery_failure(request, error_msg)
 
@@ -331,12 +332,12 @@ def _fetch_supabase_user_info(supabase_url: str, supabase_key: str, access_token
     except urllib.error.HTTPError as exc:
         if exc.code == 429 or exc.code >= 500:
             logger.warning("[Auth] Session exchange hit provider outage: HTTP %s", exc.code)
-            return None, JsonResponse({"error": "Authentication service unavailable."}, status=503)
+            return None, JsonResponse({"error": AUTHENTICATION_SERVICE_UNAVAILABLE_MESSAGE}, status=503)
         logger.info("[Auth] Session exchange rejected by provider: HTTP %s", exc.code)
         return None, JsonResponse({"error": AUTHENTICATION_FAILED_MESSAGE}, status=401)
     except OSError as exc:
         logger.warning("[Auth] Session exchange transport failure: %s", exc)
-        return None, JsonResponse({"error": "Authentication service unavailable."}, status=503)
+        return None, JsonResponse({"error": AUTHENTICATION_SERVICE_UNAVAILABLE_MESSAGE}, status=503)
 
 
 @method_decorator(csrf_protect, name="dispatch")
@@ -398,4 +399,4 @@ class SupabaseSessionExchangeView(View):
             return JsonResponse({"error": AUTHENTICATION_FAILED_MESSAGE}, status=401)
         except Exception as exc:
             logger.exception("[Auth] Supabase session exchange failed: %s", exc)
-            return JsonResponse({"error": "Authentication service unavailable."}, status=500)
+            return JsonResponse({"error": AUTHENTICATION_SERVICE_UNAVAILABLE_MESSAGE}, status=500)

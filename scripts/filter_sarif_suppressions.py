@@ -16,6 +16,24 @@ class SarifFilterError(RuntimeError):
     pass
 
 
+def _is_source_suppressed(result: Any) -> bool:
+    suppressions = result.get("suppressions") if isinstance(result, dict) else None
+    if not isinstance(suppressions, list):
+        return False
+    return any(isinstance(suppression, dict) and suppression.get("kind") == "inSource" for suppression in suppressions)
+
+
+def _partition_suppressed_results(results: list[Any]) -> tuple[list[Any], int]:
+    kept = []
+    removed = 0
+    for result in results:
+        if _is_source_suppressed(result):
+            removed += 1
+        else:
+            kept.append(result)
+    return kept, removed
+
+
 def filter_suppressed_results(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
     if not isinstance(payload.get("runs"), list):
         raise SarifFilterError("SARIF payload does not contain a runs list.")
@@ -27,18 +45,26 @@ def filter_suppressed_results(payload: dict[str, Any]) -> tuple[dict[str, Any], 
         results = run["results"]
         if not isinstance(results, list):
             raise SarifFilterError("SARIF run results must be a list.")
-        kept = []
-        for result in results:
-            suppressions = result.get("suppressions") if isinstance(result, dict) else None
-            source_suppressed = isinstance(suppressions, list) and any(
-                isinstance(suppression, dict) and suppression.get("kind") == "inSource" for suppression in suppressions
-            )
-            if source_suppressed:
-                removed += 1
-            else:
-                kept.append(result)
-        run["results"] = kept
+        run["results"], run_removed = _partition_suppressed_results(results)
+        removed += run_removed
     return payload, removed
+
+
+def _iter_execution_notifications(run: dict[str, Any]):
+    for invocation in run.get("invocations", []):
+        if isinstance(invocation, dict):
+            yield from invocation.get("toolExecutionNotifications", [])
+
+
+def _syntax_error_path(notification: Any) -> str | None:
+    if not isinstance(notification, dict):
+        return None
+    descriptor = notification.get("descriptor")
+    message = notification.get("message")
+    if not isinstance(descriptor, dict) or descriptor.get("id") != "Syntax error" or not isinstance(message, dict):
+        return None
+    match = re.search(r"Syntax error at line ([^:\n]+\.py):\d+", message.get("text", ""))
+    return match.group(1) if match else None
 
 
 def python_syntax_error_paths(payload: dict[str, Any]) -> list[str]:
@@ -46,16 +72,10 @@ def python_syntax_error_paths(payload: dict[str, Any]) -> list[str]:
     for run in payload.get("runs", []):
         if not isinstance(run, dict):
             continue
-        for invocation in run.get("invocations", []):
-            if not isinstance(invocation, dict):
-                continue
-            for notification in invocation.get("toolExecutionNotifications", []):
-                if not isinstance(notification, dict) or notification.get("descriptor", {}).get("id") != "Syntax error":
-                    continue
-                text = notification.get("message", {}).get("text", "")
-                match = re.search(r"Syntax error at line ([^:\n]+\.py):\d+", text)
-                if match:
-                    paths.add(match.group(1))
+        for notification in _iter_execution_notifications(run):
+            path = _syntax_error_path(notification)
+            if path:
+                paths.add(path)
     return sorted(paths)
 
 

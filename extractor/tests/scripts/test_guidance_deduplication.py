@@ -13,15 +13,6 @@ def read(relative_path: str) -> str:
 
 
 class GuidanceDeduplicationTestCase(SimpleTestCase):
-    def test_compatibility_instruction_files_are_pointers(self):
-        for relative_path in (".cursorrules", ".github/copilot-instructions.md"):
-            text = read(relative_path)
-            self.assertIn("AGENTS.md", text)
-            self.assertIn("docs/scanner_setup.md", text)
-            self.assertLess(len(text.splitlines()), 30, relative_path)
-            self.assertNotIn("Runtime reliability contracts", text)
-            self.assertNotIn("MANDATORY WORKFLOW", text)
-
     def test_scanner_setup_is_single_canonical_reference(self):
         scanner_doc = read("docs/scanner_setup.md")
         self.assertIn("SonarCloud connection and analysis scope", scanner_doc)
@@ -31,7 +22,6 @@ class GuidanceDeduplicationTestCase(SimpleTestCase):
             "README.md",
             "docs/gcp_deployment_guide.md",
             ".agents/skills/aetheromni-delivery/SKILL.md",
-            ".github/instructions/sonarqube_mcp.instructions.md",
         ):
             self.assertIn("scanner_setup.md", read(relative_path), relative_path)
 
@@ -50,7 +40,6 @@ class GuidanceDeduplicationTestCase(SimpleTestCase):
             "README.md",
             "docs/gcp_deployment_guide.md",
             ".agents/skills/aetheromni-delivery/SKILL.md",
-            ".github/instructions/sonarqube_mcp.instructions.md",
         ):
             text = read(relative_path)
             if relative_path == "README.md":
@@ -72,6 +61,52 @@ class GuidanceDeduplicationTestCase(SimpleTestCase):
 
     def test_orphan_duplicate_agent_context_is_removed(self):
         self.assertFalse((ROOT / "docs" / "Agent_Context.md").exists())
+
+    def test_removed_duplicate_guidance_files_stay_removed(self):
+        for relative_path in (
+            ".cursorrules",
+            ".github/copilot-instructions.md",
+            ".github/instructions/sonarqube_mcp.instructions.md",
+            ".agents/skills/aetheromni-delivery/agents/openai.yaml",
+        ):
+            self.assertFalse((ROOT / relative_path).exists(), relative_path)
+        self.assertNotIn(
+            "sonarqube_mcp.instructions.md",
+            read(".agents/skills/aetheromni-delivery/SKILL.md"),
+        )
+
+    def test_desloppify_scorecard_path_is_explicit_in_guidance(self):
+        invocation = "desloppify scan --badge-path docs/scorecard.png"
+        for relative_path in (
+            "AGENTS.md",
+            ".agents/skills/desloppify/SKILL.md",
+            "docs/scanner_setup.md",
+        ):
+            self.assertIn(invocation, read(relative_path), relative_path)
+
+    def test_legacy_verification_shim_is_frozen_and_not_promoted(self):
+        self.assertTrue((ROOT / "scripts" / "verify-pipeline.sh").exists())
+        self.assertIn("frozen", read("AGENTS.md"))
+        for relative_path in (
+            "README.md",
+            "docs/gcp_deployment_guide.md",
+            ".agents/skills/aetheromni-delivery/SKILL.md",
+            ".github/workflows/ci.yml",
+        ):
+            self.assertNotIn("verify-pipeline.sh", read(relative_path), relative_path)
+
+    def test_scanner_gates_enforce_ci_version_parity(self):
+        checks = read("run_checks.sh")
+        for function_name in (
+            "verify_semgrep_ci_parity",
+            "verify_ast_grep_ci_parity",
+            "verify_surreal_ci_parity",
+        ):
+            self.assertIn(function_name, checks)
+        self.assertIn("semgrep==[0-9]", checks)
+        self.assertIn("semgrep==$ci_version", checks)
+        self.assertIn("@ast-grep/cli@", checks)
+        self.assertIn("download\\.surrealdb\\.com/v", checks)
 
     def test_agents_does_not_mirror_prompt_or_scanner_protocols(self):
         agents = read("AGENTS.md")
@@ -106,3 +141,13 @@ class GuidanceDeduplicationTestCase(SimpleTestCase):
             ),
             1,
         )
+
+    def test_remote_delivery_guidance_matches_protected_main_contract(self):
+        agents = read("AGENTS.md")
+        self.assertIn("push a topic branch and open an auto-merge PR", agents)
+        self.assertNotIn("push to `origin main` or open a PR", agents)
+        self.assertIn("gh pr merge --auto --squash --delete-branch", agents)
+        self.assertNotIn('gh pr create --title "<type>(<scope>): <description>" --body "<summary>" --auto', agents)
+        skill = read(".agents/skills/aetheromni-delivery/SKILL.md")
+        self.assertIn("gh pr merge --auto --squash --delete-branch", skill)
+        self.assertNotIn('--body "<summary>" --auto', skill)

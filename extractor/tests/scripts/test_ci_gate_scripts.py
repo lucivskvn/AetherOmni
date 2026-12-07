@@ -9,6 +9,7 @@ import io
 from pathlib import Path
 from unittest.mock import patch
 
+import yaml
 from django.test import SimpleTestCase
 
 from scripts import check_code_quality, check_security_boundaries
@@ -94,3 +95,20 @@ class CodeQualityGateTestCase(SimpleTestCase):
         with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(stdout):
             rc = check_code_quality.main()
         self.assertEqual(rc, 0, stderr.getvalue())
+
+
+class AstGrepRuleContractTestCase(SimpleTestCase):
+    def _load_rule(self, name: str) -> dict:
+        path = Path(check_code_quality.ROOT) / ".agents" / "rules" / name
+        return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+    def test_replaceall_fix_preserves_regex_semantics(self):
+        rule = self._load_rule("js-prefer-replaceall.yml")
+        self.assertEqual(rule["fix"], "$STR.replaceAll(/$PAT/g, $REPL)")
+        self.assertNotIn("'$PAT'", rule["fix"])
+        replacement_constraint = rule["constraints"]["REPL"]["not"]["regex"]
+        self.assertIn("&", replacement_constraint)
+
+    def test_duplicate_character_class_rule_is_disabled_as_unimplementable(self):
+        rule = self._load_rule("js-no-duplicate-char-class.yml")
+        self.assertEqual(rule["severity"], "off")

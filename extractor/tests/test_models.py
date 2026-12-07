@@ -32,8 +32,12 @@ class SystemSettingsBackendFailureTestCase(TestCase):
     @override_settings(SURREALDB_OFFLINE=False)
     @patch("extractor.surreal_db.get_system_settings", return_value={"monthly_budget_usd": "not-a-decimal"})
     def test_malformed_payload_fails_closed(self, _mock_get):
-        with self.assertRaisesRegex(RuntimeError, "payload is malformed"):
+        with (
+            patch("extractor.models.logger.exception") as mock_exception,
+            self.assertRaisesRegex(RuntimeError, "payload is malformed"),
+        ):
             SystemSettings.get_or_create_settings()
+        mock_exception.assert_called_once()
 
 
 class MonthlySpendLogTestCase(TestCase):

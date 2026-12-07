@@ -3,25 +3,25 @@ function parseInline(text) {
         let t = text;
 
         // Inline code (must be first to avoid double-parsing)
-        t = t.replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
+        t = t.replaceAll(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
 
         // Strikethrough ~~text~~
-        t = t.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+        t = t.replaceAll(/~~([^~]+)~~/g, '<del>$1</del>');
 
         // Bold+italic ***text***
-        t = t.replace(/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>');
+        t = t.replaceAll(/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>');
 
         // Bold **text** or __text__
-        t = t.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-        t = t.replace(/__([^_]+)__/g, '<strong>$1</strong>');
+        t = t.replaceAll(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+        t = t.replaceAll(/__([^_]+)__/g, '<strong>$1</strong>');
 
         // Italic *text* or _text_ — '_' must not open/close emphasis inside a
         // word (snake_case identifiers like a_b_c must stay literal).
-        t = t.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
-        t = t.replace(/(?<!\w)_([^_\n]+)_(?!\w)/g, '<em>$1</em>');
+        t = t.replaceAll(/\*([^*\n]+)\*/g, '<em>$1</em>');
+        t = t.replaceAll(/(?<!\w)_([^_\n]+)_(?!\w)/g, '<em>$1</em>');
 
         // Image: ![alt](src)
-        t = t.replace(/!\[([^\]]*)\]\(([^()]+)\)/g, (match, alt, src) => {
+        t = t.replaceAll(/!\[([^\]]*)\]\(([^()]+)\)/g, (match, alt, src) => {
             const cleanSrc = src ? src.trim() : '';
             if (!cleanSrc || !isSafePreviewUrl(cleanSrc)) {
                 return '';
@@ -340,7 +340,7 @@ function _escapeCssIdentifier(value) {
     if (globalThis.CSS?.escape) {
         return globalThis.CSS.escape(value);
     }
-    return value.replace(/[^a-zA-Z0-9_-]/g, String.raw`\$&`);
+    return value.replaceAll(/[^a-zA-Z0-9_-]/g, String.raw`\$&`);
 }
 
 /**
@@ -375,7 +375,7 @@ function _slugifyHeading(text) {
     let slug = text.toLowerCase()
         .replace(/[^a-z0-9\u0600-\u06FF\s-]/gu, '')
         .trim()
-        .replace(/[\s_-]+/g, '-');
+        .replaceAll(/[\s_-]+/g, '-');
     while (slug.startsWith('-')) slug = slug.slice(1);
     while (slug.endsWith('-')) slug = slug.slice(0, -1);
     return slug.slice(0, 50);
@@ -483,7 +483,7 @@ function _handleTable(line, state, pushHtml) {
     }
 
     _openTableIfNeeded(state, pushHtml);
-    const isDivider = line.replace(/[|\s-:]/g, '').length === 0;
+    const isDivider = line.replaceAll(/[|\s-:]/g, '').length === 0;
     if (isDivider) return _handleTableDivider(state, pushHtml);
     _emitTableRow(_tableCells(line), state, pushHtml);
     return true;
@@ -608,7 +608,7 @@ function _processLine(line, state, htmlBuilder) {
             state.inCodeBlock = false;
             return '</code></pre>\n';
         }
-        state.codeLang = line.trim().slice(3).trim().replace(/[^a-zA-Z0-9_+-]/g, '');
+        state.codeLang = line.trim().slice(3).trim().replaceAll(/[^a-zA-Z0-9_+-]/g, '');
         const langAttr = state.codeLang ? ` class="language-${state.codeLang}"` : '';
         const langLabel = state.codeLang ? `<span class="code-lang-label">${state.codeLang}</span>` : '';
         state.inCodeBlock = true;

@@ -19,7 +19,7 @@ workflow, especially the prohibition on pushing without explicit user approval.
 ## Workflow
 
 1. Inspect the current worktree and preserve unrelated changes.
-2. Run `desloppify scan` and then `desloppify status`.
+2. Run `desloppify scan --badge-path docs/scorecard.png` and then `desloppify status`.
 3. Run `desloppify next` before choosing work; use its queue ordering rather
    than substituting ad-hoc prioritization.
 4. Distinguish mechanical findings, subjective review items, stale assessments,

@@ -359,7 +359,7 @@ common_env = [
     gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="WORKER_URL", value=worker_task_base_url),
     gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(
         name="TRUSTED_PROXY_CIDRS",
-        value="169.254.0.0/16",
+        value="169.254.0.0/16",  # NOSONAR python:S1313 -- explicit link-local Cloud Run proxy boundary, not a routable application endpoint
     ),
     gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="DJANGO_DEBUG", value="False"),
     gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="RELEASE_VERSION", value=release_version),

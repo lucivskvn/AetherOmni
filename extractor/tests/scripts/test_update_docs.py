@@ -1,4 +1,6 @@
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from scripts.update_docs import (
@@ -71,6 +73,17 @@ class UpdateDocsTestCase(unittest.TestCase):
     def test_get_health_scores(self):
         scores = get_health_scores()
         self.assertIsInstance(scores, dict)
+
+    def test_get_health_scores_scan_writes_tracked_scorecard_path(self):
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            patch("scripts.update_docs.ROOT", Path(temp_dir)),
+            patch("subprocess.run") as mock_run,
+        ):
+            self.assertEqual(get_health_scores(), {})
+
+        command = mock_run.call_args.args[0]
+        self.assertEqual(command, ["desloppify", "scan", "--badge-path", "docs/scorecard.png"])
 
     def test_replace_sentinel(self):
         text = "<!-- auto:ver -->old<!-- /auto:ver -->"

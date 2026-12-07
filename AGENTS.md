@@ -15,9 +15,9 @@ secret. Cloud Build must bind submitted source to the approved commit, fail if
 history cannot be unshallowed, and deploy and verify both services against the
 same resolved image digest used for the SBOM.
 
-`run_checks.sh` is the canonical local verification entrypoint. The legacy
-`scripts/verify-pipeline.sh` is a compatibility wrapper only and must not fetch,
-pull, stash, perform remote scans, or deploy.
+`run_checks.sh` is the canonical local verification entrypoint. The deprecated
+`scripts/verify-pipeline.sh` compatibility shim is frozen for legacy callers,
+must not gain new behavior, and must never fetch, pull, stash, scan remotely, or deploy.
 
 GitHub Actions use an explicit supported Ubuntu LTS runner label so image
 migrations are reviewed. CI installs a pinned SurrealDB CLI and treats
@@ -83,17 +83,16 @@ explicitly before applying them.
 
 - **STRICT NON-STALE CONTINUITY MANDATE**:
   - Whenever linters, cognitive complexity rules, Python/JS versions, workflow steps, scanner setup, or architecture patterns are added or modified, update the owning canonical document in the **exact same session/turn**: `AGENTS.md` for cross-agent policy, `docs/scanner_setup.md` for scanner setup, `docs/gcp_deployment_guide.md` for deployment operations, and `README.md` for user-facing quickstart or verification instructions.
-  - `.cursorrules` and `.github/copilot-instructions.md` are compatibility pointers only. Do not mirror policy blocks into them or create parallel sources of truth.
   - **Zero Stale Information Policy**: Never hardcode specific numbers — test counts, rule counts, score values, or tool version strings — in documentation. Use dynamic badges and auto-generated images (`scorecard.png`) instead.
 
 ### 3. Desloppify Codebase Health & Sensor Audit
 
-- Run `desloppify scan` to audit structural complexity, responsibility cohesion, dependency cycles, duplicate logic, and code health metrics. Use `.agents/skills/desloppify/SKILL.md` for scan triage; repository rules override generic scanner workflows.
+- Run `desloppify scan --badge-path docs/scorecard.png` to audit structural complexity, responsibility cohesion, dependency cycles, duplicate logic, and code health metrics while regenerating the tracked scorecard. Use `.agents/skills/desloppify/SKILL.md` for scan triage; repository rules override generic scanner workflows.
 - Use the generated `docs/scorecard.png` as the source of truth for health status. Runtime setup, scorecard-generation requirements, and scan-state reset boundaries are owned by `docs/scanner_setup.md`.
 
 ### 4. Automated Cloud SAST & Quality Gate (SonarCloud & Semgrep)
 
-- Once `run_checks.sh` passes locally and the user approves remote pushing, push to `origin main` or open a PR.
+- Once `run_checks.sh` passes locally and the user approves remote delivery, push a topic branch and open an auto-merge PR. Direct pushes to protected `main` are expected to be rejected because required commit-status checks cannot exist before the ref update.
 - The 2-phase GitHub Actions pipeline will automatically trigger:
      1. Pre-Scan Validation — blocking Hadolint + shell script syntax check
      2. Shift-Left Security — runs Ruff, ESLint, strict Sonar-aligned YAML linting, AST-Grep regex rules, Semgrep, Bandit, and tests with coverage.
@@ -107,19 +106,21 @@ explicitly before applying them.
   - Keep CI security scanners such as Semgrep in an isolated virtual environment when their dependency graph differs from the application runtime; install application checks from the committed `uv.lock` and keep the scan blocking.
   - Pin every GitHub Action to a full commit SHA, retaining the reviewed release tag only as an adjacent comment.
 
-Scanner setup and analyzer boundaries are maintained in `docs/scanner_setup.md`. Apply that document for SonarCloud authentication and scope, IDE connected mode, MCP supply-chain constraints, Semgrep parity, Desloppify runtime setup, and secrets-before-read handling. Do not duplicate those details here or in compatibility instruction files.
+Scanner setup and analyzer boundaries are maintained in `docs/scanner_setup.md`. Apply that document for SonarCloud authentication and scope, IDE connected mode, MCP supply-chain constraints, Semgrep parity, Desloppify runtime setup, and secrets-before-read handling. Do not duplicate those details here.
 
 ### 4.1 Native GitHub Auto-Merge & PR Creation Protocol
 
-- The repository is configured with `allow_auto_merge = true` and `allow_update_branch = true` alongside strict required status checks (`required_status_checks.strict = true`).
+- The repository is configured with `allow_auto_merge = true` and `allow_update_branch = true` alongside strict required status checks (`required_status_checks.strict = true`), required conversation resolution, and linear history.
 - The auto-sync workflow must set `GH_REPO` to the current repository before invoking `gh`, compare each PR base SHA with its target branch, and fail visibly on refresh, conflict, or auto-merge errors. A green lifecycle job is evidence that it acted, not merely that its shell script exited.
-- When the user commands opening a Pull Request, use the GitHub CLI with `--auto --squash --delete-branch`:
+- When the user commands opening a Pull Request, create it with the GitHub CLI and then enable native auto-merge as a separate merge operation; `gh pr create` does not accept merge-strategy flags:
 
   ```bash
-  gh pr create --title "<type>(<scope>): <description>" --body "<summary>" --auto --squash --delete-branch
+  gh pr create --title "<type>(<scope>): <description>" --body "<summary>"
+  gh pr merge --auto --squash --delete-branch
   ```
 
-- GitHub will automatically keep the PR branch synchronized with `main` and execute the squash-merge as soon as all checks pass.
+- GitHub will automatically keep the PR branch synchronized with `main` and execute the squash-merge only when required checks pass and required conversations are resolved. Green checks alone are insufficient when the merge state remains blocked; inspect unresolved scanner/review threads and resolve only fixed findings or evidence-backed false positives with a technical reason.
+- After a squash auto-merge, fetch and synchronize local `main` from `origin/main` before new work. Squash merges can make pre-merge commits patch-equivalent without making them ancestors; preserve uncommitted drift and verify there are no unique local patches before resetting or rebasing a diverged local branch.
 
 ### 5. Local-First Review & No Unsolicited Remote Pushing
 
@@ -174,7 +175,7 @@ Scanner setup and analyzer boundaries are maintained in `docs/scanner_setup.md`.
 ### 8. Proper Tooling Utilization & Multi-MCP Triage Protocols
 
 - Prefer deep programmatic inspection, sequential reasoning, and MCP-grounded evidence over speculative diagnostics when the relevant integration is available.
-- Deployment diagnostic MCP capabilities are cataloged in `docs/gcp_deployment_guide.md`; Sonar MCP usage and analyzer boundaries are owned by `.github/instructions/sonarqube_mcp.instructions.md` and `docs/scanner_setup.md`. Do not mirror those catalogs or setup details here.
+- Deployment diagnostic MCP capabilities are cataloged in `docs/gcp_deployment_guide.md`; Sonar MCP usage and analyzer boundaries are owned by `docs/scanner_setup.md`. Do not mirror those catalogs or setup details here.
 - Accumulate fixes and improvements locally on working branches; avoid opening small, incremental PRs.
 - Verify full passes locally via `bash run_checks.sh` and only bundle cohesive batches into a single PR when all related issues in a turn or feature milestone are completely resolved.
 
@@ -229,7 +230,7 @@ Scanner setup and analyzer boundaries are maintained in `docs/scanner_setup.md`.
 - Return-value convention: `None` for scalar "not found"/failure lookups, empty collections for list/dict results, `bool` for fallible writes whose callers must observe failure (e.g. `MonthlySpendLog.add_cost`). Do not introduce new sentinel types without updating this rule.
 - God-module growth rule: `views/`, `surreal_db.py`, `extractor/tasks/__init__.py`, and `extractor/llm/llm_gateway.py` are known multi-responsibility hubs. New cross-cutting features (new task types, provider paths, view sections, spend/audit concerns) MUST land in a sibling satellite module rather than extending these files; revisit extraction when any hub exceeds ~4000 LOC or accumulates an unrelated second responsibility.
 - HTTP client convention: `httpx` is the app-code HTTP client (already a dependency; used by `extractor.llm` transport/routing, `llm_pricing`, `surreal_db`). `urllib.request` is retained only where a stdlib-only path is required (e.g. the Supabase auth backend and deployment probes that must run before app deps are importable); do not add new `urllib.request` call sites in ordinary app code.
-- `scripts/` layout: the directory intentionally mixes two invocation contexts in one flat namespace — read-only CI/local gates (`check_*.py`, `verify_*.py`, invoked by `run_checks.sh`, `.githooks/`, and workflows) versus environment-mutating ops (`init_surreal.py`, `migrate_surreal_namespace.py`, `normalize_system_settings.py --apply`, `entrypoint.py`, `update_docs.py`, `gcp-diagnostics.sh`, `verify-pipeline.sh`). Treat every `check_*`/`verify_*` script as a safe gate and every other script as a production-touching op requiring the deployment-approval rules above; new ops scripts must state their blast radius in their docstring.
+- `scripts/` layout: the directory intentionally mixes two invocation contexts in one flat namespace — read-only CI/local gates (`check_*.py`, `verify_*.py`, invoked by `run_checks.sh`, `.githooks/`, and workflows) versus environment-mutating ops (`init_surreal.py`, `migrate_surreal_namespace.py`, `normalize_system_settings.py --apply`, `entrypoint.py`, `update_docs.py`, `gcp-diagnostics.sh`). Treat every `check_*`/`verify_*` script as a safe gate and every other script as a production-touching op requiring the deployment-approval rules above; new ops scripts must state their blast radius in their docstring. `verify-pipeline.sh` is a frozen compatibility shim outside both groups, not a script to extend or document.
 - Semi-public test seams: tests deliberately patch `extractor.surreal_db.run`, `extractor.surreal_db.first_result`, `extractor.surreal_db.AsyncSurreal`, `extractor.tasks.cloud_tasks._get_tasks_client`, and `extractor.tasks.cloud_tasks._persist_document_task` to intercept the RPC/queue transport, and read/clear `extractor.surreal.surreal_offline_store.offline_*` dicts to seed offline state. These names are a test contract: prefer patching the public facade API first; rename a seam only as a deliberate breaking change that updates all patch sites in the same commit. New tests should target public APIs and reserve `_`-name patches for cases that verify SQL/param construction.
 - Tenant-identity naming: the Supabase Auth subject UUID is one identity, but parameter names follow the schema field they bind — `user_id`/`owner_id` kwargs feed SurrealQL `$user_id`/`$owner_id` params and `uploaded_by_id` in the offline ORM leg, while `actor_id` names the resolved identity at the view/service boundary (`get_request_actor_id`). Do not unify these names without renaming the underlying schema fields; see `extractor/tenant_scope.py`.
 

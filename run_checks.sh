@@ -78,6 +78,65 @@ if [[ -d "${HOME}/.surrealdb" ]]; then
     export PATH="${HOME}/.surrealdb:${PATH}"
 fi
 
+verify_semgrep_ci_parity() {
+    local ci_requirement ci_version local_version
+    if ! command -v semgrep &> /dev/null; then
+        echo -e "${RED}✗ Semgrep is required for static application security analysis.${NC}" >&2
+        exit 1
+    fi
+    ci_requirement=$(grep -Eo 'semgrep==[0-9]+\.[0-9]+\.[0-9]+' .github/workflows/ci.yml | head -n 1 || true)
+    if [[ -z "$ci_requirement" ]]; then
+        echo -e "${RED}✗ Could not derive the pinned CI Semgrep version from .github/workflows/ci.yml.${NC}" >&2
+        exit 1
+    fi
+    ci_version="${ci_requirement#semgrep==}"
+    local_version=$(semgrep --version 2>/dev/null | tail -n 1)
+    if [[ "$local_version" != "$ci_version" ]]; then
+        echo -e "${RED}✗ Local Semgrep $local_version does not match the pinned CI version $ci_version.${NC}" >&2
+        echo "  Align it with: uv tool install --force 'semgrep==$ci_version'" >&2
+        exit 1
+    fi
+}
+
+verify_ast_grep_ci_parity() {
+    local ci_requirement ci_version local_version
+    if ! command -v ast-grep &> /dev/null; then
+        echo -e "${RED}✗ ast-grep is required for repository pattern checks.${NC}" >&2
+        exit 1
+    fi
+    ci_requirement=$(grep -Eo '@ast-grep/cli@[0-9]+\.[0-9]+\.[0-9]+' .github/workflows/ci.yml | head -n 1 || true)
+    if [[ -z "$ci_requirement" ]]; then
+        echo -e "${RED}✗ Could not derive the pinned CI ast-grep version from .github/workflows/ci.yml.${NC}" >&2
+        exit 1
+    fi
+    ci_version="${ci_requirement##*@}"
+    local_version=$(ast-grep --version 2>/dev/null | awk 'NR == 1 {print $2}')
+    if [[ "$local_version" != "$ci_version" ]]; then
+        echo -e "${RED}✗ Local ast-grep $local_version does not match the pinned CI version $ci_version.${NC}" >&2
+        echo "  Align it with: npm install -g --ignore-scripts '@ast-grep/cli@$ci_version'" >&2
+        exit 1
+    fi
+}
+
+verify_surreal_ci_parity() {
+    local ci_version local_version
+    if ! command -v surreal &> /dev/null || ! surreal version &> /dev/null; then
+        echo -e "${RED}✗ SurrealDB CLI is required for SurrealQL validation.${NC}" >&2
+        exit 1
+    fi
+    ci_version=$(grep -Eo 'download\.surrealdb\.com/v[0-9]+\.[0-9]+\.[0-9]+' .github/workflows/ci.yml | head -n 1 | sed 's|.*/v||')
+    if [[ -z "$ci_version" ]]; then
+        echo -e "${RED}✗ Could not derive the pinned CI SurrealDB version from .github/workflows/ci.yml.${NC}" >&2
+        exit 1
+    fi
+    local_version=$(surreal version 2>/dev/null | awk 'NR == 1 {print $1}')
+    if [[ "$local_version" != "$ci_version" ]]; then
+        echo -e "${RED}✗ Local SurrealDB CLI $local_version does not match the pinned CI version $ci_version.${NC}" >&2
+        echo "  Align it with the pinned SurrealDB artifact in .github/workflows/ci.yml." >&2
+        exit 1
+    fi
+}
+
 if [[ "$DOCS_ONLY" != true ]]; then
     for REQUIRED_TOOL in markdownlint yamllint hadolint shellcheck ast-grep semgrep; do
         if ! command -v "$REQUIRED_TOOL" &> /dev/null; then
@@ -90,6 +149,9 @@ if [[ "$DOCS_ONLY" != true ]]; then
         echo -e "${RED}✗ mypy is required for static type checking.${NC}" >&2
         exit 1
     fi
+    verify_semgrep_ci_parity
+    verify_ast_grep_ci_parity
+    verify_surreal_ci_parity
 fi
 
 if [[ "$DOCS_ONLY" = true ]]; then
@@ -159,10 +221,8 @@ if [[ "$DOCS_ONLY" = true ]]; then
 
     CHANGED_SAST=$(echo "$CHANGED_FILES" | grep -E '\.(py|js|html|ya?ml)$' || true)
     if [[ -n "$CHANGED_SAST" ]]; then
-        if ! command -v semgrep &> /dev/null || ! command -v ast-grep &> /dev/null; then
-            echo -e "${RED}✗ Semgrep and ast-grep are required for changed security-sensitive files.${NC}" >&2
-            exit 1
-        fi
+        verify_ast_grep_ci_parity
+        verify_semgrep_ci_parity
         echo -e "${YELLOW}[Diff Audit] Running Semgrep and AST-Grep security rules on changed files...${NC}"
         # shellcheck disable=SC2086  # intentional word-splitting: CHANGED_SAST holds space-separated filenames
         semgrep scan --config=auto --quiet --error $CHANGED_SAST
@@ -222,10 +282,7 @@ if [[ "$DOCS_ONLY" = true ]]; then
     # Filter changed SurrealQL files
     CHANGED_SURQL=$(echo "$CHANGED_FILES" | grep -E '\.surql$' || true)
     if [[ -n "$CHANGED_SURQL" ]]; then
-        if ! command -v surreal &> /dev/null || ! surreal version &> /dev/null; then
-            echo -e "${RED}✗ SurrealDB CLI is required for changed SurrealQL files.${NC}" >&2
-            exit 1
-        fi
+        verify_surreal_ci_parity
         echo -e "${YELLOW}[Diff Audit] Validating changed SurrealQL files...${NC}"
         # shellcheck disable=SC2086  # intentional word-splitting: CHANGED_SURQL holds space-separated filenames
         surreal validate $CHANGED_SURQL 2>&1 || exit 1
@@ -264,7 +321,7 @@ if [[ "$DOCS_ONLY" = true ]]; then
 
     "$PYTHON_BIN" scripts/update_docs.py || exit 1
     echo -e "${GREEN}======================================================================${NC}"
-    echo -e "${GREEN} ✅ DIFFERENTIAL FAST VERIFICATION PASSED CLEANLY (<0.3s)!           ${NC}"
+    echo -e "${GREEN} ✅ DIFFERENTIAL FAST VERIFICATION PASSED CLEANLY!                  ${NC}"
     echo -e "${GREEN}======================================================================${NC}"
     exit 0
 fi
@@ -278,7 +335,7 @@ if [[ "$AUTOFIX" = true ]]; then
         "$PYTHON_BIN" -m ruff format . || true
     fi
     if command -v markdownlint &> /dev/null; then
-        markdownlint --fix README.md docs/gcp_deployment_guide.md docs/scanner_setup.md AGENTS.md .cursorrules .github/copilot-instructions.md 2>/dev/null || true
+        markdownlint --fix README.md docs/gcp_deployment_guide.md docs/scanner_setup.md AGENTS.md 2>/dev/null || true
     fi
     if command -v yamllint &> /dev/null; then
         yamllint infra/gcp/service.yaml infra/gcp/service-worker.yaml infra/gcp/cloudbuild.yaml bandit.yaml .coderabbit.yaml .github/workflows/*.yml .github/dependabot.yml 2>/dev/null || true
@@ -356,10 +413,7 @@ else
 fi
 
 echo -e "\n${YELLOW}[SurrealQL] Validating SurrealQL schema syntax (surreal validate)...${NC}"
-if ! command -v surreal &> /dev/null || ! surreal version &> /dev/null; then
-    echo -e "${RED}✗ SurrealDB CLI is required for SurrealQL validation.${NC}" >&2
-    exit 1
-fi
+verify_surreal_ci_parity
 mapfile -t SURQL_FILES < <(find . -name "*.surql" -not -path "./.git/*" -not -path "./.venv/*" -not -path "./node_modules/*" 2>/dev/null)
 if (( ${#SURQL_FILES[@]} > 0 )); then
     if surreal validate "${SURQL_FILES[@]}" 2>&1; then

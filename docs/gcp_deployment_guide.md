@@ -27,9 +27,8 @@ Before a deployment that changes the `system_settings` contract, run `python scr
 
 Use `bash run_checks.sh` for local delivery verification. Required linters,
 type checks, and security scanners must fail closed when missing; skipped tools
-do not constitute a successful gate. The retained
-`scripts/verify-pipeline.sh` command only delegates to that gate for backward
-compatibility; it performs no Git synchronization, remote scan, or deployment.
+do not constitute a successful gate. Do not document or automate alternate
+verification entrypoints.
 GitHub Actions pin a supported Ubuntu LTS runner label and install a versioned
 SurrealDB CLI; SurrealQL validation is blocking, so a missing validator or
 invalid schema stops the build. Pulumi requires the computed semantic release
@@ -393,7 +392,9 @@ GitHub Action dependencies are pinned to reviewed commit SHAs, preventing a muta
 The PR lifecycle workflow uses the repository identity explicitly when it refreshes
 open branches after a `main` merge. It compares the PR base SHA to its target
 branch before updating, enables squash auto-merge only for a mergeable PR, and
-fails visibly if GitHub cannot refresh the branch or enable auto-merge.
+fails visibly if GitHub cannot refresh the branch or enable auto-merge. Branch
+protection also requires conversation resolution, so green checks do not complete
+the merge while unresolved scanner or review threads remain.
 
 ```surrealql
 -- ── 1. documents ─────────────────────────────────────────────

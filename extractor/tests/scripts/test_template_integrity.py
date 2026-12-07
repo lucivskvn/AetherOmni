@@ -79,6 +79,13 @@ class TemplateIntegrityTestCase(TestCase):
         match = SRC_ATTR_PATTERN.search(attrs)
         self.assertIsNone(match, "data-src attribute should not match external script src pattern")
 
+    def test_service_unavailable_icon_uses_high_contrast_dark_surface(self):
+        content = (self.templates_dir / "extractor" / "service_unavailable.html").read_text(encoding="utf-8")
+        icon_block = re.search(r"\.error-icon-wrapper\s*\{(?P<body>.*?)\}", content, re.DOTALL)
+        self.assertIsNotNone(icon_block)
+        self.assertIn("background-color: #172033;", icon_block.group("body"))
+        self.assertIn("color: #fde68a;", icon_block.group("body"))
+
     def test_recovery_token_is_not_persisted_in_web_storage(self):
         for name in ("extractor/login.html", "extractor/reset_password_confirm.html"):
             content = (self.templates_dir / name).read_text(encoding="utf-8")
