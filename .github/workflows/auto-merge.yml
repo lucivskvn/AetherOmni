@@ -1,10 +1,10 @@
-name: Automated PR Auto-Merge & Branch Cleanup
+name: PR Mergeability Guard
 
 # Safety note:
-# This workflow intentionally preserves its historical workflow/job names because
-# branch protection may require that check context. Its behavior is read-only.
-# PR synchronization, conversation handling, merging, and branch pruning are
-# performed sequentially by the repository's monitored merge process.
+# This workflow is intentionally read-only. It does not update branches, merge
+# pull requests, resolve conversations, or prune refs. The filename is retained
+# for compatibility with existing operational references, but workflow and job
+# names must describe the actual guard behavior.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -25,8 +25,7 @@ concurrency:
 
 jobs:
   manage-pr-lifecycle:
-    # Keep this name stable for branch-protection check compatibility.
-    name: Auto-Sync, Conflict Guard & Auto-Merge
+    name: PR Mergeability Guard
     # pull_request_review does not support a branches filter, so scope it here.
     if: github.event_name != 'pull_request_review' || contains(fromJSON('["main", "next"]'), github.event.pull_request.base.ref)
     runs-on: ubuntu-24.04
