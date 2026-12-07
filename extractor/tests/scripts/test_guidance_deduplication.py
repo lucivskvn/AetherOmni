@@ -13,15 +13,6 @@ def read(relative_path: str) -> str:
 
 
 class GuidanceDeduplicationTestCase(SimpleTestCase):
-    def test_compatibility_instruction_files_are_pointers(self):
-        for relative_path in (".cursorrules", ".github/copilot-instructions.md"):
-            text = read(relative_path)
-            self.assertIn("AGENTS.md", text)
-            self.assertIn("docs/scanner_setup.md", text)
-            self.assertLess(len(text.splitlines()), 30, relative_path)
-            self.assertNotIn("Runtime reliability contracts", text)
-            self.assertNotIn("MANDATORY WORKFLOW", text)
-
     def test_scanner_setup_is_single_canonical_reference(self):
         scanner_doc = read("docs/scanner_setup.md")
         self.assertIn("SonarCloud connection and analysis scope", scanner_doc)
@@ -31,7 +22,6 @@ class GuidanceDeduplicationTestCase(SimpleTestCase):
             "README.md",
             "docs/gcp_deployment_guide.md",
             ".agents/skills/aetheromni-delivery/SKILL.md",
-            ".github/instructions/sonarqube_mcp.instructions.md",
         ):
             self.assertIn("scanner_setup.md", read(relative_path), relative_path)
 
@@ -50,7 +40,6 @@ class GuidanceDeduplicationTestCase(SimpleTestCase):
             "README.md",
             "docs/gcp_deployment_guide.md",
             ".agents/skills/aetheromni-delivery/SKILL.md",
-            ".github/instructions/sonarqube_mcp.instructions.md",
         ):
             text = read(relative_path)
             if relative_path == "README.md":

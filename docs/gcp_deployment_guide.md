@@ -393,7 +393,9 @@ GitHub Action dependencies are pinned to reviewed commit SHAs, preventing a muta
 The PR lifecycle workflow uses the repository identity explicitly when it refreshes
 open branches after a `main` merge. It compares the PR base SHA to its target
 branch before updating, enables squash auto-merge only for a mergeable PR, and
-fails visibly if GitHub cannot refresh the branch or enable auto-merge.
+fails visibly if GitHub cannot refresh the branch or enable auto-merge. Branch
+protection also requires conversation resolution, so green checks do not complete
+the merge while unresolved scanner or review threads remain.
 
 ```surrealql
 -- ── 1. documents ─────────────────────────────────────────────

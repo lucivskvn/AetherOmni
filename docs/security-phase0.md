@@ -85,8 +85,12 @@ exists before building, using the same project-derived names as Pulumi.
 
 - Supabase Auth subject UUID is the tenant key for documents, RAG, exports,
   and rate limits; production sessions missing the subject are invalidated
-  rather than falling back to Django/SQLite IDs.
-  rate limits; Django integer IDs are offline-only.
+  rather than falling back to Django/SQLite IDs. Django integer IDs are
+  offline-only.
+- JSON request-boundary parsers enforce the shared deterministic
+  container-depth budget before `json.loads`. Deeply nested hostile payloads
+  fail consistently instead of depending on the process C-stack recursion
+  limit.
 - `ADMIN_EMAIL` is the only administrative authority; Supabase app metadata
   never grants Django superuser.
 - Credential inputs are never rendered for deployment-managed secrets.
@@ -117,10 +121,13 @@ exists before building, using the same project-derived names as Pulumi.
 
 ```bash
 python3 scripts/check_security_boundaries.py   # static boundary assertions
+python3 scripts/check_reliability_contracts.py  # JSON parser and reliability assertions
 bash run_checks.sh                              # canonical full gate
 ```
 
-The checker asserts the invariants above directly against
-`infra/pulumi/components.py`, `infra/pulumi/__main__.py`,
-`infra/gcp/service*.yaml`, `infra/gcp/cloudbuild.yaml`,
-`extractor/surreal_db.py`, and `core/settings.py`.
+The security checker asserts the IAM, bucket, transport, and deployment
+invariants above directly against `infra/pulumi/components.py`,
+`infra/pulumi/__main__.py`, `infra/gcp/service*.yaml`,
+`infra/gcp/cloudbuild.yaml`, `extractor/surreal_db.py`, and
+`core/settings.py`. The reliability checker independently enforces the shared
+JSON-depth guard at the view, Cloud Tasks, and Eventarc parser boundaries.

@@ -83,7 +83,6 @@ explicitly before applying them.
 
 - **STRICT NON-STALE CONTINUITY MANDATE**:
   - Whenever linters, cognitive complexity rules, Python/JS versions, workflow steps, scanner setup, or architecture patterns are added or modified, update the owning canonical document in the **exact same session/turn**: `AGENTS.md` for cross-agent policy, `docs/scanner_setup.md` for scanner setup, `docs/gcp_deployment_guide.md` for deployment operations, and `README.md` for user-facing quickstart or verification instructions.
-  - `.cursorrules` and `.github/copilot-instructions.md` are compatibility pointers only. Do not mirror policy blocks into them or create parallel sources of truth.
   - **Zero Stale Information Policy**: Never hardcode specific numbers — test counts, rule counts, score values, or tool version strings — in documentation. Use dynamic badges and auto-generated images (`scorecard.png`) instead.
 
 ### 3. Desloppify Codebase Health & Sensor Audit
@@ -107,11 +106,11 @@ explicitly before applying them.
   - Keep CI security scanners such as Semgrep in an isolated virtual environment when their dependency graph differs from the application runtime; install application checks from the committed `uv.lock` and keep the scan blocking.
   - Pin every GitHub Action to a full commit SHA, retaining the reviewed release tag only as an adjacent comment.
 
-Scanner setup and analyzer boundaries are maintained in `docs/scanner_setup.md`. Apply that document for SonarCloud authentication and scope, IDE connected mode, MCP supply-chain constraints, Semgrep parity, Desloppify runtime setup, and secrets-before-read handling. Do not duplicate those details here or in compatibility instruction files.
+Scanner setup and analyzer boundaries are maintained in `docs/scanner_setup.md`. Apply that document for SonarCloud authentication and scope, IDE connected mode, MCP supply-chain constraints, Semgrep parity, Desloppify runtime setup, and secrets-before-read handling. Do not duplicate those details here.
 
 ### 4.1 Native GitHub Auto-Merge & PR Creation Protocol
 
-- The repository is configured with `allow_auto_merge = true` and `allow_update_branch = true` alongside strict required status checks (`required_status_checks.strict = true`).
+- The repository is configured with `allow_auto_merge = true` and `allow_update_branch = true` alongside strict required status checks (`required_status_checks.strict = true`), required conversation resolution, and linear history.
 - The auto-sync workflow must set `GH_REPO` to the current repository before invoking `gh`, compare each PR base SHA with its target branch, and fail visibly on refresh, conflict, or auto-merge errors. A green lifecycle job is evidence that it acted, not merely that its shell script exited.
 - When the user commands opening a Pull Request, use the GitHub CLI with `--auto --squash --delete-branch`:
 
@@ -119,7 +118,8 @@ Scanner setup and analyzer boundaries are maintained in `docs/scanner_setup.md`.
   gh pr create --title "<type>(<scope>): <description>" --body "<summary>" --auto --squash --delete-branch
   ```
 
-- GitHub will automatically keep the PR branch synchronized with `main` and execute the squash-merge as soon as all checks pass.
+- GitHub will automatically keep the PR branch synchronized with `main` and execute the squash-merge only when required checks pass and required conversations are resolved. Green checks alone are insufficient when the merge state remains blocked; inspect unresolved scanner/review threads and resolve only fixed findings or evidence-backed false positives with a technical reason.
+- After a squash auto-merge, fetch and synchronize local `main` from `origin/main` before new work. Squash merges can make pre-merge commits patch-equivalent without making them ancestors; preserve uncommitted drift and verify there are no unique local patches before resetting or rebasing a diverged local branch.
 
 ### 5. Local-First Review & No Unsolicited Remote Pushing
 
@@ -174,7 +174,7 @@ Scanner setup and analyzer boundaries are maintained in `docs/scanner_setup.md`.
 ### 8. Proper Tooling Utilization & Multi-MCP Triage Protocols
 
 - Prefer deep programmatic inspection, sequential reasoning, and MCP-grounded evidence over speculative diagnostics when the relevant integration is available.
-- Deployment diagnostic MCP capabilities are cataloged in `docs/gcp_deployment_guide.md`; Sonar MCP usage and analyzer boundaries are owned by `.github/instructions/sonarqube_mcp.instructions.md` and `docs/scanner_setup.md`. Do not mirror those catalogs or setup details here.
+- Deployment diagnostic MCP capabilities are cataloged in `docs/gcp_deployment_guide.md`; Sonar MCP usage and analyzer boundaries are owned by `docs/scanner_setup.md`. Do not mirror those catalogs or setup details here.
 - Accumulate fixes and improvements locally on working branches; avoid opening small, incremental PRs.
 - Verify full passes locally via `bash run_checks.sh` and only bundle cohesive batches into a single PR when all related issues in a turn or feature milestone are completely resolved.
 

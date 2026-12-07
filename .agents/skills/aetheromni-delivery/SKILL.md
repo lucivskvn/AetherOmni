@@ -1,6 +1,6 @@
 ---
 name: aetheromni-delivery
-description: Safely deliver, diagnose, or plan AetherOmni changes across local checks, GitHub Actions, SonarCloud, Supabase Auth, Cloud Build, Cloud Run, release versions, and planned Sentry/Pulumi work. Use for any AetherOmni implementation, CI failure, security finding, deployment, production incident, or roadmap task.
+description: Safely deliver, diagnose, or plan AetherOmni changes across local checks, GitHub Actions, SonarCloud, Supabase Auth, Cloud Build, Cloud Run, release versions, and Sentry/Pulumi delivery. Use for any AetherOmni implementation, CI failure, security finding, deployment, production incident, or roadmap task.
 ---
 
 # AetherOmni Delivery
@@ -20,14 +20,22 @@ is the cross-agent source of truth.
 4. On GitHub, treat the Actions summary as the agent hand-off: resolve the
    failing job and logs before changing code. Sonar failures must be visible as
    a failed check, not only in the Sonar dashboard.
-5. Compute the release version before Sonar analysis and Cloud Build. Do not
+5. Before declaring auto-merge ready, inspect the merge state beyond green
+   checks. Required conversation resolution can block merging; audit unresolved
+   scanner/review threads and resolve only fixed findings or evidence-backed
+   false positives.
+6. After a squash auto-merge, fetch `origin` and synchronize local `main`
+   before new work. Pre-squash branch commits may be patch-equivalent without
+   being ancestors; preserve uncommitted drift and verify that no unique local
+   patches exist before resetting or rebasing a diverged branch.
+7. Compute the release version before Sonar analysis and Cloud Build. Do not
    manually edit the release version or restore a `latest` deployment fallback.
-6. Diagnose Cloud Run with `bash scripts/gcp-diagnostics.sh --service all`.
+8. Diagnose Cloud Run with `bash scripts/gcp-diagnostics.sh --service all`.
    It is read-only; never retrieve or print secret values.
 
 ## Security and platform boundaries
 
-- Use Supabase for interactive authentication. Verify OAuth, Passkey, session,
+- Use Supabase for interactive authentication. Verify OAuth, session,
   redirect, and CSRF changes with focused tests plus the full gate.
 - Keep application credentials in GCP Secret Manager. Do not add credentials to
   `.env` examples, GitHub Actions output, logs, or tracked manifests.

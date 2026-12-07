@@ -197,7 +197,7 @@ def get_health_scores() -> dict[str, str]:
             import subprocess  # nosec B404
 
             subprocess.run(  # nosec B607 B603
-                ["desloppify", "scan"],
+                ["desloppify", "scan", "--badge-path", "docs/scorecard.png"],
                 cwd=ROOT,
                 capture_output=True,
                 timeout=30,
