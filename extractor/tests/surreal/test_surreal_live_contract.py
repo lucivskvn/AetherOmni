@@ -238,6 +238,38 @@ class SurrealLiveContractTests(SimpleTestCase):
         ]
         self.assertEqual(linked_ids, [owned_anchor])
 
+    def test_attempt_create_increments_fsrs_reps_once_and_rating_update_does_not(self) -> None:
+        item_id = f"item-{uuid.uuid4().hex[:8]}"
+        session_id = f"sess-{uuid.uuid4().hex[:8]}"
+        self._insert(
+            "exam_item",
+            {
+                "item_id": item_id,
+                "owner_id": self.owner_a,
+                "stem": "2+2?",
+                "correct_answer": "4",
+            },
+        )
+        self.assertTrue(
+            sdb.record_attempt(
+                sdb.ExamAttempt(
+                    attempt_id=f"att-{uuid.uuid4().hex[:8]}",
+                    session_id=session_id,
+                    item_id=item_id,
+                    owner_id=self.owner_a,
+                    is_correct=True,
+                    rating=3,
+                )
+            )
+        )
+        rows = sdb.first_result(sdb.run("SELECT fsrs_reps FROM exam_item WHERE item_id = $iid;", {"iid": item_id}))
+        self.assertEqual(rows[0]["fsrs_reps"], 1)
+        self.assertTrue(
+            sdb.update_attempt_rating(session_id=session_id, item_id=item_id, owner_id=self.owner_a, rating=4)
+        )
+        rows = sdb.first_result(sdb.run("SELECT fsrs_reps FROM exam_item WHERE item_id = $iid;", {"iid": item_id}))
+        self.assertEqual(rows[0]["fsrs_reps"], 1)
+
     def test_update_attempt_rating_owner_fencing(self) -> None:
         item_id = f"item-{uuid.uuid4().hex[:8]}"
         session_id = f"sess-{uuid.uuid4().hex[:8]}"

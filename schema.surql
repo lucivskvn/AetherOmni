@@ -396,7 +396,7 @@ DEFINE INDEX IF NOT EXISTS idx_attempt_session_item ON attempt FIELDS session_id
 
 -- Auto-update FSRS stability, difficulty, and next due date when an attempt is recorded or self-rated.
 -- Computes from pre_stability / pre_difficulty when present so UPDATE self-ratings remain idempotent.
-DEFINE EVENT IF NOT EXISTS evt_attempt_fsrs_update ON attempt WHEN $event IN ["CREATE", "UPDATE"] THEN {
+DEFINE EVENT OVERWRITE evt_attempt_fsrs_update ON attempt WHEN $event IN ["CREATE", "UPDATE"] THEN {
     LET $item = (SELECT fsrs_stability, fsrs_difficulty FROM exam_item WHERE item_id = $after.item_id AND owner_id = $after.owner_id LIMIT 1)[0];
     IF $item != NONE {
         LET $base_stability = $after.pre_stability ?? $item.fsrs_stability ?? 1.0;
@@ -416,6 +416,7 @@ DEFINE EVENT IF NOT EXISTS evt_attempt_fsrs_update ON attempt WHEN $event IN ["C
         UPDATE exam_item SET
             fsrs_stability = $next_stability,
             fsrs_difficulty = $next_difficulty,
+            fsrs_reps += IF $event = "CREATE" THEN 1 ELSE 0 END,
             fsrs_due_at = time::now() + type::duration(string::concat(<string> $interval_days, "d"))
         WHERE item_id = $after.item_id AND owner_id = $after.owner_id;
     };
