@@ -340,6 +340,7 @@
             { val: 4, text: '4 Easy' },
         ];
         const ratingBtns = [];
+        let ratingRequestInFlight = false;
         ratings.forEach((rt) => {
             const btn = document.createElement('button');
             btn.type = 'button';
@@ -348,8 +349,10 @@
             btn.setAttribute('aria-pressed', 'false');
             ratingBtns.push(btn);
             btn.addEventListener('click', async () => {
-                if (!rateUrl || !sessionId) return;
-                btn.disabled = true;
+                if (!rateUrl || !sessionId || ratingRequestInFlight) return;
+                ratingRequestInFlight = true;
+                ratingBtns.forEach((b) => { b.disabled = true; });
+                bar.setAttribute('aria-busy', 'true');
                 try {
                     const resp = await fetch(rateUrl, {
                         method: 'POST',
@@ -363,7 +366,9 @@
                     console.error('Failed to update FSRS rating:', err);
                     status.textContent = 'Could not update FSRS rating.';
                 } finally {
-                    btn.disabled = false;
+                    ratingRequestInFlight = false;
+                    ratingBtns.forEach((b) => { b.disabled = false; });
+                    bar.removeAttribute('aria-busy');
                 }
             });
             bar.appendChild(btn);

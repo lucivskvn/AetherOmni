@@ -8,6 +8,14 @@ from extractor.surreal import surreal_offline_store
 
 
 class QuizStudioTests(SimpleTestCase):
+    def test_evidence_signed_url_is_generation_pinned(self):
+        with patch("extractor.gcs.generate_v4_signed_url", return_value="https://signed") as mock_sign:
+            card = quiz_studio._build_evidence_card(
+                {"anchor_id": "a1", "gcs_uri": "gs://bucket/doc.pdf", "gcs_generation": 123, "quote": "q"}
+            )
+        self.assertEqual(card["signed_url"], "https://signed")
+        mock_sign.assert_called_once_with("gs://bucket/doc.pdf", generation=123)
+
     def test_generate_quiz_items_persists_hints_rationales_and_mandatory_anchors(self):
         fake_crystals = [
             {
@@ -59,6 +67,45 @@ class QuizStudioTests(SimpleTestCase):
         self.assertEqual(items[0]["hint"], "Look at the lower scaling bound.")
         self.assertEqual(items[0]["anchor_ids"], ["anc-1"])
         mock_save.assert_called_once()
+
+    def test_generate_quiz_canonicalizes_llm_answer_keys_to_choice_text(self):
+        llm_payload = {
+            "items": [
+                {
+                    "topic": "Scaling",
+                    "item_format": "MCQ",
+                    "stem": "Which setting scales to zero?",
+                    "choices": ["Scale to zero", "Keep one warm", "Use four CPUs"],
+                    "correct_answer": "a",
+                    "anchor_ids": ["anc-1"],
+                },
+                {
+                    "topic": "Scaling",
+                    "item_format": "Multi-Select",
+                    "stem": "Which settings are valid?",
+                    "choices": ["Alpha mode", "Beta mode", "Gamma mode"],
+                    "correct_answer": ["A) Alpha mode", "gamma mode"],
+                    "anchor_ids": ["anc-1"],
+                },
+            ]
+        }
+        mock_response = MagicMock(text=json.dumps(llm_payload))
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = mock_response
+        crystals = [{"crystal_id": "cry-1", "anchor_ids": ["anc-1"]}]
+
+        with (
+            patch("extractor.llm.llm_stages.get_ocr_vertex_client", return_value=mock_client),
+            patch("extractor.surreal_db.save_exam_items", return_value=2),
+        ):
+            items = quiz_studio.generate_and_persist_quiz(
+                quiz_studio.QuizGenerationRequest(owner_id="u1", crystals=crystals, count=2, formats=["MCQ"])
+            )
+
+        self.assertEqual(items[0]["correct_answer"], "Scale to zero")
+        self.assertEqual(items[1]["correct_answer"], ["Alpha mode", "Gamma mode"])
+        prompt = mock_client.models.generate_content.call_args.kwargs["contents"][0]
+        self.assertIn("correct_answer must exactly match one or more choice strings", prompt)
 
     def test_generate_quiz_rejects_malformed_or_empty_llm_payloads(self):
         fake_crystals = [{"crystal_id": "cry-1", "anchor_ids": ["anc-1"]}]

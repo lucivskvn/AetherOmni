@@ -544,10 +544,13 @@ def extract_anchors_from_gcs_uri(
     *,
     dense_mode: bool = False,
     doc_slug: str = "",
+    access_uri: str | None = None,
 ) -> dict[str, Any]:
     """Zero-copy GCS URI extraction returning verbatim anchors with deterministic coordinates."""
     if not str(gcs_uri).startswith("gs://"):
         raise ValueError("gcs_uri must be a valid gs:// URI.")
+    if access_uri is not None and not str(access_uri).startswith("https://"):
+        raise ValueError("access_uri must use https transport.")
 
     client = get_ocr_vertex_client()
     if client is None:
@@ -559,7 +562,7 @@ def extract_anchors_from_gcs_uri(
         '{"title": str, "anchors": [{"quote": str, "page_num": int|null, '
         '"section_heading": str|null, "start_sec": float|null, "end_sec": float|null, "figure_id": str|null}]}.'
     )
-    part = types.Part.from_uri(file_uri=gcs_uri, mime_type=mime_type)
+    part = types.Part.from_uri(file_uri=access_uri or gcs_uri, mime_type=mime_type)
     config_kwargs: dict[str, Any] = {
         "temperature": 0.1,
         "response_mime_type": _llm.APPLICATION_JSON,

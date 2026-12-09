@@ -183,12 +183,16 @@ class ProvenanceIngestTests(TestCase):
                 "bucket": "korda-media",
                 "name": "raw/ephemeral/user-1/arch-spec/doc.pdf",
                 "contentType": "application/pdf",
+                "generation": "101",
             }
         ).encode("utf-8")
         request = self.factory.post("/internal/events/gcs-raw/", data=payload, content_type="application/json")
         view = eventarc_gcs.EventarcGCSRawView()
         with (
             patch.object(eventarc_gcs, "verify_oidc_token", return_value=True) as mock_oidc,
+            patch(
+                "extractor.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"
+            ) as mock_sign,
             patch("extractor.surreal_db.upsert_source") as mock_upsert,
             patch(
                 "extractor.llm.llm_stages.extract_anchors_from_gcs_uri",
@@ -203,7 +207,9 @@ class ProvenanceIngestTests(TestCase):
         self.assertEqual(data["anchors_created"], 1)
         self.assertEqual(len(mock_oidc.call_args[0]), 2)
         mock_upsert.assert_called_once()
+        mock_sign.assert_called_once_with("gs://korda-media/raw/ephemeral/user-1/arch-spec/doc.pdf", generation=101)
         mock_extract.assert_called_once()
+        self.assertEqual(mock_extract.call_args.kwargs["access_uri"], "https://storage.googleapis.com/signed")
         mock_create.assert_called_once()
 
     def test_eventarc_deeply_nested_json_rejected_as_invalid_payload(self):
@@ -247,12 +253,14 @@ class ProvenanceIngestTests(TestCase):
             "bucket": "test-bucket",
             "name": "raw/ephemeral/user1/slug1/doc.pdf",
             "contentType": "application/pdf",
+            "generation": "101",
         }
         ce_payload = {"type": "google.cloud.storage.object.v1.finalized", "data": inner}
         pubsub_payload = {"message": {"data": base64.b64encode(json.dumps(inner).encode("utf-8")).decode("ascii")}}
 
         with (
             override_settings(DEBUG=True, GS_BUCKET_NAME="test-bucket"),
+            patch("extractor.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"),
             patch("extractor.llm.llm_stages.extract_anchors_from_gcs_uri", return_value={"anchors": []}),
             patch("extractor.surreal_db.upsert_source", return_value={"source_id": "user1:slug1"}),
         ):
@@ -408,12 +416,14 @@ class ProvenanceIngestTests(TestCase):
             "bucket": "test-bucket",
             "name": "raw/latest/u99/spec/doc.pdf",
             "contentType": "application/pdf",
+            "generation": "101",
             "metadata": {"sha256": "sha-v2"},
         }
         with (
             override_settings(SURREALDB_OFFLINE=True),
             patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
             patch("extractor.eventarc_gcs._record_korda_spend") as mock_spend,
+            patch("extractor.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"),
             patch(
                 "extractor.llm.llm_stages.extract_anchors_from_gcs_uri",
                 return_value={
@@ -426,12 +436,60 @@ class ProvenanceIngestTests(TestCase):
             # A retry of the identical object (same gcs_uri + sha256) converges
             # on the existing version; new content is required to bump it.
             r2 = eventarc_gcs._digitalize_gcs_object(payload, "test-bucket", "raw/latest/u99/spec/doc.pdf")
-            payload_v3 = {**payload, "metadata": {"sha256": "sha-v3"}}
+            payload_v3 = {**payload, "generation": "102", "metadata": {"sha256": "sha-v3"}}
             r3 = eventarc_gcs._digitalize_gcs_object(payload_v3, "test-bucket", "raw/latest/u99/spec/doc.pdf")
         self.assertEqual(r1["version"], 1)
         self.assertEqual(r2["version"], 1)
         self.assertEqual(r3["version"], 2)
         self.assertEqual(mock_spend.call_count, 3)
+
+    def test_eventarc_stale_generation_is_acknowledged_without_anchor_writes(self):
+        from django.test import override_settings
+
+        from extractor import surreal_db
+
+        surreal_offline_store.offline_korda_sources.clear()
+        surreal_offline_store.offline_korda_anchors.clear()
+        payload = {
+            "bucket": "test-bucket",
+            "name": "raw/latest/u99/spec/doc.pdf",
+            "contentType": "application/pdf",
+            "generation": "100",
+            "metadata": {"sha256": "sha-old"},
+        }
+        with override_settings(SURREALDB_OFFLINE=True):
+            surreal_db.upsert_source(
+                surreal_db.SourceUpsert(
+                    source_id="u99:spec",
+                    doc_slug="spec",
+                    owner_id="u99",
+                    title="Doc",
+                    mime_type="application/pdf",
+                    gcs_uri="gs://test-bucket/raw/latest/u99/spec/doc.pdf",
+                    sha256="sha-new",
+                    gcs_generation=200,
+                    version=2,
+                )
+            )
+            with (
+                patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
+                patch("extractor.eventarc_gcs._record_korda_spend"),
+                patch(
+                    "extractor.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"
+                ) as mock_sign,
+                patch(
+                    "extractor.llm.llm_stages.extract_anchors_from_gcs_uri",
+                    return_value={"anchors": [{"quote": "old object quote"}]},
+                ) as mock_extract,
+            ):
+                result = eventarc_gcs._digitalize_gcs_object(payload, "test-bucket", "raw/latest/u99/spec/doc.pdf")
+        self.assertEqual(result["status"], "ignored")
+        self.assertEqual(result["reason"], "stale-generation")
+        self.assertEqual(result["anchors_created"], 0)
+        self.assertEqual(result["version"], 2)
+        mock_sign.assert_not_called()
+        mock_extract.assert_not_called()
+        self.assertEqual(surreal_offline_store.offline_korda_anchors, {})
 
     @override_settings(DEBUG=True, GS_BUCKET_NAME="korda-media")
     def test_eventarc_budget_exceeded_is_acknowledged_not_retried(self):
@@ -442,7 +500,12 @@ class ProvenanceIngestTests(TestCase):
         from extractor.llm.llm_gateway import BudgetExceededException
 
         payload = json.dumps(
-            {"bucket": "korda-media", "name": "raw/ephemeral/u1/spec/doc.pdf", "contentType": "application/pdf"}
+            {
+                "bucket": "korda-media",
+                "name": "raw/ephemeral/u1/spec/doc.pdf",
+                "contentType": "application/pdf",
+                "generation": "101",
+            }
         ).encode("utf-8")
         request = self.factory.post("/internal/events/gcs-raw/", data=payload, content_type="application/json")
         with patch(

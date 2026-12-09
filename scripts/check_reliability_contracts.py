@@ -171,6 +171,7 @@ def _check_task_authentication(errors: list[str], cloudbuild: str) -> None:
             "korda-task-invoker-account",
             "korda-task-creator-act-as",
             "korda-task-agent-act-as",
+            "roles/iam.serviceAccountTokenCreator",
             'worker_service_name = "korda-worker"',
             'worker_task_base_url = f"https://{worker_service_name}-{project_info.number}.{region}.run.app"',
             "service_name=worker_service_name",
@@ -323,6 +324,38 @@ def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> 
         or "SourceDocument.objects.filter(file_hash=file_hash" in dedup_lookup
     ):
         errors.append("Private document deduplication must not fall back to a global hash lookup.")
+    _require(
+        errors,
+        surreal,
+        ("UPSERT $s MERGE {", "UPSERT $a MERGE {", "UPSERT $c MERGE {"),
+        "Schemafull provenance UPSERT retry paths must merge rather than erase required server-default fields.",
+    )
+    _require(
+        errors,
+        sources["eventarc"] + "\n" + surreal_schema + "\n" + surreal,
+        (
+            "gcs_generation",
+            "stale-generation",
+            "access_uri=access_uri",
+            "DEFINE FIELD IF NOT EXISTS gcs_generation",
+            '$sha256 != ""',
+        ),
+        "Eventarc provenance must persist object generations, skip stale generations, and extract through pinned access URIs.",
+    )
+    _require(
+        errors,
+        surreal,
+        (
+            "_execute_write_transaction",
+            '"version": ver,\n            "anchors": payload_anchors,',
+            "$existing.version + 1",
+            "UPDATE source SET updated_at = time::now()",
+            "WHERE id = $s AND version = $version",
+            "ver < max_existing",
+            "return 0",
+        ),
+        "Stale anchor versions must not reactivate superseded provenance in online or offline stores.",
+    )
     _require(
         errors,
         surreal,

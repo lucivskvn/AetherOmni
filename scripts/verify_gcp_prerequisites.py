@@ -101,6 +101,9 @@ def verify(project: str, project_number: str, region: str, queue_region: str, qu
         runtime_member,
         "media bucket",
     )
+    runtime_policy = _metadata(project, "iam", "service-accounts", "get-iam-policy", runtime)
+    for role in ("roles/iam.serviceAccountUser", "roles/iam.serviceAccountTokenCreator"):
+        _require_binding(runtime_policy, role, runtime_member, "runtime signing identity")
     invoker_policy = _metadata(project, "iam", "service-accounts", "get-iam-policy", invoker)
     for principal in (runtime_member, agent_member):
         _require_binding(invoker_policy, "roles/iam.serviceAccountUser", principal, "task OIDC identity")
@@ -131,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
     except PreflightError as exc:
         print(f"Deployment preflight failed: {exc}", file=sys.stderr)
         return 1
-    print("Storage, task OIDC, worker invocation, and queue cancellation contracts verified.")
+    print("Storage, signed URL, task OIDC, worker invocation, and queue cancellation contracts verified.")
     return 0
 
 

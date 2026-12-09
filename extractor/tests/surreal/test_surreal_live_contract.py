@@ -18,6 +18,7 @@ import subprocess  # nosec B404
 import time
 import unittest
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
@@ -190,6 +191,202 @@ class SurrealLiveContractTests(SimpleTestCase):
         self.assertEqual(rows[0]["gcs_status"], "purged")
         self.assertEqual(rows[0]["gcs_uri"], "")
 
+    def test_upsert_source_ignores_older_gcs_generation(self) -> None:
+        source_id = f"src-{uuid.uuid4().hex[:8]}"
+        doc_slug = f"doc-{uuid.uuid4().hex[:8]}"
+        base = {
+            "source_id": source_id,
+            "doc_slug": doc_slug,
+            "owner_id": self.owner_a,
+            "title": "Doc",
+            "mime_type": "application/pdf",
+            "gcs_uri": "gs://bucket/doc.pdf",
+        }
+        sdb.upsert_source(sdb.SourceUpsert(**base, sha256="sha-v1", gcs_generation=100, version=1))
+        sdb.upsert_source(sdb.SourceUpsert(**base, sha256="sha-v2", gcs_generation=200, version=2))
+        stale = sdb.upsert_source(sdb.SourceUpsert(**base, sha256="sha-stale", gcs_generation=150, version=3))
+        self.assertEqual(stale["gcs_generation"], 200)
+        self.assertEqual(stale["sha256"], "sha-v2")
+        self.assertEqual(stale["version"], 2)
+        rows = sdb.first_result(
+            sdb.run("SELECT gcs_generation, sha256, version FROM source WHERE source_id = $sid;", {"sid": source_id})
+        )
+        self.assertEqual((rows[0]["gcs_generation"], rows[0]["sha256"], rows[0]["version"]), (200, "sha-v2", 2))
+
+    def test_concurrent_generation_upserts_converge_without_transaction_failures(self) -> None:
+        source_id = f"src-{uuid.uuid4().hex[:8]}"
+        slug = f"doc-{uuid.uuid4().hex[:8]}"
+
+        def write_generation(generation: int):
+            return sdb.upsert_source(
+                sdb.SourceUpsert(
+                    source_id=source_id,
+                    doc_slug=slug,
+                    owner_id=self.owner_a,
+                    title="Doc",
+                    mime_type="application/pdf",
+                    gcs_uri="gs://bucket/doc.pdf",
+                    sha256="",
+                    gcs_generation=generation,
+                    version=1,
+                )
+            )
+
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            list(pool.map(write_generation, range(100, 110)))
+        saved = sdb.get_source(source_id)
+        assert saved is not None
+        self.assertEqual(saved["gcs_generation"], 109)
+        self.assertGreaterEqual(saved["version"], 1)
+        self.assertLessEqual(saved["version"], 10)
+
+    def test_empty_sha_does_not_collapse_distinct_gcs_generations(self) -> None:
+        source_id = f"src-{uuid.uuid4().hex[:8]}"
+        base = {
+            "source_id": source_id,
+            "doc_slug": f"doc-{uuid.uuid4().hex[:8]}",
+            "owner_id": self.owner_a,
+            "title": "Doc",
+            "mime_type": "application/pdf",
+            "gcs_uri": "gs://bucket/doc.pdf",
+            "sha256": "",
+        }
+        first = sdb.upsert_source(sdb.SourceUpsert(**base, gcs_generation=100, version=1))
+        second = sdb.upsert_source(sdb.SourceUpsert(**base, gcs_generation=101, version=2))
+        retry = sdb.upsert_source(sdb.SourceUpsert(**base, gcs_generation=101, version=3))
+        self.assertEqual((first["version"], second["version"], retry["version"]), (1, 2, 2))
+
+    def test_concurrent_same_version_anchor_retries_converge_idempotently(self) -> None:
+        source_id = f"src-{uuid.uuid4().hex[:8]}"
+        doc_slug = f"doc-{uuid.uuid4().hex[:8]}"
+        sdb.upsert_source(
+            sdb.SourceUpsert(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://bucket/doc.pdf",
+                sha256="abc123",
+                version=1,
+            )
+        )
+        anchors = [{"quote": "same retried quote"}]
+
+        def write_batch(_index: int) -> int:
+            return sdb.create_anchors_with_provenance(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                version=1,
+                anchors=anchors,
+            )
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(write_batch, range(6)))
+        self.assertEqual(results, [1] * 6)
+        rows = sdb.first_result(
+            sdb.run(
+                "SELECT anchor_id FROM anchor WHERE owner_id = $owner_id AND doc_slug = $doc_slug AND status = 'active';",
+                {"owner_id": self.owner_a, "doc_slug": doc_slug},
+            )
+        )
+        self.assertEqual(len(rows), 1)
+
+    def test_stale_anchor_version_cannot_reactivate_superseded_anchors(self) -> None:
+        source_id = f"src-{uuid.uuid4().hex[:8]}"
+        doc_slug = f"doc-{uuid.uuid4().hex[:8]}"
+        sdb.upsert_source(
+            sdb.SourceUpsert(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://bucket/doc.pdf",
+                sha256="abc123",
+            )
+        )
+        self.assertEqual(
+            sdb.create_anchors_with_provenance(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                version=1,
+                anchors=[{"quote": "old quote"}],
+            ),
+            1,
+        )
+        initial_anchor_rows = sdb.first_result(
+            sdb.run(
+                "SELECT anchor_id, created_at FROM anchor WHERE owner_id = $owner_id AND doc_slug = $doc_slug;",
+                {"owner_id": self.owner_a, "doc_slug": doc_slug},
+            )
+        )
+        initial_source_rows = sdb.first_result(
+            sdb.run("SELECT created_at FROM source WHERE source_id = $sid;", {"sid": source_id})
+        )
+        self.assertEqual(
+            sdb.create_anchors_with_provenance(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                version=1,
+                anchors=[{"quote": "old quote"}],
+            ),
+            1,
+        )
+        retry_anchor_rows = sdb.first_result(
+            sdb.run(
+                "SELECT anchor_id, created_at FROM anchor WHERE owner_id = $owner_id AND doc_slug = $doc_slug;",
+                {"owner_id": self.owner_a, "doc_slug": doc_slug},
+            )
+        )
+        self.assertEqual(retry_anchor_rows, initial_anchor_rows)
+        sdb.upsert_source(
+            sdb.SourceUpsert(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://bucket/doc.pdf",
+                sha256="def456",
+                version=2,
+            )
+        )
+        updated_source_rows = sdb.first_result(
+            sdb.run("SELECT created_at FROM source WHERE source_id = $sid;", {"sid": source_id})
+        )
+        self.assertEqual(updated_source_rows, initial_source_rows)
+        self.assertEqual(
+            sdb.create_anchors_with_provenance(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                version=2,
+                anchors=[{"quote": "new quote"}],
+            ),
+            1,
+        )
+        self.assertEqual(
+            sdb.create_anchors_with_provenance(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                version=1,
+                anchors=[{"quote": "stale retry"}],
+            ),
+            0,
+        )
+        rows = sdb.first_result(
+            sdb.run(
+                "SELECT version, status FROM anchor WHERE owner_id = $owner_id AND doc_slug = $doc_slug ORDER BY version ASC;",
+                {"owner_id": self.owner_a, "doc_slug": doc_slug},
+            )
+        )
+        self.assertEqual([(row["version"], row["status"]) for row in rows], [(1, "superseded"), (2, "active")])
+
     def test_crystal_provenance_verified_requires_owned_anchor(self) -> None:
         source_id = f"src-{uuid.uuid4().hex[:8]}"
         owned_anchor = f"anc-{uuid.uuid4().hex[:8]}"
@@ -237,6 +434,33 @@ class SurrealLiveContractTests(SimpleTestCase):
             for e in edges
         ]
         self.assertEqual(linked_ids, [owned_anchor])
+
+        crystal_before_retry = sdb.first_result(
+            sdb.run("SELECT created_at FROM crystal WHERE crystal_id = $cid;", {"cid": crystal_id})
+        )
+        retried_crystal = sdb.create_crystal_with_provenance(
+            sdb.CrystalGrounding(
+                crystal_id=crystal_id,
+                owner_id=self.owner_a,
+                doc_slug="doc-1",
+                title="Anchored",
+                summary="Has anchors after retry",
+                anchor_ids=[owned_anchor, foreign_anchor],
+                status="verified",
+            )
+        )
+        self.assertEqual(retried_crystal["status"], "verified")
+        crystal_after_retry = sdb.first_result(
+            sdb.run("SELECT created_at FROM crystal WHERE crystal_id = $cid;", {"cid": crystal_id})
+        )
+        self.assertEqual(crystal_after_retry, crystal_before_retry)
+        retry_edges = sdb.first_result(
+            sdb.run(
+                "SELECT out AS target FROM grounded_in WHERE in = type::record('crystal', $cid);",
+                {"cid": crystal_id},
+            )
+        )
+        self.assertEqual(len(retry_edges), 1)
 
     def test_attempt_create_increments_fsrs_reps_once_and_rating_update_does_not(self) -> None:
         item_id = f"item-{uuid.uuid4().hex[:8]}"

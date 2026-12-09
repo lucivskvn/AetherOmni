@@ -91,3 +91,10 @@ class TemplateIntegrityTestCase(TestCase):
             content = (self.templates_dir / name).read_text(encoding="utf-8")
             self.assertNotIn("sessionStorage", content)
             self.assertNotIn("localStorage", content)
+
+    def test_fsrs_rating_mutations_are_serialized_per_item(self):
+        content = (self.templates_dir / "extractor" / "quiz_runner.html").read_text(encoding="utf-8")
+        self.assertIn("let ratingRequestInFlight = false;", content)
+        self.assertIn("if (!rateUrl || !sessionId || ratingRequestInFlight) return;", content)
+        self.assertIn("ratingBtns.forEach((b) => { b.disabled = true; });", content)
+        self.assertIn("ratingBtns.forEach((b) => { b.disabled = false; });", content)
