@@ -109,19 +109,32 @@ def _namespaced_source_id(raw_source_id: Any, owner_id: str, doc_slug: str) -> s
     return source_id
 
 
-def _parse_gcs_event_fields(payload: dict, bucket_name: str, object_name: str) -> dict[str, str]:
+def _first_nonblank(*values: Any, default: str = "") -> str:
+    for value in values:
+        if value:
+            text = str(value).strip()
+            if text:
+                return text
+    return default
+
+
+def _parse_object_generation(payload: dict) -> int:
+    generation = _parse_object_generation(payload)
+    return generation
+
+
+def _parse_gcs_event_fields(payload: dict, bucket_name: str, object_name: str) -> dict[str, Any]:
     parts = [p for p in object_name.split("/") if p]
     raw_metadata = payload.get("metadata")
     metadata: dict = raw_metadata if isinstance(raw_metadata, dict) else {}
     # The raw/{scope}/{owner}/{slug}/ path is server-controlled; object custom
     # metadata is caller-influenced and must not override it (AUD-281).
     path_owner = parts[2] if len(parts) >= 5 else ""
-    owner_id = str(path_owner or metadata.get("owner_id") or "system").strip() or "system"
+    owner_id = _first_nonblank(path_owner, metadata.get("owner_id"), default="system")
     # doc_slug follows the same rule as owner_id: the server-controlled path
     # segment wins over caller-influenced object metadata.
-    doc_slug = (
-        str((parts[3] if len(parts) >= 5 else "") or metadata.get("doc_slug") or object_name).strip() or object_name
-    )
+    path_slug = parts[3] if len(parts) >= 5 else ""
+    doc_slug = _first_nonblank(path_slug, metadata.get("doc_slug"), object_name)
     source_id = _namespaced_source_id(metadata.get("source_id"), owner_id, doc_slug)
     title = str(metadata.get("title") or (parts[-1] if parts else "") or doc_slug)
     # Validate cheap fields before any LLM spend: malformed values would fail
@@ -130,14 +143,41 @@ def _parse_gcs_event_fields(payload: dict, bucket_name: str, object_name: str) -
         raise ValueError("Eventarc object metadata produced an invalid owner_id/source_id")
     if not _SLUG_SAFE_RE.match(doc_slug):
         raise ValueError("Eventarc object metadata produced an invalid doc_slug")
+    try:
+        generation = int(str(payload.get("generation") or ""))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Eventarc finalized object is missing a valid generation") from exc
+    if generation <= 0 or generation > 9_223_372_036_854_775_807:
+        raise ValueError("Eventarc finalized object generation is out of range")
     return {
         "owner_id": owner_id,
         "doc_slug": doc_slug[:200],
         "gcs_uri": f"gs://{bucket_name}/{object_name}",
         "mime_type": str(payload.get("contentType") or "application/pdf"),
         "sha256": str(metadata.get("sha256") or ""),
+        "gcs_generation": generation,
         "source_id": source_id[:128],
         "title": title[:300],
+    }
+
+
+def _stale_generation_result(
+    meta: dict[str, Any], bucket_name: str, object_name: str, persisted_version: int, persisted_generation: int
+) -> dict[str, Any]:
+    logger.info(
+        "[EventarcGCSRaw] Ignored stale generation %d for %s; persisted generation is %d",
+        int(meta["gcs_generation"]),
+        meta["gcs_uri"],
+        persisted_generation,
+    )
+    return {
+        "status": "ignored",
+        "reason": "stale-generation",
+        "bucket": bucket_name,
+        "name": object_name,
+        "source_id": meta["source_id"],
+        "version": persisted_version,
+        "anchors_created": 0,
     }
 
 
@@ -147,12 +187,24 @@ def _digitalize_gcs_object(payload: dict, bucket_name: str, object_name: str) ->
     from extractor.llm import llm_gateway, llm_stages
 
     meta = _parse_gcs_event_fields(payload, bucket_name, object_name)
+    existing_source = surreal_db.get_source(meta["source_id"])
+    if existing_source:
+        existing_generation = int(existing_source.get("gcs_generation") or 0)
+        if existing_generation > int(meta["gcs_generation"]):
+            return _stale_generation_result(
+                meta, bucket_name, object_name, int(existing_source.get("version") or 1), existing_generation
+            )
     # BudgetExceededException propagates to the view, which acknowledges the
     # event as deferred (2xx) instead of retrying a permanently-failing delivery.
     llm_gateway.enforce_monthly_budget()
 
+    from extractor import gcs as gcs_helpers
+
+    access_uri = gcs_helpers.generate_v4_signed_url(meta["gcs_uri"], generation=meta["gcs_generation"])
+    if not access_uri:
+        raise RuntimeError("Could not sign generation-pinned GCS object URI")
     extracted = llm_stages.extract_anchors_from_gcs_uri(
-        gcs_uri=meta["gcs_uri"], mime_type=meta["mime_type"], doc_slug=meta["doc_slug"]
+        gcs_uri=meta["gcs_uri"], mime_type=meta["mime_type"], doc_slug=meta["doc_slug"], access_uri=access_uri
     )
     _record_korda_spend(
         str(extracted.get("model_used") or settings.GEMINI_MODEL_LITE),
@@ -172,14 +224,19 @@ def _digitalize_gcs_object(payload: dict, bucket_name: str, object_name: str) ->
             mime_type=meta["mime_type"],
             gcs_uri=meta["gcs_uri"],
             sha256=meta["sha256"],
+            gcs_generation=meta["gcs_generation"],
             version=version,
         )
     )
     # upsert_source may converge a retry onto the existing version; anchors
     # must be written under the version actually persisted (AUD-264/285).
     persisted_version = int(saved_source.get("version") or version)
+    persisted_generation = int(saved_source.get("gcs_generation") or 0)
+    if persisted_generation > int(meta["gcs_generation"]):
+        return _stale_generation_result(meta, bucket_name, object_name, persisted_version, persisted_generation)
+    anchors_created = 0
     if anchors:
-        surreal_db.create_anchors_with_provenance(
+        anchors_created = surreal_db.create_anchors_with_provenance(
             source_id=meta["source_id"],
             doc_slug=meta["doc_slug"],
             owner_id=meta["owner_id"],
@@ -191,7 +248,7 @@ def _digitalize_gcs_object(payload: dict, bucket_name: str, object_name: str) ->
         "[EventarcGCSRaw] Digitalized %s v%d (%d anchors) for owner=%s",
         meta["gcs_uri"],
         persisted_version,
-        len(anchors),
+        anchors_created,
         meta["owner_id"],
     )
     return {
@@ -200,7 +257,7 @@ def _digitalize_gcs_object(payload: dict, bucket_name: str, object_name: str) ->
         "name": object_name,
         "source_id": meta["source_id"],
         "version": persisted_version,
-        "anchors_created": len(anchors),
+        "anchors_created": anchors_created,
     }
 
 

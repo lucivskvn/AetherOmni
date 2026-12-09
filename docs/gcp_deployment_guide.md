@@ -624,6 +624,7 @@ To control regional placement and assess transfer costs:
 
 3. **Signed URLs & Streaming Content Delivery**:
    - Large raw PDF documents and curated ZIP export bundles stream directly from GCS via short-lived signed URLs rather than being proxied through the Web service container memory, avoiding double egress billing.
+   - Eventarc digitalization signs the exact finalized object generation so delayed or out-of-order deliveries cannot accidentally extract a later overwrite. Pulumi grants `roles/iam.serviceAccountTokenCreator` only on the runtime service account itself; no private service-account key is stored in the image or Secret Manager.
 
 4. **Zero Scale-to-Idle Worker Strategy**:
    - `korda-worker` scales to `0` minimum instances when idle (`min_instance_count: 0`). Cloud Tasks wakes the worker on-demand via OIDC authenticated HTTP invocation, preventing continuous compute fees.

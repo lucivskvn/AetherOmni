@@ -24,7 +24,12 @@ hardcoded fallback bucket.
 
 from __future__ import annotations
 
+import logging
+from typing import Any
+
 from django.conf import settings
+
+logger = logging.getLogger(__name__)
 
 
 def get_gcs_bucket():
@@ -40,3 +45,50 @@ def get_gcs_bucket():
         )
     client = storage.Client()
     return client.bucket(bucket_name)
+
+
+_STORAGE_CLIENT_CACHE: dict[str, Any] = {}
+
+
+def get_storage_client():
+    if "client" not in _STORAGE_CLIENT_CACHE:
+        from google.cloud import storage  # type: ignore[attr-defined]
+
+        _STORAGE_CLIENT_CACHE["client"] = storage.Client()
+    return _STORAGE_CLIENT_CACHE["client"]
+
+
+def generate_v4_signed_url(
+    gcs_uri: str, *, generation: int | str | None = None, expiration_minutes: int = 15
+) -> str | None:
+    """Generate a short-lived GCS V4 signed URL, optionally pinned to an object generation."""
+    if not gcs_uri or not gcs_uri.startswith("gs://"):
+        return None
+    try:
+        from datetime import timedelta
+
+        bucket_name, _, blob_name = gcs_uri[5:].partition("/")
+        if not bucket_name or not blob_name:
+            return None
+        client = get_storage_client()
+        blob = client.bucket(bucket_name).blob(blob_name)
+        kwargs: dict[str, Any] = {
+            "version": "v4",
+            "expiration": timedelta(minutes=expiration_minutes),
+            "method": "GET",
+        }
+        if generation is not None:
+            kwargs["generation"] = str(generation)
+        creds = getattr(client, "_credentials", None)
+        if creds is not None and not hasattr(creds, "signer"):
+            if not getattr(creds, "valid", False) or not getattr(creds, "token", None):
+                import google.auth.transport.requests
+
+                creds.refresh(google.auth.transport.requests.Request())
+            if getattr(creds, "service_account_email", None) and getattr(creds, "token", None):
+                kwargs["service_account_email"] = creds.service_account_email
+                kwargs["access_token"] = creds.token
+        return blob.generate_signed_url(**kwargs)
+    except Exception as exc:
+        logger.warning("[GCS] Failed to sign V4 URL for %s: %s", gcs_uri, exc)
+        return None

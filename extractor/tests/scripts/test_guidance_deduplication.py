@@ -107,6 +107,13 @@ class GuidanceDeduplicationTestCase(SimpleTestCase):
         self.assertIn("semgrep==$ci_version", checks)
         self.assertIn("@ast-grep/cli@", checks)
         self.assertIn("download\\.surrealdb\\.com/v", checks)
+        ci_match = re.search(
+            r"download[.]surrealdb[.]com/v([0-9]+[.][0-9]+[.][0-9]+)", read(".github/workflows/ci.yml")
+        )
+        compose_match = re.search(r"surrealdb/surrealdb:v([0-9]+[.][0-9]+[.][0-9]+)", read("docker-compose.yml"))
+        self.assertIsNotNone(ci_match)
+        self.assertIsNotNone(compose_match)
+        self.assertEqual(ci_match.group(1), compose_match.group(1))
 
     def test_agents_does_not_mirror_prompt_or_scanner_protocols(self):
         agents = read("AGENTS.md")

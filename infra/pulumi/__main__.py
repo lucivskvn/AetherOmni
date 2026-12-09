@@ -137,10 +137,11 @@ for idx, role in enumerate(iam_roles):
     )
     iam_members.append(member)
 
-# serviceAccountUser on itself supports self-referential act-as flows; the
-# runtime code never calls iamcredentials (generateIdToken/signBlob), so
-# serviceAccountTokenCreator is deliberately not granted.
-for sa_idx, sa_role in enumerate(["roles/iam.serviceAccountUser"]):
+# serviceAccountUser on itself supports self-referential act-as flows.
+# serviceAccountTokenCreator is scoped to the runtime account itself so Cloud
+# Run can IAM-sign short-lived, generation-pinned GCS URLs without storing a
+# private service-account key in the image or Secret Manager.
+for sa_idx, sa_role in enumerate(["roles/iam.serviceAccountUser", "roles/iam.serviceAccountTokenCreator"]):
     sa_member = gcp.serviceaccount.IAMMember(
         f"korda-sa-self-iam-{sa_idx}",
         service_account_id=service_account.name,

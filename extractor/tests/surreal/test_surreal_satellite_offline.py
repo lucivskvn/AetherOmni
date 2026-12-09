@@ -74,6 +74,101 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
             )
 
     @override_settings(SURREALDB_OFFLINE=True)
+    def test_upsert_source_ignores_older_gcs_generation(self):
+        base = {
+            "source_id": "u1:doc",
+            "doc_slug": "doc",
+            "owner_id": "u1",
+            "title": "Doc",
+            "mime_type": "application/pdf",
+            "gcs_uri": "gs://b/raw/latest/u1/doc/a.pdf",
+        }
+        surreal_db.upsert_source(surreal_db.SourceUpsert(**base, sha256="sha-v1", gcs_generation=100, version=1))
+        current = surreal_db.upsert_source(
+            surreal_db.SourceUpsert(**base, sha256="sha-v2", gcs_generation=200, version=2)
+        )
+        stale = surreal_db.upsert_source(
+            surreal_db.SourceUpsert(**base, sha256="sha-stale", gcs_generation=150, version=3)
+        )
+        self.assertEqual(current["gcs_generation"], 200)
+        self.assertEqual(stale["gcs_generation"], 200)
+        self.assertEqual(stale["sha256"], "sha-v2")
+        self.assertEqual(stale["version"], 2)
+        stored = surreal_offline_store.offline_korda_sources["u1:doc"]
+        self.assertEqual((stored["gcs_generation"], stored["sha256"], stored["version"]), (200, "sha-v2", 2))
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_empty_sha_does_not_collapse_distinct_gcs_generations(self):
+        base = {
+            "source_id": "u1:doc",
+            "doc_slug": "doc",
+            "owner_id": "u1",
+            "title": "Doc",
+            "mime_type": "application/pdf",
+            "gcs_uri": "gs://b/raw/latest/u1/doc/a.pdf",
+            "sha256": "",
+        }
+        first = surreal_db.upsert_source(surreal_db.SourceUpsert(**base, gcs_generation=100, version=1))
+        second = surreal_db.upsert_source(surreal_db.SourceUpsert(**base, gcs_generation=101, version=2))
+        retry = surreal_db.upsert_source(surreal_db.SourceUpsert(**base, gcs_generation=101, version=3))
+        self.assertEqual((first["version"], second["version"], retry["version"]), (1, 2, 2))
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_stale_anchor_version_cannot_reactivate_superseded_anchors(self):
+        surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://b/raw/latest/u1/doc/a.pdf",
+                sha256="sha-v1",
+                version=1,
+            )
+        )
+        first = surreal_db.create_anchors_with_provenance(
+            source_id="u1:doc",
+            doc_slug="doc",
+            owner_id="u1",
+            version=1,
+            anchors=[{"quote": "old quote"}],
+        )
+        surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://b/raw/latest/u1/doc/a.pdf",
+                sha256="sha-v2",
+                version=2,
+            )
+        )
+        second = surreal_db.create_anchors_with_provenance(
+            source_id="u1:doc",
+            doc_slug="doc",
+            owner_id="u1",
+            version=2,
+            anchors=[{"quote": "new quote"}],
+        )
+        self.assertEqual((first, second), (1, 1))
+        self.assertEqual(surreal_offline_store.offline_korda_anchors["u1:doc:v1:0"]["status"], "superseded")
+        self.assertEqual(surreal_offline_store.offline_korda_anchors["u1:doc:v2:0"]["status"], "active")
+
+        stale = surreal_db.create_anchors_with_provenance(
+            source_id="u1:doc",
+            doc_slug="doc",
+            owner_id="u1",
+            version=1,
+            anchors=[{"quote": "stale retry"}],
+        )
+        self.assertEqual(stale, 0)
+        self.assertEqual(surreal_offline_store.offline_korda_anchors["u1:doc:v1:0"]["status"], "superseded")
+        self.assertEqual(surreal_offline_store.offline_korda_anchors["u1:doc:v2:0"]["status"], "active")
+
+    @override_settings(SURREALDB_OFFLINE=True)
     def test_tombstone_source_offline_owner_fencing(self):
         surreal_db.upsert_source(
             surreal_db.SourceUpsert(

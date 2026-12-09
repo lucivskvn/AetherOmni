@@ -12,6 +12,7 @@ semantics.
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -33,6 +34,7 @@ class SourceUpsert:
     mime_type: str
     gcs_uri: str
     sha256: str
+    gcs_generation: int | None = None
     version: int = 1
     custom_time: str | None = None
 
@@ -75,6 +77,83 @@ def get_next_source_version(owner_id: str, doc_slug: str) -> int:
     return 1
 
 
+def get_source(source_id: str) -> SourceRecord | None:
+    """Fetch one provenance source row by its stable source_id."""
+    from extractor import surreal_db
+
+    if is_offline():
+        row = surreal_offline_store.offline_korda_sources.get(source_id)
+        return cast(SourceRecord, row) if isinstance(row, dict) else None
+    rows = surreal_db.first_result(
+        surreal_db.run("SELECT * FROM source WHERE source_id = $source_id LIMIT 1;", {"source_id": source_id})
+    )
+    return cast(SourceRecord, rows[0]) if rows and isinstance(rows[0], dict) else None
+
+
+def _execute_write_transaction(sql: str, variables: dict[str, Any], attempts: int = 5):
+    """Run an idempotent write transaction, retrying snapshot commit conflicts."""
+    from extractor import surreal_db
+
+    for attempt in range(attempts):
+        res = surreal_db.run(sql, variables)
+        try:
+            surreal_db.check_surreal_error(res)
+            return res
+        except RuntimeError as exc:
+            conflict = "failed transaction" in str(exc).lower()
+            if not conflict or attempt == attempts - 1:
+                raise
+            time.sleep(0.01 * (2**attempt))
+    raise RuntimeError("unreachable provenance transaction retry state")
+
+
+def _offline_source_version(existing: SourceRecord | None, source: SourceUpsert) -> int:
+    if existing is None:
+        return int(source.version)
+    existing_generation = int(existing.get("gcs_generation") or 0)
+    incoming_generation = int(source.gcs_generation or 0)
+    if existing_generation and incoming_generation:
+        same_content = existing_generation == incoming_generation and existing.get("gcs_uri") == source.gcs_uri
+    else:
+        same_content = (
+            bool(source.sha256)
+            and existing.get("gcs_uri") == source.gcs_uri
+            and existing.get("sha256") == source.sha256
+        )
+    if same_content:
+        return int(existing.get("version") or 1)
+    return int(existing.get("version") or 1) + 1
+
+
+def _upsert_source_offline(source: SourceUpsert) -> SourceRecord:
+    existing = surreal_offline_store.offline_korda_sources.get(source.source_id)
+    if existing and existing.get("owner_id") != str(source.owner_id):
+        raise PermissionError("Source record belongs to a different owner.")
+    existing_generation = int(existing.get("gcs_generation") or 0) if existing else 0
+    incoming_generation = int(source.gcs_generation or 0)
+    if existing is not None and 0 < incoming_generation < existing_generation:
+        return existing
+    rec_version = _offline_source_version(existing, source)
+    rec: SourceRecord = {
+        "source_id": source.source_id,
+        "doc_slug": source.doc_slug,
+        "owner_id": str(source.owner_id),
+        "title": source.title,
+        "mime_type": source.mime_type,
+        "gcs_uri": source.gcs_uri,
+        "gcs_status": "active",
+        "sha256": source.sha256,
+        "gcs_generation": (
+            source.gcs_generation if source.gcs_generation is not None else (existing or {}).get("gcs_generation")
+        ),
+        "version": rec_version,
+        "status": "active",
+        "custom_time": source.custom_time,
+    }
+    surreal_offline_store.offline_korda_sources[source.source_id] = rec
+    return rec
+
+
 def upsert_source(source: SourceUpsert) -> SourceRecord:
     """Create or update a canonical owner-scoped source node in SurrealDB."""
     from extractor import surreal_db
@@ -87,50 +166,27 @@ def upsert_source(source: SourceUpsert) -> SourceRecord:
     gcs_uri = source.gcs_uri
     sha256 = source.sha256
     version = source.version
+    gcs_generation = source.gcs_generation
     custom_time = source.custom_time
     if is_offline():
-        existing = surreal_offline_store.offline_korda_sources.get(source_id)
-        if existing and existing.get("owner_id") != str(owner_id):
-            raise PermissionError("Source record belongs to a different owner.")
-        # Mirror the SurrealQL $same_content rule: an idempotent re-ingest of
-        # the same object (same gcs_uri + sha256) keeps the existing version
-        # instead of minting a new anchor-less version (AUD-264/AUD-285).
-        same_content = existing is not None and existing.get("gcs_uri") == gcs_uri and existing.get("sha256") == sha256
-        if existing is None:
-            rec_version = int(version)
-        elif same_content:
-            rec_version = int(existing.get("version") or 1)
-        else:
-            rec_version = max(int(version), int(existing.get("version") or 1))
-        rec: SourceRecord = {
-            "source_id": source_id,
-            "doc_slug": doc_slug,
-            "owner_id": str(owner_id),
-            "title": title,
-            "mime_type": mime_type,
-            "gcs_uri": gcs_uri,
-            "gcs_status": "active",
-            "sha256": sha256,
-            "version": rec_version,
-            "status": "active",
-            "custom_time": custom_time,
-        }
-        surreal_offline_store.offline_korda_sources[source_id] = rec
-        return rec
+        return _upsert_source_offline(source)
 
     sql = """
     BEGIN TRANSACTION;
     LET $s = type::record("source", $source_id);
-    LET $existing = (SELECT owner_id, version, gcs_uri, sha256 FROM $s)[0];
+    LET $existing = (SELECT * FROM $s)[0];
     IF $existing != NONE AND $existing.owner_id != $owner_id {
         THROW "Source record belongs to a different owner.";
     };
-    // Idempotent re-ingest: an Eventarc retry of the same object (same
-    // gcs_uri + sha256) reuses the existing version instead of minting a new
-    // anchor-less version (AUD-264/AUD-285).
-    LET $same_content = $existing != NONE AND $existing.gcs_uri = $gcs_uri AND $existing.sha256 = $sha256;
-    LET $next_ver = IF $same_content THEN $existing.version ELSE IF $existing != NONE AND $existing.version > $version THEN $existing.version ELSE $version END;
-    LET $saved = (UPSERT $s CONTENT {
+    // Idempotent re-ingest: an Eventarc retry of the same generation reuses
+    // the existing version. Hash comparison is only a legacy fallback because
+    // absent/empty object metadata must not collapse distinct generations.
+    LET $existing_generation = IF $existing != NONE AND $existing.gcs_generation != NONE THEN $existing.gcs_generation ELSE 0 END;
+    LET $incoming_generation = IF $gcs_generation != NONE AND $gcs_generation != NULL THEN $gcs_generation ELSE 0 END;
+    LET $same_content = IF $incoming_generation > 0 AND $existing_generation > 0 THEN $incoming_generation = $existing_generation AND $existing.gcs_uri = $gcs_uri ELSE $existing != NONE AND $existing.gcs_uri = $gcs_uri AND $sha256 != "" AND $existing.sha256 = $sha256 END;
+    LET $stale_generation = $existing != NONE AND $incoming_generation > 0 AND $existing_generation > 0 AND $incoming_generation < $existing_generation;
+    LET $next_ver = IF $same_content THEN $existing.version ELSE IF $existing != NONE THEN $existing.version + 1 ELSE $version END;
+    LET $saved = IF $stale_generation THEN [$existing] ELSE (UPSERT $s MERGE {
         source_id: $source_id,
         doc_slug: $doc_slug,
         owner_id: $owner_id,
@@ -139,15 +195,16 @@ def upsert_source(source: SourceUpsert) -> SourceRecord:
         gcs_uri: $gcs_uri,
         gcs_status: "active",
         sha256: $sha256,
+        gcs_generation: IF $incoming_generation > 0 THEN $incoming_generation ELSE $existing.gcs_generation END,
         version: $next_ver,
         status: "active",
         custom_time: IF $custom_time != NONE AND $custom_time != NULL THEN type::datetime($custom_time) ELSE NONE END,
         updated_at: time::now()
-    });
+    }) END;
     RETURN $saved[0];
     COMMIT TRANSACTION;
     """
-    res = surreal_db.run(
+    res = _execute_write_transaction(
         sql,
         {
             "source_id": source_id,
@@ -157,11 +214,11 @@ def upsert_source(source: SourceUpsert) -> SourceRecord:
             "mime_type": mime_type,
             "gcs_uri": gcs_uri,
             "sha256": sha256,
+            "gcs_generation": gcs_generation,
             "version": int(version),
             "custom_time": custom_time,
         },
     )
-    surreal_db.check_surreal_error(res)
     row = surreal_db.last_non_null_result(res)
     return cast(SourceRecord, row) if isinstance(row, dict) else {"source_id": source_id}
 
@@ -203,6 +260,17 @@ def _persist_offline_anchors(
     source_id: str, doc_slug: str, owner_id: str, ver: int, payload_anchors: list[dict[str, Any]]
 ) -> int:
 
+    source_rec = surreal_offline_store.offline_korda_sources.get(source_id)
+    max_existing = max(
+        (
+            int(existing_anc.get("version") or 1)
+            for existing_anc in surreal_offline_store.offline_korda_anchors.values()
+            if existing_anc.get("owner_id") == str(owner_id) and existing_anc.get("doc_slug") == doc_slug
+        ),
+        default=0,
+    )
+    if source_rec is None or int(source_rec.get("version") or 1) != ver or ver < max_existing:
+        return 0
     if ver > 1:
         for existing_anc in surreal_offline_store.offline_korda_anchors.values():
             if (
@@ -250,38 +318,50 @@ def create_anchors_with_provenance(
     sql = """
     BEGIN TRANSACTION;
     LET $s = type::record("source", $source_id);
-    // Supersede prior-version anchors for this owner+slug so hybrid search
-    // only surfaces quotes from the current version (AUD-367). Same-version
-    // re-ingest is unaffected (version < $version is false).
-    UPDATE anchor SET status = "superseded"
-    WHERE owner_id = $owner_id AND doc_slug = $doc_slug
-          AND version < $version AND status = "active";
-    FOR $anc IN $anchors {
-        LET $a = type::record("anchor", $anc.anchor_id);
-        // UPSERT + edge cleanup keeps re-ingest idempotent: a retried Eventarc
-        // delivery converges instead of colliding on idx_anchor_id or
-        // duplicating anchored_in edges (AUD-263).
-        DELETE anchored_in WHERE in = $a AND out = $s;
-        UPSERT $a CONTENT {
-            anchor_id: $anc.anchor_id,
-            source_id: $source_id,
-            doc_slug: $doc_slug,
-            owner_id: $owner_id,
-            version: $version,
-            status: "active",
-            quote: $anc.quote,
-            page_num: IF $anc.page_num != NONE AND $anc.page_num != NULL THEN $anc.page_num ELSE NONE END,
-            section_heading: IF $anc.section_heading != NONE AND $anc.section_heading != NULL THEN $anc.section_heading ELSE NONE END,
-            start_sec: IF $anc.start_sec != NONE AND $anc.start_sec != NULL THEN $anc.start_sec ELSE NONE END,
-            end_sec: IF $anc.end_sec != NONE AND $anc.end_sec != NULL THEN $anc.end_sec ELSE NONE END,
-            figure_id: IF $anc.figure_id != NONE AND $anc.figure_id != NULL THEN $anc.figure_id ELSE NONE END,
-            embedding: IF $anc.embedding != NONE AND $anc.embedding != NULL THEN $anc.embedding ELSE NONE END
+    // Conditionally write the shared source row so concurrent batches conflict
+    // at commit instead of allowing snapshot-isolated write skew. A batch whose
+    // source row already advanced to a newer version performs no write here.
+    LET $lock_rows = UPDATE source SET updated_at = time::now()
+    WHERE id = $s AND version = $version;
+    LET $max_row = (SELECT math::max(version) AS max_ver FROM anchor WHERE owner_id = $owner_id AND doc_slug = $doc_slug GROUP ALL)[0];
+    LET $max_ver = $max_row.max_ver ?? 0;
+    LET $accepted = array::len($lock_rows) > 0 AND $version >= $max_ver;
+    IF $accepted {
+        // Supersede prior-version anchors for this owner+slug so hybrid search
+        // only surfaces quotes from the current version (AUD-367). Same-version
+        // re-ingest is unaffected (version < $version is false). Stale batches
+        // must not reactivate anchors after a newer version has committed.
+        UPDATE anchor SET status = "superseded"
+        WHERE owner_id = $owner_id AND doc_slug = $doc_slug
+              AND version < $version AND status = "active";
+        FOR $anc IN $anchors {
+            LET $a = type::record("anchor", $anc.anchor_id);
+            // UPSERT + edge cleanup keeps re-ingest idempotent: a retried Eventarc
+            // delivery converges instead of colliding on idx_anchor_id or
+            // duplicating anchored_in edges (AUD-263).
+            DELETE anchored_in WHERE in = $a AND out = $s;
+            UPSERT $a MERGE {
+                anchor_id: $anc.anchor_id,
+                source_id: $source_id,
+                doc_slug: $doc_slug,
+                owner_id: $owner_id,
+                version: $version,
+                status: "active",
+                quote: $anc.quote,
+                page_num: IF $anc.page_num != NONE AND $anc.page_num != NULL THEN $anc.page_num ELSE NONE END,
+                section_heading: IF $anc.section_heading != NONE AND $anc.section_heading != NULL THEN $anc.section_heading ELSE NONE END,
+                start_sec: IF $anc.start_sec != NONE AND $anc.start_sec != NULL THEN $anc.start_sec ELSE NONE END,
+                end_sec: IF $anc.end_sec != NONE AND $anc.end_sec != NULL THEN $anc.end_sec ELSE NONE END,
+                figure_id: IF $anc.figure_id != NONE AND $anc.figure_id != NULL THEN $anc.figure_id ELSE NONE END,
+                embedding: IF $anc.embedding != NONE AND $anc.embedding != NULL THEN $anc.embedding ELSE NONE END
+            };
+            RELATE $a->anchored_in->$s;
         };
-        RELATE $a->anchored_in->$s;
     };
+    RETURN $accepted;
     COMMIT TRANSACTION;
     """
-    res = surreal_db.run(
+    res = _execute_write_transaction(
         sql,
         {
             "source_id": source_id,
@@ -291,8 +371,8 @@ def create_anchors_with_provenance(
             "anchors": payload_anchors,
         },
     )
-    surreal_db.check_surreal_error(res)
-    return len(payload_anchors)
+    accepted = bool(surreal_db.last_non_null_result(res))
+    return len(payload_anchors) if accepted else 0
 
 
 def _offline_search_anchors(query_text: str, owner_id: str, limit: int) -> list[AnchorRecord]:
@@ -450,7 +530,7 @@ def create_crystal_with_provenance(crystal: CrystalGrounding) -> CrystalRecord:
     LET $owned_anchors = (SELECT VALUE anchor_id FROM anchor WHERE owner_id = $owner_id AND status = "active" AND anchor_id INSIDE $anchor_ids);
     LET $effective_status = IF $status == "verified" AND array::len($owned_anchors) == 0 THEN "draft" ELSE $status END;
     LET $c = type::record("crystal", $crystal_id);
-    LET $created = (UPSERT $c CONTENT {
+    LET $created = (UPSERT $c MERGE {
         crystal_id: $crystal_id,
         owner_id: $owner_id,
         doc_slug: $doc_slug,

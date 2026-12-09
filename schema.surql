@@ -278,6 +278,7 @@ DEFINE FIELD IF NOT EXISTS mime_type       ON source TYPE string DEFAULT "applic
 DEFINE FIELD IF NOT EXISTS gcs_uri         ON source TYPE string DEFAULT "";
 DEFINE FIELD IF NOT EXISTS gcs_status      ON source TYPE string DEFAULT "active"; -- active | purged
 DEFINE FIELD IF NOT EXISTS sha256          ON source TYPE string;
+DEFINE FIELD IF NOT EXISTS gcs_generation  ON source TYPE option<int>;
 DEFINE FIELD IF NOT EXISTS version         ON source TYPE int    DEFAULT 1;
 DEFINE FIELD IF NOT EXISTS status          ON source TYPE string DEFAULT "active"; -- active | superseded | erased
 DEFINE FIELD IF NOT EXISTS custom_time     ON source TYPE option<datetime>;

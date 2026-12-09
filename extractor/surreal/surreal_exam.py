@@ -379,6 +379,7 @@ def _offline_get_anchors_by_ids(anchor_ids: list[str], owner_id: str) -> dict[st
             enriched.setdefault("gcs_uri", src.get("gcs_uri", ""))
             enriched.setdefault("gcs_status", src.get("gcs_status", "active"))
             enriched.setdefault("sha256", src.get("sha256", ""))
+            enriched.setdefault("gcs_generation", src.get("gcs_generation"))
             enriched.setdefault("source_title", src.get("title", ""))
         anchors_map[str(aid)] = enriched
     return anchors_map
@@ -401,7 +402,7 @@ def get_anchors_by_ids(anchor_ids: list[str], owner_id: str) -> dict[str, Anchor
     if not source_ids:
         return anchors_map
     src_sql = (
-        "SELECT source_id, gcs_uri, gcs_status, sha256, title AS source_title "
+        "SELECT source_id, gcs_uri, gcs_status, sha256, gcs_generation, title AS source_title "
         "FROM source WHERE owner_id = $owner_id AND source_id INSIDE $source_ids;"
     )
     src_rows = surreal_db.first_result(surreal_db.run(src_sql, {"owner_id": str(owner_id), "source_ids": source_ids}))
@@ -412,5 +413,6 @@ def get_anchors_by_ids(anchor_ids: list[str], owner_id: str) -> dict[str, Anchor
             anc.setdefault("gcs_uri", src.get("gcs_uri", ""))
             anc.setdefault("gcs_status", src.get("gcs_status", "active"))
             anc.setdefault("sha256", src.get("sha256", ""))
+            anc.setdefault("gcs_generation", src.get("gcs_generation"))
             anc.setdefault("source_title", src.get("source_title", ""))
     return anchors_map

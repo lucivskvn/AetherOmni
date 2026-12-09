@@ -22,6 +22,8 @@ must not gain new behavior, and must never fetch, pull, stash, scan remotely, or
 GitHub Actions use an explicit supported Ubuntu LTS runner label so image
 migrations are reviewed. CI installs a pinned SurrealDB CLI and treats
 `surreal validate` as a blocking check; a missing validator must fail the job.
+The local docker-compose SurrealDB server image must stay on the same pinned
+version so schema validation and live local behavior exercise the same engine.
 Pulumi requires the computed semantic `release_version` and matching
 `IMAGE_TAG`; missing, mismatched, or floating `latest` inputs fail closed.
 Keep Pulumi's `gcp:region` provider setting separate from resource placement
@@ -58,7 +60,8 @@ explicitly before applying them.
 - Preserve the Cloud Run memory floor in Pulumi, declarative service manifests, and Cloud Build deploy flags after a memory-exhaustion incident. Local and Actions gates must also assert Supabase CAPTCHA forwarding, configured email confirmation, and `ADMIN_EMAIL`-only administrative authority.
 - Document retry/requeue paths must preserve a pending `reembed` marker and enqueue only the re-embed task; routing edited documents through full re-extraction would destroy unsaved `refined_markdown` changes. Non-task chunk mutations are fenced on document existence so deleted documents never leave orphaned chunks.
 - SurrealDB backups stream to a staging GCS object and are server-side copied to the final backup name only after a complete non-empty export; failed exports must delete staging and never occupy the final name.
-- Anchor persistence supersedes prior-version anchors for the same owner and doc slug inside the write transaction, and crystal grounding replaces `grounded_in` edges atomically on re-synthesis so stale or superseded anchors cannot remain reachable.
+- Anchor persistence supersedes prior-version anchors for the same owner and doc slug inside the write transaction; lower-version batches must be ignored rather than reactivating superseded rows. Schemafull provenance UPSERT retry paths must use `MERGE` so server-managed `created_at` values survive idempotent rewrites. Crystal grounding replaces `grounded_in` edges atomically on re-synthesis so stale or superseded anchors cannot remain reachable.
+- Eventarc provenance ingestion must treat the GCS object generation as the ordering and idempotency boundary: stale generations are acknowledged without anchor writes, extraction uses a short-lived generation-pinned signed URL, and Pulumi grants token-creator authority only on the runtime service account itself.
 - Export generation holds a single-flight lock before consuming the rate-limit slot so busy rejections do not burn quota, and SFT JSONL output enforces the serialized byte budget including line framing.
 - Supabase auth failures must distinguish IdP outages (HTTP 5xx, network errors) from invalid credentials in user-facing messaging; Django user email uniqueness is enforced by a partial unique index on `LOWER(email)` and duplicate rows are merged onto the lowest-pk account by migration.
 - Offline audit persistence is the Django ORM leg only; SurrealDB audit writes are skipped in offline mode rather than producing swallowed failures.

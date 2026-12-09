@@ -22,6 +22,12 @@ class DeploymentPrerequisitesTests(TestCase):
         self.identity_policy = {
             "bindings": [{"role": "roles/iam.serviceAccountUser", "members": [RUNTIME_MEMBER, AGENT_MEMBER]}]
         }
+        self.runtime_policy = {
+            "bindings": [
+                {"role": "roles/iam.serviceAccountUser", "members": [RUNTIME_MEMBER]},
+                {"role": "roles/iam.serviceAccountTokenCreator", "members": [RUNTIME_MEMBER]},
+            ]
+        }
         self.worker_policy = {"bindings": [{"role": "roles/run.invoker", "members": [INVOKER_MEMBER]}]}
         self.queue_policy = {"bindings": [{"role": "roles/cloudtasks.taskDeleter", "members": [RUNTIME_MEMBER]}]}
         self.disabled = set()
@@ -37,7 +43,7 @@ class DeploymentPrerequisitesTests(TestCase):
         if arguments[:3] == ("storage", "buckets", "get-iam-policy"):
             return self.bucket_policy
         if arguments[:3] == ("iam", "service-accounts", "get-iam-policy"):
-            return self.identity_policy
+            return self.runtime_policy if arguments[3] == RUNTIME else self.identity_policy
         if arguments[:3] == ("run", "services", "get-iam-policy"):
             return self.worker_policy
         if arguments[:3] == ("tasks", "queues", "get-iam-policy"):
@@ -57,7 +63,13 @@ class DeploymentPrerequisitesTests(TestCase):
         )
 
     def test_missing_role_bindings_fail_closed(self):
-        for policy in (self.bucket_policy, self.identity_policy, self.worker_policy, self.queue_policy):
+        for policy in (
+            self.bucket_policy,
+            self.identity_policy,
+            self.runtime_policy,
+            self.worker_policy,
+            self.queue_policy,
+        ):
             with self.subTest(policy=policy):
                 original = policy["bindings"]
                 policy["bindings"] = []
@@ -73,6 +85,15 @@ class DeploymentPrerequisitesTests(TestCase):
                 ]
                 with self.assertRaisesRegex(preflight.PreflightError, "roles/iam.serviceAccountUser"):
                     self.verify()
+
+    def test_runtime_needs_self_token_creator_for_signed_urls(self):
+        self.runtime_policy["bindings"] = [
+            binding
+            for binding in self.runtime_policy["bindings"]
+            if binding["role"] != "roles/iam.serviceAccountTokenCreator"
+        ]
+        with self.assertRaisesRegex(preflight.PreflightError, "roles/iam.serviceAccountTokenCreator"):
+            self.verify()
 
     def test_conditional_binding_does_not_prove_permission(self):
         self.worker_policy["bindings"][0]["condition"] = {"expression": "false"}

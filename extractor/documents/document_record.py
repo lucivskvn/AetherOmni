@@ -85,6 +85,7 @@ class SourceRecord(TypedDict, total=False):
     gcs_uri: str
     gcs_status: str
     sha256: str
+    gcs_generation: int | None
     version: int
     status: str
     custom_time: Any
@@ -114,6 +115,7 @@ class AnchorRecord(TypedDict, total=False):
     gcs_uri: str
     gcs_status: str
     sha256: str
+    gcs_generation: int | None
     source_title: str
     # Computed search fields merged in by hybrid RRF / highlighted queries.
     rrf_score: float

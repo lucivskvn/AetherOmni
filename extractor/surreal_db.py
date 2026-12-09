@@ -598,7 +598,7 @@ def check_surreal_error(obj: Any) -> None:
             check_surreal_error(item)
         return
     if isinstance(obj, dict) and obj.get("status") == "ERR":
-        detail = obj.get("detail") or obj.get("information") or "Unknown SurrealDB error"
+        detail = obj.get("detail") or obj.get("information") or obj.get("result") or repr(obj)
         raise RuntimeError(f"SurrealDB query failed: {detail}")
 
 
@@ -767,6 +767,7 @@ from extractor.surreal.surreal_provenance import (  # noqa: F401
     create_anchors_with_provenance,
     create_crystal_with_provenance,
     get_next_source_version,
+    get_source,
     list_active_gcs_sources,
     list_crystals_for_user,
     search_anchors_hybrid,

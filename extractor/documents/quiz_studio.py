@@ -29,6 +29,46 @@ logger = logging.getLogger(__name__)
 SUPPORTED_FORMATS = ("MCQ", "Multi-Select", "Short Answer", "Fill-in-the-Blank")
 
 
+def _norm_answer_text(val: Any) -> str:
+    collapsed = re.sub(r"\s+", " ", str(val).strip().lower())
+    return collapsed.rstrip(".!?")
+
+
+def _canonical_choice_answer(value: Any, choices: list[Any]) -> Any:
+    """Canonicalize an LLM answer key against the exact submitted choice text.
+
+    LLM output can use ordinal keys ("B") or labeled text ("B) answer")
+    while the browser submits the full choice string. Normalize those
+    representations without inventing an answer when no choice matches.
+    """
+    if not isinstance(value, str):
+        return value
+    normalized_choices = {_norm_answer_text(choice): choice for choice in choices}
+    exact = normalized_choices.get(_norm_answer_text(value))
+    if exact is not None:
+        return exact
+
+    stripped_label = re.sub(r"^[A-J][\).:-]\s+", "", value.strip(), flags=re.IGNORECASE)
+    labeled = normalized_choices.get(_norm_answer_text(stripped_label))
+    if labeled is not None:
+        return labeled
+
+    letter = value.strip().upper()
+    if re.fullmatch(r"[A-J]", letter):
+        choice_index = ord(letter) - ord("A")
+        if choice_index < len(choices):
+            return choices[choice_index]
+    return value
+
+
+def _canonicalize_correct_answer(correct_answer: Any, choices: list[Any], item_format: str) -> Any:
+    if not choices:
+        return correct_answer
+    if item_format == "Multi-Select" and isinstance(correct_answer, list):
+        return [_canonical_choice_answer(value, choices) for value in correct_answer]
+    return _canonical_choice_answer(correct_answer, choices)
+
+
 @dataclass(frozen=True)
 class QuizGenerationRequest:
     """Payload for generate_and_persist_quiz: grounding crystals plus generation knobs."""
@@ -71,7 +111,9 @@ def _normalize_generated_item(
         "item_format": item_format,
         "stem": str(raw.get("stem") or ""),
         "choices": list(raw.get("choices") or []),
-        "correct_answer": raw.get("correct_answer"),
+        "correct_answer": _canonicalize_correct_answer(
+            raw.get("correct_answer"), list(raw.get("choices") or []), item_format
+        ),
         "hint": str(raw.get("hint") or ""),
         "distractor_rationales": cast("dict[str, str]", raw.get(FIELD_DISTRACTOR_RATIONALES) or {}),
         "anchor_ids": anchor_ids,
@@ -144,6 +186,7 @@ def generate_and_persist_quiz(request: QuizGenerationRequest) -> list[ExamItemRe
 
     prompt = (
         f"Generate {n_items} exam items at difficulty '{diff}' using formats {fmt_list}.{weights_note}{focus_note} "
+        "For choice-based formats, correct_answer must exactly match one or more choice strings. "
         "Return strict JSON: "
         '{"items": [{"topic": str, "difficulty": str, "item_format": str, "stem": str, '
         '"choices": [str], "correct_answer": str|list, "hint": str, '
@@ -232,11 +275,6 @@ def build_mock_exam_session(
     }
 
 
-def _norm_answer_text(val: Any) -> str:
-    collapsed = re.sub(r"\s+", " ", str(val).strip().lower())
-    return collapsed.rstrip(".!?")
-
-
 def _answers_match(expected: Any, submitted: Any, item_format: str) -> bool:
     if item_format == "Multi-Select" and isinstance(expected, list) and isinstance(submitted, list):
         return {_norm_answer_text(x) for x in expected} == {_norm_answer_text(x) for x in submitted}
@@ -245,49 +283,20 @@ def _answers_match(expected: Any, submitted: Any, item_format: str) -> bool:
     return _norm_answer_text(expected) == _norm_answer_text(submitted)
 
 
-_STORAGE_CLIENT_CACHE: dict[str, Any] = {}
+def _generate_v4_signed_url(gcs_uri: str, generation: Any = None) -> str | None:
+    """Generate a short-lived unsigned-reader URL for live Cited Review jumps."""
+    from extractor import gcs as gcs_helpers
 
-
-def _get_storage_client():
-    if "client" not in _STORAGE_CLIENT_CACHE:
-        from google.cloud import storage  # type: ignore[attr-defined]
-
-        _STORAGE_CLIENT_CACHE["client"] = storage.Client()
-    return _STORAGE_CLIENT_CACHE["client"]
-
-
-def _generate_v4_signed_url(gcs_uri: str) -> str | None:
-    """Generate a 15-minute GCS V4 Signed URL for live Cited Review jumps (supports Cloud Run IAM signing)."""
-    if not gcs_uri or not gcs_uri.startswith("gs://"):
-        return None
-    try:
-        from datetime import timedelta
-
-        bucket_name, _, blob_name = gcs_uri[5:].partition("/")
-        if not bucket_name or not blob_name:
-            return None
-        client = _get_storage_client()
-        blob = client.bucket(bucket_name).blob(blob_name)
-        kwargs: dict[str, Any] = {"version": "v4", "expiration": timedelta(minutes=15), "method": "GET"}
-        creds = getattr(client, "_credentials", None)
-        if creds is not None and not hasattr(creds, "signer"):
-            if not getattr(creds, "valid", False) or not getattr(creds, "token", None):
-                import google.auth.transport.requests
-
-                creds.refresh(google.auth.transport.requests.Request())
-            if getattr(creds, "service_account_email", None) and getattr(creds, "token", None):
-                kwargs["service_account_email"] = creds.service_account_email
-                kwargs["access_token"] = creds.token
-        return blob.generate_signed_url(**kwargs)
-    except Exception as exc:
-        logger.warning("[QuizStudio] Failed to sign V4 URL for %s: %s", gcs_uri, exc)
-        return None
+    return gcs_helpers.generate_v4_signed_url(gcs_uri, generation=generation)
 
 
 def _build_evidence_card(anchor: Mapping[str, Any]) -> dict[str, Any]:
     gcs_uri = str(anchor.get("gcs_uri") or "")
     is_purged = anchor.get("gcs_status") == "purged" or not gcs_uri
-    signed_url = None if is_purged else (anchor.get("signed_url") or _generate_v4_signed_url(gcs_uri))
+    generation = anchor.get("gcs_generation")
+    signed_url = (
+        None if is_purged else (anchor.get("signed_url") or _generate_v4_signed_url(gcs_uri, generation=generation))
+    )
     return {
         "anchor_id": anchor.get("anchor_id"),
         "source_id": anchor.get("source_id"),
