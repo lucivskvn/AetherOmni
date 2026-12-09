@@ -351,6 +351,12 @@ def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> 
         errors.append("Retired OpenRouter credentials must not remain in application persistence schemas.")
     _require(
         errors,
+        surreal_schema,
+        ("DEFINE EVENT OVERWRITE evt_attempt_fsrs_update", 'fsrs_reps += IF $event = "CREATE" THEN 1 ELSE 0 END'),
+        "The production FSRS event must be replaceable on schema application and increment reps exactly once per new attempt.",
+    )
+    _require(
+        errors,
         views,
         ("gotrue_meta_security", "SUPABASE_CONFIRM_EMAIL_REQUIRED", "email_confirmed_at"),
         "Supabase Auth must forward CAPTCHA and enforce configured email confirmation.",
