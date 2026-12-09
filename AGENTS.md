@@ -110,8 +110,8 @@ Scanner setup and analyzer boundaries are maintained in `docs/scanner_setup.md`.
 
 ### 4.1 Native GitHub Auto-Merge & PR Creation Protocol
 
-- The repository is configured with `allow_auto_merge = true` and `allow_update_branch = true` alongside strict required status checks (`required_status_checks.strict = true`), required conversation resolution, and linear history.
-- The auto-sync workflow must set `GH_REPO` to the current repository before invoking `gh`, compare each PR base SHA with its target branch, and fail visibly on refresh, conflict, or auto-merge errors. A green lifecycle job is evidence that it acted, not merely that its shell script exited.
+- The repository is configured with `allow_auto_merge = true` and `allow_update_branch = true` alongside strict required status checks (`required_status_checks.strict = true`), required conversation resolution, and linear history. `allow_update_branch` only permits an update action; it does not automatically keep behind branches current.
+- `.github/workflows/auto-merge.yml` is an intentionally read-only mergeability guard despite its compatibility filename. It must not be described as performing branch synchronization, auto-merge, conversation resolution, or cleanup. Because strict required checks demand a current head, a `BEHIND` pull request requires an explicit reviewed branch update (`gh pr update-branch` or an equivalent rebase path); a green guard run is evidence of inspection only, not mutation.
 - When the user commands opening a Pull Request, create it with the GitHub CLI and then enable native auto-merge as a separate merge operation; `gh pr create` does not accept merge-strategy flags:
 
   ```bash
@@ -119,7 +119,7 @@ Scanner setup and analyzer boundaries are maintained in `docs/scanner_setup.md`.
   gh pr merge --auto --squash --delete-branch
   ```
 
-- GitHub will automatically keep the PR branch synchronized with `main` and execute the squash-merge only when required checks pass and required conversations are resolved. Green checks alone are insufficient when the merge state remains blocked; inspect unresolved scanner/review threads and resolve only fixed findings or evidence-backed false positives with a technical reason.
+- Native auto-merge executes the squash-merge only when the head is current, required checks pass, and required conversations are resolved. It does not repair a `BEHIND` branch by itself. Green checks alone are insufficient when the merge state remains blocked; inspect unresolved scanner/review threads and resolve only fixed findings or evidence-backed false positives with a technical reason.
 - After a squash auto-merge, fetch and synchronize local `main` from `origin/main` before new work. Squash merges can make pre-merge commits patch-equivalent without making them ancestors; preserve uncommitted drift and verify there are no unique local patches before resetting or rebasing a diverged local branch.
 
 ### 5. Local-First Review & No Unsolicited Remote Pushing

@@ -16,8 +16,9 @@ is the cross-agent source of truth.
 3. Keep commits local unless the user explicitly authorizes a push. Target
    `origin`, never an upstream parent. When instructed to create a PR, run
    `gh pr create --title "<title>" --body "<summary>"` and then enable
-   auto-merge separately with `gh pr merge --auto --squash --delete-branch`,
-   leveraging the repository's native auto-merge and auto branch refresh settings.
+   auto-merge separately with `gh pr merge --auto --squash --delete-branch`.
+   Native auto-merge does not repair a `BEHIND` branch; use the explicit
+   reviewed update path in `AGENTS.md` when strict status checks stall it.
 4. On GitHub, treat the Actions summary as the agent hand-off: resolve the
    failing job and logs before changing code. Sonar failures must be visible as
    a failed check, not only in the Sonar dashboard.
