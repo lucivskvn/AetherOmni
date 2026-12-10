@@ -345,6 +345,49 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
         )
 
     @override_settings(SURREALDB_OFFLINE=True)
+    def test_attempt_rating_update_requires_latest_attempt(self):
+        surreal_db.save_exam_items(
+            "u1",
+            [
+                {
+                    "item_id": "item-1",
+                    "topic": "T",
+                    "difficulty": "Easy",
+                    "item_format": "MCQ",
+                    "stem": "Q?",
+                    "choices": ["A", "B"],
+                    "correct_answer": "A",
+                }
+            ],
+        )
+        surreal_db.record_attempt(
+            surreal_db.ExamAttempt(
+                attempt_id="att-old",
+                session_id="sess-old",
+                item_id="item-1",
+                owner_id="u1",
+                is_correct=True,
+                rating=4,
+            )
+        )
+        surreal_db.record_attempt(
+            surreal_db.ExamAttempt(
+                attempt_id="att-new",
+                session_id="sess-new",
+                item_id="item-1",
+                owner_id="u1",
+                is_correct=True,
+                rating=3,
+            )
+        )
+        self.assertIsNone(
+            surreal_db.update_attempt_rating(session_id="sess-old", item_id="item-1", owner_id="u1", rating=1)
+        )
+        updated = surreal_db.update_attempt_rating(session_id="sess-new", item_id="item-1", owner_id="u1", rating=4)
+        assert updated is not None, "latest attempt rating update should succeed"
+        self.assertEqual(updated["rating"], 4)
+
+    @override_settings(SURREALDB_OFFLINE=True)
     def test_get_anchors_by_ids_offline_enriches_from_source(self):
         surreal_db.upsert_source(
             surreal_db.SourceUpsert(

@@ -319,6 +319,34 @@ def record_attempt(attempt: ExamAttempt) -> bool:
     return bool(surreal_db.last_non_null_result(res))
 
 
+def _offline_update_attempt_rating(
+    *, session_id: str, item_id: str, owner_id: str, rating: int
+) -> AttemptRecord | None:
+    target_idx = None
+    latest_idx = None
+    for idx, att in enumerate(surreal_offline_store.offline_korda_attempts):
+        if att.get("owner_id") != owner_id or att.get("item_id") != item_id:
+            continue
+        latest_idx = idx
+        if att.get("session_id") == session_id:
+            target_idx = idx
+    if target_idx is None or latest_idx != target_idx:
+        return None
+    att = surreal_offline_store.offline_korda_attempts[target_idx]
+    att["rating"] = rating
+    item = surreal_offline_store.offline_korda_exam_items.get(str(item_id))
+    if item and item.get("owner_id") == owner_id:
+        _apply_offline_fsrs(
+            item,
+            is_correct=bool(att.get("is_correct")),
+            rating=rating,
+            base_stability=att.get("pre_stability"),
+            base_difficulty=att.get("pre_difficulty"),
+            increment_reps=False,
+        )
+    return att
+
+
 def update_attempt_rating(*, session_id: str, item_id: str, owner_id: str, rating: int) -> AttemptRecord | None:
     """Update an existing session attempt's FSRS self-rating (1=Again..4=Easy).
 
@@ -329,28 +357,21 @@ def update_attempt_rating(*, session_id: str, item_id: str, owner_id: str, ratin
 
     safe_rating = max(1, min(int(rating), 4))
     if is_offline():
-        for att in surreal_offline_store.offline_korda_attempts:
-            if (
-                att.get("session_id") == session_id
-                and att.get("item_id") == item_id
-                and att.get("owner_id") == str(owner_id)
-            ):
-                att["rating"] = safe_rating
-                item = surreal_offline_store.offline_korda_exam_items.get(str(item_id))
-                if item and item.get("owner_id") == str(owner_id):
-                    _apply_offline_fsrs(
-                        item,
-                        is_correct=bool(att.get("is_correct")),
-                        rating=safe_rating,
-                        base_stability=att.get("pre_stability"),
-                        base_difficulty=att.get("pre_difficulty"),
-                        increment_reps=False,
-                    )
-                return att
-        return None
+        return _offline_update_attempt_rating(
+            session_id=session_id,
+            item_id=item_id,
+            owner_id=str(owner_id),
+            rating=safe_rating,
+        )
     sql = """
     UPDATE attempt SET rating = $rating
-    WHERE session_id = $session_id AND item_id = $item_id AND owner_id = $owner_id RETURN AFTER;
+    WHERE session_id = $session_id AND item_id = $item_id AND owner_id = $owner_id
+    AND submitted_at = (
+        SELECT VALUE submitted_at FROM attempt
+        WHERE owner_id = $owner_id AND item_id = $item_id
+        ORDER BY submitted_at DESC LIMIT 1
+    )[0]
+    RETURN AFTER;
     """
     res = surreal_db.run(
         sql,

@@ -648,6 +648,48 @@ class SurrealLiveContractTests(SimpleTestCase):
         rows = sdb.first_result(sdb.run("SELECT rating FROM attempt WHERE attempt_id = $aid;", {"aid": attempt_id}))
         self.assertEqual(rows[0]["rating"], 4)
 
+    def test_attempt_rating_update_requires_latest_attempt(self) -> None:
+        item_id = f"item-{uuid.uuid4().hex[:8]}"
+        old_session = f"sess-old-{uuid.uuid4().hex[:8]}"
+        new_session = f"sess-new-{uuid.uuid4().hex[:8]}"
+        self._insert(
+            "exam_item",
+            {
+                "item_id": item_id,
+                "owner_id": self.owner_a,
+                "stem": "2+2?",
+                "correct_answer": "4",
+            },
+        )
+        for session_id, rating in ((old_session, 4), (new_session, 3)):
+            self.assertTrue(
+                sdb.record_attempt(
+                    sdb.ExamAttempt(
+                        attempt_id=f"att-{uuid.uuid4().hex[:8]}",
+                        session_id=session_id,
+                        item_id=item_id,
+                        owner_id=self.owner_a,
+                        is_correct=True,
+                        rating=rating,
+                    )
+                )
+            )
+        before = sdb.first_result(
+            sdb.run("SELECT fsrs_stability, fsrs_reps FROM exam_item WHERE item_id = $iid;", {"iid": item_id})
+        )[0]
+        self.assertIsNone(
+            sdb.update_attempt_rating(session_id=old_session, item_id=item_id, owner_id=self.owner_a, rating=1)
+        )
+        after_failed = sdb.first_result(
+            sdb.run("SELECT fsrs_stability, fsrs_reps FROM exam_item WHERE item_id = $iid;", {"iid": item_id})
+        )[0]
+        self.assertEqual(after_failed, before)
+        updated = sdb.update_attempt_rating(session_id=new_session, item_id=item_id, owner_id=self.owner_a, rating=4)
+        assert updated is not None, "latest attempt rating update should succeed"
+        self.assertEqual(updated["rating"], 4)
+        rows = sdb.first_result(sdb.run("SELECT fsrs_reps FROM exam_item WHERE item_id = $iid;", {"iid": item_id}))
+        self.assertEqual(rows[0]["fsrs_reps"], 2)
+
     def test_get_anchors_by_ids_tenant_isolation(self) -> None:
         source_id = f"src-{uuid.uuid4().hex[:8]}"
         anchor_id = f"anc-{uuid.uuid4().hex[:8]}"
