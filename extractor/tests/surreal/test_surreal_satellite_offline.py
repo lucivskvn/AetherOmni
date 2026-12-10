@@ -114,6 +114,78 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
         self.assertEqual((first["version"], second["version"], retry["version"]), (1, 2, 2))
 
     @override_settings(SURREALDB_OFFLINE=True)
+    def test_shared_doc_slug_sources_allocate_unique_slug_versions(self):
+        base = {
+            "doc_slug": "shared",
+            "owner_id": "u1",
+            "title": "Doc",
+            "mime_type": "application/pdf",
+        }
+        first = surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                **base,
+                source_id="u1:a",
+                gcs_uri="gs://b/raw/latest/u1/shared/a.pdf",
+                sha256="sha-a1",
+                gcs_generation=100,
+                version=1,
+            )
+        )
+        second = surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                **base,
+                source_id="u1:b",
+                gcs_uri="gs://b/raw/latest/u1/shared/b.pdf",
+                sha256="sha-b1",
+                gcs_generation=101,
+                version=2,
+            )
+        )
+        third = surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                **base,
+                source_id="u1:a",
+                gcs_uri="gs://b/raw/latest/u1/shared/a2.pdf",
+                sha256="sha-a2",
+                gcs_generation=102,
+                version=2,
+            )
+        )
+        self.assertEqual((first["version"], second["version"], third["version"]), (1, 2, 3))
+
+        retry = surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                **base,
+                source_id="u1:b",
+                gcs_uri="gs://b/raw/latest/u1/shared/b.pdf",
+                sha256="sha-b1",
+                gcs_generation=101,
+                version=3,
+            )
+        )
+        self.assertEqual(retry["version"], 2)
+        self.assertEqual(
+            surreal_db.create_anchors_with_provenance(
+                source_id="u1:b",
+                doc_slug="shared",
+                owner_id="u1",
+                version=2,
+                anchors=[{"quote": "stale slug version"}],
+            ),
+            0,
+        )
+        self.assertEqual(
+            surreal_db.create_anchors_with_provenance(
+                source_id="u1:a",
+                doc_slug="shared",
+                owner_id="u1",
+                version=3,
+                anchors=[{"quote": "current slug version"}],
+            ),
+            1,
+        )
+
+    @override_settings(SURREALDB_OFFLINE=True)
     def test_stale_anchor_version_cannot_reactivate_superseded_anchors(self):
         surreal_db.upsert_source(
             surreal_db.SourceUpsert(

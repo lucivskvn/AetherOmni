@@ -20,6 +20,7 @@ import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import httpx
 from django.test import SimpleTestCase, override_settings
@@ -240,6 +241,75 @@ class SurrealLiveContractTests(SimpleTestCase):
         self.assertGreaterEqual(saved["version"], 1)
         self.assertLessEqual(saved["version"], 10)
 
+    def test_shared_doc_slug_source_ids_allocate_unique_versions(self) -> None:
+        slug = f"doc-{uuid.uuid4().hex[:8]}"
+
+        def upsert(source_id: str, generation: int, sha256: str, version: int):
+            return sdb.upsert_source(
+                sdb.SourceUpsert(
+                    source_id=source_id,
+                    doc_slug=slug,
+                    owner_id=self.owner_a,
+                    title="Doc",
+                    mime_type="application/pdf",
+                    gcs_uri=f"gs://bucket/{source_id}.pdf",
+                    sha256=sha256,
+                    gcs_generation=generation,
+                    version=version,
+                )
+            )
+
+        first = upsert(f"{self.owner_a}:a", 100, "sha-a1", 1)
+        second = upsert(f"{self.owner_a}:b", 101, "sha-b1", 2)
+        third = upsert(f"{self.owner_a}:a", 102, "sha-a2", 2)
+        self.assertEqual((first["version"], second["version"], third["version"]), (1, 2, 3))
+
+        retry = upsert(f"{self.owner_a}:b", 101, "sha-b1", 3)
+        self.assertEqual(retry["version"], 2)
+        self.assertEqual(
+            sdb.create_anchors_with_provenance(
+                source_id=f"{self.owner_a}:b",
+                doc_slug=slug,
+                owner_id=self.owner_a,
+                version=2,
+                anchors=[{"quote": "stale slug version"}],
+            ),
+            0,
+        )
+        self.assertEqual(
+            sdb.create_anchors_with_provenance(
+                source_id=f"{self.owner_a}:a",
+                doc_slug=slug,
+                owner_id=self.owner_a,
+                version=3,
+                anchors=[{"quote": "current slug version"}],
+            ),
+            1,
+        )
+
+    def test_concurrent_shared_doc_slug_sources_allocate_unique_versions(self) -> None:
+        slug = f"doc-{uuid.uuid4().hex[:8]}"
+
+        def write_source(index: int):
+            return sdb.upsert_source(
+                sdb.SourceUpsert(
+                    source_id=f"{self.owner_a}:src-{index}",
+                    doc_slug=slug,
+                    owner_id=self.owner_a,
+                    title="Doc",
+                    mime_type="application/pdf",
+                    gcs_uri=f"gs://bucket/{index}.pdf",
+                    sha256=f"sha-{index}",
+                    gcs_generation=100 + index,
+                    version=1,
+                )
+            )
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(write_source, range(4)))
+        versions = sorted(int(row["version"]) for row in results)
+        self.assertEqual(versions, [1, 2, 3, 4])
+
     def test_empty_sha_does_not_collapse_distinct_gcs_generations(self) -> None:
         source_id = f"src-{uuid.uuid4().hex[:8]}"
         base = {
@@ -292,6 +362,57 @@ class SurrealLiveContractTests(SimpleTestCase):
             )
         )
         self.assertEqual(len(rows), 1)
+
+    def test_concurrent_mixed_anchor_versions_converge_to_current_source(self) -> None:
+        source_id = f"src-{uuid.uuid4().hex[:8]}"
+        doc_slug = f"doc-{uuid.uuid4().hex[:8]}"
+        base: dict[str, Any] = {
+            "source_id": source_id,
+            "doc_slug": doc_slug,
+            "owner_id": self.owner_a,
+            "title": "Doc",
+            "mime_type": "application/pdf",
+            "gcs_uri": "gs://bucket/doc.pdf",
+        }
+        sdb.upsert_source(sdb.SourceUpsert(**base, sha256="sha-v1", version=1))
+        self.assertEqual(
+            sdb.create_anchors_with_provenance(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                version=1,
+                anchors=[{"anchor_id": "initial", "quote": "initial quote"}],
+            ),
+            1,
+        )
+        sdb.upsert_source(sdb.SourceUpsert(**base, sha256="sha-v2", version=2))
+
+        def write_batch(item: tuple[int, int]) -> int:
+            version, index = item
+            return sdb.create_anchors_with_provenance(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                version=version,
+                anchors=[{"anchor_id": f"mixed-{version}-{index}", "quote": f"quote {version}-{index}"}],
+            )
+
+        tasks = [(1, 0), (2, 0), (1, 1), (2, 1), (2, 2), (1, 2)]
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            results = list(pool.map(write_batch, tasks))
+
+        self.assertEqual(results, [0, 1, 0, 1, 1, 0])
+        rows = sdb.first_result(
+            sdb.run(
+                "SELECT version, status FROM anchor WHERE owner_id = $owner_id AND doc_slug = $doc_slug;",
+                {"owner_id": self.owner_a, "doc_slug": doc_slug},
+            )
+        )
+        statuses = [(row["version"], row["status"]) for row in rows]
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(statuses.count((1, "superseded")), 1)
+        self.assertEqual(statuses.count((1, "active")), 0)
+        self.assertEqual(statuses.count((2, "active")), 3)
 
     def test_stale_anchor_version_cannot_reactivate_superseded_anchors(self) -> None:
         source_id = f"src-{uuid.uuid4().hex[:8]}"

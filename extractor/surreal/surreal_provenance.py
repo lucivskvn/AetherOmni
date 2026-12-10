@@ -108,21 +108,25 @@ def _execute_write_transaction(sql: str, variables: dict[str, Any], attempts: in
 
 
 def _offline_source_version(existing: SourceRecord | None, source: SourceUpsert) -> int:
-    if existing is None:
-        return int(source.version)
-    existing_generation = int(existing.get("gcs_generation") or 0)
-    incoming_generation = int(source.gcs_generation or 0)
-    if existing_generation and incoming_generation:
-        same_content = existing_generation == incoming_generation and existing.get("gcs_uri") == source.gcs_uri
-    else:
-        same_content = (
-            bool(source.sha256)
-            and existing.get("gcs_uri") == source.gcs_uri
-            and existing.get("sha256") == source.sha256
-        )
-    if same_content:
-        return int(existing.get("version") or 1)
-    return int(existing.get("version") or 1) + 1
+    if existing is not None:
+        existing_generation = int(existing.get("gcs_generation") or 0)
+        incoming_generation = int(source.gcs_generation or 0)
+        if existing_generation and incoming_generation:
+            same_content = existing_generation == incoming_generation and existing.get("gcs_uri") == source.gcs_uri
+        else:
+            same_content = (
+                bool(source.sha256)
+                and existing.get("gcs_uri") == source.gcs_uri
+                and existing.get("sha256") == source.sha256
+            )
+        if same_content:
+            return int(existing.get("version") or 1)
+    slug_versions = [
+        int(src.get("version") or 1)
+        for src in surreal_offline_store.offline_korda_sources.values()
+        if src.get("owner_id") == str(source.owner_id) and src.get("doc_slug") == source.doc_slug
+    ]
+    return max(int(source.version), max(slug_versions, default=0) + 1)
 
 
 def _upsert_source_offline(source: SourceUpsert) -> SourceRecord:
@@ -185,7 +189,21 @@ def upsert_source(source: SourceUpsert) -> SourceRecord:
     LET $incoming_generation = IF $gcs_generation != NONE AND $gcs_generation != NULL THEN $gcs_generation ELSE 0 END;
     LET $same_content = IF $incoming_generation > 0 AND $existing_generation > 0 THEN $incoming_generation = $existing_generation AND $existing.gcs_uri = $gcs_uri ELSE $existing != NONE AND $existing.gcs_uri = $gcs_uri AND $sha256 != "" AND $existing.sha256 = $sha256 END;
     LET $stale_generation = $existing != NONE AND $incoming_generation > 0 AND $existing_generation > 0 AND $incoming_generation < $existing_generation;
-    LET $next_ver = IF $same_content THEN $existing.version ELSE IF $existing != NONE THEN $existing.version + 1 ELSE $version END;
+    LET $counter = type::record("source_version", [$owner_id, $doc_slug]);
+    LET $counter_row = (SELECT * FROM $counter)[0];
+    LET $counter_version = IF $counter_row != NONE AND $counter_row.version != NONE THEN $counter_row.version ELSE 0 END;
+    LET $max_row = (SELECT math::max(version) AS max_ver FROM source WHERE owner_id = $owner_id AND doc_slug = $doc_slug GROUP ALL)[0];
+    LET $source_version = IF $max_row != NONE AND $max_row.max_ver != NONE THEN $max_row.max_ver ELSE 0 END;
+    LET $base_version = IF $counter_version > $source_version THEN $counter_version ELSE $source_version END;
+    LET $allocate_version = IF $existing = NONE THEN true ELSE ($same_content = false AND $stale_generation = false) END;
+    LET $next_ver = IF $same_content THEN $existing.version ELSE IF $allocate_version THEN (IF $version > $base_version + 1 THEN $version ELSE $base_version + 1 END) ELSE $existing.version END;
+    LET $counter_version_next = IF $allocate_version THEN $next_ver ELSE $base_version END;
+    UPSERT $counter MERGE {
+        owner_id: $owner_id,
+        doc_slug: $doc_slug,
+        version: $counter_version_next,
+        updated_at: time::now()
+    };
     LET $saved = IF $stale_generation THEN [$existing] ELSE (UPSERT $s MERGE {
         source_id: $source_id,
         doc_slug: $doc_slug,
@@ -256,30 +274,52 @@ def _build_anchor_payloads(source_id: str, ver: int, anchors: list[dict[str, Any
     return payload_anchors
 
 
-def _persist_offline_anchors(
-    source_id: str, doc_slug: str, owner_id: str, ver: int, payload_anchors: list[dict[str, Any]]
-) -> int:
-
-    source_rec = surreal_offline_store.offline_korda_sources.get(source_id)
-    max_existing = max(
+def _offline_slug_current_version(owner_id: str, doc_slug: str) -> int:
+    return max(
         (
-            int(existing_anc.get("version") or 1)
-            for existing_anc in surreal_offline_store.offline_korda_anchors.values()
-            if existing_anc.get("owner_id") == str(owner_id) and existing_anc.get("doc_slug") == doc_slug
+            int(src.get("version") or 1)
+            for src in surreal_offline_store.offline_korda_sources.values()
+            if src.get("owner_id") == str(owner_id) and src.get("doc_slug") == doc_slug
         ),
         default=0,
     )
-    if source_rec is None or int(source_rec.get("version") or 1) != ver or ver < max_existing:
+
+
+def _offline_max_anchor_version(owner_id: str, doc_slug: str) -> int:
+    return max(
+        (
+            int(anchor.get("version") or 1)
+            for anchor in surreal_offline_store.offline_korda_anchors.values()
+            if anchor.get("owner_id") == str(owner_id) and anchor.get("doc_slug") == doc_slug
+        ),
+        default=0,
+    )
+
+
+def _offline_supersede_prior_anchors(owner_id: str, doc_slug: str, ver: int) -> None:
+    for existing_anc in surreal_offline_store.offline_korda_anchors.values():
+        if (
+            existing_anc.get("owner_id") == str(owner_id)
+            and existing_anc.get("doc_slug") == doc_slug
+            and int(existing_anc.get("version") or 1) < ver
+            and existing_anc.get("status") == "active"
+        ):
+            existing_anc["status"] = "superseded"
+
+
+def _persist_offline_anchors(
+    source_id: str, doc_slug: str, owner_id: str, ver: int, payload_anchors: list[dict[str, Any]]
+) -> int:
+    source_rec = surreal_offline_store.offline_korda_sources.get(source_id)
+    slug_current = _offline_slug_current_version(owner_id, doc_slug)
+    max_existing = _offline_max_anchor_version(owner_id, doc_slug)
+    stale_or_superseded = (
+        source_rec is None or int(source_rec.get("version") or 1) != ver or ver != slug_current or ver < max_existing
+    )
+    if stale_or_superseded:
         return 0
     if ver > 1:
-        for existing_anc in surreal_offline_store.offline_korda_anchors.values():
-            if (
-                existing_anc.get("owner_id") == str(owner_id)
-                and existing_anc.get("doc_slug") == doc_slug
-                and int(existing_anc.get("version") or 1) < ver
-                and existing_anc.get("status") == "active"
-            ):
-                existing_anc["status"] = "superseded"
+        _offline_supersede_prior_anchors(owner_id, doc_slug, ver)
     for item in payload_anchors:
         surreal_offline_store.offline_korda_anchors[item["anchor_id"]] = cast(
             AnchorRecord,
@@ -318,14 +358,18 @@ def create_anchors_with_provenance(
     sql = """
     BEGIN TRANSACTION;
     LET $s = type::record("source", $source_id);
-    // Conditionally write the shared source row so concurrent batches conflict
-    // at commit instead of allowing snapshot-isolated write skew. A batch whose
-    // source row already advanced to a newer version performs no write here.
-    LET $lock_rows = UPDATE source SET updated_at = time::now()
-    WHERE id = $s AND version = $version;
+    LET $source_row = (SELECT * FROM $s)[0];
+    LET $source_current = $source_row != NONE AND $source_row.version = $version;
+    LET $counter_row = (SELECT * FROM source_version WHERE owner_id = $owner_id AND doc_slug = $doc_slug LIMIT 1)[0];
+    LET $counter_version = IF $counter_row != NONE AND $counter_row.version != NONE THEN $counter_row.version ELSE 0 END;
+    // Conditionally write the slug's version counter so anchor batches conflict
+    // with source upserts and with each other at commit instead of allowing
+    // snapshot-isolated write skew across source_ids that share a doc_slug.
+    LET $lock_rows = UPDATE source_version SET updated_at = time::now()
+    WHERE owner_id = $owner_id AND doc_slug = $doc_slug;
     LET $max_row = (SELECT math::max(version) AS max_ver FROM anchor WHERE owner_id = $owner_id AND doc_slug = $doc_slug GROUP ALL)[0];
     LET $max_ver = $max_row.max_ver ?? 0;
-    LET $accepted = array::len($lock_rows) > 0 AND $version >= $max_ver;
+    LET $accepted = $source_current AND array::len($lock_rows) > 0 AND $version = $counter_version AND $version >= $max_ver;
     IF $accepted {
         // Supersede prior-version anchors for this owner+slug so hybrid search
         // only surfaces quotes from the current version (AUD-367). Same-version

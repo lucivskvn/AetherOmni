@@ -348,9 +348,9 @@ def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> 
         (
             "_execute_write_transaction",
             '"version": ver,\n            "anchors": payload_anchors,',
-            "$existing.version + 1",
-            "UPDATE source SET updated_at = time::now()",
-            "WHERE id = $s AND version = $version",
+            "source_version",
+            "$version = $counter_version",
+            "ver != slug_current",
             "ver < max_existing",
             "return 0",
         ),

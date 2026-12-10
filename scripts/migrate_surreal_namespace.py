@@ -43,6 +43,7 @@ TABLES_TO_MIGRATE = [
     "chunk_references",
     "entity_relations",
     "source",
+    "source_version",
     "anchor",
     "crystal",
     "anchored_in",
