@@ -11,6 +11,7 @@ semantics.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import time
 from dataclasses import dataclass
@@ -54,6 +55,11 @@ class CrystalGrounding:
 
 
 # ── KORDA Lane 1: Provenance Graph & Hybrid Anchor Retrieval ─────────────────
+
+
+def _source_version_key(owner_id: str, doc_slug: str) -> str:
+    digest = hashlib.sha256(f"{owner_id}\x00{doc_slug}".encode()).hexdigest()
+    return f"v{digest}"
 
 
 def get_next_source_version(owner_id: str, doc_slug: str) -> int:
@@ -172,6 +178,7 @@ def upsert_source(source: SourceUpsert) -> SourceRecord:
     version = source.version
     gcs_generation = source.gcs_generation
     custom_time = source.custom_time
+    version_key = _source_version_key(str(owner_id), doc_slug)
     if is_offline():
         return _upsert_source_offline(source)
 
@@ -189,7 +196,7 @@ def upsert_source(source: SourceUpsert) -> SourceRecord:
     LET $incoming_generation = IF $gcs_generation != NONE AND $gcs_generation != NULL THEN $gcs_generation ELSE 0 END;
     LET $same_content = IF $incoming_generation > 0 AND $existing_generation > 0 THEN $incoming_generation = $existing_generation AND $existing.gcs_uri = $gcs_uri ELSE $existing != NONE AND $existing.gcs_uri = $gcs_uri AND $sha256 != "" AND $existing.sha256 = $sha256 END;
     LET $stale_generation = $existing != NONE AND $incoming_generation > 0 AND $existing_generation > 0 AND $incoming_generation < $existing_generation;
-    LET $counter = type::record("source_version", [$owner_id, $doc_slug]);
+    LET $counter = type::record("source_version", $version_key);
     LET $counter_row = (SELECT * FROM $counter)[0];
     LET $counter_version = IF $counter_row != NONE AND $counter_row.version != NONE THEN $counter_row.version ELSE 0 END;
     LET $max_row = (SELECT math::max(version) AS max_ver FROM source WHERE owner_id = $owner_id AND doc_slug = $doc_slug GROUP ALL)[0];
@@ -235,6 +242,7 @@ def upsert_source(source: SourceUpsert) -> SourceRecord:
             "gcs_generation": gcs_generation,
             "version": int(version),
             "custom_time": custom_time,
+            "version_key": version_key,
         },
     )
     row = surreal_db.last_non_null_result(res)
