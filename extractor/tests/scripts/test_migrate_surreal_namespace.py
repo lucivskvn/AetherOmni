@@ -95,7 +95,11 @@ class MigrateSurrealNamespaceTestCase(SimpleTestCase):
 
     def test_record_id_validation_remains_ascii_while_using_concise_classes(self):
         self.assertIsNotNone(_RECORD_ID_VALUE.fullmatch("documents:doc-1_2"))
+        self.assertIsNotNone(_RECORD_ID_VALUE.fullmatch("attempt:`7:sess:item`"))
+        self.assertIsNotNone(_RECORD_ID_VALUE.fullmatch("anchor:`u1:doc:v1:0`"))
         self.assertIsNone(_RECORD_ID_VALUE.fullmatch("documents:café"))
+        self.assertIsNone(_RECORD_ID_VALUE.fullmatch("attempt:`7:sess:item`;DELETE"))
+        self.assertIsNone(_RECORD_ID_VALUE.fullmatch("attempt:`7 sess`"))
 
     def test_build_batch_statements_rejects_unsafe_ids(self):
         with self.assertRaises(ValueError):
