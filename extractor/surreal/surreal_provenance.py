@@ -103,7 +103,7 @@ def _execute_write_transaction(sql: str, variables: dict[str, Any], attempts: in
             conflict = "failed transaction" in str(exc).lower()
             if not conflict or attempt == attempts - 1:
                 raise
-            time.sleep(0.01 * (2**attempt))
+            time.sleep(0.01 * 2**attempt)
     raise RuntimeError("unreachable provenance transaction retry state")
 
 
