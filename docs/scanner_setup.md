@@ -34,6 +34,7 @@ This is the canonical scanner reference for AetherOmni. `AGENTS.md` defines cros
   Omit `--apply` for a read-only drift check. Keep exclusions limited to generated or runtime artifacts rather than hiding source, migrations, workflows, scripts, or infrastructure.
 - The sync script uses the authenticated Sonar CLI as an API proxy by default and verifies that the active connection is SonarCloud before reading or writing settings; it never asks the CLI to print the token. `SONARCLOUD_TOKEN` is only for ephemeral non-interactive use and must never be written to startup files or printed.
 - SonarCloud quality gates and issue lists describe the analyzed remote revision. They do not certify an unpushed worktree, and a passing quality gate is not proof that all existing issues are absent.
+- Protected branches must require both SonarCloud GitHub checks: `SonarCloud` confirms that hosted analysis completed, while `SonarCloud Code Analysis` carries the quality-gate result. Requiring only the completion check allows blocker-rated new code to merge.
 - Without a Vortex entitlement, `sonar analyze` provides local secrets detection but not local project code analysis. Do not treat a successful exit as a clean code scan; use the GitHub SonarCloud integration for authoritative code analysis.
 
 ## Sonar MCP operation
