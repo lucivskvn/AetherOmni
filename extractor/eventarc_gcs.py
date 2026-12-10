@@ -119,7 +119,12 @@ def _first_nonblank(*values: Any, default: str = "") -> str:
 
 
 def _parse_object_generation(payload: dict) -> int:
-    generation = _parse_object_generation(payload)
+    try:
+        generation = int(str(payload.get("generation") or ""))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Eventarc finalized object is missing a valid generation") from exc
+    if generation <= 0 or generation > 9_223_372_036_854_775_807:
+        raise ValueError("Eventarc finalized object generation is out of range")
     return generation
 
 
@@ -143,12 +148,7 @@ def _parse_gcs_event_fields(payload: dict, bucket_name: str, object_name: str) -
         raise ValueError("Eventarc object metadata produced an invalid owner_id/source_id")
     if not _SLUG_SAFE_RE.match(doc_slug):
         raise ValueError("Eventarc object metadata produced an invalid doc_slug")
-    try:
-        generation = int(str(payload.get("generation") or ""))
-    except (TypeError, ValueError) as exc:
-        raise ValueError("Eventarc finalized object is missing a valid generation") from exc
-    if generation <= 0 or generation > 9_223_372_036_854_775_807:
-        raise ValueError("Eventarc finalized object generation is out of range")
+    generation = _parse_object_generation(payload)
     return {
         "owner_id": owner_id,
         "doc_slug": doc_slug[:200],

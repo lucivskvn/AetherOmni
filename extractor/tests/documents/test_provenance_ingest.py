@@ -212,6 +212,17 @@ class ProvenanceIngestTests(TestCase):
         self.assertEqual(mock_extract.call_args.kwargs["access_uri"], "https://storage.googleapis.com/signed")
         mock_create.assert_called_once()
 
+    def test_eventarc_generation_parser_rejects_missing_invalid_and_out_of_range_values(self):
+        self.assertEqual(eventarc_gcs._parse_object_generation({"generation": "101"}), 101)
+        for payload in (
+            {},
+            {"generation": "0"},
+            {"generation": "not-a-number"},
+            {"generation": str(9_223_372_036_854_775_808)},
+        ):
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                eventarc_gcs._parse_object_generation(payload)
+
     def test_eventarc_deeply_nested_json_rejected_as_invalid_payload(self):
         nesting = 100_000
         request = self.factory.post(
