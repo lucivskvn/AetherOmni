@@ -404,6 +404,23 @@ class ProductionDeploymentContractTestCase(TestCase):
         )
         self.assertIn("roles/storage.objectAdmin", self._string_constants(preflight_tree))
 
+    def test_cloud_build_sonar_gate_requires_quality_result_not_scan_completion(self):
+        """The completion-only `SonarCloud` check must not release deployment early."""
+        cloudbuild_doc = self._repo_yaml("infra", "gcp", "cloudbuild.yaml")
+        steps = cloudbuild_doc.get("steps", [])
+        wait_step = next((s for s in steps if s.get("id") == "wait-for-quality-gate"), None)
+        self.assertIsNotNone(wait_step, "wait-for-quality-gate step missing from cloudbuild.yaml")
+        script = str(wait_step.get("args", [""])[-1])
+
+        scan_block = script.split("sonar_scan_names = {", 1)[1].split("}", 1)[0]
+        quality_block = script.split("sonar_quality_names = {", 1)[1].split("}", 1)[0]
+        self.assertIn('"SonarCloud"', scan_block)
+        self.assertNotIn('\n            "SonarCloud",', quality_block)
+        self.assertIn('"SonarCloud Code Analysis"', quality_block)
+        self.assertIn("for item in sonar_quality_runs", script)
+        self.assertIn('item.get("conclusion") == "success"', script)
+        self.assertNotIn("for item in sonar_runs", script)
+
     def test_web_service_matches_worker_gunicorn_timeout(self):
         """Web keeps the 900s ceiling; the worker must cover the 1740s Cloud
         Tasks dispatch deadline set in cloud_tasks.py, so it runs at 1800s."""

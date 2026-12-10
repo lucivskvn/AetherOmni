@@ -252,8 +252,10 @@ steps:
                 "User-Agent": "KORDA-CloudBuild-Gate",
             },
         )
-        sonar_names = {
+        sonar_scan_names = {
             "SonarCloud",
+        }
+        sonar_quality_names = {
             "3. SonarCloud Quality Gate",
             "2. SonarCloud Quality Gate",
             "SonarCloud Code Analysis",
@@ -280,18 +282,25 @@ steps:
                 print(f"GitHub quality-gate query attempt {attempt + 1} failed: {type(exc).__name__}")
             else:
                 check_runs = payload.get("check_runs", [])
-                sonar_runs = [item for item in check_runs if item.get("name") in sonar_names]
+                sonar_scan_runs = [item for item in check_runs if item.get("name") in sonar_scan_names]
+                sonar_quality_runs = [item for item in check_runs if item.get("name") in sonar_quality_names]
                 semgrep_runs = [item for item in check_runs if item.get("name") in semgrep_names]
                 codeql_runs = [item for item in check_runs if item.get("name") in codeql_names]
 
-                all_tracked = sonar_runs + semgrep_runs + codeql_runs
+                all_tracked = sonar_scan_runs + sonar_quality_runs + semgrep_runs + codeql_runs
                 completed = [item for item in all_tracked if item.get("status") == "completed"]
                 failed = [item for item in completed if item.get("conclusion") not in ("success", "neutral")]
                 if failed:
                     print(f"Deployment blocked: Gate check '{failed[0].get('name')}' concluded '{failed[0].get('conclusion')}'.")
                     raise SystemExit(1)
 
-                sonar_passed = any(item.get("status") == "completed" and item.get("conclusion") in ("success", "neutral") for item in sonar_runs)
+                # "SonarCloud" only means the scan completed; it can turn green
+                # before the separate quality-gate check appears. Deployment may
+                # pass only on an authoritative quality-gate check.
+                sonar_passed = any(
+                    item.get("status") == "completed" and item.get("conclusion") == "success"
+                    for item in sonar_quality_runs
+                )
                 # Semgrep GitHub App executes on pull requests; on direct main pushes, if semgrep_runs is empty, SonarCloud + CodeQL provide the SAST gate.
                 semgrep_passed = (
                     any(item.get("status") == "completed" and item.get("conclusion") in ("success", "neutral") for item in semgrep_runs)
