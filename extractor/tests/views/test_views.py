@@ -655,6 +655,29 @@ class SecurityGatewayAndAuthTestCase(TestCase):
         self.assertEqual(doc_in_flight.status, "FAILED")
         self.assertIn("stopped by user", doc_in_flight.error_message)
 
+    @patch("extractor.tasks.cloud_tasks.cancel_document_task")
+    def test_document_cancel_view_reports_terminal_race(self, mock_cancel):
+        """A cancel losing the race to COMPLETED must not claim 'stopped'."""
+        self.client.force_login(self.user)
+        doc_in_flight = SourceDocument.objects.create(
+            original_filename="raced.pdf",
+            file_hash="mock-hash-raced",
+            title="Raced Doc",
+            status="EXTRACTING",
+            uploaded_by=self.user,
+        )
+        mock_cancel.return_value = {"status": "COMPLETED", "doc_uuid": str(doc_in_flight.uuid)}
+
+        response = self.client.post(
+            reverse("cancel_document", args=[doc_in_flight.uuid]),
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            HTTP_ACCEPT="application/json",
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["status"], "noop")
+        self.assertEqual(data["document_status"], "COMPLETED")
+
     def test_document_cancel_view_permission_denied(self):
         other_user = User.objects.create_user(
             username="another_user", email="another_user@example.com", password="password123"

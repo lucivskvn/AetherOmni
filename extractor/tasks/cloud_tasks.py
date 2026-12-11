@@ -265,8 +265,13 @@ def _persist_document_task(task_name: str, payload: dict) -> None:
         raise RuntimeError("Could not persist the task identity; dispatch was not attempted.")
 
 
-def cancel_document_task(doc_uuid: str, document: Mapping[str, Any]) -> None:
-    """Persist cancellation before deleting queued work; retain identity on failure."""
+def cancel_document_task(doc_uuid: str, document: Mapping[str, Any]) -> DocumentRecord:
+    """Persist cancellation before deleting queued work; retain identity on failure.
+
+    Returns the effective post-cancel document. The status write is guarded,
+    so a document that already reached a terminal state keeps it — callers
+    must broadcast/message that real status instead of assuming FAILED.
+    """
     from google.api_core.exceptions import NotFound
 
     from extractor import surreal_db
@@ -288,16 +293,17 @@ def cancel_document_task(doc_uuid: str, document: Mapping[str, Any]) -> None:
         updated = fetched if fetched is not None else cast(DocumentRecord, dict(document))
     task_name = updated.get(CLOUD_TASK_NAME) or document.get(CLOUD_TASK_NAME)
     if not task_name or settings.DEBUG:
-        return
+        return cast(DocumentRecord, updated)
     try:
         _get_tasks_client().delete_task(name=task_name)
     except NotFound:
         # Already dispatched or deleted; cooperative worker checks remain necessary.
-        return
+        return cast(DocumentRecord, updated)
     except Exception as exc:
         raise RuntimeError(
             "Processing is marked stopped, but queue cleanup failed. Please retry cancellation."
         ) from exc
+    return cast(DocumentRecord, updated)
 
 
 def abort_inflight_document(
@@ -318,5 +324,6 @@ def abort_inflight_document(
 
     store = db if db is not None else surreal_db
     raw_document = store.get_document(doc_uuid) or dict(document or {})
-    cancel_document_task(doc_uuid, raw_document)
-    broadcast_status_change(str(doc_uuid), DocumentStatus.FAILED, owner_id=owner_id)
+    cancelled = cancel_document_task(doc_uuid, raw_document)
+    cancelled_status = cancelled.get("status") if isinstance(cancelled, dict) else None
+    broadcast_status_change(str(doc_uuid), cancelled_status or DocumentStatus.FAILED, owner_id=owner_id)
