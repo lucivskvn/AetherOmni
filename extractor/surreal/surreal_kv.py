@@ -82,18 +82,28 @@ def kv_cache_set(key: str, value: Any, *, ttl_seconds: int | None = None) -> Non
 
 
 def kv_cache_add(key: str, value: Any, *, ttl_seconds: int | None = None) -> bool:
-    """INSERT-only KV write: returns False when the key already exists.
+    """INSERT-if-absent KV write: returns False when an unexpired key already exists.
 
-    Unlike kv_cache_set this never overwrites, so it can serve as a
+    Unlike kv_cache_set this never overwrites live entries, so it can serve as a
     cross-worker, cross-instance mutual-exclusion primitive (the unique
-    cache_key index makes the check-and-set atomic).
+    cache_key index makes the check-and-set atomic). Expired rows are reclaimed
+    first so a crashed lock holder cannot block the key until the hourly purge.
     """
     from datetime import timedelta
 
     from extractor import surreal_db
 
     expires_at_val = datetime.now(UTC) + timedelta(seconds=ttl_seconds) if ttl_seconds is not None else None
-    sql = "INSERT INTO kv_cache {  cache_key: $cache_key,  cache_value: $cache_value,  expires_at: $expires_at};"
+    # kv_cache_get treats expires_at <= now as expired; reclaim those rows before
+    # the INSERT-only attempt or the unique index rejects the key until purge.
+    sql = (
+        "DELETE FROM kv_cache WHERE cache_key = $cache_key AND expires_at <= time::now();"
+        "INSERT INTO kv_cache {"
+        "  cache_key: $cache_key,"
+        "  cache_value: $cache_value,"
+        "  expires_at: $expires_at"
+        "};"
+    )
     res = surreal_db.run(
         sql,
         {

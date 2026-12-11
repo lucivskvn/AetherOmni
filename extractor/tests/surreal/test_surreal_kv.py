@@ -96,6 +96,28 @@ class KvCacheAddTests(SimpleTestCase):
         # export single-flight lock fails open under real contention.
         self.assertFalse(surreal_kv.kv_cache_add("k", "v"))
 
+    @patch(
+        "extractor.surreal_db.run",
+        return_value=[
+            {"status": "OK"},
+            {
+                "status": "ERR",
+                "detail": "Database index `idx_kv_cache_key` already contains 'k', with record `kv_cache:abc`",
+            },
+        ],
+    )
+    def test_unexpired_key_still_returns_false_after_expired_reclaim(self, _mock_run):
+        # The pre-insert DELETE only removes expired rows; a live unique-index
+        # rejection on INSERT must still report contention.
+        self.assertFalse(surreal_kv.kv_cache_add("k", "v", ttl_seconds=10))
+
+    @patch("extractor.surreal_db.run", return_value=[{"status": "OK"}, {"status": "OK"}])
+    def test_add_reclaims_expired_key_before_insert(self, mock_run):
+        self.assertTrue(surreal_kv.kv_cache_add("k", "v", ttl_seconds=10))
+        sql = mock_run.call_args[0][0]
+        self.assertIn("DELETE FROM kv_cache WHERE cache_key = $cache_key AND expires_at <= time::now()", sql)
+        self.assertLess(sql.index("DELETE FROM kv_cache"), sql.index("INSERT INTO kv_cache"))
+
     @patch("extractor.surreal_db.run", return_value=[{"status": "ERR", "detail": "permission denied"}])
     def test_non_duplicate_error_raises(self, _mock_run):
         with self.assertRaises(RuntimeError):

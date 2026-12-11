@@ -235,6 +235,14 @@ class ExportGeneratorsTestCase(TestCase):
                 export_generators.generate_sft_dataset_pairs([99999])
             self.assertIn("No completed documents", str(ctx.exception))
 
+    def test_get_doc_chunks_propagates_live_retrieval_errors(self):
+        with (
+            patch("extractor.documents.export_generators.is_offline", return_value=False),
+            patch("extractor.surreal_db.get_document_chunks", side_effect=RuntimeError("surreal down")),
+            self.assertRaises(RuntimeError),
+        ):
+            export_generators._get_doc_chunks(MagicMock(), "doc-uuid", 10)
+
     def test_insert_sqlite_chunks_batching_and_special_chars(self):
         import sqlite3
 

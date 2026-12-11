@@ -416,17 +416,13 @@ def _offline_doc_chunks(doc: Any) -> list[ChunkRecord]:
 
 
 def _get_doc_chunks(doc: Any, doc_uuid: str, limit: int) -> list[ChunkRecord]:
-
+    """Return bounded SFT chunks; retrieval errors propagate so exports fail loudly."""
     from extractor import surreal_db
 
     if is_offline():
         return _offline_doc_chunks(doc)[:limit]
 
-    try:
-        return surreal_db.get_document_chunks(doc_uuid, limit=limit)
-    except Exception as e:
-        logger.warning("[SFT Dataset] Failed to retrieve chunks for %s: %s", doc_uuid, e)
-        return []
+    return surreal_db.get_document_chunks(doc_uuid, limit=limit)
 
 
 def _iter_all_doc_chunks(doc: Any, doc_uuid: str):
