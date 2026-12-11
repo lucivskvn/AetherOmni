@@ -31,9 +31,23 @@ class DistributedRateLimitAndSpendTestCase(SimpleTestCase):
         request.user = MagicMock(id=42, is_authenticated=True, email="u@example.com")
         request.session = {}
 
-        with patch("extractor.surreal_db.check_rate_limit_atomic", side_effect=RuntimeError("db down")):
+        with patch("extractor.surreal_db.check_rate_limit_pair_atomic", side_effect=RuntimeError("db down")):
             allowed = view_exports._reserve_export_rate_limit(request)
         self.assertFalse(allowed)
+
+    @override_settings(DEBUG=False, SURREALDB_OFFLINE=False)
+    def test_production_export_rate_limit_uses_single_pair_transaction(self):
+        request = self.factory.get("/export/", REMOTE_ADDR="198.51.100.11")
+        request.user = MagicMock(id=43, is_authenticated=True, email="v@example.com")
+        request.session = {}
+
+        with patch("extractor.surreal_db.check_rate_limit_pair_atomic", return_value=True) as mock_rl:
+            allowed = view_exports._reserve_export_rate_limit(request)
+        self.assertTrue(allowed)
+        mock_rl.assert_called_once()
+        args = mock_rl.call_args.args
+        self.assertEqual(len(args), 4)
+        self.assertTrue(all("export:export_ratelimit_" in key for key in (args[0], args[2])))
 
     @override_settings(SURREALDB_OFFLINE=False)
     def test_get_user_total_spend_uses_aggregate_query(self):

@@ -777,6 +777,7 @@ from extractor.surreal.surreal_provenance import (  # noqa: F401
 )
 from extractor.surreal.surreal_rate_limit import (  # noqa: F401
     check_rate_limit_atomic,
+    check_rate_limit_pair_atomic,
     purge_expired_rate_limits,
 )
 from extractor.surreal.surreal_settings import (  # noqa: F401

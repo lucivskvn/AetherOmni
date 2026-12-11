@@ -97,9 +97,23 @@ def _reserve_export_rate_limit(request) -> bool:
     ip_key = f"export_ratelimit_{get_client_ip(request)}"
 
     if not getattr(settings, "DEBUG", False) and not is_offline():
-        return view_common.enforce_distributed_rate_limit(
-            f"export:{user_key}", user_key, max_requests=1, window_seconds=60
-        ) and view_common.enforce_distributed_rate_limit(f"export:{ip_key}", ip_key, max_requests=1, window_seconds=60)
+        try:
+            from extractor import surreal_db
+
+            # Single transaction reserves both keys or neither, so an
+            # exhausted IP/actor key cannot burn the other key's quota.
+            return bool(
+                surreal_db.check_rate_limit_pair_atomic(
+                    f"export:{user_key}",
+                    1,
+                    f"export:{ip_key}",
+                    1,
+                    window_seconds=60,
+                )
+            )
+        except Exception as exc:
+            logger.warning("[ExportRateLimit] SurrealDB multi-key rate limit error: %s", exc)
+            return False
 
     from django.core.cache import cache
 
@@ -124,14 +138,16 @@ def _reserve_export_rate_limit(request) -> bool:
 
             # Enforce both actor and IP keys like the cache-backed path above;
             # checking only the actor key would leave per-IP export flooding
-            # unthrottled during a cache outage.
-            user_ok = surreal_db.check_rate_limit_atomic(f"export:{user_key}", max_requests=1, window_seconds=60)
-            if not user_ok:
-                # Do not reserve the IP slot for a request the actor check
-                # already denied; the cache-backed path cleans up partial
-                # reservations the same way.
-                return False
-            return surreal_db.check_rate_limit_atomic(f"export:{ip_key}", max_requests=1, window_seconds=60)
+            # unthrottled during a cache outage. One transaction keeps the
+            # reservation all-or-nothing instead of burning the actor slot
+            # when the IP key is already exhausted.
+            return surreal_db.check_rate_limit_pair_atomic(
+                f"export:{user_key}",
+                1,
+                f"export:{ip_key}",
+                1,
+                window_seconds=60,
+            )
         except Exception as surreal_err:
             logger.warning("[ExportRateLimit] SurrealDB rate limit fallback error: %s", surreal_err)
             return False
