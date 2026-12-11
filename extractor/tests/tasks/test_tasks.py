@@ -240,6 +240,43 @@ class ResilienceAndSafetyTestCase(TestCase):
         self.assertEqual(doc_healthy_refreshed.status, "EXTRACTING")
 
     @patch("extractor.tasks.cloud_tasks.enqueue")
+    @patch("django.utils.timezone.now")
+    def test_reap_stale_tasks_recovers_completed_doc_with_reembed_marker(self, mock_now, mock_enqueue):
+        from datetime import datetime, timedelta
+
+        from extractor.task_state import REEMBED_DOCUMENT_TASK
+        from extractor.tasks.tasks_maintenance import reap_stale_tasks
+
+        base_time = datetime(2026, 6, 19, 12, 0, 0, tzinfo=UTC)
+        mock_now.return_value = base_time
+
+        doc = SourceDocument.objects.create(
+            original_filename="edited.pdf",
+            file_hash="edited-hash",
+            status="COMPLETED",
+            retry_count=0,
+            pending_operation="reembed",
+        )
+        SourceDocument.objects.filter(id=doc.id).update(updated_at=base_time - timedelta(minutes=6))
+
+        # A stale COMPLETED doc without the marker owes no work and must not be reaped.
+        clean = SourceDocument.objects.create(
+            original_filename="clean.pdf", file_hash="clean-hash", status="COMPLETED", retry_count=0
+        )
+        SourceDocument.objects.filter(id=clean.id).update(updated_at=base_time - timedelta(minutes=6))
+
+        reaped = reap_stale_tasks()
+        doc.refresh_from_db()
+        clean.refresh_from_db()
+
+        self.assertEqual(reaped, 1)
+        self.assertEqual(doc.status, "PENDING")
+        self.assertEqual(doc.retry_count, 1)
+        self.assertEqual(doc.pending_operation, "reembed")
+        self.assertEqual(clean.status, "COMPLETED")
+        self.assertEqual(mock_enqueue.call_args.args[0], REEMBED_DOCUMENT_TASK)
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
     def test_document_retry_view(self, mock_enqueue):
         user = User.objects.create_user(username="retrytestuser", password="password123")
         self.client.force_login(user)
@@ -608,8 +645,10 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         with self.settings(SURREALDB_OFFLINE=False):
             reaped = reap_stale_tasks()
             self.assertEqual(reaped, 0)
-            mock_run.assert_called_once()
-            mock_first_res.assert_called_once()
+            # One fetch for in-flight statuses, one for COMPLETED docs
+            # carrying the reembed marker.
+            self.assertEqual(mock_run.call_count, 2)
+            self.assertEqual(mock_first_res.call_count, 2)
 
 
 class VideoIngestionRoutingTestCase(TestCase):

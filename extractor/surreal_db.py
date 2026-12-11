@@ -97,6 +97,7 @@ def model_to_dict(doc: SourceDocument | None) -> DocumentRecord:
             "cost_usd": float(doc.cost_usd),
             "semantic_signature": doc.semantic_signature,
             "retry_count": doc.retry_count,
+            "pending_operation": doc.pending_operation,
             # Pass datetime objects directly — SurrealDB 2.x requires Python datetime for
             # datetime-typed schema fields; ISO-8601 strings fail coercion on INSERT.
             "created_at": doc.created_at if doc.created_at else None,
