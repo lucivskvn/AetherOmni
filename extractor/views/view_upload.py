@@ -148,6 +148,7 @@ def _clone_deduplicated_doc(request, existing_doc, orig_name: str, file_hash: st
 
 
 def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
+    from extractor.task_state import REEMBED_DOCUMENT_TASK
     from extractor.tasks import cloud_tasks
 
     ip = get_client_ip(request)
@@ -161,20 +162,29 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
 
     doc_uuid = view_common.extract_clean_doc_uuid(existing_doc)
     actor_id = view_common.get_request_actor_id(request)
+    # A doc marked pending_operation="reembed" carries user edits in
+    # refined_markdown; routing it through full re-extraction would destroy
+    # them (AUD-355). Keep the marker and re-enqueue only the re-embed,
+    # mirroring the documents-view retry path. The marker is also pinned in
+    # the CAS so a concurrent state change cannot be clobbered (AUD-433).
+    pending_marker = _get_dedup_field(existing_doc, PENDING_OPERATION) or ""
+    pending_reembed = pending_marker == "reembed"
     # CAS on FAILED: a concurrent retry/reaper/cancel between the dedup read and
     # this write must not be clobbered back to PENDING. Spend fields are left
     # untouched — zeroing them would erase already-incurred cost from budget
-    # accounting (see AUD-311).
-    doc_ref = surreal_db.update_document_if_status(
+    # accounting (see AUD-311). update_document_cas (not update_document_if_status)
+    # is required: the reaper whitelist drops pending_operation writes.
+    doc_ref = surreal_db.update_document_cas(
         doc_uuid,
         {
             "status": DocumentStatus.PENDING,
-            PENDING_OPERATION: "",
+            PENDING_OPERATION: "reembed" if pending_reembed else "",
             "error_message": "",
             "cancel_requested": False,
             "retry_count": retry_cnt + 1,
         },
         allowed_statuses=[DocumentStatus.FAILED],
+        allowed_pending_operations=[pending_marker],
     )
     if doc_ref is None:
         return {
@@ -191,7 +201,8 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
         ip=ip,
     )
 
-    cloud_tasks.enqueue_document_task(PROCESS_DOCUMENT_TASK, doc_ref, doc_uuid)
+    task_name = REEMBED_DOCUMENT_TASK if pending_reembed else PROCESS_DOCUMENT_TASK
+    cloud_tasks.enqueue_document_task(task_name, doc_ref, doc_uuid)
 
     # Reprocessing may change derived content; drop cached answers built on it.
     view_common.invalidate_doc_rag_caches(doc_uuid, actor_id)

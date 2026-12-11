@@ -125,6 +125,11 @@ def fetch_realtime_model_pricing() -> dict[str, dict[str, Decimal]] | None:
                 }
                 for k, v in pricing_map.items()
             }
+        # Non-200 responses (429/5xx) are as unavailable as transport errors:
+        # without arming the negative cache every cost calculation would block
+        # on a fresh 5s request while the endpoint stays degraded.
+        logger.warning("[Pricing API] OpenRouter pricing endpoint returned HTTP %s.", response.status_code)
+        _pricing_fetch_failed_at = time.time()
     except (httpx.HTTPError, httpx.InvalidURL, ArithmeticError, ValueError, TypeError, KeyError, OSError) as exc:
         logger.exception("[Pricing API] Failed to fetch real-time model pricing: %s. Falling back.", exc)
         _pricing_fetch_failed_at = time.time()

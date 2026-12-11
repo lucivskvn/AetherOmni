@@ -1,5 +1,6 @@
 """Direct tests for extractor.views.view_guards request guards."""
 
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -23,30 +24,28 @@ class IsBudgetExceededTests(SimpleTestCase):
     @patch("extractor.models.MonthlySpendLog")
     def test_zero_cap_halts_all_spend(self, mock_log, mock_settings, _mock_offline):
         mock_settings.get_or_create_settings.return_value.monthly_budget_usd = 0
-        mock_log.total_for_month.return_value = 0
+        mock_log.total_for_month_detail.return_value = (0, True)
         self.assertTrue(view_guards.is_budget_exceeded(_user()))
 
     @patch("extractor.views.view_guards.is_offline", return_value=False)
-    @patch("extractor.surreal_db.get_user_total_spend", return_value=None)
-    @patch("extractor.surreal_db.deleted_document_spend_total", return_value=None)
-    @patch("extractor.surreal_db.monthly_spend_ledger_total", return_value=None)
-    @patch("extractor.models.SystemSettings")
-    @patch("extractor.models.MonthlySpendLog")
-    def test_spend_read_failure_denies_in_production(self, mock_log, mock_settings, _m1, _m2, _m3, _mock_offline):
-        # get_user_total_spend -> None raises inside; fail-closed => True.
-        mock_settings.get_or_create_settings.return_value.monthly_budget_usd = 100
-        mock_log.total_for_month.return_value = 0
-        self.assertTrue(view_guards.is_budget_exceeded(_user()))
-
-    @patch("extractor.views.view_guards.is_offline", return_value=False)
-    @patch("extractor.surreal_db.get_user_total_spend", return_value=50)
+    @patch("extractor.surreal_db.get_user_total_spend", return_value=Decimal("50"))
     @patch("extractor.surreal_db.deleted_document_spend_total", return_value=10)
-    @patch("extractor.surreal_db.monthly_spend_ledger_total", return_value=5)
     @patch("extractor.models.SystemSettings")
     @patch("extractor.models.MonthlySpendLog")
-    def test_budget_exceeded_when_spend_meets_cap(self, mock_log, mock_settings, _m1, _m2, _m3, _mock_offline):
+    def test_incomplete_spend_read_denies_in_production(self, mock_log, mock_settings, _m1, _m2, _mock_offline):
+        # total_for_month_detail -> complete=False raises inside; fail-closed => True.
         mock_settings.get_or_create_settings.return_value.monthly_budget_usd = 100
-        mock_log.total_for_month.return_value = 50  # 50 live + 10 deleted + 50 logged = 110 >= 100
+        mock_log.total_for_month_detail.return_value = (0, False)
+        self.assertTrue(view_guards.is_budget_exceeded(_user()))
+
+    @patch("extractor.views.view_guards.is_offline", return_value=False)
+    @patch("extractor.surreal_db.get_user_total_spend", return_value=Decimal("50"))
+    @patch("extractor.surreal_db.deleted_document_spend_total", return_value=10)
+    @patch("extractor.models.SystemSettings")
+    @patch("extractor.models.MonthlySpendLog")
+    def test_budget_exceeded_when_spend_meets_cap(self, mock_log, mock_settings, _m1, _m2, _mock_offline):
+        mock_settings.get_or_create_settings.return_value.monthly_budget_usd = 100
+        mock_log.total_for_month_detail.return_value = (50, True)  # 50 live + 10 deleted + 50 logged = 110 >= 100
         self.assertTrue(view_guards.is_budget_exceeded(_user()))
 
     @patch("extractor.views.view_guards.is_offline", return_value=True)

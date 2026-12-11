@@ -345,7 +345,9 @@ class MonthlySpendLog(models.Model):
 
         ``complete`` is False when a spend leg could not be read, so display
         callers can flag an under-reported total instead of presenting it as
-        verified. Enforcement callers should keep using ``total_for_month``.
+        verified. Enforcement callers (``enforce_monthly_budget``,
+        ``is_budget_exceeded``) must fail closed when ``complete`` is False
+        rather than treating the partial total as authoritative.
         """
         from decimal import Decimal as D
 

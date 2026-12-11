@@ -65,8 +65,11 @@ def enforce_monthly_budget() -> None:
     now = timezone.now()
     first_of_month = datetime(now.year, now.month, 1, tzinfo=UTC)
 
-    # EDGE-03 / Q2 fix: Deleted documents (flushed to log before removal)
-    logged_spent = MonthlySpendLog.total_for_month(now.year, now.month)
+    # EDGE-03 / Q2 fix: Deleted documents (flushed to log before removal).
+    # Single-read detail keeps the KV and ledger legs consistent: a separate
+    # ledger probe could succeed after the total's ledger leg failed, letting
+    # an undercounted total bypass the cap (divergent-read window).
+    logged_spent, spend_read_complete = MonthlySpendLog.total_for_month_detail(now.year, now.month)
 
     if is_offline():
         # Attribute spend by updated_at (last pipeline activity), not
@@ -81,10 +84,10 @@ def enforce_monthly_budget() -> None:
         from extractor import surreal_db
         from extractor.utils import format_datetime
 
-        # Fail closed: MonthlySpendLog.total_for_month treats a failed ledger
-        # read as zero spend, which would silently bypass the monthly budget.
-        if surreal_db.monthly_spend_ledger_total(now.year, now.month) is None:
-            raise RuntimeError("Monthly spend ledger is unavailable; failing closed on budget check.")
+        # Fail closed: any spend leg that could not be read (KV aggregate or
+        # ledger) undercounts the monthly total and would bypass the cap.
+        if not spend_read_complete:
+            raise RuntimeError("Monthly spend read is incomplete; failing closed on budget check.")
 
         # EDGE-03 / Q2 decision: SurrealDB BEGIN TRANSACTION block for atomic budget evaluation
         transaction_sql = """

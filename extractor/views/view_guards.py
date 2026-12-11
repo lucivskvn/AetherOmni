@@ -46,7 +46,10 @@ def is_budget_exceeded(user) -> bool:
             return True
 
         now = timezone.now()
-        monthly_logged = MonthlySpendLog.total_for_month(now.year, now.month)
+        # Single-read detail: a failed spend leg is reported via the
+        # completeness flag instead of silently contributing zero, which a
+        # later separate ledger probe could not detect (divergent read).
+        monthly_logged, logged_complete = MonthlySpendLog.total_for_month_detail(now.year, now.month)
 
         # Add live spend from active SurrealDB documents if available, plus
         # spend of deleted documents (document_spend_reconciliations) so the
@@ -66,10 +69,10 @@ def is_budget_exceeded(user) -> bool:
             if deleted_total is None:
                 raise RuntimeError("deleted-document spend read failed")
             monthly_live += Decimal(str(deleted_total))
-            # MonthlySpendLog.total_for_month treats a failed ledger read as
-            # zero spend; mirror the worker gate and fail closed (AUD-402).
-            if _sdb.monthly_spend_ledger_total(now.year, now.month) is None:
-                raise RuntimeError("monthly spend ledger read failed")
+            # Mirror the worker gate: an incomplete spend read must fail
+            # closed rather than under-report the monthly total (AUD-402).
+            if not logged_complete:
+                raise RuntimeError("monthly spend log read incomplete")
         except Exception as err:
             # Fail closed in production: an unreadable spend source must not
             # let uploads/quiz generation slip past the budget pre-check.

@@ -282,6 +282,93 @@ class DashboardReliabilityTests(TestCase):
 
         self.assertEqual(claimed["status"], "EMBEDDING")
 
+    def test_upload_retry_preserves_reembed_marker_and_enqueues_reembed(self):
+        """Re-uploading a FAILED doc that owes a re-embed must keep the marker
+        and enqueue only the re-embed task — full re-extraction would overwrite
+        the user's refined_markdown edits (AUD-355)."""
+        from extractor.task_state import REEMBED_DOCUMENT_TASK
+        from extractor.views.view_upload import _retry_failed_doc
+
+        request = RequestFactory().post("/upload/")
+        request.user = self.user
+        doc_uuid = "doc-reembed-retry"
+        existing_doc = {
+            "doc_uuid": doc_uuid,
+            "status": "FAILED",
+            "retry_count": 0,
+            "pending_operation": "reembed",
+            "uploaded_by_id": str(self.user.id),
+        }
+        doc_ref = {"doc_uuid": doc_uuid, "status": "PENDING", "pending_operation": "reembed"}
+        with (
+            patch("extractor.surreal_db.update_document_cas", return_value=doc_ref) as mock_cas,
+            patch("extractor.tasks.cloud_tasks.enqueue_document_task") as mock_enqueue,
+            patch("extractor.views.view_upload.broadcast_status_change"),
+            patch("extractor.views.view_common.invalidate_doc_rag_caches"),
+        ):
+            result = _retry_failed_doc(request, existing_doc, "edited.txt")
+
+        self.assertEqual(result["status"], "success")
+        _args, kwargs = mock_cas.call_args
+        self.assertEqual(kwargs["allowed_statuses"], ["FAILED"])
+        self.assertEqual(kwargs["allowed_pending_operations"], ["reembed"])
+        payload = mock_cas.call_args[0][1]
+        self.assertEqual(payload["pending_operation"], "reembed")
+        mock_enqueue.assert_called_once_with(REEMBED_DOCUMENT_TASK, doc_ref, doc_uuid)
+
+    def test_upload_retry_without_marker_runs_full_pipeline(self):
+        """A FAILED doc with no re-embed marker (or a legacy row predating the
+        field) still gets the full process_document pipeline."""
+        from extractor.task_state import PROCESS_DOCUMENT_TASK
+        from extractor.views.view_upload import _retry_failed_doc
+
+        request = RequestFactory().post("/upload/")
+        request.user = self.user
+        doc_uuid = "doc-plain-retry"
+        existing_doc = {
+            "doc_uuid": doc_uuid,
+            "status": "FAILED",
+            "retry_count": 1,
+            "uploaded_by_id": str(self.user.id),
+        }
+        doc_ref = {"doc_uuid": doc_uuid, "status": "PENDING"}
+        with (
+            patch("extractor.surreal_db.update_document_cas", return_value=doc_ref) as mock_cas,
+            patch("extractor.tasks.cloud_tasks.enqueue_document_task") as mock_enqueue,
+            patch("extractor.views.view_upload.broadcast_status_change"),
+            patch("extractor.views.view_common.invalidate_doc_rag_caches"),
+        ):
+            result = _retry_failed_doc(request, existing_doc, "broken.txt")
+
+        self.assertEqual(result["status"], "success")
+        _args, kwargs = mock_cas.call_args
+        self.assertEqual(kwargs["allowed_pending_operations"], [""])
+        payload = mock_cas.call_args[0][1]
+        self.assertEqual(payload["pending_operation"], "")
+        self.assertEqual(payload["retry_count"], 2)
+        mock_enqueue.assert_called_once_with(PROCESS_DOCUMENT_TASK, doc_ref, doc_uuid)
+
+    def test_upload_retry_surfaces_cas_rejection(self):
+        from extractor.views.view_upload import _retry_failed_doc
+
+        request = RequestFactory().post("/upload/")
+        request.user = self.user
+        existing_doc = {
+            "doc_uuid": "doc-raced-retry",
+            "status": "FAILED",
+            "retry_count": 0,
+            "pending_operation": "",
+            "uploaded_by_id": str(self.user.id),
+        }
+        with (
+            patch("extractor.surreal_db.update_document_cas", return_value=None),
+            patch("extractor.tasks.cloud_tasks.enqueue_document_task") as mock_enqueue,
+        ):
+            result = _retry_failed_doc(request, existing_doc, "raced.txt")
+
+        self.assertEqual(result["status"], "error")
+        mock_enqueue.assert_not_called()
+
     @override_settings(SURREALDB_OFFLINE=True)
     def test_offline_worker_update_rechecks_task_fence_under_lock(self):
         doc = SourceDocument.objects.create(

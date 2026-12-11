@@ -100,12 +100,18 @@ def create_document(data: dict) -> DocumentRecord:
             except user_model.DoesNotExist, TypeError, ValueError:
                 uploaded_by = None
 
+        # Mirror the Surreal leg's writable vocabulary: fields omitted here
+        # (legal metadata, token counters, task/marker flags) would be silently
+        # dropped on clone/create in offline mode while online persists them.
         doc = SourceDocument.objects.create(
             uuid=data.get("doc_uuid"),
             file=data.get("file"),
             original_filename=data.get("original_filename", ""),
             file_hash=data.get("file_hash", ""),
             status=data.get("status", DocumentStatus.PENDING),
+            error_message=data.get("error_message", ""),
+            cloud_task_name=data.get(CLOUD_TASK_NAME, ""),
+            cancel_requested=bool(data.get(CANCEL_REQUESTED, False)),
             uploaded_by=uploaded_by,
             language=data.get("language", ""),
             author=data.get("author", ""),
@@ -117,8 +123,15 @@ def create_document(data: dict) -> DocumentRecord:
             yaml_metadata=data.get("yaml_metadata", ""),
             qa_dataset=data.get("qa_dataset") or [],
             cost_usd=data.get("cost_usd", 0.0),
+            input_tokens=data.get("input_tokens", 0),
+            output_tokens=data.get("output_tokens", 0),
+            publisher=data.get("publisher", "Unknown"),
+            publication_year=data.get("publication_year", ""),
+            license_type=data.get("license_type", "Unknown"),
+            doi=data.get("doi", ""),
             semantic_signature=data.get("semantic_signature", ""),
             retry_count=data.get("retry_count", 0),
+            pending_operation=data.get(PENDING_OPERATION, ""),
         )
         if data.get("expires_at"):
             from django.utils.dateparse import parse_datetime as django_parse

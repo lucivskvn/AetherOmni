@@ -112,7 +112,7 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(yaml_block, "")
         self.assertEqual(qa_list, [{"question": "Q", "answer": "A"}])
 
-    @patch("extractor.models.MonthlySpendLog.total_for_month", return_value=Decimal("1.00"))
+    @patch("extractor.models.MonthlySpendLog.total_for_month_detail", return_value=(Decimal("1.00"), True))
     @patch("extractor.models.SourceDocument.objects.filter")
     @patch("extractor.models.SystemSettings.get_or_create_settings")
     @override_settings(SURREALDB_OFFLINE=True)
@@ -128,7 +128,7 @@ class LLMGatewayTestCase(TestCase):
         # Should pass cleanly without raising exception
         enforce_monthly_budget()
 
-    @patch("extractor.models.MonthlySpendLog.total_for_month", return_value=Decimal("5.00"))
+    @patch("extractor.models.MonthlySpendLog.total_for_month_detail", return_value=(Decimal("5.00"), True))
     @patch("extractor.models.SourceDocument.objects.filter")
     @patch("extractor.models.SystemSettings.get_or_create_settings")
     @override_settings(SURREALDB_OFFLINE=True)
@@ -144,7 +144,7 @@ class LLMGatewayTestCase(TestCase):
         with self.assertRaises(BudgetExceededException):
             enforce_monthly_budget()
 
-    @patch("extractor.models.MonthlySpendLog.total_for_month", return_value=Decimal("4.00"))
+    @patch("extractor.models.MonthlySpendLog.total_for_month_detail", return_value=(Decimal("4.00"), True))
     @patch("extractor.models.SourceDocument.objects.filter")
     @patch("extractor.models.SystemSettings.get_or_create_settings")
     @override_settings(SURREALDB_OFFLINE=True)
@@ -161,30 +161,28 @@ class LLMGatewayTestCase(TestCase):
         with self.assertRaises(BudgetExceededException):
             enforce_monthly_budget()
 
-    @patch("extractor.models.MonthlySpendLog.total_for_month", return_value=Decimal("0"))
-    @patch("extractor.surreal_db.monthly_spend_ledger_total")
+    @patch("extractor.models.MonthlySpendLog.total_for_month_detail", return_value=(Decimal("0"), False))
     @patch("extractor.surreal_db.run")
     @override_settings(SURREALDB_OFFLINE=False)
-    def test_check_budget_fails_closed_on_ledger_read_failure(self, mock_run, mock_ledger, mock_spend):
-        mock_ledger.return_value = None
+    def test_check_budget_fails_closed_on_incomplete_spend_read(self, mock_run, mock_spend):
+        # A spend leg that could not be read undercounts the monthly total;
+        # the gate must fail closed before evaluating live/deleted spend.
         with self.assertRaises(RuntimeError):
             enforce_monthly_budget()
         mock_run.assert_not_called()
 
-    @patch("extractor.models.MonthlySpendLog.total_for_month", return_value=Decimal("0"))
-    @patch("extractor.surreal_db.monthly_spend_ledger_total", return_value={"cost_usd": 0.0})
+    @patch("extractor.models.MonthlySpendLog.total_for_month_detail", return_value=(Decimal("0"), True))
     @patch("extractor.surreal_db.run")
     @override_settings(SURREALDB_OFFLINE=False)
-    def test_check_budget_fails_closed_on_malformed_result(self, mock_run, mock_ledger, mock_spend):
+    def test_check_budget_fails_closed_on_malformed_result(self, mock_run, mock_spend):
         mock_run.return_value = [{"result": {"unexpected": True}}]
         with self.assertRaises(RuntimeError):
             enforce_monthly_budget()
 
-    @patch("extractor.models.MonthlySpendLog.total_for_month", return_value=Decimal("0"))
-    @patch("extractor.surreal_db.monthly_spend_ledger_total", return_value={"cost_usd": 0.0})
+    @patch("extractor.models.MonthlySpendLog.total_for_month_detail", return_value=(Decimal("0"), True))
     @patch("extractor.surreal_db.run")
     @override_settings(SURREALDB_OFFLINE=False)
-    def test_check_budget_honors_zero_cap(self, mock_run, mock_ledger, mock_spend):
+    def test_check_budget_honors_zero_cap(self, mock_run, mock_spend):
         mock_run.return_value = [{"result": {"live_spent": 0.0, "deleted_spent": 0.0, "cap": 0}}]
         with self.assertRaises(BudgetExceededException):
             enforce_monthly_budget()
@@ -241,6 +239,20 @@ class LLMGatewayTestCase(TestCase):
             verify=True,
         )
         self.assertIsNone(pricing)
+
+    @patch("extractor.llm.llm_pricing._get_cached_realtime_pricing", return_value=None)
+    @patch("extractor.llm.llm_gateway.httpx.get")
+    def test_fetch_realtime_model_pricing_non200_arms_negative_cache(self, mock_httpx_get, mock_get_cached):
+        """HTTP error statuses must arm the same negative cache as transport
+        errors, otherwise every cost calculation blocks on a fresh 5s request
+        while the pricing endpoint stays degraded."""
+        mock_response = MagicMock()
+        mock_response.status_code = 503
+        mock_httpx_get.return_value = mock_response
+
+        self.assertIsNone(fetch_realtime_model_pricing())
+        self.assertIsNone(fetch_realtime_model_pricing())
+        mock_httpx_get.assert_called_once()
 
     @patch("extractor.llm.llm_gateway.httpx.post")
     @patch("extractor.llm.llm_transport._get_openrouter_api_key", return_value="test-key-123")
