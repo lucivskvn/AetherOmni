@@ -308,6 +308,19 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
         )
         self.assertEqual(unanchored["status"], "draft")
 
+        with self.assertRaises(PermissionError):
+            surreal_db.create_crystal_with_provenance(
+                surreal_db.CrystalGrounding(
+                    crystal_id="c1",
+                    owner_id="u2",
+                    doc_slug="doc",
+                    title="Hijack",
+                    summary="Cross-owner crystal id reuse must fail.",
+                    anchor_ids=[],
+                    status="verified",
+                )
+            )
+
     @override_settings(SURREALDB_OFFLINE=True)
     def test_record_attempt_offline_dedup_and_rating_update(self):
         surreal_db.save_exam_items(

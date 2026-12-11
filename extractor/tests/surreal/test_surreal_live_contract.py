@@ -529,6 +529,7 @@ class SurrealLiveContractTests(SimpleTestCase):
             )
         )
         self.assertEqual(draft_crystal["status"], "draft")
+        self.assertEqual(draft_crystal.get("anchor_ids"), [])
 
         # Owned + foreign anchors: only the owned one may be linked.
         crystal_id = f"cry-{uuid.uuid4().hex[:8]}"
@@ -544,6 +545,7 @@ class SurrealLiveContractTests(SimpleTestCase):
             )
         )
         self.assertEqual(crystal["status"], "verified")
+        self.assertEqual(crystal.get("anchor_ids"), [owned_anchor])
         edges = sdb.first_result(
             sdb.run(
                 "SELECT out AS target FROM grounded_in WHERE in = type::record('crystal', $cid);",
@@ -582,6 +584,24 @@ class SurrealLiveContractTests(SimpleTestCase):
             )
         )
         self.assertEqual(len(retry_edges), 1)
+
+        with self.assertRaises(RuntimeError):
+            sdb.create_crystal_with_provenance(
+                sdb.CrystalGrounding(
+                    crystal_id=crystal_id,
+                    owner_id=self.owner_b,
+                    doc_slug="doc-1",
+                    title="Hijack",
+                    summary="Cross-owner crystal id reuse must fail.",
+                    anchor_ids=[],
+                    status="verified",
+                )
+            )
+        owner_rows = sdb.first_result(
+            sdb.run("SELECT owner_id, status FROM crystal WHERE crystal_id = $cid;", {"cid": crystal_id})
+        )
+        self.assertEqual(owner_rows[0]["owner_id"], self.owner_a)
+        self.assertEqual(owner_rows[0]["status"], "verified")
 
     def test_attempt_create_increments_fsrs_reps_once_and_rating_update_does_not(self) -> None:
         item_id = f"item-{uuid.uuid4().hex[:8]}"

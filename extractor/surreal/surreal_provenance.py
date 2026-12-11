@@ -541,6 +541,44 @@ def tombstone_source(source_id: str, owner_id: str) -> SourceRecord | None:
     return cast(SourceRecord, rows[0]) if rows else None
 
 
+def _create_crystal_offline(crystal: CrystalGrounding, dedup_aids: list[str], safe_status: str) -> CrystalRecord:
+    crystal_id = crystal.crystal_id
+    owner_id = crystal.owner_id
+    existing_crystal = surreal_offline_store.offline_korda_crystals.get(crystal_id)
+    if existing_crystal is not None and existing_crystal.get("owner_id") != str(owner_id):
+        raise PermissionError("Crystal record belongs to a different owner.")
+    owned_aids = [
+        aid
+        for aid in dedup_aids
+        if surreal_offline_store.offline_korda_anchors.get(aid, {}).get("owner_id") == str(owner_id)
+        and surreal_offline_store.offline_korda_anchors.get(aid, {}).get("status", "active") == "active"
+    ]
+    effective_status = safe_status if (safe_status != "verified" or owned_aids) else "draft"
+    rec: CrystalRecord = {
+        "crystal_id": crystal_id,
+        "owner_id": str(owner_id),
+        "doc_slug": crystal.doc_slug,
+        "title": crystal.title,
+        "summary": crystal.summary,
+        "status": effective_status,
+        "tags": list(crystal.tags or []),
+        "anchor_ids": owned_aids,
+    }
+    surreal_offline_store.offline_korda_crystals[crystal_id] = rec
+    return rec
+
+
+def _crystal_record_from_live_result(last: Any, dedup_aids: list[str], crystal_id: str) -> CrystalRecord:
+    if isinstance(last, dict) and isinstance(last.get("crystal"), dict):
+        record = cast(CrystalRecord, dict(last["crystal"]))
+        owned = {str(a) for a in (last.get("anchor_ids") or []) if a}
+        record["anchor_ids"] = [aid for aid in dedup_aids if aid in owned]
+        return record
+    if isinstance(last, dict):
+        return cast(CrystalRecord, last)
+    raise RuntimeError(f"Failed to persist crystal {crystal_id}")
+
+
 def create_crystal_with_provenance(crystal: CrystalGrounding) -> CrystalRecord:
     """Create a crystal record and RELATE grounded_in edges to owner-verified supporting anchors."""
     from extractor import surreal_db
@@ -556,25 +594,7 @@ def create_crystal_with_provenance(crystal: CrystalGrounding) -> CrystalRecord:
     dedup_aids = list(dict.fromkeys(str(a) for a in (anchor_ids or []) if a))
     safe_status = status if status in {"draft", "verified", "archived"} else "draft"
     if is_offline():
-        owned_aids = [
-            aid
-            for aid in dedup_aids
-            if surreal_offline_store.offline_korda_anchors.get(aid, {}).get("owner_id") == str(owner_id)
-            and surreal_offline_store.offline_korda_anchors.get(aid, {}).get("status", "active") == "active"
-        ]
-        effective_status = safe_status if (safe_status != "verified" or owned_aids) else "draft"
-        rec: CrystalRecord = {
-            "crystal_id": crystal_id,
-            "owner_id": str(owner_id),
-            "doc_slug": doc_slug,
-            "title": title,
-            "summary": summary,
-            "status": effective_status,
-            "tags": list(tags or []),
-            "anchor_ids": owned_aids,
-        }
-        surreal_offline_store.offline_korda_crystals[crystal_id] = rec
-        return rec
+        return _create_crystal_offline(crystal, dedup_aids, safe_status)
     sql = """
     BEGIN TRANSACTION;
     // Only active anchors may ground a crystal — superseded-version anchors
@@ -582,6 +602,10 @@ def create_crystal_with_provenance(crystal: CrystalGrounding) -> CrystalRecord:
     LET $owned_anchors = (SELECT VALUE anchor_id FROM anchor WHERE owner_id = $owner_id AND status = "active" AND anchor_id INSIDE $anchor_ids);
     LET $effective_status = IF $status == "verified" AND array::len($owned_anchors) == 0 THEN "draft" ELSE $status END;
     LET $c = type::record("crystal", $crystal_id);
+    LET $existing_crystal = (SELECT * FROM $c)[0];
+    IF $existing_crystal != NONE AND $existing_crystal.owner_id != $owner_id {
+        THROW "Crystal record belongs to a different owner.";
+    };
     LET $created = (UPSERT $c MERGE {
         crystal_id: $crystal_id,
         owner_id: $owner_id,
@@ -600,7 +624,7 @@ def create_crystal_with_provenance(crystal: CrystalGrounding) -> CrystalRecord:
         LET $a = type::record("anchor", $aid);
         RELATE $c->grounded_in->$a;
     };
-    RETURN $created[0];
+    RETURN { crystal: $created[0], anchor_ids: $owned_anchors };
     COMMIT TRANSACTION;
     """
     res = surreal_db.run(
@@ -617,10 +641,7 @@ def create_crystal_with_provenance(crystal: CrystalGrounding) -> CrystalRecord:
         },
     )
     surreal_db.check_surreal_error(res)
-    last = surreal_db.last_non_null_result(res)
-    if isinstance(last, dict):
-        return cast(CrystalRecord, last)
-    raise RuntimeError(f"Failed to persist crystal {crystal_id}")
+    return _crystal_record_from_live_result(surreal_db.last_non_null_result(res), dedup_aids, crystal_id)
 
 
 def list_crystals_for_user(
