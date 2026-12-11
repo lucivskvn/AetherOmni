@@ -361,10 +361,26 @@ class _SftDocInfo(NamedTuple):
     license_type: str
 
 
+_SFT_MIN_ECHO_CHUNK_CHARS = 40
+
+
+def _is_degenerate_sft_echo(chunk_content: str, doc_info: _SftDocInfo) -> bool:
+    """Return True when a pair's completion is a bare echo with no signal.
+
+    The templated completion restates the chunk verbatim, so chunks that are
+    boilerplate-sized or identical to the document title produce completions
+    that only teach the model to parrot the prompt (SFT-COMPLETION-ECHO-01).
+    """
+    normalized = " ".join(chunk_content.split()).lower()
+    if len(normalized) < _SFT_MIN_ECHO_CHUNK_CHARS:
+        return True
+    return normalized == " ".join(doc_info.title.split()).lower()
+
+
 def _build_sft_pair(doc_info: _SftDocInfo, chunk_item: ChunkRecord) -> dict[str, Any] | None:
     doc_uuid, title, author, language, publisher, publication_year, doi, license_type = doc_info
     chunk_content = str(chunk_item.get("content") or "")
-    if not chunk_content.strip():
+    if not chunk_content.strip() or _is_degenerate_sft_echo(chunk_content, doc_info):
         return None
     page = chunk_item.get("page_number") or 1
     chapter = chunk_item.get("chapter_title") or ""

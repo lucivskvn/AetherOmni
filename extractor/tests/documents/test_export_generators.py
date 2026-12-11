@@ -270,6 +270,26 @@ class ExportGeneratorsTestCase(TestCase):
                 export_generators.generate_sft_dataset_pairs([99999])
             self.assertIn("No completed documents", str(ctx.exception))
 
+    def test_build_sft_pair_drops_degenerate_echo_chunks(self):
+        doc_info = export_generators._SftDocInfo(
+            doc_uuid="d1",
+            title="Real Title",
+            author="A",
+            language="en",
+            publisher="",
+            publication_year="",
+            doi="",
+            license_type="",
+        )
+        self.assertIsNone(export_generators._build_sft_pair(doc_info, {"content": "Hi"}))
+        self.assertIsNone(export_generators._build_sft_pair(doc_info, {"content": "  Real Title  "}))
+        pair = export_generators._build_sft_pair(
+            doc_info, {"content": "A substantive excerpt with real informational content for training."}
+        )
+        self.assertIsNotNone(pair)
+        self.assertIn("prompt", pair)
+        self.assertIn("completion", pair)
+
     def test_get_doc_chunks_propagates_live_retrieval_errors(self):
         with (
             patch("extractor.documents.export_generators.is_offline", return_value=False),
