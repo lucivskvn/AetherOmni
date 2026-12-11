@@ -103,6 +103,34 @@ class ReembeddingTestCase(TestCase):
         mock_recreate.assert_called_once()
         self.assertEqual(mock_recreate.call_args[0][1], [])
 
+    @patch("extractor.tasks.tasks_core.broadcast_status_change")
+    @patch("extractor.tasks.tasks_core.generate_surreal_embeddings")
+    def test_reembed_failure_does_not_restore_cancelled_document(self, mock_embeddings, mock_broadcast):
+        """A user cancel during re-embed must not be flapped back to COMPLETED."""
+        doc = SourceDocument.objects.create(
+            original_filename="cancelled.txt",
+            file_hash="cancel-hash",
+            status="COMPLETED",
+            refined_markdown="Paragraph one.\n\nParagraph two.",
+            pending_operation="reembed",
+        )
+
+        def cancel_mid_flight(*_args, **_kwargs):
+            SourceDocument.objects.filter(pk=doc.pk).update(status="FAILED", cancel_requested=True)
+            raise RuntimeError("embedding provider down")
+
+        mock_embeddings.side_effect = cancel_mid_flight
+
+        from extractor.tasks import reembed_edited_document_task
+
+        reembed_edited_document_task({"document_id": doc.id})
+
+        doc.refresh_from_db()
+        self.assertEqual(doc.status, "FAILED")
+        self.assertTrue(doc.cancel_requested)
+        for call in mock_broadcast.call_args_list:
+            self.assertNotEqual(call.args[1], "COMPLETED")
+
 
 class ResilienceAndSafetyTestCase(TestCase):
     """

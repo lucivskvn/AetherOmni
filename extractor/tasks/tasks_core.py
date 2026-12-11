@@ -799,11 +799,22 @@ def _handle_reembed_failure(doc_uuid, doc, exc, prior_status, chunks_replaced) -
         # The previous chunk set is still intact (replacement never ran or
         # was aborted before writing), so the document remains usable —
         # restore COMPLETED instead of stranding a healthy doc as FAILED.
+        # CAS-guard on the claimed EMBEDDING state: a concurrent cancel, delete,
+        # or superseding task must not be flapped back to COMPLETED, and a
+        # missing row must not emit a ghost COMPLETED broadcast.
         try:
-            surreal_db.update_document(
-                doc_uuid, {"status": DocumentStatus.COMPLETED, "error_message": "", PENDING_OPERATION: ""}
+            restored = surreal_db.update_document_cas(
+                doc_uuid,
+                {"status": DocumentStatus.COMPLETED, "error_message": "", PENDING_OPERATION: ""},
+                allowed_statuses=[DocumentStatus.EMBEDDING],
             )
-            broadcast_status_change(doc_uuid, DocumentStatus.COMPLETED, owner_id=doc.get("uploaded_by_id"))
+            if restored is not None:
+                broadcast_status_change(doc_uuid, DocumentStatus.COMPLETED, owner_id=doc.get("uploaded_by_id"))
+            else:
+                logger.info(
+                    "[Worker] Re-embed restore skipped for %s: document left EMBEDDING under another owner.",
+                    doc_uuid,
+                )
         except Exception as restore_err:
             logger.warning("[Worker] Failed to restore COMPLETED status for %s: %s", doc_uuid, restore_err)
             _fail_document(
