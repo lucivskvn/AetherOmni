@@ -29,6 +29,46 @@ logger = logging.getLogger(__name__)
 SUPPORTED_FORMATS = ("MCQ", "Multi-Select", "Short Answer", "Fill-in-the-Blank")
 
 
+def _str_list(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    if not isinstance(value, list):
+        return []
+    return [str(v) for v in value if v is not None and str(v).strip()]
+
+
+def _str_dict(value: Any) -> dict[str, str]:
+    if not isinstance(value, dict):
+        return {}
+    return {str(k): str(v) for k, v in value.items() if v is not None}
+
+
+def _is_scalar_answer(value: Any) -> bool:
+    return isinstance(value, (str, int, float)) and not isinstance(value, bool)
+
+
+def _coerce_multi_answer(value: Any) -> list[str]:
+    if isinstance(value, list):
+        return [str(v) for v in value if _is_scalar_answer(v) and str(v).strip()]
+    if _is_scalar_answer(value) and str(value).strip():
+        return [str(value)]
+    return []
+
+
+def _coerce_single_answer(value: Any) -> str:
+    if _is_scalar_answer(value):
+        return str(value)
+    if isinstance(value, list) and len(value) == 1 and _is_scalar_answer(value[0]):
+        return str(value[0])
+    return ""
+
+
+def _coerce_correct_answer(value: Any, *, item_format: str) -> str | list[str]:
+    if item_format == "Multi-Select":
+        return _coerce_multi_answer(value)
+    return _coerce_single_answer(value)
+
+
 def _norm_answer_text(val: Any) -> str:
     collapsed = re.sub(r"\s+", " ", str(val).strip().lower())
     return collapsed.rstrip(".!?")
@@ -98,11 +138,16 @@ def _normalize_generated_item(
     item_format = raw_format if raw_format in SUPPORTED_FORMATS else default_format
     raw_diff = str(raw.get("difficulty") or "").strip()
     difficulty = raw_diff if raw_diff in SUPPORTED_DIFFICULTIES else diff
-    raw_anchor_ids = [str(a) for a in (raw.get("anchor_ids") or fallback_anchor_ids[:1]) if a]
+    choices = _str_list(raw.get("choices"))
+    raw_anchor_ids = _str_list(raw.get("anchor_ids")) or fallback_anchor_ids[:1]
     if valid_anchor_ids is not None:
         anchor_ids = [a for a in raw_anchor_ids if a in valid_anchor_ids]
     else:
         anchor_ids = raw_anchor_ids
+    correct_answer = _coerce_correct_answer(
+        _canonicalize_correct_answer(raw.get("correct_answer"), choices, item_format),
+        item_format=item_format,
+    )
     item: ExamItemRecord = {
         "item_id": uuid.uuid4().hex[:16],
         "owner_id": str(owner_id),
@@ -110,12 +155,10 @@ def _normalize_generated_item(
         "difficulty": difficulty,
         "item_format": item_format,
         "stem": str(raw.get("stem") or ""),
-        "choices": list(raw.get("choices") or []),
-        "correct_answer": _canonicalize_correct_answer(
-            raw.get("correct_answer"), list(raw.get("choices") or []), item_format
-        ),
+        "choices": choices,
+        "correct_answer": correct_answer,
         "hint": str(raw.get("hint") or ""),
-        "distractor_rationales": cast("dict[str, str]", raw.get(FIELD_DISTRACTOR_RATIONALES) or {}),
+        "distractor_rationales": _str_dict(raw.get(FIELD_DISTRACTOR_RATIONALES)),
         "anchor_ids": anchor_ids,
     }
     return item

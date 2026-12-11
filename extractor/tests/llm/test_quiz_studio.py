@@ -123,6 +123,39 @@ class QuizStudioTests(SimpleTestCase):
         prompt = mock_client.models.generate_content.call_args.kwargs["contents"][0]
         self.assertIn("correct_answer must exactly match one or more choice strings", prompt)
 
+    def test_generate_quiz_sanitizes_malformed_llm_field_types(self):
+        llm_payload = {
+            "items": [
+                {
+                    "topic": "Scaling",
+                    "item_format": "MCQ",
+                    "stem": "Which setting scales to zero?",
+                    "choices": "AB",
+                    "correct_answer": 1,
+                    "hint": "Hint",
+                    "distractor_rationales": ["not", "a", "dict"],
+                    "anchor_ids": "anc-1",
+                }
+            ]
+        }
+        mock_response = MagicMock(text=json.dumps(llm_payload))
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = mock_response
+        crystals = [{"crystal_id": "cry-1", "anchor_ids": ["anc-1"]}]
+
+        with (
+            patch("extractor.llm.llm_stages.get_ocr_vertex_client", return_value=mock_client),
+            patch("extractor.surreal_db.save_exam_items", return_value=1),
+        ):
+            items = quiz_studio.generate_and_persist_quiz(
+                quiz_studio.QuizGenerationRequest(owner_id="u1", crystals=crystals, count=1, formats=["MCQ"])
+            )
+
+        self.assertEqual(items[0]["choices"], ["AB"])
+        self.assertEqual(items[0]["correct_answer"], "1")
+        self.assertEqual(items[0]["distractor_rationales"], {})
+        self.assertEqual(items[0]["anchor_ids"], ["anc-1"])
+
     def test_generate_quiz_rejects_malformed_or_empty_llm_payloads(self):
         fake_crystals = [{"crystal_id": "cry-1", "anchor_ids": ["anc-1"]}]
         request = quiz_studio.QuizGenerationRequest(
