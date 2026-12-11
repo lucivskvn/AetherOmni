@@ -375,6 +375,10 @@ def _reap_auto_retry(doc: dict, doc_uuid: str, task_name: str, retry_count: int,
     # The status-guarded write is a compare-and-swap: if a live worker moved the
     # document to a terminal state after the scan, the UPDATE matches zero rows
     # and we must not enqueue a duplicate processing task.
+    # The status guard alone reads the scan snapshot: a re-embed that completed
+    # after the scan clears pending_operation while status stays COMPLETED, so
+    # pin the observed marker too or the write would resurrect a finished doc.
+    marker_guard = [doc.get(PENDING_OPERATION) or ""]
     claimed = surreal_db.update_document_if_status(
         doc_uuid,
         {
@@ -384,6 +388,7 @@ def _reap_auto_retry(doc: dict, doc_uuid: str, task_name: str, retry_count: int,
             CANCEL_REQUESTED: False,
         },
         allowed_statuses=_reap_allowed_statuses(doc, current_status),
+        allowed_pending_operations=marker_guard,
     )
     if claimed is None:
         logger.info(
@@ -408,6 +413,7 @@ def _reap_auto_retry(doc: dict, doc_uuid: str, task_name: str, retry_count: int,
             doc_uuid,
             {"retry_count": retry_count, "status": current_status},
             allowed_statuses=[DocumentStatus.PENDING],
+            allowed_pending_operations=[doc.get(PENDING_OPERATION) or ""],
         )
         return False
 
@@ -424,6 +430,7 @@ def _reap_mark_failed(doc: dict, doc_uuid: str, current_status: str) -> bool:
             ),
         },
         allowed_statuses=_reap_allowed_statuses(doc, current_status),
+        allowed_pending_operations=[doc.get(PENDING_OPERATION) or ""],
     )
     if failed is None:
         logger.info(

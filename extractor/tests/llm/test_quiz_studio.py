@@ -165,7 +165,14 @@ class QuizStudioTests(SimpleTestCase):
             count=1,
             formats=["MCQ"],
         )
-        for response_text in ("not-json", json.dumps({"items": []}), json.dumps({"unexpected": True})):
+        for response_text in (
+            "not-json",
+            json.dumps({"items": []}),
+            json.dumps({"unexpected": True}),
+            # Every item normalizes to an empty answer key — the browser's
+            # unanswered sentinel would otherwise mark skips correct.
+            json.dumps({"items": [{"item_format": "MCQ", "stem": "x", "choices": ["a"], "correct_answer": None}]}),
+        ):
             with self.subTest(response_text=response_text):
                 mock_response = MagicMock(text=response_text)
                 mock_client = MagicMock()
@@ -177,6 +184,44 @@ class QuizStudioTests(SimpleTestCase):
                 ):
                     quiz_studio.generate_and_persist_quiz(request)
                 mock_save.assert_not_called()
+
+    def test_generate_quiz_drops_items_with_empty_answer_keys(self):
+        llm_payload = {
+            "items": [
+                {
+                    "topic": "Scaling",
+                    "item_format": "MCQ",
+                    "stem": "Which setting scales to zero?",
+                    "choices": ["Scale to zero", "Keep one warm"],
+                    "correct_answer": "Scale to zero",
+                    "anchor_ids": ["anc-1"],
+                },
+                {
+                    "topic": "Scaling",
+                    "item_format": "Multi-Select",
+                    "stem": "Which settings are valid?",
+                    "choices": ["Alpha mode", "Beta mode"],
+                    "correct_answer": None,
+                    "anchor_ids": ["anc-1"],
+                },
+            ]
+        }
+        mock_response = MagicMock(text=json.dumps(llm_payload))
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = mock_response
+        crystals = [{"crystal_id": "cry-1", "anchor_ids": ["anc-1"]}]
+
+        with (
+            patch("extractor.llm.llm_stages.get_ocr_vertex_client", return_value=mock_client),
+            patch("extractor.surreal_db.save_exam_items", return_value=1) as mock_save,
+        ):
+            items = quiz_studio.generate_and_persist_quiz(
+                quiz_studio.QuizGenerationRequest(owner_id="u1", crystals=crystals, count=2, formats=["MCQ"])
+            )
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["correct_answer"], "Scale to zero")
+        self.assertEqual(len(mock_save.call_args[0][1]), 1)
 
     def test_mock_exam_session_shuffles_and_hides_answers_until_submit(self):
         stored_items = [

@@ -113,26 +113,28 @@ def _execute_write_transaction(sql: str, variables: dict[str, Any], attempts: in
     raise RuntimeError("unreachable provenance transaction retry state")
 
 
+def _offline_same_content(existing: SourceRecord, source: SourceUpsert) -> bool:
+    existing_generation = int(existing.get("gcs_generation") or 0)
+    incoming_generation = int(source.gcs_generation or 0)
+    if existing_generation and incoming_generation:
+        return existing_generation == incoming_generation and existing.get("gcs_uri") == source.gcs_uri
+    return bool(source.sha256) and existing.get("gcs_uri") == source.gcs_uri and existing.get("sha256") == source.sha256
+
+
 def _offline_source_version(existing: SourceRecord | None, source: SourceUpsert) -> int:
-    if existing is not None:
-        existing_generation = int(existing.get("gcs_generation") or 0)
-        incoming_generation = int(source.gcs_generation or 0)
-        if existing_generation and incoming_generation:
-            same_content = existing_generation == incoming_generation and existing.get("gcs_uri") == source.gcs_uri
-        else:
-            same_content = (
-                bool(source.sha256)
-                and existing.get("gcs_uri") == source.gcs_uri
-                and existing.get("sha256") == source.sha256
-            )
-        if same_content:
-            return int(existing.get("version") or 1)
+    if existing is not None and _offline_same_content(existing, source):
+        return int(existing.get("version") or 1)
     slug_versions = [
         int(src.get("version") or 1)
         for src in surreal_offline_store.offline_korda_sources.values()
         if src.get("owner_id") == str(source.owner_id) and src.get("doc_slug") == source.doc_slug
     ]
-    return max(int(source.version), max(slug_versions, default=0) + 1)
+    next_version = max(int(source.version), max(slug_versions, default=0) + 1)
+    if existing is not None:
+        # Mirror the Surreal floor: a source_id that moved to a new doc_slug
+        # must not reuse the old slug's anchor-id version namespace.
+        next_version = max(next_version, int(existing.get("version") or 0) + 1)
+    return next_version
 
 
 def _upsert_source_offline(source: SourceUpsert) -> SourceRecord:
@@ -203,7 +205,13 @@ def upsert_source(source: SourceUpsert) -> SourceRecord:
     LET $source_version = IF $max_row != NONE AND $max_row.max_ver != NONE THEN $max_row.max_ver ELSE 0 END;
     LET $base_version = IF $counter_version > $source_version THEN $counter_version ELSE $source_version END;
     LET $allocate_version = IF $existing = NONE THEN true ELSE ($same_content = false AND $stale_generation = false) END;
-    LET $next_ver = IF $same_content THEN $existing.version ELSE IF $allocate_version THEN (IF $version > $base_version + 1 THEN $version ELSE $base_version + 1 END) ELSE $existing.version END;
+    // A source_id can move across doc_slugs (caller-influenced Eventarc
+    // metadata): the new slug's counter starts empty, so floor the allocation
+    // above the existing row's version or anchor ids (source_id:v{ver}:{idx})
+    // would collide with and overwrite the old slug's anchors.
+    LET $existing_version = IF $existing != NONE AND $existing.version != NONE THEN $existing.version ELSE 0 END;
+    LET $version_floor = IF $existing_version + 1 > $base_version + 1 THEN $existing_version + 1 ELSE $base_version + 1 END;
+    LET $next_ver = IF $same_content THEN $existing.version ELSE IF $allocate_version THEN (IF $version > $version_floor THEN $version ELSE $version_floor END) ELSE $existing.version END;
     LET $counter_version_next = IF $allocate_version THEN $next_ver ELSE $base_version END;
     UPSERT $counter MERGE {
         owner_id: $owner_id,

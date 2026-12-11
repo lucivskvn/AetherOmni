@@ -751,6 +751,7 @@ from extractor.surreal.surreal_kv import (  # noqa: F401
     RAG_SEARCH_CACHE_PREFIX,
     kv_cache_add,
     kv_cache_delete,
+    kv_cache_delete_if_value,
     kv_cache_delete_pattern,
     kv_cache_get,
     kv_cache_set,

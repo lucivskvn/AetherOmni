@@ -24,6 +24,7 @@ from extractor.tenant_scope import surreal_document_visibility_clause
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
 SNAPSHOT_CAPPED = "snapshot_capped"
+SPEND_READ_INCOMPLETE = "spend_read_incomplete"
 
 
 def _get_unbounded_doc_aggregates(request, since: datetime | None = None) -> dict[str, Any]:
@@ -115,37 +116,28 @@ def _surreal_monthly_cost(scope: str, params: dict, since: datetime | None) -> D
 
 
 def _nonlive_month_spend(now: datetime) -> tuple[Decimal, bool]:
-    """Deleted-document and ledger spend legs for the monthly total.
+    """Deleted-document spend leg for the monthly total.
 
-    Returns ``(deleted_spend, spend_read_incomplete)``. A failed read is
-    flagged rather than presented as a verified zero: deleted-document spend
+    Returns ``(deleted_spend, spend_read_complete)``. Deleted-document spend
     lives in ``document_spend_reconciliations`` (which ``total_for_month``
-    does not cover — AUD-394), and ``total_for_month`` itself treats a failed
-    ``monthly_spend_ledger`` read as zero spend, so the ledger is probed
-    directly like the budget gate does in ``view_guards`` (AUD-402).
+    does not cover — AUD-394), so it is read directly like the budget gate
+    does in ``view_guards`` (AUD-402). The ledger leg's completeness comes
+    from ``MonthlySpendLog.total_for_month_detail`` so both figures derive
+    from a single ledger read.
     """
     deleted_spend = Decimal(0)
-    incomplete = False
     if is_offline():
-        return deleted_spend, incomplete
+        return deleted_spend, True
     try:
         deleted_total = surreal_db.deleted_document_spend_total(now.year, now.month)
         if deleted_total is None:
             raise RuntimeError("deleted-document spend read failed")
-        deleted_spend = Decimal(str(deleted_total))
+        return Decimal(str(deleted_total)), True
     except Exception as exc:
         # Do not present the total as complete: flag it so callers can
         # distinguish a verified figure from an under-reported one.
-        incomplete = True
         logger.warning("[Dashboard] Deleted-document spend read failed; monthly total may under-report: %s", exc)
-    try:
-        if surreal_db.monthly_spend_ledger_total(now.year, now.month) is None:
-            incomplete = True
-            logger.warning("[Dashboard] Monthly spend ledger read failed; monthly total may under-report.")
-    except Exception as exc:
-        incomplete = True
-        logger.warning("[Dashboard] Monthly spend ledger probe failed; monthly total may under-report: %s", exc)
-    return deleted_spend, incomplete
+        return deleted_spend, False
 
 
 def _get_dashboard_stats(request, document_limit: int | None = None):
@@ -188,8 +180,9 @@ def _get_dashboard_stats(request, document_limit: int | None = None):
     # can show budget_exceeded=False while the gate rejects work (AUD-394).
     from extractor.models import MonthlySpendLog
 
-    monthly_logged = MonthlySpendLog.total_for_month(now.year, now.month)
-    deleted_spend, spend_read_incomplete = _nonlive_month_spend(now)
+    monthly_logged, spend_legs_complete = MonthlySpendLog.total_for_month_detail(now.year, now.month)
+    deleted_spend, deleted_spend_complete = _nonlive_month_spend(now)
+    spend_read_incomplete = not (spend_legs_complete and deleted_spend_complete)
     monthly_spent = monthly_live + monthly_logged + deleted_spend
 
     total_spent_usd = agg["total_cost"]
@@ -220,7 +213,7 @@ def _get_dashboard_stats(request, document_limit: int | None = None):
 
     return {
         "monthly_spent": monthly_spent,
-        "spend_read_incomplete": spend_read_incomplete,
+        SPEND_READ_INCOMPLETE: spend_read_incomplete,
         "total_spent_usd": total_spent_usd,
         "prompt_tokens": prompt_tokens,
         "candidates_tokens": cand_tokens,
@@ -339,6 +332,7 @@ class DashboardView(LoginRequiredMixin, View):
             "formatted_monthly_spent": stats["formatted_monthly_spent"],
             "formatted_budget_cap": stats["formatted_budget_cap"],
             "budget_exceeded": stats["budget_exceeded"],
+            SPEND_READ_INCOMPLETE: stats[SPEND_READ_INCOMPLETE],
             "snapshot_capped": stats.get(SNAPSHOT_CAPPED, False),
             "currency_details": stats["currency_details"],
             "sort_by": sort_by,
@@ -412,6 +406,7 @@ class DocumentStatusAPIView(LoginRequiredMixin, View):
                 "formatted_total_spent": stats["formatted_total_spent"],
                 "formatted_budget_cap": stats["formatted_budget_cap"],
                 "budget_exceeded": stats["budget_exceeded"],
+                SPEND_READ_INCOMPLETE: stats[SPEND_READ_INCOMPLETE],
             },
         }
         return JsonResponse(data)

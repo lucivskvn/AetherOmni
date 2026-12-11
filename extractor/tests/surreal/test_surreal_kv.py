@@ -130,6 +130,22 @@ class KvCacheAddTests(SimpleTestCase):
             surreal_kv.kv_cache_add("k", "v")
 
 
+class KvCacheDeleteIfValueTests(SimpleTestCase):
+    @patch("extractor.surreal_db.run", return_value=[{"result": [{"id": "kv_cache:1"}]}])
+    def test_matching_value_deletes_and_returns_true(self, mock_run):
+        self.assertTrue(surreal_kv.kv_cache_delete_if_value("k", "tok-1"))
+        sql, params = mock_run.call_args[0]
+        self.assertIn("cache_value = $cache_value", sql)
+        self.assertEqual(params["cache_key"], "k")
+        self.assertEqual(params["cache_value"], json.dumps("tok-1"))
+
+    @patch("extractor.surreal_db.run", return_value=[{"result": []}])
+    def test_mismatched_value_keeps_row_and_returns_false(self, _mock_run):
+        # A reclaimed lock row holds the newer owner's token; the stale
+        # owner's release must not match it.
+        self.assertFalse(surreal_kv.kv_cache_delete_if_value("k", "old-token"))
+
+
 class KvCacheDeleteTests(SimpleTestCase):
     @patch("extractor.surreal_db.check_surreal_error")
     @patch("extractor.surreal_db.run")

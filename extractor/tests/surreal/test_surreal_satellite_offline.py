@@ -74,6 +74,36 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
             )
 
     @override_settings(SURREALDB_OFFLINE=True)
+    def test_upsert_source_version_survives_slug_change(self):
+        # Caller-influenced Eventarc metadata can reuse one source_id under a
+        # new doc_slug; the fresh slug's counter starts empty, so the version
+        # must floor above the existing row or anchor ids
+        # (source_id:v{ver}:{idx}) would collide with the old slug's anchors.
+        base = {
+            "source_id": "u1:shared",
+            "owner_id": "u1",
+            "title": "Doc",
+            "mime_type": "application/pdf",
+            "sha256": "sha-old",
+        }
+        first = surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                **base, doc_slug="old", gcs_uri="gs://b/raw/latest/u1/old/a.pdf", gcs_generation=100, version=1
+            )
+        )
+        self.assertEqual(first["version"], 1)
+        moved = surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                **{**base, "sha256": "sha-new"},
+                doc_slug="new",
+                gcs_uri="gs://b/raw/latest/u1/new/a.pdf",
+                gcs_generation=200,
+                version=1,
+            )
+        )
+        self.assertGreaterEqual(moved["version"], 2)
+
+    @override_settings(SURREALDB_OFFLINE=True)
     def test_upsert_source_ignores_older_gcs_generation(self):
         base = {
             "source_id": "u1:doc",

@@ -584,6 +584,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
                 ),
             },
             allowed_statuses=["PENDING", "EXTRACTING", "REFINING", "EMBEDDING"],
+            allowed_pending_operations=[""],
         )
 
     @patch("extractor.tasks.tasks_maintenance.log_audit_event")

@@ -133,6 +133,24 @@ def kv_cache_delete(key: str) -> None:
     surreal_db.check_surreal_error(res)
 
 
+def kv_cache_delete_if_value(key: str, value: Any) -> bool:
+    """Delete a KV entry only while its stored value still matches ``value``.
+
+    Ownership-checked release for mutual-exclusion locks: an expired lock row
+    can be reclaimed by a newer holder, and an unconditional delete would then
+    remove the replacement's lock. Returns True when this call deleted the row.
+    """
+    from extractor import surreal_db
+
+    rows = surreal_db.first_result(
+        surreal_db.run(
+            "DELETE FROM kv_cache WHERE cache_key = $cache_key AND cache_value = $cache_value;",
+            {"cache_key": key, "cache_value": json.dumps(value)},
+        )
+    )
+    return bool(rows)
+
+
 def kv_cache_delete_pattern(prefix: str) -> None:
     """Delete all KV entries whose key starts with the given prefix."""
     from extractor import surreal_db

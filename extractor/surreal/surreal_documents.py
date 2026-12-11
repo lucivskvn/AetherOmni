@@ -375,7 +375,9 @@ def touch_document(doc_uuid: str, *, expected_task: str = "") -> bool:
     return bool(surreal_db.first_result(surreal_db.run(sql, params)))
 
 
-def _conditional_update_document_offline(doc_uuid, data, allowed_statuses) -> DocumentRecord | None:
+def _conditional_update_document_offline(
+    doc_uuid, data, allowed_statuses, allowed_pending_operations=None
+) -> DocumentRecord | None:
     """Atomic compare-and-swap update guarded by the document's current status."""
     from django.utils import timezone
 
@@ -397,6 +399,8 @@ def _conditional_update_document_offline(doc_uuid, data, allowed_statuses) -> Do
     payload["updated_at"] = timezone.now()
 
     qs = SourceDocument.objects.filter(**lookup, status__in=list(allowed_statuses), cancel_requested=False)
+    if allowed_pending_operations is not None:
+        qs = qs.filter(pending_operation__in=list(allowed_pending_operations))
     if task_name := surreal_db.document_task_name.get():
         qs = qs.filter(cloud_task_name=task_name)
     updated = qs.update(**payload)
@@ -408,7 +412,9 @@ def _conditional_update_document_offline(doc_uuid, data, allowed_statuses) -> Do
         return None
 
 
-def _conditional_update_document_surreal(doc_uuid, data, allowed_statuses) -> DocumentRecord | None:
+def _conditional_update_document_surreal(
+    doc_uuid, data, allowed_statuses, allowed_pending_operations=None
+) -> DocumentRecord | None:
     """SurrealDB counterpart: UPDATE ... WHERE status still in the allowed set."""
     from extractor import surreal_db
 
@@ -429,6 +435,14 @@ def _conditional_update_document_surreal(doc_uuid, data, allowed_statuses) -> Do
     set_parts.append(_UPDATED_AT_NOW_SQL)
 
     conditions = ["doc_uuid = $doc_uuid", "status IN $allowed_statuses", "cancel_requested != true"]
+    if allowed_pending_operations is not None:
+        # Same NONE-as-empty semantics as the full-payload CAS: rows predating
+        # the field hold NONE and must match an empty-string guard entry.
+        conditions.append(
+            "(pending_operation IN $allowed_pending_operations "
+            "OR (pending_operation = NONE AND '' IN $allowed_pending_operations))"
+        )
+        params["allowed_pending_operations"] = list(allowed_pending_operations)
     if task_name := surreal_db.document_task_name.get():
         # Worker task-name fencing: a superseded worker must not mark FAILED a
         # document now claimed by the replacement task.
@@ -439,21 +453,30 @@ def _conditional_update_document_surreal(doc_uuid, data, allowed_statuses) -> Do
     return cast(DocumentRecord, rows[0]) if rows else None
 
 
-def update_document_if_status(doc_uuid: str, data: dict, *, allowed_statuses: list[str]) -> DocumentRecord | None:
+def update_document_if_status(
+    doc_uuid: str,
+    data: dict,
+    *,
+    allowed_statuses: list[str],
+    allowed_pending_operations: list[str] | None = None,
+) -> DocumentRecord | None:
     """Conditionally update a document only while its status remains in allowed_statuses.
 
     Compare-and-swap guard for the stale-task reaper: a worker that completes or
     fails the document between the scan snapshot and this write makes the UPDATE
     match zero rows, so the reaper cannot overwrite a fresher terminal state.
-    Restricted to the reaper's narrow field set; views needing a full-payload
-    CAS must use ``surreal_db.update_document_cas`` instead.
+    ``allowed_pending_operations`` additionally pins the pending-operation
+    marker observed in the scan snapshot so a cleared ``reembed`` marker cannot
+    be overwritten by a stale-snapshot write. Restricted to the reaper's narrow
+    field set; views needing a full-payload CAS must use
+    ``surreal_db.update_document_cas`` instead.
     Returns the updated row, or None when the guard rejected the write.
     """
     doc_uuid = str(doc_uuid)
 
     if is_offline():
-        return _conditional_update_document_offline(doc_uuid, data, allowed_statuses)
-    return _conditional_update_document_surreal(doc_uuid, data, allowed_statuses)
+        return _conditional_update_document_offline(doc_uuid, data, allowed_statuses, allowed_pending_operations)
+    return _conditional_update_document_surreal(doc_uuid, data, allowed_statuses, allowed_pending_operations)
 
 
 def _cas_update_document_offline(
@@ -493,6 +516,10 @@ def _cas_update_document_offline(
         qs = qs.filter(cancel_requested=False)
     if allowed_pending_operations is not None:
         qs = qs.filter(pending_operation__in=list(allowed_pending_operations))
+    if task_name := surreal_db.document_task_name.get():
+        # Mirror the Surreal leg: a superseded worker must not write a document
+        # now claimed by the replacement task.
+        qs = qs.filter(cloud_task_name=task_name)
     updated = qs.update(**values)
     if updated != 1:
         return None

@@ -1658,6 +1658,8 @@ function _updateBudgetCard(stats) {
         progressBar.setAttribute('aria-valuenow', String(pct));
         if (progressBar.tagName === 'PROGRESS') progressBar.value = pct;
     }
+    const spendNote = document.querySelector('.metrics-row .metric-card:first-child .spend-incomplete-note');
+    if (spendNote) spendNote.hidden = !stats.spend_read_incomplete;
 }
 
 function updateDashboardStats(stats) {

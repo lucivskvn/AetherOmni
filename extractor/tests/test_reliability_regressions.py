@@ -111,14 +111,131 @@ class DashboardReliabilityTests(TestCase):
         with (
             patch("extractor.views.view_dashboard.is_offline", return_value=False),
             patch("extractor.views.view_dashboard._get_unbounded_doc_aggregates", return_value=agg),
-            patch("extractor.models.MonthlySpendLog.total_for_month", return_value=Decimal("0")),
+            patch(
+                "extractor.models.MonthlySpendLog.total_for_month_detail",
+                return_value=(Decimal("0"), False),
+            ),
             patch("extractor.surreal_db.list_document_statuses", return_value=[]),
             patch("extractor.surreal_db.deleted_document_spend_total", return_value=0.0),
-            patch("extractor.surreal_db.monthly_spend_ledger_total", return_value=None),
             patch("extractor.surreal_db.get_system_settings", return_value={"monthly_budget_usd": 10.0}),
         ):
             stats = view_dashboard._get_dashboard_stats(request)
         self.assertTrue(stats["spend_read_incomplete"])
+
+    def test_dashboard_includes_ledger_amount_from_single_read(self):
+        """The ledger amount and its completeness must come from one read:
+        a failed ``total_for_month`` leg can no longer be masked by a
+        succeeding probe whose amount was discarded."""
+        from extractor.views import view_dashboard
+
+        request = RequestFactory().get("/dashboard/")
+        request.user = self.user
+        request.session = {}
+        agg = {
+            "total_cost": Decimal("0"),
+            "total_in": 0,
+            "total_out": 0,
+            "total_pages": 0,
+            "status_counts": {},
+            "monthly_cost": Decimal("0"),
+        }
+        with (
+            patch("extractor.views.view_dashboard.is_offline", return_value=False),
+            patch("extractor.views.view_dashboard._get_unbounded_doc_aggregates", return_value=agg),
+            patch(
+                "extractor.models.MonthlySpendLog.total_for_month_detail",
+                return_value=(Decimal("12.5"), True),
+            ),
+            patch("extractor.surreal_db.list_document_statuses", return_value=[]),
+            patch("extractor.surreal_db.deleted_document_spend_total", return_value=0.0),
+            patch("extractor.surreal_db.get_system_settings", return_value={"monthly_budget_usd": 10.0}),
+        ):
+            stats = view_dashboard._get_dashboard_stats(request)
+        self.assertEqual(stats["monthly_spent"], Decimal("12.5"))
+        self.assertFalse(stats["spend_read_incomplete"])
+        self.assertTrue(stats["budget_exceeded"])
+
+    def test_total_for_month_detail_reports_ledger_leg_completeness(self):
+        from extractor.models import MonthlySpendLog
+
+        with (
+            patch("extractor.models.is_offline", return_value=False),
+            patch("extractor.surreal_db.kv_cache_get", return_value=None),
+            patch("extractor.surreal_db.monthly_spend_ledger_total", return_value={"cost_usd": 12.0}),
+        ):
+            total, complete = MonthlySpendLog.total_for_month_detail(2026, 1)
+        self.assertEqual(total, Decimal("12.0"))
+        self.assertTrue(complete)
+
+        with (
+            patch("extractor.models.is_offline", return_value=False),
+            patch("extractor.surreal_db.kv_cache_get", return_value=None),
+            patch("extractor.surreal_db.monthly_spend_ledger_total", return_value=None),
+        ):
+            total, complete = MonthlySpendLog.total_for_month_detail(2026, 1)
+        self.assertEqual(total, Decimal("0.0"))
+        self.assertFalse(complete)
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_offline_cas_update_rechecks_worker_task_fence(self):
+        """Offline CAS must mirror the Surreal task-name fence: a superseded
+        worker cannot restore a document now owned by its retry."""
+        doc = SourceDocument.objects.create(
+            original_filename="cas-fenced.txt",
+            status="EMBEDDING",
+            cloud_task_name="current",
+            pending_operation="reembed",
+        )
+        token = surreal_db.document_task_name.set("stale")
+        try:
+            rejected = surreal_db.update_document_cas(
+                str(doc.uuid),
+                {"status": "COMPLETED", "pending_operation": ""},
+                allowed_statuses=["EMBEDDING"],
+                allowed_pending_operations=["reembed"],
+            )
+        finally:
+            surreal_db.document_task_name.reset(token)
+        self.assertIsNone(rejected)
+        doc.refresh_from_db()
+        self.assertEqual(doc.status, "EMBEDDING")
+        self.assertEqual(doc.pending_operation, "reembed")
+
+        token = surreal_db.document_task_name.set("current")
+        try:
+            accepted = surreal_db.update_document_cas(
+                str(doc.uuid),
+                {"status": "COMPLETED", "pending_operation": ""},
+                allowed_statuses=["EMBEDDING"],
+                allowed_pending_operations=["reembed"],
+            )
+        finally:
+            surreal_db.document_task_name.reset(token)
+        self.assertIsNotNone(accepted)
+        doc.refresh_from_db()
+        self.assertEqual(doc.status, "COMPLETED")
+
+    def test_export_lock_release_only_deletes_own_token(self):
+        """An expired export lock reclaimed by a newer export must not be
+        deleted by the stale owner's release."""
+        from extractor.views import view_exports
+
+        request = RequestFactory().post("/exports/zip/")
+        request.user = self.user
+        state, token = view_exports._acquire_export_lock(request)
+        self.assertEqual(state, view_exports._EXPORT_LOCK_ACQUIRED)
+        self.assertTrue(token)
+
+        # A foreign token must not remove the live lock.
+        view_exports._release_export_lock(request, "someone-elses-token")
+        state2, _ = view_exports._acquire_export_lock(request)
+        self.assertEqual(state2, view_exports._EXPORT_LOCK_BUSY)
+
+        # The owner's token releases it.
+        view_exports._release_export_lock(request, token)
+        state3, token3 = view_exports._acquire_export_lock(request)
+        self.assertEqual(state3, view_exports._EXPORT_LOCK_ACQUIRED)
+        view_exports._release_export_lock(request, token3)
 
     def test_reembedding_claim_rejects_stale_cancelled_and_duplicate_deliveries(self):
         doc = SourceDocument.objects.create(
@@ -512,6 +629,40 @@ class DurableDeliveryTests(SimpleTestCase):
         with patch("extractor.utils.broadcast_status_change"):
             self.assertFalse(_reap_single_stale_doc(doc))
         mock_enqueue.assert_not_called()
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    @patch("extractor.surreal_db.update_document_if_status")
+    def test_reaper_pins_scanned_pending_operation_marker(self, mock_update, mock_enqueue):
+        """A COMPLETED doc whose reembed finished after the scan cleared its
+        marker; the reaper CAS must require the live marker to still match the
+        snapshot or it would flip the finished doc back to PENDING/FAILED."""
+        from extractor.task_state import PENDING_OPERATION
+        from extractor.tasks.tasks_maintenance import _reap_single_stale_doc
+
+        mock_update.return_value = {"doc_uuid": "doc-marker-1", "status": "PENDING"}
+        doc = {
+            "doc_uuid": "doc-marker-1",
+            "status": "COMPLETED",
+            PENDING_OPERATION: "reembed",
+            "retry_count": 0,
+            "original_filename": "stuck-reembed.pdf",
+        }
+        with patch("extractor.utils.broadcast_status_change"):
+            self.assertTrue(_reap_single_stale_doc(doc))
+        self.assertEqual(mock_update.call_args[1]["allowed_pending_operations"], ["reembed"])
+        self.assertIn("COMPLETED", mock_update.call_args[1]["allowed_statuses"])
+
+        mock_update.reset_mock()
+        mock_update.return_value = {"doc_uuid": "doc-marker-2", "status": "PENDING"}
+        plain = {
+            "doc_uuid": "doc-marker-2",
+            "status": "EXTRACTING",
+            "retry_count": 0,
+            "original_filename": "plain.pdf",
+        }
+        with patch("extractor.utils.broadcast_status_change"):
+            self.assertTrue(_reap_single_stale_doc(plain))
+        self.assertEqual(mock_update.call_args[1]["allowed_pending_operations"], [""])
 
     @patch("extractor.llm.llm_stages._init_refinement_client")
     @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")

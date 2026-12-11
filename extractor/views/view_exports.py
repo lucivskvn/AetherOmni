@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import secrets
 
 from django.conf import settings
 from django.contrib import messages
@@ -39,10 +40,16 @@ _EXPORT_LOCK_BUSY = "busy"
 _EXPORT_LOCK_UNTRACKED = "untracked"
 
 
-def _acquire_export_lock(request) -> str:
+def _acquire_export_lock(request) -> tuple[str, str | None]:
     """Single-flight guard: exports fully buffer output in memory, so
-    concurrent exports multiply peak RSS several-fold (AUD-345)."""
+    concurrent exports multiply peak RSS several-fold (AUD-345).
+
+    Returns ``(state, token)``: the token is the lock row's ownership value —
+    an expired lock can be reclaimed by a newer export, so release must
+    compare it rather than deleting whatever row is present.
+    """
     key = f"export_inflight_{view_common.get_request_actor_id(request)}"
+    token = secrets.token_urlsafe(24)
     # TTL must exceed worst-case generation time for the 1000-doc/64MiB
     # budget, or the lock expires mid-export and a second export can start
     # (AUD-363).
@@ -54,35 +61,40 @@ def _acquire_export_lock(request) -> str:
         from extractor import surreal_db as _sdb
 
         try:
-            if _sdb.kv_cache_add(key, True, ttl_seconds=900):
-                return _EXPORT_LOCK_ACQUIRED
-            return _EXPORT_LOCK_BUSY
+            if _sdb.kv_cache_add(key, token, ttl_seconds=900):
+                return _EXPORT_LOCK_ACQUIRED, token
+            return _EXPORT_LOCK_BUSY, None
         except Exception as exc:
             logger.warning("[ExportLock] Surreal lock backend error; allowing export: %s", exc)
-            return _EXPORT_LOCK_UNTRACKED
+            return _EXPORT_LOCK_UNTRACKED, None
     from django.core.cache import cache
 
     try:
-        if cache.add(key, True, 900):
-            return _EXPORT_LOCK_ACQUIRED
-        return _EXPORT_LOCK_BUSY
+        if cache.add(key, token, 900):
+            return _EXPORT_LOCK_ACQUIRED, token
+        return _EXPORT_LOCK_BUSY, None
     except Exception as exc:
         logger.warning("[ExportLock] Cache backend error; allowing export: %s", exc)
-        return _EXPORT_LOCK_UNTRACKED
+        return _EXPORT_LOCK_UNTRACKED, None
 
 
-def _release_export_lock(request) -> None:
+def _release_export_lock(request, token: str | None) -> None:
 
+    if not token:
+        return
     key = f"export_inflight_{view_common.get_request_actor_id(request)}"
     try:
         if not is_offline():
             from extractor import surreal_db as _sdb
 
-            _sdb.kv_cache_delete(key)
+            _sdb.kv_cache_delete_if_value(key, token)
             return
         from django.core.cache import cache
 
-        cache.delete(key)
+        # Single-process backend: compare before delete so a replacement lock
+        # acquired after TTL expiry is not removed by the stale owner.
+        if cache.get(key) == token:
+            cache.delete(key)
     except Exception as exc:
         logger.debug("[ExportLock] Failed to release export lock: %s", exc)
 
@@ -168,7 +180,7 @@ class ExportZipView(LoginRequiredMixin, View):
 
         # Acquire the single-flight lock before consuming a rate-limit slot:
         # a busy rejection must not burn the user's 1/min export quota (AUD-364).
-        lock_state = _acquire_export_lock(request)
+        lock_state, lock_token = _acquire_export_lock(request)
         if lock_state == _EXPORT_LOCK_BUSY:
             messages.error(request, EXPORT_BUSY_MSG)
             return redirect("dashboard")
@@ -198,7 +210,7 @@ class ExportZipView(LoginRequiredMixin, View):
             return redirect("dashboard")
         finally:
             if lock_state == _EXPORT_LOCK_ACQUIRED:
-                _release_export_lock(request)
+                _release_export_lock(request, lock_token)
 
 
 def _check_sft_preview_rate_limit(actor_id: str) -> JsonResponse | None:
@@ -266,7 +278,7 @@ class ExportSftJsonlView(LoginRequiredMixin, View):
 
         # Acquire the single-flight lock before consuming a rate-limit slot:
         # a busy rejection must not burn the user's 1/min export quota (AUD-364).
-        lock_state = _acquire_export_lock(request)
+        lock_state, lock_token = _acquire_export_lock(request)
         if lock_state == _EXPORT_LOCK_BUSY:
             messages.error(request, EXPORT_BUSY_MSG)
             return redirect("dashboard")
@@ -297,7 +309,7 @@ class ExportSftJsonlView(LoginRequiredMixin, View):
             return redirect("dashboard")
         finally:
             if lock_state == _EXPORT_LOCK_ACQUIRED:
-                _release_export_lock(request)
+                _release_export_lock(request, lock_token)
 
 
 class ExportSqliteView(LoginRequiredMixin, View):
@@ -312,7 +324,7 @@ class ExportSqliteView(LoginRequiredMixin, View):
 
         # Acquire the single-flight lock before consuming a rate-limit slot:
         # a busy rejection must not burn the user's 1/min export quota (AUD-364).
-        lock_state = _acquire_export_lock(request)
+        lock_state, lock_token = _acquire_export_lock(request)
         if lock_state == _EXPORT_LOCK_BUSY:
             messages.error(request, EXPORT_BUSY_MSG)
             return redirect("dashboard")
@@ -343,7 +355,7 @@ class ExportSqliteView(LoginRequiredMixin, View):
             return redirect("dashboard")
         finally:
             if lock_state == _EXPORT_LOCK_ACQUIRED:
-                _release_export_lock(request)
+                _release_export_lock(request, lock_token)
 
 
 class ExportCsvView(LoginRequiredMixin, View):
@@ -358,7 +370,7 @@ class ExportCsvView(LoginRequiredMixin, View):
 
         # Acquire the single-flight lock before consuming a rate-limit slot:
         # a busy rejection must not burn the user's 1/min export quota (AUD-364).
-        lock_state = _acquire_export_lock(request)
+        lock_state, lock_token = _acquire_export_lock(request)
         if lock_state == _EXPORT_LOCK_BUSY:
             messages.error(request, EXPORT_BUSY_MSG)
             return redirect("dashboard")
@@ -389,4 +401,4 @@ class ExportCsvView(LoginRequiredMixin, View):
             return redirect("dashboard")
         finally:
             if lock_state == _EXPORT_LOCK_ACQUIRED:
-                _release_export_lock(request)
+                _release_export_lock(request, lock_token)

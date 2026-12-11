@@ -101,6 +101,20 @@ def _canonical_choice_answer(value: Any, choices: list[Any]) -> Any:
     return value
 
 
+def _has_answer_key(correct_answer: Any) -> bool:
+    """True when the normalized key can match a real submission.
+
+    The browser submits "" (single-answer) or [] (Multi-Select) for unanswered
+    questions; an item persisted with an empty key would mark those skips
+    correct, so generation drops such items instead of saving them.
+    """
+    if correct_answer is None:
+        return False
+    if isinstance(correct_answer, list):
+        return any(_norm_answer_text(v) for v in correct_answer)
+    return bool(_norm_answer_text(correct_answer))
+
+
 def _canonicalize_correct_answer(correct_answer: Any, choices: list[Any], item_format: str) -> Any:
     if not choices:
         return correct_answer
@@ -162,6 +176,34 @@ def _normalize_generated_item(
         "anchor_ids": anchor_ids,
     }
     return item
+
+
+def _normalize_generated_items(
+    raw_items: list[GeneratedExamItemRaw],
+    *,
+    owner_id: str,
+    diff: str,
+    fmt_list: list[str],
+    fallback_anchor_ids: list[str],
+    valid_anchor_ids: set[str],
+    n_items: int,
+) -> list[ExamItemRecord]:
+    """Normalize LLM items and drop any whose answer key normalized empty."""
+    persisted = [
+        _normalize_generated_item(
+            raw,
+            owner_id=owner_id,
+            diff=diff,
+            default_format=fmt_list[0],
+            fallback_anchor_ids=fallback_anchor_ids,
+            valid_anchor_ids=valid_anchor_ids,
+        )
+        for raw in raw_items[:n_items]
+    ]
+    usable = [item for item in persisted if _has_answer_key(item.get("correct_answer"))]
+    if len(usable) != len(persisted):
+        logger.warning("[QuizStudio] Dropped %d item(s) with empty answer keys.", len(persisted) - len(usable))
+    return usable
 
 
 def _sanitize_blueprint_weights(blueprint_weights: dict[str, float] | None) -> dict[str, float]:
@@ -264,17 +306,17 @@ def generate_and_persist_quiz(request: QuizGenerationRequest) -> list[ExamItemRe
 
     fallback_anchor_ids = [aid for c in crystals for aid in (c.get("anchor_ids") or [])]
     valid_anchor_ids = set(fallback_anchor_ids)
-    persisted = [
-        _normalize_generated_item(
-            raw,
-            owner_id=owner_id,
-            diff=diff,
-            default_format=fmt_list[0],
-            fallback_anchor_ids=fallback_anchor_ids,
-            valid_anchor_ids=valid_anchor_ids,
-        )
-        for raw in raw_items[:n_items]
-    ]
+    persisted = _normalize_generated_items(
+        raw_items,
+        owner_id=owner_id,
+        diff=diff,
+        fmt_list=fmt_list,
+        fallback_anchor_ids=fallback_anchor_ids,
+        valid_anchor_ids=valid_anchor_ids,
+        n_items=n_items,
+    )
+    if not persisted:
+        raise RuntimeError("Quiz generation returned no usable items.")
 
     crystal_ids = [str(c["crystal_id"]) for c in crystals if c.get("crystal_id")]
     surreal_db.save_exam_items(owner_id, persisted, crystal_ids=crystal_ids)
