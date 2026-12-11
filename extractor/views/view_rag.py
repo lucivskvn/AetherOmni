@@ -21,7 +21,7 @@ def _parse_rag_document_ids(document_ids_str: str | None) -> list[Any] | None:
     if not document_ids_str:
         return None
     ids: list[Any] = []
-    for raw in document_ids_str.split(",")[:50]:
+    for raw in document_ids_str.split(","):
         item = raw.strip()
         if not item:
             continue
@@ -36,7 +36,9 @@ def _parse_rag_document_ids(document_ids_str: str | None) -> list[Any] | None:
             ids.append(int(item))
         except ValueError:
             ids.append(item)
-    return ids[:50] or None
+        if len(ids) >= 50:
+            break
+    return ids or None
 
 
 class DocumentRAGSearchView(LoginRequiredMixin, View):

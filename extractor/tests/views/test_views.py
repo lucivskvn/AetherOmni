@@ -2127,6 +2127,16 @@ class CoreDesignHardeningTests(TestCase):
         self.assertEqual(len(call_args.kwargs["document_ids"]), 50)
         self.assertEqual(call_args.args[0], "x" * 1000)
 
+    @patch("extractor.views.view_rag.query_semantic_knowledge_rag")
+    def test_document_rag_search_view_ignores_empty_id_slots_before_cap(self, mock_rag):
+        mock_rag.return_value = {"answer": "filtered", "sources": []}
+        empty_slots = ",".join([""] * 60)
+        response = self.client.get(reverse("rag_search") + f"?q=filtered&document_ids={empty_slots},7")
+        self.assertEqual(response.status_code, 200)
+        mock_rag.assert_called_once_with(
+            "filtered", document_ids=[7], top_k=5, user=self.user, actor_id=str(self.user.id)
+        )
+
 
 class DatetimeUtilityTestCase(TestCase):
     """Verifies robustness of parse_datetime utility function to prevent regressions."""
