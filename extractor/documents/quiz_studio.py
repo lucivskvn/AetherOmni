@@ -292,18 +292,24 @@ def _generate_v4_signed_url(gcs_uri: str, generation: Any = None) -> str | None:
 
 def _build_evidence_card(anchor: Mapping[str, Any]) -> dict[str, Any]:
     gcs_uri = str(anchor.get("gcs_uri") or "")
+    anchor_status = str(anchor.get("status") or "active")
     is_purged = anchor.get("gcs_status") == "purged" or not gcs_uri
     generation = anchor.get("gcs_generation")
-    signed_url = (
-        None if is_purged else (anchor.get("signed_url") or _generate_v4_signed_url(gcs_uri, generation=generation))
-    )
+    signed_url = None
+    if is_purged:
+        card_type = "tombstone"
+    elif anchor_status != "active":
+        card_type = "superseded"
+    else:
+        card_type = "live_gcs"
+        signed_url = anchor.get("signed_url") or _generate_v4_signed_url(gcs_uri, generation=generation)
     return {
         "anchor_id": anchor.get("anchor_id"),
         "source_id": anchor.get("source_id"),
-        "anchor_status": anchor.get("status") or "active",
+        "anchor_status": anchor_status,
         "coord": compiler.format_anchor_coord(anchor),
         "quote": anchor.get("quote", ""),
-        "card_type": "tombstone" if is_purged else "live_gcs",
+        "card_type": card_type,
         "sha256": anchor.get("sha256", ""),
         "signed_url": signed_url,
     }

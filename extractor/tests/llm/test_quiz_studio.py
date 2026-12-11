@@ -16,6 +16,22 @@ class QuizStudioTests(SimpleTestCase):
         self.assertEqual(card["signed_url"], "https://signed")
         mock_sign.assert_called_once_with("gs://bucket/doc.pdf", generation=123)
 
+    def test_superseded_anchor_evidence_does_not_sign_current_generation(self):
+        with patch("extractor.gcs.generate_v4_signed_url", return_value="https://signed") as mock_sign:
+            card = quiz_studio._build_evidence_card(
+                {
+                    "anchor_id": "a2",
+                    "gcs_uri": "gs://bucket/doc.pdf",
+                    "gcs_generation": 124,
+                    "quote": "old quote",
+                    "status": "superseded",
+                }
+            )
+        self.assertIsNone(card["signed_url"])
+        self.assertEqual(card["card_type"], "superseded")
+        self.assertEqual(card["anchor_status"], "superseded")
+        mock_sign.assert_not_called()
+
     def test_generate_quiz_items_persists_hints_rationales_and_mandatory_anchors(self):
         fake_crystals = [
             {
