@@ -82,6 +82,41 @@ class ExportGeneratorsTestCase(TestCase):
         self.assertIn("**License:** Public Domain", master_str)
 
     @patch("extractor.documents.export_generators.slugify")
+    def test_process_zip_doc_preserves_zero_page_count(self, mock_slugify):
+        mock_slugify.side_effect = lambda x, **k: x.lower()
+        manifest = {"documents": []}
+
+        doc = MagicMock(spec=SourceDocument)
+        doc.id = 789
+        doc.language = "English"
+        doc.author = "Uploader"
+        doc.title = "Video Notes"
+        doc.document_type = "VIDEO"
+        doc.original_filename = "notes.mp4"
+        doc.page_count = 0
+        doc.cost_usd = 0.0
+        doc.file_hash = "hash0"
+        doc.publisher = ""
+        doc.publication_year = ""
+        doc.doi = ""
+        doc.license_type = ""
+        doc.refined_markdown = "transcript"
+        doc.raw_markdown = None
+
+        zip_buffer = io.BytesIO()
+        with zipfile.ZipFile(zip_buffer, "w") as zip_file:
+            ctx = export_generators.ZipExportContext(
+                seen_lang_paths=set(),
+                seen_author_paths=set(),
+                manifest=manifest,
+                master_content=[],
+                zip_file=zip_file,
+            )
+            export_generators._process_zip_doc(idx=0, doc=doc, ctx=ctx)
+
+        self.assertEqual(manifest["documents"][0]["page_count"], 0)
+
+    @patch("extractor.documents.export_generators.slugify")
     @patch("extractor.models.SourceDocument.objects.filter")
     def test_generate_curated_zip_bundle(self, mock_filter, mock_slugify):
         mock_slugify.side_effect = lambda x, **k: x.lower()

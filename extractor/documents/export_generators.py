@@ -66,6 +66,11 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
         return default
 
 
+def _doc_page_count(doc: Any) -> int:
+    """Return the stored page count; 0 is legitimate for non-paginated sources."""
+    return _safe_int(getattr(doc, "page_count", None), 0)
+
+
 @dataclass
 class ZipExportContext:
     seen_lang_paths: set[str]
@@ -185,7 +190,7 @@ def _process_zip_doc(idx: int, doc: Any, ctx: ZipExportContext):
             "publication_year": get_doc_field_str(doc, "publication_year"),
             "doi": get_doc_field_str(doc, "doi"),
             "license_type": get_doc_field_str(doc, "license_type"),
-            "page_count": _safe_int(getattr(doc, "page_count", 1) or 1, 1),
+            "page_count": _doc_page_count(doc),
             "cost_usd": _safe_float(getattr(doc, "cost_usd", 0.0) or 0.0),
             "hash": doc.file_hash,
             "export_path": doc_path,
@@ -591,7 +596,7 @@ def _insert_sqlite_document(cursor: Any, doc: Any) -> str:
             get_doc_field_str(doc, "doi"),
             get_doc_field_str(doc, "license_type"),
             get_doc_field_str(doc, "file_hash"),
-            _safe_int(getattr(doc, "page_count", 1) or 1, 1),
+            _doc_page_count(doc),
             _safe_float(getattr(doc, "cost_usd", 0.0) or 0.0),
             created_at_val,
         ),
@@ -753,7 +758,7 @@ def _build_csv_row_for_doc(doc: Any) -> list[Any]:
         get_doc_field_str(doc, "doi"),
         get_doc_field_str(doc, "license_type"),
         get_doc_field_str(doc, "file_hash"),
-        _safe_int(getattr(doc, "page_count", 1) or 1, 1),
+        _doc_page_count(doc),
         _safe_float(getattr(doc, "cost_usd", 0.0) or 0.0),
         _safe_int(getattr(doc, "input_tokens", 0) or 0),
         _safe_int(getattr(doc, "output_tokens", 0) or 0),
