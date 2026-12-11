@@ -1,5 +1,7 @@
 """Direct unit tests for extractor.surreal.surreal_chunks pure helpers and offline paths."""
 
+from unittest.mock import patch
+
 from django.test import SimpleTestCase, override_settings
 
 from extractor.surreal import surreal_chunks, surreal_offline_store
@@ -20,6 +22,14 @@ class TransactionFlagTests(SimpleTestCase):
     def test_no_flag_returns_false(self):
         self.assertFalse(surreal_chunks._transaction_flag([{"result": "rows"}]))
         self.assertFalse(surreal_chunks._transaction_flag(None))
+
+
+class WorkerChunkWriteErrorTests(SimpleTestCase):
+    @patch("extractor.surreal_db.run")
+    def test_worker_chunk_write_surreal_error_raises(self, mock_run):
+        mock_run.return_value = [{"status": "ERR", "detail": "schema violation"}]
+        with self.assertRaises(RuntimeError):
+            surreal_chunks._write_worker_chunks("d1", [{"doc_uuid": "d1"}])
 
 
 class ParseChunkCountsTests(SimpleTestCase):
