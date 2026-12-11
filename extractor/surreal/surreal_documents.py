@@ -636,23 +636,33 @@ def claim_document_for_reembedding(doc_uuid: str) -> DocumentRecord | None:
         document = surreal_db.get_document(doc_uuid)
         if not document:
             return None
-        claim = SourceDocument.objects.filter(uuid=document["doc_uuid"], status__in=statuses, cancel_requested=False)
+        claim = SourceDocument.objects.filter(
+            uuid=document["doc_uuid"],
+            status__in=statuses,
+            cancel_requested=False,
+            pending_operation="reembed",
+        )
         if task_name:
             claim = claim.filter(cloud_task_name=task_name)
         if claim.update(status=DocumentStatus.EMBEDDING) != 1:
             return None
         return surreal_db.get_document(doc_uuid)
+    # pending_operation="reembed" is the durable "re-embed owed" marker: it is
+    # set before enqueue and cleared on success, so a duplicate at-least-once
+    # delivery arriving after completion finds no marker and cannot re-claim.
     if task_name:
         sql = (
             "UPDATE documents SET status = 'EMBEDDING', updated_at = time::now() "
             "WHERE doc_uuid = $doc_uuid AND status IN $statuses "
-            "AND cancel_requested != true AND cloud_task_name = $expected_task RETURN AFTER;"
+            "AND pending_operation = 'reembed' AND cancel_requested != true "
+            "AND cloud_task_name = $expected_task RETURN AFTER;"
         )
         params: dict[str, Any] = {"doc_uuid": doc_uuid, "statuses": statuses, "expected_task": task_name}
     else:
         sql = (
             "UPDATE documents SET status = 'EMBEDDING', updated_at = time::now() "
-            "WHERE doc_uuid = $doc_uuid AND status IN $statuses AND cancel_requested != true RETURN AFTER;"
+            "WHERE doc_uuid = $doc_uuid AND status IN $statuses "
+            "AND pending_operation = 'reembed' AND cancel_requested != true RETURN AFTER;"
         )
         params = {"doc_uuid": doc_uuid, "statuses": statuses}
     rows = surreal_db.first_result(surreal_db.run(sql, params))

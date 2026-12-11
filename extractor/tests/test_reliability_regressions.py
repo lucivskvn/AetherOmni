@@ -95,7 +95,9 @@ class DashboardReliabilityTests(TestCase):
         self.assertEqual(data["stats"]["total_docs_count"], 102)
 
     def test_reembedding_claim_rejects_stale_cancelled_and_duplicate_deliveries(self):
-        doc = SourceDocument.objects.create(original_filename="edit.txt", cloud_task_name="current")
+        doc = SourceDocument.objects.create(
+            original_filename="edit.txt", cloud_task_name="current", pending_operation="reembed"
+        )
         token = surreal_db.document_task_name.set("stale")
         try:
             self.assertIsNone(surreal_db.claim_document_for_reembedding(str(doc.uuid)))
@@ -111,12 +113,23 @@ class DashboardReliabilityTests(TestCase):
             surreal_db.document_task_name.reset(token)
 
     def test_reembedding_claim_allows_legacy_delivery_without_task_name(self):
-        doc = SourceDocument.objects.create(original_filename="legacy-edit.txt", status="COMPLETED")
+        doc = SourceDocument.objects.create(
+            original_filename="legacy-edit.txt", status="COMPLETED", pending_operation="reembed"
+        )
         self.assertEqual(surreal_db.claim_document_for_reembedding(str(doc.uuid))["status"], "EMBEDDING")
+
+    def test_reembedding_claim_rejects_document_without_reembed_marker(self):
+        # A duplicate at-least-once delivery arriving after the first run
+        # cleared pending_operation must not re-claim and re-spend embeddings.
+        doc = SourceDocument.objects.create(original_filename="consumed.txt", status="COMPLETED")
+        self.assertIsNone(surreal_db.claim_document_for_reembedding(str(doc.uuid)))
 
     def test_reembedding_claim_allows_completed_document_with_current_task_identity(self):
         doc = SourceDocument.objects.create(
-            original_filename="queued-edit.txt", status="COMPLETED", cloud_task_name="current"
+            original_filename="queued-edit.txt",
+            status="COMPLETED",
+            cloud_task_name="current",
+            pending_operation="reembed",
         )
         token = surreal_db.document_task_name.set("current")
         try:

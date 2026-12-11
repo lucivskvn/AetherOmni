@@ -127,6 +127,10 @@ def _clone_deduplicated_doc(request, existing_doc, orig_name: str, file_hash: st
             from extractor.task_state import REEMBED_DOCUMENT_TASK
             from extractor.tasks import cloud_tasks
 
+            # claim_document_for_reembedding only claims documents carrying
+            # the pending_operation="reembed" marker, which is also what
+            # fences duplicate at-least-once deliveries after completion.
+            surreal_db.update_document(new_uuid, {PENDING_OPERATION: "reembed"})
             cloud_tasks.enqueue_document_task(REEMBED_DOCUMENT_TASK, doc, new_uuid)
         except Exception as enqueue_err:
             logger.warning("[Upload] Failed to enqueue chunk-repair re-embed for %s: %s", new_uuid, enqueue_err)

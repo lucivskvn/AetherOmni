@@ -25,6 +25,7 @@ class ReembeddingTestCase(TestCase):
             title="Old Title",
             status="COMPLETED",
             refined_markdown="This is paragraph one.\n\nThis is paragraph two.",
+            pending_operation="reembed",
         )
 
         # Now edit document markdown
@@ -65,6 +66,7 @@ class ReembeddingTestCase(TestCase):
             title="Old Title",
             status="COMPLETED",
             refined_markdown="This is paragraph one.\n\nThis is paragraph two.",
+            pending_operation="reembed",
         )
 
         from extractor.tasks import reembed_edited_document_task
@@ -89,6 +91,7 @@ class ReembeddingTestCase(TestCase):
             status="COMPLETED",
             refined_markdown="",
             raw_markdown="",
+            pending_operation="reembed",
         )
 
         from extractor.tasks import reembed_edited_document_task
