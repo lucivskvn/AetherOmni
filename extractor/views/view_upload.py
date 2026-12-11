@@ -336,14 +336,6 @@ class UploadView(LoginRequiredMixin, View):
             messages.error(request, f"Too many files in one batch (max {MAX_UPLOAD_BATCH_SIZE}).")
             return redirect("dashboard")
 
-        # Per-user throttle: batches can contain up to DATA_UPLOAD_MAX_NUMBER_FILES
-        # files, so unbounded upload POSTs could flood storage and the task queue.
-        actor_id = view_common.get_request_actor_id(request)
-        rl_key = f"upload:{actor_id}"
-        if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=10, window_seconds=60):
-            messages.error(request, view_common.ERR_RATE_LIMIT)
-            return redirect("dashboard")
-
         # Budget pre-check: block new LLM processing when monthly budget is exhausted
         if view_common.is_budget_exceeded(request.user):
             messages.error(
@@ -351,6 +343,14 @@ class UploadView(LoginRequiredMixin, View):
                 "Monthly AI budget has been reached. New document processing is paused until the budget resets "
                 "or an administrator increases the budget cap.",
             )
+            return redirect("dashboard")
+
+        # Per-user throttle: batches can contain up to DATA_UPLOAD_MAX_NUMBER_FILES
+        # files, so unbounded upload POSTs could flood storage and the task queue.
+        actor_id = view_common.get_request_actor_id(request)
+        rl_key = f"upload:{actor_id}"
+        if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=10, window_seconds=60):
+            messages.error(request, view_common.ERR_RATE_LIMIT)
             return redirect("dashboard")
 
         successful_uploads = []

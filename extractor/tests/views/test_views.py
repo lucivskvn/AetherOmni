@@ -297,6 +297,17 @@ class ViewsTestCase(TestCase):
             self.assertEqual(new_doc.status, "PENDING")
             mock_enqueue.assert_called_once_with("process_document", {"document_id": new_doc.id})
 
+    @patch("extractor.views.view_common.enforce_distributed_rate_limit")
+    @patch("extractor.views.view_common.is_budget_exceeded", return_value=True)
+    def test_upload_view_budget_exceeded_skips_rate_limit(self, mock_budget, mock_rate_limit):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        uploaded_file = SimpleUploadedFile("budgeted.txt", b"plain text content")
+        response = self.client.post(reverse("upload_document"), {"file": uploaded_file})
+        self.assertEqual(response.status_code, 302)
+        mock_budget.assert_called_once()
+        mock_rate_limit.assert_not_called()
+
     @patch("extractor.views.view_upload.calculate_file_sha256")
     @patch("extractor.surreal_db.clone_chunks")
     @patch("extractor.tasks.cloud_tasks.enqueue")
