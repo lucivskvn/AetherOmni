@@ -94,6 +94,32 @@ class DashboardReliabilityTests(TestCase):
         self.assertEqual(len(data["dashboard_document_ids"]), 50)
         self.assertEqual(data["stats"]["total_docs_count"], 102)
 
+    def test_dashboard_flags_incomplete_spend_when_ledger_read_fails(self):
+        from extractor.views import view_dashboard
+
+        request = RequestFactory().get("/dashboard/")
+        request.user = self.user
+        request.session = {}
+        agg = {
+            "total_cost": Decimal("0"),
+            "total_in": 0,
+            "total_out": 0,
+            "total_pages": 0,
+            "status_counts": {},
+            "monthly_cost": Decimal("0"),
+        }
+        with (
+            patch("extractor.views.view_dashboard.is_offline", return_value=False),
+            patch("extractor.views.view_dashboard._get_unbounded_doc_aggregates", return_value=agg),
+            patch("extractor.models.MonthlySpendLog.total_for_month", return_value=Decimal("0")),
+            patch("extractor.surreal_db.list_document_statuses", return_value=[]),
+            patch("extractor.surreal_db.deleted_document_spend_total", return_value=0.0),
+            patch("extractor.surreal_db.monthly_spend_ledger_total", return_value=None),
+            patch("extractor.surreal_db.get_system_settings", return_value={"monthly_budget_usd": 10.0}),
+        ):
+            stats = view_dashboard._get_dashboard_stats(request)
+        self.assertTrue(stats["spend_read_incomplete"])
+
     def test_reembedding_claim_rejects_stale_cancelled_and_duplicate_deliveries(self):
         doc = SourceDocument.objects.create(
             original_filename="edit.txt", cloud_task_name="current", pending_operation="reembed"

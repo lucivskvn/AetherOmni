@@ -114,6 +114,40 @@ def _surreal_monthly_cost(scope: str, params: dict, since: datetime | None) -> D
     return Decimal(str(month_row.get("mc") or 0))
 
 
+def _nonlive_month_spend(now: datetime) -> tuple[Decimal, bool]:
+    """Deleted-document and ledger spend legs for the monthly total.
+
+    Returns ``(deleted_spend, spend_read_incomplete)``. A failed read is
+    flagged rather than presented as a verified zero: deleted-document spend
+    lives in ``document_spend_reconciliations`` (which ``total_for_month``
+    does not cover — AUD-394), and ``total_for_month`` itself treats a failed
+    ``monthly_spend_ledger`` read as zero spend, so the ledger is probed
+    directly like the budget gate does in ``view_guards`` (AUD-402).
+    """
+    deleted_spend = Decimal(0)
+    incomplete = False
+    if is_offline():
+        return deleted_spend, incomplete
+    try:
+        deleted_total = surreal_db.deleted_document_spend_total(now.year, now.month)
+        if deleted_total is None:
+            raise RuntimeError("deleted-document spend read failed")
+        deleted_spend = Decimal(str(deleted_total))
+    except Exception as exc:
+        # Do not present the total as complete: flag it so callers can
+        # distinguish a verified figure from an under-reported one.
+        incomplete = True
+        logger.warning("[Dashboard] Deleted-document spend read failed; monthly total may under-report: %s", exc)
+    try:
+        if surreal_db.monthly_spend_ledger_total(now.year, now.month) is None:
+            incomplete = True
+            logger.warning("[Dashboard] Monthly spend ledger read failed; monthly total may under-report.")
+    except Exception as exc:
+        incomplete = True
+        logger.warning("[Dashboard] Monthly spend ledger probe failed; monthly total may under-report: %s", exc)
+    return deleted_spend, incomplete
+
+
 def _get_dashboard_stats(request, document_limit: int | None = None):
     """
     Helper to calculate and format dashboard statistics, avoiding duplicate logic
@@ -155,19 +189,7 @@ def _get_dashboard_stats(request, document_limit: int | None = None):
     from extractor.models import MonthlySpendLog
 
     monthly_logged = MonthlySpendLog.total_for_month(now.year, now.month)
-    deleted_spend = Decimal(0)
-    spend_read_incomplete = False
-    if not is_offline():
-        try:
-            deleted_total = surreal_db.deleted_document_spend_total(now.year, now.month)
-            if deleted_total is None:
-                raise RuntimeError("deleted-document spend read failed")
-            deleted_spend = Decimal(str(deleted_total))
-        except Exception as exc:
-            # Do not present the total as complete: flag it so callers can
-            # distinguish a verified figure from an under-reported one.
-            spend_read_incomplete = True
-            logger.warning("[Dashboard] Deleted-document spend read failed; monthly total may under-report: %s", exc)
+    deleted_spend, spend_read_incomplete = _nonlive_month_spend(now)
     monthly_spent = monthly_live + monthly_logged + deleted_spend
 
     total_spent_usd = agg["total_cost"]
