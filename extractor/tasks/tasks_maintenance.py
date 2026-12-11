@@ -531,17 +531,19 @@ def store_user_memory_task(payload: TaskPayload) -> None:
 
     try:
         embeddings = generate_surreal_embeddings([distilled], model_name="text-embedding-004")
-        vector = embeddings[0] if embeddings else None
     except Exception as exc:
         logger.exception("[Memory Task] Failed to generate embedding for distilled preference: %s", exc)
-        return
-
+        raise
+    vector = embeddings[0] if embeddings else None
     if not vector:
-        logger.warning("[Memory Task] No valid embedding generated for preference '%s'. Skipped.", distilled)
-        return
+        # generate_surreal_embeddings uses None as the failed-embedding sentinel.
+        # For a single preference write that sentinel means no durable outcome
+        # was reached, so keep the delivery retryable instead of acking a loss.
+        raise RuntimeError("Memory embedding unavailable; delivery remains retryable.")
 
     try:
         surreal_db.add_user_memory(effective_user_id, distilled, vector)
-        logger.info("[Memory Task] Memory indexed in SurrealDB for user %s: '%s'", user_display, distilled)
     except Exception as s_err:
         logger.warning("[Memory Task] Failed to index memory in SurrealDB: %s", s_err)
+        raise
+    logger.info("[Memory Task] Memory indexed in SurrealDB for user %s: '%s'", user_display, distilled)

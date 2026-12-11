@@ -518,3 +518,47 @@ class DurableDeliveryTests(SimpleTestCase):
         mock_record_spend.assert_called_once()
         mock_embeddings.assert_not_called()
         mock_add_memory.assert_not_called()
+
+    @patch("extractor.tasks.tasks_maintenance._record_memory_distill_spend")
+    @patch("extractor.llm.llm_stages._init_refinement_client")
+    @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
+    @patch("extractor.rag.rag_embeddings.generate_surreal_embeddings")
+    @patch("extractor.surreal_db.add_user_memory")
+    def test_store_user_memory_retries_when_embedding_unavailable(
+        self, mock_add_memory, mock_embeddings, mock_gen, mock_init_client, mock_record_spend
+    ):
+        from extractor.tasks.tasks_maintenance import store_user_memory_task
+
+        mock_gen_response = MagicMock()
+        mock_gen_response.text = "User prefers detailed summaries."
+        mock_gen_response.usage_metadata = None
+        mock_gen.return_value = (mock_gen_response, 50)
+        mock_embeddings.return_value = [None]
+
+        with self.assertRaisesRegex(RuntimeError, "embedding unavailable"):
+            store_user_memory_task({"user_id": "user-uuid-1", "text": "Please provide detailed responses."})
+
+        mock_embeddings.assert_called_once()
+        mock_add_memory.assert_not_called()
+
+    @patch("extractor.tasks.tasks_maintenance._record_memory_distill_spend")
+    @patch("extractor.llm.llm_stages._init_refinement_client")
+    @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
+    @patch("extractor.rag.rag_embeddings.generate_surreal_embeddings")
+    @patch("extractor.surreal_db.add_user_memory")
+    def test_store_user_memory_propagates_index_failure(
+        self, mock_add_memory, mock_embeddings, mock_gen, mock_init_client, mock_record_spend
+    ):
+        from extractor.tasks.tasks_maintenance import store_user_memory_task
+
+        mock_gen_response = MagicMock()
+        mock_gen_response.text = "User prefers detailed summaries."
+        mock_gen_response.usage_metadata = None
+        mock_gen.return_value = (mock_gen_response, 50)
+        mock_embeddings.return_value = [[0.1] * 768]
+        mock_add_memory.side_effect = RuntimeError("surreal unavailable")
+
+        with self.assertRaisesRegex(RuntimeError, "surreal unavailable"):
+            store_user_memory_task({"user_id": "user-uuid-1", "text": "Please provide detailed responses."})
+
+        mock_add_memory.assert_called_once()
