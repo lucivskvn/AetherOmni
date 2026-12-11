@@ -1,10 +1,20 @@
 """Unit tests for pure helpers in the surreal_* satellite modules."""
 
+from datetime import UTC, datetime
 from unittest.mock import patch
 
 from django.test import SimpleTestCase, override_settings
 
-from extractor.surreal import surreal_audit, surreal_exam, surreal_offline_store, surreal_provenance, surreal_rate_limit
+from extractor.surreal import (
+    surreal_audit,
+    surreal_cache,
+    surreal_documents,
+    surreal_exam,
+    surreal_memory,
+    surreal_offline_store,
+    surreal_provenance,
+    surreal_rate_limit,
+)
 
 
 class RateLimitResultParsingTests(SimpleTestCase):
@@ -203,3 +213,57 @@ class AnchorPayloadTests(SimpleTestCase):
 
     def test_build_anchor_payloads_empty(self):
         self.assertEqual(surreal_provenance._build_anchor_payloads("s", 1, []), [])
+
+
+class UncheckedWriteResultTests(SimpleTestCase):
+    """Statement-level {"status": "ERR"} results must not report success.
+
+    surreal_db.run() returns ERR entries without raising; writers that skip
+    check_surreal_error silently drop spend, deletes, memories, and cache
+    invalidations while reporting success.
+    """
+
+    _ERR = [{"status": "ERR", "detail": "schema violation"}]
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_monthly_spend_ledger_add_err_entry_returns_false(self):
+        with patch("extractor.surreal_db.run", return_value=self._ERR):
+            self.assertFalse(
+                surreal_audit.monthly_spend_ledger_add(2026, 1, cost_usd=1.0, input_tokens=1, output_tokens=1)
+            )
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_record_document_spend_err_entry_returns_false(self):
+        with patch("extractor.surreal_db.run", return_value=self._ERR):
+            self.assertFalse(
+                surreal_audit._record_document_spend("doc-1", datetime(2026, 1, 15, tzinfo=UTC), 1.0, 1, 1)
+            )
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_add_user_memory_err_entry_raises(self):
+        with patch("extractor.surreal_db.run", return_value=self._ERR), self.assertRaises(RuntimeError):
+            surreal_memory.add_user_memory("u1", "prefers concise answers", [0.1] * 768)
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_clear_user_memories_err_entry_raises(self):
+        with patch("extractor.surreal_db.run", return_value=self._ERR), self.assertRaises(RuntimeError):
+            surreal_memory.clear_user_memories("u1")
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_delete_rag_cache_for_document_err_entry_raises(self):
+        with patch("extractor.surreal_db.run", return_value=self._ERR), self.assertRaises(RuntimeError):
+            surreal_cache.delete_rag_cache_for_document("doc-1")
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_purge_all_rag_cache_err_entry_raises(self):
+        with patch("extractor.surreal_db.run", return_value=self._ERR), self.assertRaises(RuntimeError):
+            surreal_cache.purge_all_rag_cache()
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_delete_document_err_entry_raises(self):
+        with (
+            patch("extractor.surreal_db.get_document", return_value=None),
+            patch("extractor.surreal_db.run", return_value=self._ERR),
+            self.assertRaises(RuntimeError),
+        ):
+            surreal_documents.delete_document("doc-1")

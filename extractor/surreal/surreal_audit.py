@@ -33,7 +33,7 @@ def _record_document_spend(doc_uuid: str, spend_month: datetime, cost: float, in
         "}; }; COMMIT TRANSACTION;"
     )
     try:
-        surreal_db.run(
+        res = surreal_db.run(
             sql,
             {
                 "doc_uuid": doc_uuid,
@@ -44,6 +44,10 @@ def _record_document_spend(doc_uuid: str, spend_month: datetime, cost: float, in
                 "output_tokens": out_tok,
             },
         )
+        # Statement-level {"status": "ERR"} results do not raise from run();
+        # without this check a rejected CREATE reports success and the
+        # document's spend is silently dropped before deletion.
+        surreal_db.check_surreal_error(res)
     except Exception as exc:
         logger.exception("[Delete] Failed to reconcile document spend: %s", exc)
         return False
@@ -68,7 +72,7 @@ def monthly_spend_ledger_add(year: int, month: int, *, cost_usd: float, input_to
         "input_tokens: $input_tokens, output_tokens: $output_tokens};"
     )
     try:
-        surreal_db.run(
+        res = surreal_db.run(
             sql,
             {
                 "year": int(year),
@@ -78,6 +82,9 @@ def monthly_spend_ledger_add(year: int, month: int, *, cost_usd: float, input_to
                 "output_tokens": int(output_tokens or 0),
             },
         )
+        # Same ERR-entry contract as _record_document_spend: a rejected ledger
+        # INSERT must report False so the budget total stays honest.
+        surreal_db.check_surreal_error(res)
     except Exception as exc:
         logger.exception("[SurrealDB] Failed to append monthly spend ledger entry: %s", exc)
         return False
@@ -212,6 +219,7 @@ def log_audit(
         "};"
     )
     try:
-        surreal_db.run(sql, params)
+        res = surreal_db.run(sql, params)
+        surreal_db.check_surreal_error(res)
     except Exception as exc:
         logger.exception("[SurrealDB] Failed to write audit log for action=%s user=%s: %s", action, user_id, exc)

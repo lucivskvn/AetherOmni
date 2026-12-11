@@ -174,6 +174,18 @@ class HybridRAGTestCase(TestCase):
         self.assertEqual(mock_embed.call_count, 2)
 
     @override_settings(SURREALDB_OFFLINE=False)
+    @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback", side_effect=OSError("connection reset"))
+    def test_fill_missing_fallbacks_nonstandard_exception_becomes_sentinel(self, mock_embed):
+        from extractor.rag.rag_embeddings import _EMBEDDING_FAILED_SENTINEL, _fill_missing_fallbacks
+
+        # Transport-level errors (OSError and friends) previously escaped the
+        # narrow except tuple and aborted the whole document's embedding pass;
+        # they must degrade to the failed sentinel like every other failure.
+        final_embeddings = [None, None]
+        _fill_missing_fallbacks(final_embeddings, ["Chunk A", "Chunk B"], "text-embedding-004")
+        self.assertEqual(final_embeddings, [_EMBEDDING_FAILED_SENTINEL] * 2)
+
+    @override_settings(SURREALDB_OFFLINE=False)
     @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")
     def test_fill_missing_fallbacks_empty_values_become_sentinel(self, mock_embed):
         from types import SimpleNamespace

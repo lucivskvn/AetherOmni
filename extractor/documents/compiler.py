@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -19,9 +20,12 @@ def _coerce_seconds(value: Any) -> float | None:
     if value is None or isinstance(value, bool):
         return None
     try:
-        return float(value)
+        seconds = float(value)
     except TypeError, ValueError:
         return None
+    # float() also accepts "nan"/"inf"/"1e999"; those are not valid timestamps
+    # and would render as "nans"/"infs" inside citation coordinates.
+    return seconds if math.isfinite(seconds) else None
 
 
 def format_anchor_coord(anchor: Mapping[str, Any]) -> str:

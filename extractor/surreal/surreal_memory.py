@@ -51,7 +51,7 @@ def add_user_memory(user_id: str, memory_text: str, embedding: list[float]) -> N
         "  embedding = $embedding,"
         "  expires_at = $expires_at;"
     )
-    surreal_db.run(
+    res = surreal_db.run(
         sql,
         {
             "mem_key": mem_key,
@@ -61,6 +61,9 @@ def add_user_memory(user_id: str, memory_text: str, embedding: list[float]) -> N
             "expires_at": _memory_expires_at(),
         },
     )
+    # Surface statement-level ERR entries so a rejected memory write is not
+    # acknowledged as a durable outcome (task callers rely on the raise).
+    surreal_db.check_surreal_error(res)
 
 
 def search_user_memories(user_id: str, query_embedding: list[float], *, limit: int = 5) -> list[dict]:
@@ -110,7 +113,8 @@ def clear_user_memories(user_id: str) -> None:
     from extractor import surreal_db
 
     sql = "DELETE FROM user_memories WHERE user_id = $user_id;"
-    surreal_db.run(sql, {"user_id": user_id})
+    res = surreal_db.run(sql, {"user_id": user_id})
+    surreal_db.check_surreal_error(res)
 
 
 def purge_expired_user_memories() -> int:

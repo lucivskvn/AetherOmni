@@ -116,3 +116,10 @@ class OfflineChunkStoreTests(SimpleTestCase):
         results = surreal_chunks.search_chunks_bm25("alpha beta", limit=5)
         self.assertTrue(results)
         self.assertEqual(results[0]["content"], "alpha beta content")
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_offline_bm25_tolerates_none_content(self):
+        # A chunk row with content=None must not crash the punctuation-only
+        # query path (empty term list takes the whole-query CONTAINS branch).
+        surreal_offline_store.offline_chunks["d1"] = [{"doc_uuid": "d1", "content": None}]
+        self.assertEqual(surreal_chunks.search_chunks_bm25("!!!", limit=5), [])

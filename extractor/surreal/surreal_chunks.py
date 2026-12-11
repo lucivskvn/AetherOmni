@@ -443,7 +443,7 @@ def _bm25_offline_chunks(
     if terms:
         candidates = [c for c in chunks if any(t in str(c.get("content") or "").lower() for t in lowered)]
     else:
-        candidates = [c for c in chunks if query_text.lower() in c.get("content", "").lower()]
+        candidates = [c for c in chunks if query_text.lower() in str(c.get("content") or "").lower()]
     return _rank_bm25_rows(candidates, terms, limit)
 
 

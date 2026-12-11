@@ -169,11 +169,15 @@ def _fill_missing_fallbacks(final_embeddings, chunks_list, model_name):
                 raise ValueError("Embedding provider returned no embeddings.")
             final_embeddings[idx] = response.embeddings[0].values or None
             consecutive_failures = 0
-        except RuntimeError, ValueError, AttributeError:
+        except Exception as exc:
+            # Match _fetch_missing_embeddings' contract: any provider/transport
+            # failure degrades this chunk to the failed sentinel instead of
+            # aborting the whole document's embedding pass.
             consecutive_failures += 1
             logger.warning(
-                "[Embeddings] Live embedding failed for chunk %s — storing sentinel value to exclude from HNSW queries.",
+                "[Embeddings] Live embedding failed for chunk %s (%s) — storing sentinel value to exclude from HNSW queries.",
                 idx,
+                exc,
             )
             final_embeddings[idx] = _EMBEDDING_FAILED_SENTINEL
 

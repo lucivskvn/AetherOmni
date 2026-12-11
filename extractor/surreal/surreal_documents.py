@@ -1113,7 +1113,10 @@ def delete_document(doc_uuid: str) -> None:
         "DELETE FROM context_cache WHERE doc_uuid = $doc_uuid;"
         "COMMIT TRANSACTION;"
     )
-    surreal_db.run(sql, {"doc_uuid": doc_uuid})
+    res = surreal_db.run(sql, {"doc_uuid": doc_uuid})
+    # Surface statement-level ERR entries: an unchecked failure would report a
+    # completed delete while leaving ghost document/chunk rows behind.
+    surreal_db.check_surreal_error(res)
 
 
 def delete_document_with_mirror(doc: Any, doc_uuid: str) -> None:
