@@ -423,6 +423,93 @@ class QuizStudioTests(SimpleTestCase):
                 self.assertEqual(resp.status_code, 400)
         mock_update.assert_not_called()
 
+    def test_quiz_rate_returns_409_for_superseded_attempt(self):
+        import json
+        from types import SimpleNamespace
+
+        from django.test import RequestFactory, override_settings
+
+        from extractor import surreal_db, views
+        from extractor.views import view_common
+
+        surreal_offline_store.offline_korda_exam_items.clear()
+        surreal_offline_store.offline_korda_attempts.clear()
+        rf = RequestFactory()
+        user = SimpleNamespace(is_authenticated=True, id=9, username="u9")
+        with override_settings(SURREALDB_OFFLINE=True):
+            surreal_db.save_exam_items(
+                "9",
+                [
+                    {
+                        "item_id": "item-9",
+                        "topic": "FSRS",
+                        "difficulty": "Easy",
+                        "item_format": "MCQ",
+                        "stem": "Q?",
+                        "choices": ["A", "B"],
+                        "correct_answer": "A",
+                        "hint": "",
+                        "distractor_rationales": {},
+                        "anchor_ids": [],
+                    }
+                ],
+            )
+            for attempt_id, session_id in (("att-old", "sess-old"), ("att-new", "sess-new")):
+                surreal_db.record_attempt(
+                    surreal_db.ExamAttempt(
+                        attempt_id=attempt_id,
+                        session_id=session_id,
+                        item_id="item-9",
+                        owner_id="9",
+                        is_correct=True,
+                        rating=3,
+                    )
+                )
+            rate_req = rf.post(
+                "/api/v1/quiz/rate/",
+                data=json.dumps({"session_id": "sess-old", "item_id": "item-9", "rating": 4}),
+                content_type="application/json",
+            )
+            rate_req.user = user
+            with patch.object(view_common, "enforce_distributed_rate_limit", return_value=True):
+                resp = views.QuizRateAPIView.as_view()(rate_req)
+            self.assertEqual(resp.status_code, 409)
+            self.assertIn("newer attempt", json.loads(resp.content)["error"].lower())
+
+            latest_req = rf.post(
+                "/api/v1/quiz/rate/",
+                data=json.dumps({"session_id": "sess-new", "item_id": "item-9", "rating": 4}),
+                content_type="application/json",
+            )
+            latest_req.user = user
+            with patch.object(view_common, "enforce_distributed_rate_limit", return_value=True):
+                latest_resp = views.QuizRateAPIView.as_view()(latest_req)
+            self.assertEqual(latest_resp.status_code, 200)
+
+    def test_quiz_rate_returns_404_for_missing_attempt(self):
+        import json
+        from types import SimpleNamespace
+
+        from django.test import RequestFactory, override_settings
+
+        from extractor import surreal_db, views
+        from extractor.views import view_common
+
+        surreal_offline_store.offline_korda_attempts.clear()
+        rf = RequestFactory()
+        user = SimpleNamespace(is_authenticated=True, id=10, username="u10")
+        with override_settings(SURREALDB_OFFLINE=True):
+            rate_req = rf.post(
+                "/api/v1/quiz/rate/",
+                data=json.dumps({"session_id": "sess-x", "item_id": "item-x", "rating": 4}),
+                content_type="application/json",
+            )
+            rate_req.user = user
+            with patch.object(view_common, "enforce_distributed_rate_limit", return_value=True):
+                resp = views.QuizRateAPIView.as_view()(rate_req)
+            self.assertEqual(resp.status_code, 404)
+            self.assertFalse(surreal_db.attempt_session_exists(session_id="sess-x", item_id="item-x", owner_id="10"))
+
     def test_quiz_submit_api_offline_roundtrip(self):
         import json
         from types import SimpleNamespace

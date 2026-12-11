@@ -245,6 +245,20 @@ class QuizRateAPIView(LoginRequiredMixin, View):
             logger.exception("[QuizRate] Rating update failed for actor=%s: %s", actor_id, exc)
             return JsonResponse({"error": view_common.ERR_SERVICE_UNAVAILABLE}, status=503)
         if not updated:
+            try:
+                superseded = surreal_db.attempt_session_exists(
+                    session_id=session_id,
+                    item_id=item_id,
+                    owner_id=actor_id,
+                )
+            except Exception as exc:
+                logger.exception("[QuizRate] Attempt lookup failed for actor=%s: %s", actor_id, exc)
+                return JsonResponse({"error": view_common.ERR_SERVICE_UNAVAILABLE}, status=503)
+            if superseded:
+                return JsonResponse(
+                    {"error": "A newer attempt exists for this item; rate the latest attempt."},
+                    status=409,
+                )
             return JsonResponse({"error": "Attempt not found."}, status=404)
         return JsonResponse({"status": "ok", "item_id": item_id, "rating": rating})
 

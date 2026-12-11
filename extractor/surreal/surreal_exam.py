@@ -387,6 +387,41 @@ def update_attempt_rating(*, session_id: str, item_id: str, owner_id: str, ratin
     return cast(AttemptRecord, rows[0]) if rows else None
 
 
+def _offline_attempt_session_exists(*, session_id: str, item_id: str, owner_id: str) -> bool:
+    return any(
+        att.get("session_id") == session_id and att.get("item_id") == item_id and att.get("owner_id") == str(owner_id)
+        for att in surreal_offline_store.offline_korda_attempts
+    )
+
+
+def attempt_session_exists(*, session_id: str, item_id: str, owner_id: str) -> bool:
+    """Return True when an attempt row exists for this session/item/owner.
+
+    Unlike update_attempt_rating, this also matches superseded attempts that
+    are no longer the latest for the item, letting callers distinguish
+    "missing" (404) from "superseded" (409) outcomes.
+    """
+    from extractor import surreal_db
+
+    if is_offline():
+        return _offline_attempt_session_exists(session_id=session_id, item_id=item_id, owner_id=str(owner_id))
+    sql = """
+    RETURN (SELECT VALUE attempt_id FROM attempt
+            WHERE session_id = $session_id AND item_id = $item_id AND owner_id = $owner_id
+            LIMIT 1)[0] != NONE;
+    """
+    res = surreal_db.run(
+        sql,
+        {
+            "session_id": session_id,
+            "item_id": item_id,
+            "owner_id": str(owner_id),
+        },
+    )
+    surreal_db.check_surreal_error(res)
+    return bool(surreal_db.last_non_null_result(res))
+
+
 def _offline_get_anchors_by_ids(anchor_ids: list[str], owner_id: str) -> dict[str, AnchorRecord]:
 
     anchors_map: dict[str, AnchorRecord] = {}

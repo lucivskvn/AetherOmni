@@ -738,6 +738,7 @@ from extractor.surreal.surreal_documents import (  # noqa: F401
 from extractor.surreal.surreal_exam import (  # noqa: F401
     FIELD_FSRS_DIFFICULTY,
     ExamAttempt,
+    attempt_session_exists,
     get_anchors_by_ids,
     get_exam_items_by_ids,
     list_exam_items,
