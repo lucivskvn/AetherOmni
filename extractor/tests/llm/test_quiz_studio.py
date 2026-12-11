@@ -356,6 +356,73 @@ class QuizStudioTests(SimpleTestCase):
             unavail_resp = views.QuizGenerateAPIView.as_view()(unavail_req)
         self.assertEqual(unavail_resp.status_code, 503)
 
+    def test_load_quiz_crystals_honors_explicit_selection(self):
+        from extractor.views import view_quiz
+
+        crystals = [{"crystal_id": "cry-a"}, {"crystal_id": "cry-b"}]
+        with patch("extractor.surreal_db.list_crystals_for_user", return_value=crystals) as mock_list:
+            selected = view_quiz._load_quiz_crystals("u1", {"crystal_ids": ["cry-b", "missing"]})
+        self.assertEqual([c["crystal_id"] for c in selected], ["cry-b"])
+        self.assertEqual(mock_list.call_args.kwargs["limit"], 500)
+
+        with patch("extractor.surreal_db.list_crystals_for_user", return_value=crystals):
+            self.assertEqual(view_quiz._load_quiz_crystals("u1", {"crystal_ids": ["missing"]}), [])
+
+    def test_quiz_generate_api_rejects_unmatched_crystal_ids(self):
+        import json
+        from types import SimpleNamespace
+
+        from django.test import RequestFactory
+
+        from extractor import views
+        from extractor.views import view_common
+
+        rf = RequestFactory()
+        req = rf.post(
+            "/api/v1/quiz/generate/",
+            data=json.dumps({"count": 1, "crystal_ids": ["missing"]}),
+            content_type="application/json",
+        )
+        req.user = SimpleNamespace(is_authenticated=True, id=11, username="u11")
+        with (
+            patch.object(view_common, "get_request_actor_id", return_value="u11"),
+            patch.object(view_common, "is_budget_exceeded", return_value=False),
+            patch.object(view_common, "enforce_distributed_rate_limit", return_value=True),
+            patch("extractor.surreal_db.list_crystals_for_user", return_value=[{"crystal_id": "cry-1"}]),
+            patch("extractor.documents.quiz_studio.generate_and_persist_quiz") as mock_gen,
+        ):
+            resp = views.QuizGenerateAPIView.as_view()(req)
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(json.loads(resp.content)["error"], "No matching verified crystals selected.")
+        mock_gen.assert_not_called()
+
+    def test_quiz_rate_rejects_invalid_rating_values(self):
+        import json
+        from types import SimpleNamespace
+
+        from django.test import RequestFactory
+
+        from extractor import views
+        from extractor.views import view_common
+
+        rf = RequestFactory()
+        user = SimpleNamespace(is_authenticated=True, id=12, username="u12")
+        with (
+            patch.object(view_common, "get_request_actor_id", return_value="u12"),
+            patch.object(view_common, "enforce_distributed_rate_limit", return_value=True),
+            patch("extractor.surreal_db.update_attempt_rating") as mock_update,
+        ):
+            for rating in (0, 5, "4", 2.5, True, None):
+                req = rf.post(
+                    "/api/v1/quiz/rate/",
+                    data=json.dumps({"session_id": "s", "item_id": "i", "rating": rating}),
+                    content_type="application/json",
+                )
+                req.user = user
+                resp = views.QuizRateAPIView.as_view()(req)
+                self.assertEqual(resp.status_code, 400)
+        mock_update.assert_not_called()
+
     def test_quiz_submit_api_offline_roundtrip(self):
         import json
         from types import SimpleNamespace

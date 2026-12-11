@@ -35,14 +35,20 @@ def _load_quiz_crystals(actor_id: str, body: dict) -> list[CrystalRecord]:
     """
 
     doc_slug = str(body.get("doc_slug") or "").strip()[:120] or None
-    crystals = surreal_db.list_crystals_for_user(actor_id, doc_slug=doc_slug, limit=50)
     raw_cids = body.get("crystal_ids")
-    if crystals and isinstance(raw_cids, list) and raw_cids:
-        wanted = {str(c) for c in raw_cids if c}
-        filtered = [c for c in crystals if str(c.get("crystal_id") or "") in wanted]
-        if filtered:
-            return filtered[:20]
+    selected_ids = raw_cids if isinstance(raw_cids, list) and raw_cids else None
+    crystals = surreal_db.list_crystals_for_user(actor_id, doc_slug=doc_slug, limit=500 if selected_ids else 50)
+    if selected_ids:
+        wanted = {str(c) for c in selected_ids[:50] if c}
+        return [c for c in crystals if str(c.get("crystal_id") or "") in wanted][:20]
     return crystals[:20]
+
+
+def _no_verified_crystals_response(body: dict) -> JsonResponse:
+    raw_cids = body.get("crystal_ids")
+    if isinstance(raw_cids, list) and raw_cids:
+        return JsonResponse({"error": "No matching verified crystals selected."}, status=400)
+    return JsonResponse({"error": "No verified crystals available for quiz generation."}, status=400)
 
 
 class StrictLibrarianAPIView(LoginRequiredMixin, View):
@@ -130,7 +136,7 @@ class QuizGenerateAPIView(LoginRequiredMixin, View):
         try:
             crystals = _load_quiz_crystals(actor_id, body)
             if not crystals:
-                return JsonResponse({"error": "No verified crystals available for quiz generation."}, status=400)
+                return _no_verified_crystals_response(body)
             items = quiz_studio.generate_and_persist_quiz(
                 quiz_studio.QuizGenerationRequest(
                     owner_id=actor_id,
@@ -223,8 +229,9 @@ class QuizRateAPIView(LoginRequiredMixin, View):
 
         session_id = str(body.get("session_id") or "").strip()[:64]
         item_id = str(body.get("item_id") or "").strip()[:64]
-        rating = view_common.parse_positive_int(body.get("rating"), default=3, min_val=1, max_val=4)
-        if not session_id or not item_id or rating is None or body.get("rating") is None:
+        raw_rating = body.get("rating")
+        rating = raw_rating if isinstance(raw_rating, int) and not isinstance(raw_rating, bool) else None
+        if not session_id or not item_id or rating is None or not 1 <= rating <= 4:
             return JsonResponse({"error": "session_id, item_id, and rating (1-4) are required."}, status=400)
 
         try:
