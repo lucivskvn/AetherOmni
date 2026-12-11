@@ -48,6 +48,12 @@ class DocumentRAGSearchView(LoginRequiredMixin, View):
     """
 
     def _check_rag_limits(self, request):
+        if view_common.is_budget_exceeded(request.user):
+            return JsonResponse(
+                {"error": "Monthly AI budget has been reached. Intelligent search is paused until the budget resets."},
+                status=402,
+            )
+
         rl_key = f"rag_ratelimit_{view_common.get_request_actor_id(request)}"
         # Local (offline) key mirrors the Surreal key so dev/prod rate-limit
         # semantics match: search and stream get independent 10/min buckets (AUD-344).
@@ -58,12 +64,6 @@ class DocumentRAGSearchView(LoginRequiredMixin, View):
             return JsonResponse(
                 {"error": RAG_RATE_LIMIT_MSG},
                 status=429,
-            )
-
-        if view_common.is_budget_exceeded(request.user):
-            return JsonResponse(
-                {"error": "Monthly AI budget has been reached. Intelligent search is paused until the budget resets."},
-                status=402,
             )
         return None
 
@@ -117,6 +117,12 @@ class StreamQueryRAGView(LoginRequiredMixin, View):
     """
 
     def _check_stream_limits(self, request, actor_id: str):
+        if view_common.is_budget_exceeded(request.user):
+            return JsonResponse(
+                {"error": "Monthly AI budget has been reached. Intelligent search is paused until the budget resets."},
+                status=402,
+            )
+
         rl_key = f"rag_ratelimit_{actor_id}"
         if not view_common.enforce_distributed_rate_limit(
             f"stream:{rl_key}", f"stream:{rl_key}", max_requests=10, window_seconds=60
@@ -125,12 +131,6 @@ class StreamQueryRAGView(LoginRequiredMixin, View):
             return JsonResponse(
                 {"error": RAG_RATE_LIMIT_MSG},
                 status=429,
-            )
-
-        if view_common.is_budget_exceeded(request.user):
-            return JsonResponse(
-                {"error": "Monthly AI budget has been reached. Intelligent search is paused until the budget resets."},
-                status=402,
             )
         return None
 

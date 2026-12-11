@@ -2137,6 +2137,22 @@ class CoreDesignHardeningTests(TestCase):
             "filtered", document_ids=[7], top_k=5, user=self.user, actor_id=str(self.user.id)
         )
 
+    @patch("extractor.views.view_common.enforce_distributed_rate_limit")
+    @patch("extractor.views.view_common.is_budget_exceeded", return_value=True)
+    def test_document_rag_search_view_budget_exceeded_skips_rate_limit(self, mock_budget, mock_rate_limit):
+        response = self.client.get(reverse("rag_search") + "?q=budgeted")
+        self.assertEqual(response.status_code, 402)
+        mock_budget.assert_called_once()
+        mock_rate_limit.assert_not_called()
+
+    @patch("extractor.views.view_common.enforce_distributed_rate_limit")
+    @patch("extractor.views.view_common.is_budget_exceeded", return_value=True)
+    def test_stream_query_rag_budget_exceeded_skips_rate_limit(self, mock_budget, mock_rate_limit):
+        response = self.client.get(reverse("stream_query_rag") + "?q=budgeted")
+        self.assertEqual(response.status_code, 402)
+        mock_budget.assert_called_once()
+        mock_rate_limit.assert_not_called()
+
 
 class DatetimeUtilityTestCase(TestCase):
     """Verifies robustness of parse_datetime utility function to prevent regressions."""
