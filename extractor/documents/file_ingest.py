@@ -301,7 +301,10 @@ def _format_json_dict_section(key: Any, value: Any) -> str:
         return f"## {title}\n\n" + _format_json_rows_as_table(title, value)
     if isinstance(value, (dict, list)):
         return f"## {title}\n\n```json\n{json.dumps(value, indent=2, ensure_ascii=False)}\n```"
-    return f"## {title}\n\n{value}"
+    # Scalar strings are attacker-controlled document content; collapse
+    # whitespace so embedded newlines cannot inject Markdown structure
+    # (same guard as the section title above, AUD-420).
+    return f"## {title}\n\n{' '.join(str(value).split())}"
 
 
 def _format_json_data(data: Any) -> str:
@@ -315,7 +318,10 @@ def _format_json_data(data: Any) -> str:
     if isinstance(data, dict):
         sections = [_format_json_dict_section(k, v) for k, v in data.items()]
         return "\n\n".join(sections) if sections else "*Empty JSON Object*"
-    return str(data)
+    # Top-level scalars are attacker-controlled document content too; apply
+    # the same whitespace collapse as _format_json_dict_section so embedded
+    # newlines cannot inject Markdown structure (AUD-420).
+    return " ".join(str(data).split())
 
 
 def _decode_json_document(file_path: str) -> Any:
