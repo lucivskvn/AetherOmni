@@ -154,7 +154,7 @@ def _enqueue_cloud(task_name: str, payload: dict, countdown: int) -> None:
         or details.get("region")
         or getattr(settings, "GCP_REGION", "asia-southeast1")
     )
-    queue_name = getattr(settings, "CLOUD_TASKS_QUEUE", "extractor-tasks")
+    queue_name = getattr(settings, "CLOUD_TASKS_QUEUE", "extractor-tasks-v2")
     service_url = getattr(settings, "WORKER_URL", "")
 
     if not project or not service_url:
