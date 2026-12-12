@@ -13,11 +13,10 @@ code or manifests stop matching this document.
 
 ## 1. IAM least-privilege boundaries
 
-Runtime identities: two dedicated service accounts created in
-`infra/pulumi/__main__.py` — `korda-runtime` carries the Cloud Run services'
-data-plane permissions, while `korda-tasks-invoker` is the separate identity
-used for Cloud Tasks/Eventarc OIDC invocation so task tokens hold no
-data-access roles.
+Runtime identities: `korda-runtime` runs both Cloud Run services, the backup
+job, and acts as the Eventarc trigger identity; `korda-tasks-invoker` is the
+Cloud Tasks/Scheduler OIDC dispatch identity (both created in
+`infra/pulumi/__main__.py`).
 
 | Grant | Scope | Role |
 | --- | --- | --- |
@@ -28,8 +27,8 @@ data-access roles.
 | Media bucket only | runtime SA | `roles/storage.objectAdmin` |
 | Backup bucket only | runtime SA | `roles/storage.objectCreator` (write-only, no read/delete) |
 | Each secret individually | runtime SA | `roles/secretmanager.secretAccessor` — **no project-wide grant** |
-| `korda-worker` service | task-invoker SA | `roles/run.invoker` (Cloud Tasks/Scheduler/Eventarc OIDC) |
-| `korda-worker` service | runtime SA | `roles/run.invoker` |
+| `korda-worker` service | task-invoker SA | `roles/run.invoker` (Cloud Tasks/Scheduler OIDC) |
+| `korda-worker` service | runtime SA | `roles/run.invoker` (Eventarc trigger identity) |
 | `korda-backup` job | runtime SA | `roles/run.invoker` |
 | Application queue | runtime SA | `roles/cloudtasks.taskDeleter` (cancellation path) |
 | Application queue | runtime SA | custom `kordaTasksReader` role (`cloudtasks.tasks.get` only — stale-task reaper) |
