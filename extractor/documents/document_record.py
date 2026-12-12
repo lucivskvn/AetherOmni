@@ -65,6 +65,18 @@ class ChunkRecord(TypedDict, total=False):
     created_at: Any
 
 
+class ChunkSearchRecord(ChunkRecord, total=False):
+    """A chunk row returned by hybrid search, including retrieval score fields.
+
+    ``id`` is the SurrealDB record id present on live rows; ``score`` is the
+    HNSW vector distance emitted only by dense search. Offline BM25 rows are
+    plain ``ChunkRecord`` dicts and simply omit both.
+    """
+
+    id: Any
+    score: float
+
+
 class SystemSettingsRecord(TypedDict, total=False):
     """The ``system_settings`` singleton row (monthly_budget_usd, selected_model, currency)."""
 

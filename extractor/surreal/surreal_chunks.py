@@ -11,7 +11,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
-from extractor.documents.document_record import ChunkRecord
+from extractor.documents.document_record import ChunkRecord, ChunkSearchRecord
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline
 
@@ -361,7 +361,7 @@ def clone_chunks(source_uuid: str, target_uuid: str) -> None:
 
 def search_chunks_hnsw(
     query_embedding: list[float], *, limit: int = 10, allowed_doc_uuids: list[str] | None = None
-) -> list[dict]:
+) -> list[ChunkSearchRecord]:
     """
     Approximate nearest-neighbour chunk search using the HNSW index.
     Optionally restricts results to an allowlist of doc UUIDs (tenant isolation).
@@ -392,7 +392,7 @@ def search_chunks_hnsw(
             "LIMIT $limit;",
         ]
     )
-    return surreal_db.first_result(surreal_db.run(sql, params))
+    return cast(list[ChunkSearchRecord], surreal_db.first_result(surreal_db.run(sql, params)))
 
 
 def _bm25_query_terms(query_text: str, max_terms: int = 8) -> list[str]:
@@ -415,22 +415,22 @@ def _bm25_query_terms(query_text: str, max_terms: int = 8) -> list[str]:
     return terms
 
 
-def _rank_bm25_rows(rows: Sequence[Mapping[str, Any]], terms: list[str], limit: int) -> list[dict[str, Any]]:
+def _rank_bm25_rows(rows: Sequence[Mapping[str, Any]], terms: list[str], limit: int) -> list[ChunkSearchRecord]:
     """Order candidate rows by number of distinct query terms present."""
     if not terms:
-        return cast(list[dict[str, Any]], list(rows[:limit]))
+        return cast(list[ChunkSearchRecord], list(rows[:limit]))
     lowered = [t.lower() for t in terms]
 
     def coverage(row: Mapping[str, Any]) -> int:
         content = str(row.get("content") or "").lower()
         return sum(1 for t in lowered if t in content)
 
-    return cast(list[dict[str, Any]], sorted(rows, key=coverage, reverse=True)[:limit])
+    return cast(list[ChunkSearchRecord], sorted(rows, key=coverage, reverse=True)[:limit])
 
 
 def _bm25_offline_chunks(
     query_text: str, terms: list[str], limit: int, allowed_doc_uuids: list[str] | None
-) -> list[dict]:
+) -> list[ChunkSearchRecord]:
 
     chunks = []
     if allowed_doc_uuids is not None:
@@ -471,7 +471,9 @@ def _bm25_surreal_params(
     return f"{select_cols}{where}{scope} LIMIT $limit;", params  # nosec B608 -- clauses/cols are static; values are bound params
 
 
-def search_chunks_bm25(query_text: str, *, limit: int = 10, allowed_doc_uuids: list[str] | None = None) -> list[dict]:
+def search_chunks_bm25(
+    query_text: str, *, limit: int = 10, allowed_doc_uuids: list[str] | None = None
+) -> list[ChunkSearchRecord]:
     """Execute keyword search over SurrealDB document chunks for sparse retrieval."""
     from extractor import surreal_db
 
