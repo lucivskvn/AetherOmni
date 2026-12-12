@@ -187,13 +187,11 @@ def _digitalize_gcs_object(payload: dict, bucket_name: str, object_name: str) ->
     from extractor.llm import llm_gateway, llm_stages
 
     meta = _parse_gcs_event_fields(payload, bucket_name, object_name)
-    existing_source = surreal_db.get_source(meta["source_id"])
-    if existing_source:
-        existing_generation = int(existing_source.get("gcs_generation") or 0)
-        if existing_generation > int(meta["gcs_generation"]):
-            return _stale_generation_result(
-                meta, bucket_name, object_name, int(existing_source.get("version") or 1), existing_generation
-            )
+    existing_state = surreal_db.get_source_version_state(meta["source_id"])
+    if existing_state is not None and existing_state.is_stale_for(int(meta["gcs_generation"])):
+        return _stale_generation_result(
+            meta, bucket_name, object_name, existing_state.version, existing_state.gcs_generation
+        )
     # BudgetExceededException propagates to the view, which acknowledges the
     # event as deferred (2xx) instead of retrying a permanently-failing delivery.
     llm_gateway.enforce_monthly_budget()
@@ -215,7 +213,7 @@ def _digitalize_gcs_object(payload: dict, bucket_name: str, object_name: str) ->
     _attach_anchor_embeddings(anchors, llm_stages)
     version = surreal_db.get_next_source_version(meta["owner_id"], meta["doc_slug"])
 
-    saved_source = surreal_db.upsert_source(
+    saved_state = surreal_db.upsert_source_version_state(
         surreal_db.SourceUpsert(
             source_id=meta["source_id"],
             doc_slug=meta["doc_slug"],
@@ -230,10 +228,10 @@ def _digitalize_gcs_object(payload: dict, bucket_name: str, object_name: str) ->
     )
     # upsert_source may converge a retry onto the existing version; anchors
     # must be written under the version actually persisted (AUD-264/285).
-    persisted_version = int(saved_source.get("version") or version)
-    persisted_generation = int(saved_source.get("gcs_generation") or 0)
-    if persisted_generation > int(meta["gcs_generation"]):
-        return _stale_generation_result(meta, bucket_name, object_name, persisted_version, persisted_generation)
+    if saved_state.is_stale_for(int(meta["gcs_generation"])):
+        return _stale_generation_result(meta, bucket_name, object_name, saved_state.version, saved_state.gcs_generation)
+    persisted_version = saved_state.version
+    persisted_generation = saved_state.gcs_generation
     anchors_created = 0
     if anchors:
         anchors_created = surreal_db.create_anchors_with_provenance(

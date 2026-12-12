@@ -768,16 +768,19 @@ from extractor.surreal.surreal_memory import (  # noqa: F401
 from extractor.surreal.surreal_provenance import (  # noqa: F401
     CrystalGrounding,
     SourceUpsert,
+    SourceVersionState,
     create_anchors_with_provenance,
     create_crystal_with_provenance,
     get_next_source_version,
     get_source,
+    get_source_version_state,
     list_active_gcs_sources,
     list_crystals_for_user,
     list_crystals_with_anchors,
     search_anchors_hybrid,
     tombstone_source,
     upsert_source,
+    upsert_source_version_state,
 )
 from extractor.surreal.surreal_rate_limit import (  # noqa: F401
     check_rate_limit_atomic,

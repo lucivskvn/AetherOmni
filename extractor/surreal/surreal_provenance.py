@@ -54,6 +54,32 @@ class CrystalGrounding:
     tags: list[str] | None = None
 
 
+@dataclass(frozen=True)
+class SourceVersionState:
+    """Ordering state of a persisted provenance source row.
+
+    ``gcs_generation`` is the Eventarc ordering/idempotency boundary
+    (AGENTS.md runtime reliability contract); callers compare generations
+    through this projection instead of shaping raw ``SourceRecord`` dicts.
+    """
+
+    source_id: str
+    version: int
+    gcs_generation: int
+
+    def is_stale_for(self, generation: int) -> bool:
+        """True when the persisted generation is newer than ``generation``."""
+        return self.gcs_generation > generation
+
+
+def _source_version_state(source: SourceRecord) -> SourceVersionState:
+    return SourceVersionState(
+        source_id=str(source.get("source_id") or ""),
+        version=int(source.get("version") or 1),
+        gcs_generation=int(source.get("gcs_generation") or 0),
+    )
+
+
 # ── KORDA Lane 1: Provenance Graph & Hybrid Anchor Retrieval ─────────────────
 
 
@@ -94,6 +120,21 @@ def get_source(source_id: str) -> SourceRecord | None:
         surreal_db.run("SELECT * FROM source WHERE source_id = $source_id LIMIT 1;", {"source_id": source_id})
     )
     return cast(SourceRecord, rows[0]) if rows and isinstance(rows[0], dict) else None
+
+
+def get_source_version_state(source_id: str) -> SourceVersionState | None:
+    """Ordering state of one provenance source, or None when no row exists."""
+    from extractor import surreal_db
+
+    source = surreal_db.get_source(source_id)
+    return _source_version_state(source) if source is not None else None
+
+
+def upsert_source_version_state(source: SourceUpsert) -> SourceVersionState:
+    """Persist a source upsert and return its normalized ordering state."""
+    from extractor import surreal_db
+
+    return _source_version_state(surreal_db.upsert_source(source))
 
 
 def _execute_write_transaction(sql: str, variables: dict[str, Any], attempts: int = 5):
