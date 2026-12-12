@@ -79,8 +79,7 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
     - View active Cloud Run configurations and scaling limits.
     - Superusers may change worker service mode ("Hibernating" min_instances=0, max_instances=1,
       "On-Demand" min_instances=0, max_instances=5, "Always-On" min_instances=1, max_instances=5).
-    - Trigger QA system diagnostics.
-    - View live aggregated container logs.
+    - View live aggregated container logs (superuser-only; staff see the console without logs).
     """
 
     def test_func(self):
