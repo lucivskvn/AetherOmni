@@ -853,6 +853,43 @@ class DynamicCsrfMiddlewareTestCase(TestCase):
             DynamicCsrfTrustedOriginsMiddleware._db_origins_loaded = False
             DynamicCsrfTrustedOriginsMiddleware._last_query_time = 0.0
 
+    def test_dynamic_csrf_middleware_rejects_shared_service_wildcard_db_origins(self):
+        """Registerable shared-suffix wildcards must be ignored even when persisted."""
+        original_origins = list(settings.CSRF_TRUSTED_ORIGINS)
+        original_hosts = list(settings.ALLOWED_HOSTS)
+        try:
+            settings_obj = SystemSettings.get_or_create_settings()
+            settings_obj.csrf_trusted_origins = (
+                "https://*.cloudflareaccess.com\n"
+                "https://*.run.app\n"
+                "https://team.cloudflareaccess.com\n"
+                "https://service-abc.a.run.app"
+            )
+            settings_obj.save()
+
+            from core.middleware import DynamicCsrfTrustedOriginsMiddleware
+
+            DynamicCsrfTrustedOriginsMiddleware._db_origins_loaded = False
+            DynamicCsrfTrustedOriginsMiddleware._last_query_time = 0.0
+            middleware = DynamicCsrfTrustedOriginsMiddleware(lambda req: None)
+            middleware(RequestFactory().post("/"))
+
+            # Wildcards over claimable shared suffixes are dropped entirely.
+            self.assertNotIn("https://*.cloudflareaccess.com", settings.CSRF_TRUSTED_ORIGINS)
+            self.assertNotIn("https://*.run.app", settings.CSRF_TRUSTED_ORIGINS)
+            self.assertNotIn(".cloudflareaccess.com", settings.ALLOWED_HOSTS)
+            # Exact deployment-owned hosts on the same suffixes stay trusted.
+            self.assertIn("https://team.cloudflareaccess.com", settings.CSRF_TRUSTED_ORIGINS)
+            self.assertIn("https://service-abc.a.run.app", settings.CSRF_TRUSTED_ORIGINS)
+        finally:
+            settings.CSRF_TRUSTED_ORIGINS = original_origins
+            settings.ALLOWED_HOSTS = original_hosts
+            settings_obj = SystemSettings.get_or_create_settings()
+            settings_obj.csrf_trusted_origins = ""
+            settings_obj.save()
+            DynamicCsrfTrustedOriginsMiddleware._db_origins_loaded = False
+            DynamicCsrfTrustedOriginsMiddleware._last_query_time = 0.0
+
     def test_dynamic_csrf_middleware_allowed_hosts_reconciles_db_origins(self):
         """DB-configured origin hosts must leave ALLOWED_HOSTS once removed from settings."""
         original_hosts = list(settings.ALLOWED_HOSTS)

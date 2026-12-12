@@ -25,6 +25,8 @@ from django.db import DatabaseError
 from django.middleware.csrf import CsrfViewMiddleware
 from django.utils.functional import cached_property
 
+from core.settings import is_shared_service_wildcard
+
 logger = logging.getLogger(__name__)
 
 HEALTHCHECK_PATH = "/healthz"
@@ -106,6 +108,14 @@ def _parse_db_origins(db_origins):
         for origin in line.split(","):
             clean_origin = origin.strip()
             if not clean_origin:
+                continue
+            # Persisted rows may predate write-side validation or be seeded
+            # out-of-band; a wildcard over a registerable shared-service
+            # suffix (*.cloudflareaccess.com, *.run.app) would trust every
+            # tenant of that platform, so it is ignored like other invalid
+            # entries even though it is a well-formed HTTPS origin.
+            if is_shared_service_wildcard(clean_origin):
+                logger.warning("[Middleware] Ignoring shared-service wildcard DB-derived CSRF origin.")
                 continue
             if _is_valid_db_origin(clean_origin):
                 parsed.append(clean_origin)
@@ -344,11 +354,16 @@ class DynamicCsrfTrustedOriginsMiddleware:
         host = request.get_host()
         for scheme in ("http", "https"):
             host_origin = f"{scheme}://{host}"
-            if host_origin not in settings.CSRF_TRUSTED_ORIGINS:
+            if not is_shared_service_wildcard(host_origin) and host_origin not in settings.CSRF_TRUSTED_ORIGINS:
                 settings.CSRF_TRUSTED_ORIGINS.append(host_origin)
 
     def _trust_origin_if_safe(self, origin):
-        if origin and (settings.DEBUG or _is_loopback_origin(origin)) and origin not in settings.CSRF_TRUSTED_ORIGINS:
+        if (
+            origin
+            and not is_shared_service_wildcard(origin)
+            and (settings.DEBUG or _is_loopback_origin(origin))
+            and origin not in settings.CSRF_TRUSTED_ORIGINS
+        ):
             settings.CSRF_TRUSTED_ORIGINS.append(origin)
 
     def _request_host_is_loopback(self, request) -> bool:

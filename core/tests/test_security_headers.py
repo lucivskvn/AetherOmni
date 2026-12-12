@@ -1,7 +1,7 @@
 from django.test import SimpleTestCase, override_settings
 
 from core.middleware import build_content_security_policy
-from core.settings import is_cloudflare_access_wildcard
+from core.settings import is_cloudflare_access_wildcard, is_shared_service_wildcard
 
 
 class ContentSecurityPolicyTests(SimpleTestCase):
@@ -10,6 +10,28 @@ class ContentSecurityPolicyTests(SimpleTestCase):
             self.assertTrue(is_cloudflare_access_wildcard(value))
         for value in ("team.cloudflareaccess.com", "https://team.cloudflareaccess.com", "example.com"):
             self.assertFalse(is_cloudflare_access_wildcard(value))
+
+    def test_shared_service_wildcard_detection(self):
+        for value in (
+            "*.cloudflareaccess.com",
+            ".cloudflareaccess.com",
+            "https://*.cloudflareaccess.com",
+            "*.run.app",
+            ".run.app",
+            "https://*.run.app",
+            "https://*.a.run.app",
+        ):
+            self.assertTrue(is_shared_service_wildcard(value), value)
+        for value in (
+            "team.cloudflareaccess.com",
+            "https://team.cloudflareaccess.com",
+            "service-abc.a.run.app",
+            "example.com",
+            "https://*.example.com",
+            "cloudflareaccess.com",
+            "notcloudflareaccess.com",
+        ):
+            self.assertFalse(is_shared_service_wildcard(value), value)
 
     def test_policy_restricts_active_content_and_embedding(self):
         policy = build_content_security_policy(debug=False)
