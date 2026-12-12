@@ -48,6 +48,14 @@ class RagPerformanceTestCase(TestCase):
         self.assertIn("doc_uuids", params)
         self.assertEqual(params["doc_uuids"], doc_uuids)
 
+    @patch("extractor.surreal_db.get_document")
+    @patch("extractor.surreal_db.count_documents_chunks", side_effect=RuntimeError("count query failed"))
+    def test_ensure_chunks_loaded_skips_regen_when_count_fails(self, _mock_count, mock_get_doc):
+        # A failed chunk-count read must not be treated as "all docs missing":
+        # that would enqueue a re-embed task per document in scope.
+        ensure_document_chunks_loaded(["11111111-1111-1111-1111-111111111111"])
+        mock_get_doc.assert_not_called()
+
     def test_sync_postgres_memories_to_surreal_queries(self):
         from unittest.mock import MagicMock
 
