@@ -590,7 +590,7 @@ def run(sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     if is_offline():
         return [{"status": "OK", "result": []}]
 
-    return _submit_to_rpc_loop(_async_run(sql, params))
+    return cast(list[dict[str, Any]], _submit_to_rpc_loop(_async_run(sql, params)))
 
 
 def check_surreal_error(obj: Any) -> None:

@@ -222,13 +222,13 @@ def count_document_chunks(doc_uuid: str) -> int:
         sql = "SELECT count() AS n FROM chunks WHERE doc_uuid = $doc_uuid GROUP ALL;"
         results = surreal_db.first_result(surreal_db.run(sql, {"doc_uuid": doc_uuid}))
         if results:
-            return results[0].get("n", 0)
+            return cast(int, results[0].get("n", 0))
         return len(surreal_offline_store.offline_chunks.get(doc_uuid, []))
 
     sql = "SELECT count() AS n FROM chunks WHERE doc_uuid = $doc_uuid GROUP ALL;"
     results = surreal_db.first_result(surreal_db.run(sql, {"doc_uuid": doc_uuid}))
     if results:
-        return results[0].get("n", 0)
+        return cast(int, results[0].get("n", 0))
     return 0
 
 
@@ -254,7 +254,7 @@ def count_documents_chunks(doc_uuids: list[str]) -> dict[str, int]:
         sql = "SELECT count() AS n, doc_uuid FROM chunks WHERE doc_uuid INSIDE $doc_uuids GROUP BY doc_uuid;"
         results = surreal_db.first_result(surreal_db.run(sql, {"doc_uuids": doc_uuids}))
         if results:
-            return _parse_chunk_counts(results, doc_uuids)
+            return cast(dict[str, int], _parse_chunk_counts(results, doc_uuids))
         return {u: len(surreal_offline_store.offline_chunks.get(u, [])) for u in doc_uuids}
 
     if not doc_uuids:
@@ -262,7 +262,7 @@ def count_documents_chunks(doc_uuids: list[str]) -> dict[str, int]:
     sql = "SELECT count() AS n, doc_uuid FROM chunks WHERE doc_uuid INSIDE $doc_uuids GROUP BY doc_uuid;"
     results = surreal_db.first_result(surreal_db.run(sql, {"doc_uuids": doc_uuids}))
     if results:
-        return _parse_chunk_counts(results, doc_uuids)
+        return cast(dict[str, int], _parse_chunk_counts(results, doc_uuids))
     return dict.fromkeys(doc_uuids, 0)
 
 

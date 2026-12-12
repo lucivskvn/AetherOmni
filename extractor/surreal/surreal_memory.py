@@ -12,6 +12,7 @@ import hashlib
 import logging
 import os
 from datetime import UTC, datetime, timedelta
+from typing import cast
 
 logger = logging.getLogger(__name__)
 
@@ -104,7 +105,7 @@ def count_user_memories(user_id: str) -> int:
     )
     results = surreal_db.first_result(surreal_db.run(sql, {"user_id": user_id}))
     if results:
-        return results[0].get("n", 0)
+        return cast(int, results[0].get("n", 0))
     return 0
 
 

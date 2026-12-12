@@ -282,7 +282,7 @@ def _update_document_worker_offline(source_document, lookup, data, user_model, e
             return {}
         return surreal_db.model_to_dict(source_document.objects.get(**lookup))
 
-    return retry_sqlite_lock(conditional_update)
+    return cast(DocumentRecord, retry_sqlite_lock(conditional_update))
 
 
 def _update_document_offline(doc_uuid, data) -> DocumentRecord:
@@ -382,7 +382,7 @@ def touch_document(doc_uuid: str, *, expected_task: str = "") -> bool:
         qs = SourceDocument.objects.filter(**lookup)
         if expected_task:
             qs = qs.filter(cloud_task_name=expected_task, cancel_requested=False)
-        return qs.update(updated_at=timezone.now()) == 1
+        return cast(bool, qs.update(updated_at=timezone.now()) == 1)
 
     params: dict[str, Any] = {"doc_uuid": doc_uuid}
     condition = ""
@@ -1041,7 +1041,7 @@ def count_documents_with_path_excluding(file_path: str, exclude_doc_uuid: str) -
             for condition in exclude_conditions[1:]:
                 combined |= condition
             qs = qs.exclude(combined)
-        return qs.count()
+        return cast(int, qs.count())
 
     sql = "SELECT doc_uuid FROM documents WHERE file = $file_path;"
     rows = surreal_db.first_result(surreal_db.run(sql, {"file_path": file_path}))

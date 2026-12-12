@@ -19,7 +19,7 @@ from extractor.tasks.stage_results import Stage1Result
 logger = logging.getLogger(__name__)
 
 
-def _count_pages_pass1(working_path, chunk_size, overlap, pages_pattern, parent_pattern):
+def _count_pages_pass1(working_path, chunk_size, overlap, pages_pattern, parent_pattern) -> tuple[int, int]:
     pages_count = 0
     parent_count = 0
     with open(working_path, "rb") as f:
@@ -78,7 +78,7 @@ def _find_pages_count_in_chunk(content: bytes) -> int | None:
         idx = pages_idx + 5
 
 
-def _count_pages_pass2(working_path, chunk_size, overlap):
+def _count_pages_pass2(working_path, chunk_size, overlap) -> int:
     with open(working_path, "rb") as f:
         buffer = b""
         while True:

@@ -100,7 +100,8 @@ class CodeQualityGateTestCase(SimpleTestCase):
 class AstGrepRuleContractTestCase(SimpleTestCase):
     def _load_rule(self, name: str) -> dict:
         path = Path(check_code_quality.ROOT) / ".agents" / "rules" / name
-        return yaml.safe_load(path.read_text(encoding="utf-8"))
+        data: dict = yaml.safe_load(path.read_text(encoding="utf-8"))
+        return data
 
     def test_replaceall_fix_preserves_regex_semantics(self):
         rule = self._load_rule("js-prefer-replaceall.yml")

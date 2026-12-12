@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 import re
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 import bleach
 import markdown as md_lib
@@ -95,7 +95,7 @@ def clean_html_content(raw_html: str) -> str:
     This is ONLY called on already-compiled HTML, NOT on raw Markdown text.
     Preserves RTL wrappers (div, dir attribute) required for Arabic script rendering.
     """
-    return _BLEACH_CLEANER.clean(raw_html)
+    return cast(str, _BLEACH_CLEANER.clean(raw_html))
 
 
 def _detect_first_strong(text_content, latin_chars, arabic_chars):

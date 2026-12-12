@@ -7,7 +7,7 @@ import re
 import subprocess  # nosec B404
 import sys
 import urllib.request
-from typing import Any
+from typing import Any, cast
 
 from extractor.request_utils import APPLICATION_JSON
 from extractor.utils import KNATIVE_MIN_SCALE, validate_url_scheme
@@ -218,7 +218,7 @@ def get_gcp_access_token() -> str | None:
         )
         with urllib.request.urlopen(req, timeout=1) as response:  # nosec B310 # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- Fixed Google metadata token endpoint with a bounded timeout.
             data = json.loads(response.read().decode("utf-8"))
-            return data["access_token"]
+            return cast(str | None, data["access_token"])
     except Exception as exc:
         logger.debug("[Deployment] Metadata server unreachable: %s", exc)
         return None
@@ -246,7 +246,7 @@ def get_service_config(service_name: str) -> dict[str, Any] | None:
         try:
             req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "Accept": APPLICATION_JSON})
             with urllib.request.urlopen(req, timeout=5) as response:  # nosec B310 # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- Cloud Run HTTPS API URL built from validated service and region identifiers.
-                return json.loads(response.read().decode("utf-8"))
+                return cast(dict[str, Any] | None, json.loads(response.read().decode("utf-8")))
         except urllib.error.HTTPError as he:
             body = he.read().decode("utf-8") if he.fp else ""
             logger.exception("GCP REST API describe HTTPError %d: %s for %s", he.code, body, safe_service)
@@ -271,7 +271,7 @@ def get_service_config(service_name: str) -> dict[str, Any] | None:
                 "json",
             ]
             output = subprocess.check_output(cmd, stderr=subprocess.STDOUT, env=_get_subprocess_env(), timeout=30)  # nosec B603
-            return json.loads(output.decode("utf-8"))
+            return cast(dict[str, Any] | None, json.loads(output.decode("utf-8")))
         except Exception as e:
             logger.warning("Local gcloud describe failed for %s: %s", safe_service, e)
             raise
@@ -352,7 +352,7 @@ def update_service_scale(service_name: str, min_scale: int, max_scale: int) -> d
                 method="PUT",
             )
             with urllib.request.urlopen(req, timeout=10) as response:  # nosec B310 nosemgrep
-                return json.loads(response.read().decode("utf-8"))
+                return cast(dict[str, Any] | None, json.loads(response.read().decode("utf-8")))
         except urllib.error.HTTPError as he:
             body = he.read().decode("utf-8") if he.fp else ""
             logger.exception("GCP REST API update HTTPError %d: %s for %s", he.code, body, safe_service)
@@ -419,7 +419,7 @@ def _parse_text_payload(entry):
     )
 
 
-def _fallback_local_run_logs(service_name, region, project_id, limit):
+def _fallback_local_run_logs(service_name, region, project_id, limit) -> list[dict[Any, Any]]:
     safe_service = sanitize_gcp_token(service_name, "korda-web")
     safe_region = sanitize_gcp_token(region, "asia-southeast1")
     safe_project = sanitize_gcp_token(project_id)
@@ -449,7 +449,7 @@ def _fallback_local_run_logs(service_name, region, project_id, limit):
         return [{"timestamp": "", "message": f"Local log retrieval failed: {ex!s}", "severity": "ERROR"}]
 
 
-def _get_service_logs_gcp(service_name, project_id, region, limit, token):
+def _get_service_logs_gcp(service_name, project_id, region, limit, token) -> list[dict[Any, Any]]:
     safe_service = sanitize_gcp_token(service_name, "korda-web")
     safe_project = sanitize_gcp_token(project_id)
     url = "https://logging.googleapis.com/v2/entries:list"
@@ -487,7 +487,7 @@ def _get_service_logs_gcp(service_name, project_id, region, limit, token):
         return _get_service_logs_local(service_name, project_id, region, limit)
 
 
-def _get_service_logs_local(service_name, project_id, region, limit):
+def _get_service_logs_local(service_name, project_id, region, limit) -> list[dict[Any, Any]]:
     safe_service = sanitize_gcp_token(service_name, "korda-web")
     safe_project = sanitize_gcp_token(project_id)
     safe_region = sanitize_gcp_token(region, "asia-southeast1")
