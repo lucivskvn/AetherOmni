@@ -175,6 +175,11 @@ def _apply_expires_update(doc, v):
 
 def _apply_offline_doc_update(doc, data, user_model):
     for k, v in data.items():
+        # Match the Surreal leg's writable vocabulary: keys outside
+        # VALID_DOCUMENT_FIELDS are dropped online, so offline must reject
+        # them too or the backends accept different write sets.
+        if k not in VALID_DOCUMENT_FIELDS:
+            continue
         # Match the Surreal leg: plain None values are ignored and CLEAR_FIELD
         # is the explicit null marker.
         if v is CLEAR_FIELD:

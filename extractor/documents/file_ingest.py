@@ -448,7 +448,10 @@ def _extract_zipxml_cell_value(c_el: Any, shared_strings: list[str]) -> str:
         is_el = next((el for el in c_el.iter() if _local(el.tag) == "is"), None)
         if is_el is None:
             return ""
-        return "".join(t_el.text or "" for t_el in is_el.iter() if _local(t_el.tag) == "t")
+        # Reuse the shared-string walker: it collects <t> runs and <r><t>
+        # while skipping <rPh> phonetic guides. is_el.iter() would concatenate
+        # furigana text into the cell value.
+        return _shared_string_item_text(is_el)
     v_el = c_el.find(".//{*}v")
     if v_el is None or not v_el.text:
         return ""

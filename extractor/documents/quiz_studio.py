@@ -361,11 +361,15 @@ def build_mock_exam_session(
 
 
 def _answers_match(expected: Any, submitted: Any, item_format: str) -> bool:
-    if item_format == "Multi-Select" and isinstance(expected, list) and isinstance(submitted, list):
-        return {_norm_answer_text(x) for x in expected} == {_norm_answer_text(x) for x in submitted}
     if expected is None or submitted is None:
         return False
-    return _norm_answer_text(expected) == _norm_answer_text(submitted)
+    if item_format == "Multi-Select" and isinstance(expected, list) and isinstance(submitted, list):
+        # Keys that normalize to "" (e.g. "...") carry no answer signal; a
+        # blank-vs-blank match must never score as correct.
+        expected_norms = {_norm_answer_text(x) for x in expected} - {""}
+        return bool(expected_norms) and expected_norms == {_norm_answer_text(x) for x in submitted} - {""}
+    expected_norm = _norm_answer_text(expected)
+    return bool(expected_norm) and expected_norm == _norm_answer_text(submitted)
 
 
 def _generate_v4_signed_url(gcs_uri: str, generation: Any = None) -> str | None:
@@ -415,7 +419,7 @@ def _grade_single_item(
     is_correct = _answers_match(expected, submitted, str(item.get("item_format") or "MCQ"))
 
     raw_rating = rating_map.get(item_id)
-    if isinstance(raw_rating, int) and 1 <= raw_rating <= 4:
+    if isinstance(raw_rating, int) and not isinstance(raw_rating, bool) and 1 <= raw_rating <= 4:
         item_rating = raw_rating
     else:
         item_rating = 3 if is_correct else 1

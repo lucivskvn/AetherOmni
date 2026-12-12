@@ -363,6 +363,28 @@ class SurrealDBClientTestCase(TestCase):
         self.assertEqual(res, {})
 
     @override_settings(SURREALDB_OFFLINE=True)
+    def test_offline_cancel_update_rejects_non_vocabulary_fields(self):
+        """The CANCEL_REQUESTED full-update path must honor the SurrealDB field allowlist."""
+        from extractor.models import SourceDocument
+        from extractor.task_state import CANCEL_REQUESTED
+
+        doc = SourceDocument.objects.create(
+            original_filename="vocab_test.pdf",
+            file_hash="vocab_hash_123",
+            title="Vocab Test Doc",
+        )
+        original_uuid = doc.uuid
+        result = surreal_documents._update_document_offline(
+            str(doc.uuid),
+            {CANCEL_REQUESTED: True, "uuid": "00000000-0000-0000-0000-000000000000", "title": "Renamed"},
+        )
+        self.assertTrue(result)
+        doc.refresh_from_db()
+        self.assertEqual(doc.uuid, original_uuid)
+        self.assertTrue(doc.cancel_requested)
+        self.assertEqual(doc.title, "Renamed")
+
+    @override_settings(SURREALDB_OFFLINE=True)
     def test_delete_offline_document_purges_chunks(self):
         from extractor.models import SourceDocument
 
