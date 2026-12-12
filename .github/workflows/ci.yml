@@ -225,6 +225,15 @@ jobs:
       - name: JavaScript Lint (eslint)
         run: ./node_modules/.bin/eslint --no-warn-ignored --max-warnings 0 "static/js/**/*.js"
 
+      - name: YAML Lint (yamllint)
+        run: |
+          yamllint bandit.yaml docker-compose.yml
+          yamllint -d "{extends: default, rules: {line-length: {max: 180}, document-start: disable, comments: disable, truthy: disable, indentation: disable}}" \
+            docker-compose.yml bandit.yaml sgconfig.yml .agents/rules/no-eval.yml \
+            .github/workflows/*.yml .github/dependabot.yml .markdownlint.json \
+            infra/gcp/service.yaml infra/gcp/service-worker.yaml \
+            infra/gcp/cloudbuild.yaml infra/pulumi/esc/korda-base.yaml
+
       - name: Pulumi IaC Stack Gate
         run: |
           python -m ruff check infra/pulumi/
