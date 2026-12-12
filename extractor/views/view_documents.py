@@ -258,14 +258,14 @@ class DocumentDeleteView(LoginRequiredMixin, View):
 
     @staticmethod
     def _purge_orphaned_file_if_unreferenced(file_rel_path: str, file_hash: str) -> None:
-        """Best-effort sweep for the shared-hash delete race.
+        """Best-effort sweep for the shared-path delete race.
 
         The reference count is taken before the record delete, so a concurrent
-        delete of another document sharing this hash can leave the blob with
-        zero referrers after both rows are gone. Re-count now that our row is
-        deleted and remove the file only when nothing references it. Runs after
-        the record delete, so failures are logged rather than failing the
-        already-completed delete.
+        delete of another document sharing this storage path can leave the
+        blob with zero referrers after both rows are gone. Re-count now that
+        our row is deleted and remove the file only when nothing references
+        it. Runs after the record delete, so failures are logged rather than
+        failing the already-completed delete.
         """
         try:
             remaining = surreal_db.count_documents_by_file_path([file_rel_path]).get(file_rel_path, 0)
