@@ -2,16 +2,32 @@ id: js-no-innerHTML-unsanitized
 message: "innerHTML with dynamic data can introduce XSS (S5254). Ensure content is from a trusted source or sanitized."
 severity: hint
 language: JavaScript
+# Test files are not production XSS surface; hints there are pure noise.
+ignores:
+  - "**/tests/**"
+  - "**/*.test.js"
 rule:
   pattern: $EL.innerHTML = $EXPR
   not:
     any:
+      # Safe: string-literal RHS (fully static markup)
+      - has:
+          field: right
+          kind: string
+      # Safe: template literal with no ${} substitutions (fully static markup)
+      - pattern: $EL.innerHTML = $TPL
+        has:
+          field: right
+          kind: template_string
+          not:
+            has:
+              kind: template_substitution
       # Safe: our XSS-safe markdown compiler output
       - pattern: $EL.innerHTML = compileMarkdown($$$)
+      # Safe: known helper that returns sanitized badge HTML
+      - pattern: $EL.innerHTML = getStatusBadgeHTML($$$)
       # Safe: explicit empty string clears
       - pattern: $EL.innerHTML = ''
       - pattern: $EL.innerHTML = ""
-      # Safe: known helper that returns sanitized badge HTML
-      - pattern: $EL.innerHTML = getStatusBadgeHTML($$$)
       - pattern: $EL.innerHTML = `${spinnerSvg} Restarting...`
       - pattern: $EL.innerHTML = `${spinnerSvg} Deleting...`
