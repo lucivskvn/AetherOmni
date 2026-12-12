@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 import sys
 from pathlib import Path
@@ -439,6 +440,53 @@ def _check_auth_credential_contracts(errors: list[str], sources: dict[str, str])
     )
 
 
+def _check_view_authz_contracts(errors: list[str], sources: dict[str, str]) -> None:
+    """Every routed view must require authentication unless explicitly classified public."""
+    public_cbvs = {"SupabaseSessionExchangeView"}
+    public_fbvs = {
+        "favicon_view",
+        "healthz_view",
+        "release_metadata_view",
+        "register_view",
+        "forgot_password_view",
+        "reset_password_confirm_view",
+        "sentry_debug_view",
+    }
+    try:
+        tree = ast.parse(sources["views"])
+    except SyntaxError:
+        errors.append("View sources must remain parseable Python for authorization contract checks.")
+        return
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef) and not node.name.startswith("_"):
+            base_names = [ast.unparse(base) for base in node.bases]
+            if (
+                any(name.endswith("View") for name in base_names)
+                and node.name not in public_cbvs
+                and "LoginRequiredMixin" not in base_names
+            ):
+                errors.append(
+                    f"View {node.name} must inherit LoginRequiredMixin or be deliberately allowlisted as public."
+                )
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.endswith("_view"):
+            has_login_required = any(
+                (isinstance(dec, ast.Name) and dec.id == "login_required")
+                or (isinstance(dec, ast.Attribute) and dec.attr == "login_required")
+                or (
+                    isinstance(dec, ast.Call)
+                    and (
+                        (isinstance(dec.func, ast.Name) and dec.func.id == "login_required")
+                        or (isinstance(dec.func, ast.Attribute) and dec.func.attr == "login_required")
+                    )
+                )
+                for dec in node.decorator_list
+            )
+            if node.name not in public_fbvs and not has_login_required:
+                errors.append(
+                    f"Function-based view {node.name} must use @login_required or be deliberately allowlisted as public."
+                )
+
+
 def _check_settings_write_contracts(errors: list[str], sources: dict[str, str]) -> None:
     """Deletion spend accounting, settings-write authority, and normalizer dry-run contracts."""
     models = sources["models"]
@@ -477,6 +525,7 @@ def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> 
     _check_provenance_contracts(errors, sources)
     _check_rate_limit_contracts(errors, sources)
     _check_auth_credential_contracts(errors, sources)
+    _check_view_authz_contracts(errors, sources)
     _check_settings_write_contracts(errors, sources)
 
 

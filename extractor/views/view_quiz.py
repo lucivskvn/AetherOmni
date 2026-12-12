@@ -194,11 +194,9 @@ class QuizSubmitAPIView(LoginRequiredMixin, View):
             else None
         )
         try:
-            items = surreal_db.get_exam_items_by_ids(actor_id, target_ids)
+            items, anchors = surreal_db.get_exam_items_with_anchor_map(actor_id, target_ids)
             if not items:
                 return JsonResponse({"error": "No matching exam items found."}, status=404)
-            anchor_ids = list({aid for item in items for aid in (item.get("anchor_ids") or []) if aid})
-            anchors = surreal_db.get_anchors_by_ids(anchor_ids, actor_id)
             graded = quiz_studio.grade_mock_exam_submission(
                 owner_id=actor_id,
                 session_id=session_id,
@@ -372,17 +370,10 @@ class MarkdownCompileAPIView(LoginRequiredMixin, View):
 
         doc_slug = (request.GET.get("doc_slug") or "").strip()[:120] or None
         try:
-            crystals = surreal_db.list_crystals_for_user(actor_id, doc_slug=doc_slug, limit=200)
-            anchor_ids = list({aid for c in crystals for aid in (c.get("anchor_ids") or []) if aid})
-            anchors_by_id = surreal_db.get_anchors_by_ids(anchor_ids, actor_id)
+            crystals = surreal_db.list_crystals_with_anchors(actor_id, doc_slug=doc_slug, limit=200)
         except Exception as exc:
             logger.exception("[MarkdownCompile] Failed for actor=%s: %s", actor_id, exc)
             return JsonResponse({"error": view_common.ERR_SERVICE_UNAVAILABLE}, status=503)
-
-        for crystal in crystals:
-            crystal["anchors"] = [
-                anchors_by_id[aid] for aid in (crystal.get("anchor_ids") or []) if aid in anchors_by_id
-            ]
         bundles = compiler.compile_markdown_bundles(crystals)
         if request.GET.get("download") == "1":
             return _serve_markdown_download(request, bundles)

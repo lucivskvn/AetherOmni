@@ -140,8 +140,8 @@ class CrystalRecord(TypedDict, total=False):
     updated_at: Any
     # Grounded anchor ids, populated by list queries via RELATE traversal.
     anchor_ids: list[str]
-    # Enriched anchor records attached by the markdown-compile view.
-    anchors: list[Any]
+    # Enriched anchor records attached by list_crystals_with_anchors.
+    anchors: list[AnchorRecord]
 
 
 class AttemptRecord(TypedDict, total=False):

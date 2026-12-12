@@ -214,6 +214,20 @@ def get_exam_items_by_ids(owner_id: str, item_ids: list[str]) -> list[ExamItemRe
     )
 
 
+def get_exam_items_with_anchor_map(
+    owner_id: str, item_ids: list[str]
+) -> tuple[list[ExamItemRecord], dict[str, AnchorRecord]]:
+    """Fetch owner-scoped exam items plus the enriched anchor map they ground on.
+
+    Keeps the anchor-id collection and batch fetch inside the store boundary so
+    callers receive ready-to-grade records instead of orchestrating raw
+    ``anchor_ids`` joins themselves.
+    """
+    items = get_exam_items_by_ids(owner_id, item_ids)
+    anchor_ids = list({aid for item in items for aid in (item.get("anchor_ids") or []) if aid})
+    return items, get_anchors_by_ids(anchor_ids, owner_id)
+
+
 def _apply_offline_fsrs(
     item: ExamItemRecord,
     *,

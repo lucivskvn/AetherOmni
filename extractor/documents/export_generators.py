@@ -28,7 +28,7 @@ import zipfile
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from io import BytesIO
-from typing import Any, NamedTuple, cast
+from typing import Any, NamedTuple, TypedDict, cast
 
 from django.utils.text import slugify
 
@@ -361,6 +361,38 @@ class _SftDocInfo(NamedTuple):
     license_type: str
 
 
+class SftMessage(TypedDict):
+    """One chat message inside an SFT training pair."""
+
+    role: str
+    content: str
+
+
+class SftPairMetadata(TypedDict):
+    """Provenance metadata attached to each SFT training pair."""
+
+    doc_uuid: str
+    title: str
+    author: str
+    language: str
+    publisher: str
+    publication_year: str
+    doi: str
+    license_type: str
+    page_number: int
+    chapter_title: str
+    anchor_id: str
+
+
+class SftTrainingPair(TypedDict):
+    """Instruction fine-tuning pair consumed by the JSONL exporter and preview API."""
+
+    prompt: str
+    completion: str
+    messages: list[SftMessage]
+    metadata: SftPairMetadata
+
+
 _SFT_MIN_ECHO_CHUNK_CHARS = 40
 
 
@@ -377,7 +409,7 @@ def _is_degenerate_sft_echo(chunk_content: str, doc_info: _SftDocInfo) -> bool:
     return normalized == " ".join(doc_info.title.split()).lower()
 
 
-def _build_sft_pair(doc_info: _SftDocInfo, chunk_item: ChunkRecord) -> dict[str, Any] | None:
+def _build_sft_pair(doc_info: _SftDocInfo, chunk_item: ChunkRecord) -> SftTrainingPair | None:
     doc_uuid, title, author, language, publisher, publication_year, doi, license_type = doc_info
     chunk_content = str(chunk_item.get("content") or "")
     if not chunk_content.strip() or _is_degenerate_sft_echo(chunk_content, doc_info):
@@ -470,7 +502,7 @@ def _iter_all_doc_chunks(doc: Any, doc_uuid: str):
     yield from surreal_db.get_document_all_chunks(doc_uuid)
 
 
-def _collect_pairs_for_document(doc, limit: int, current_count: int) -> list[dict[str, Any]]:
+def _collect_pairs_for_document(doc, limit: int, current_count: int) -> list[SftTrainingPair]:
     """Helper to retrieve chunks and build SFT pairs for a single document."""
     doc_uuid = str(getattr(doc, "doc_uuid", None) or getattr(doc, "uuid", None) or doc.id)
     doc_info = _SftDocInfo(
@@ -483,7 +515,7 @@ def _collect_pairs_for_document(doc, limit: int, current_count: int) -> list[dic
         doi=get_doc_field_str(doc, "doi"),
         license_type=get_doc_field_str(doc, "license_type"),
     )
-    doc_pairs: list[dict[str, Any]] = []
+    doc_pairs: list[SftTrainingPair] = []
     chunks = _get_doc_chunks(doc, doc_uuid, limit)
     for chunk_item in chunks[:limit]:
         pair = _build_sft_pair(doc_info, chunk_item)
@@ -499,7 +531,7 @@ def generate_sft_dataset_pairs(
     user: Any = None,
     actor_id: str | None = None,
     limit: int = 100,
-) -> list[dict[str, Any]]:
+) -> list[SftTrainingPair]:
     """
     Generates structured instruction fine-tuning (SFT) prompt-completion and chat message pairs
     from document chunks, respecting tenant isolation boundaries.
@@ -513,7 +545,7 @@ def generate_sft_dataset_pairs(
     if len(docs_list) > EXPORT_MAX_DOCUMENTS_LIMIT:
         raise ValueError(EXPORT_MAX_LIMIT_MSG)
 
-    pairs: list[dict[str, Any]] = []
+    pairs: list[SftTrainingPair] = []
     total_pair_bytes = 0
     for doc in docs_list:
         doc_pairs = _collect_pairs_for_document(doc, limit, len(pairs))

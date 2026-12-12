@@ -695,6 +695,32 @@ def list_crystals_for_user(
     return cast(list[CrystalRecord], surreal_db.first_result(surreal_db.run(sql, params)))
 
 
+def list_crystals_with_anchors(
+    owner_id: str,
+    *,
+    doc_slug: str | None = None,
+    status: str = "verified",
+    limit: int = 100,
+) -> list[CrystalRecord]:
+    """Fetch user crystals with grounded ``anchors`` records attached in one read.
+
+    Returns copies so offline-store rows are never mutated by callers, and keeps
+    the anchor-id collection, batch fetch, and map-back join inside the store
+    boundary.
+    """
+    from extractor.surreal.surreal_exam import get_anchors_by_ids
+
+    crystals = list_crystals_for_user(owner_id, doc_slug=doc_slug, status=status, limit=limit)
+    anchor_ids = list({aid for c in crystals for aid in (c.get("anchor_ids") or []) if aid})
+    anchors_by_id = get_anchors_by_ids(anchor_ids, owner_id)
+    result: list[CrystalRecord] = []
+    for crystal in crystals:
+        enriched = cast(CrystalRecord, dict(crystal))
+        enriched["anchors"] = [anchors_by_id[aid] for aid in (enriched.get("anchor_ids") or []) if aid in anchors_by_id]
+        result.append(enriched)
+    return result
+
+
 def list_active_gcs_sources(limit: int = 100) -> list[SourceRecord]:
     """List sources still marked active with a GCS asset, for asset reconciliation."""
     from extractor import surreal_db
