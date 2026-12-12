@@ -28,9 +28,11 @@ data-access roles.
 | Media bucket only | runtime SA | `roles/storage.objectAdmin` |
 | Backup bucket only | runtime SA | `roles/storage.objectCreator` (write-only, no read/delete) |
 | Each secret individually | runtime SA | `roles/secretmanager.secretAccessor` — **no project-wide grant** |
-| `korda-worker` service only | task-invoker SA | `roles/run.invoker` |
-| `korda-web` service | runtime SA | `roles/run.invoker` |
-| Application queue | task-invoker SA | `roles/cloudtasks.taskDeleter` (cancellation path) |
+| `korda-worker` service | task-invoker SA | `roles/run.invoker` (Cloud Tasks/Scheduler/Eventarc OIDC) |
+| `korda-worker` service | runtime SA | `roles/run.invoker` |
+| `korda-backup` job | runtime SA | `roles/run.invoker` |
+| Application queue | runtime SA | `roles/cloudtasks.taskDeleter` (cancellation path) |
+| Application queue | runtime SA | custom `kordaTasksReader` role (`cloudtasks.tasks.get` only — stale-task reaper) |
 
 The deployment controller may scale only `WORKER_SERVICE_NAME`; superuser-only,
 never substitutes the web service (enforced in `extractor/deployment.py` and
