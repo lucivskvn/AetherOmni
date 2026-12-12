@@ -314,3 +314,62 @@ class UncheckedWriteResultTests(SimpleTestCase):
             self.assertRaises(RuntimeError),
         ):
             surreal_documents.delete_document("doc-1")
+
+
+class DocumentUuidListingTests(SimpleTestCase):
+    """``list_document_uuids``/``list_completed_document_uuids`` scope composition."""
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_staff_scope_selects_all_uuids_without_clause(self):
+        with (
+            patch("extractor.surreal_db.run", return_value=[]) as mock_run,
+            patch("extractor.surreal_db.first_result", return_value=[{"doc_uuid": "u1"}]),
+        ):
+            result = surreal_documents.list_document_uuids()
+        self.assertEqual(result, ["u1"])
+        sql = mock_run.call_args[0][0]
+        self.assertIn("SELECT doc_uuid FROM documents", sql)
+        self.assertNotIn("WHERE", sql)
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_anonymous_scope_restricts_to_unowned(self):
+        with (
+            patch("extractor.surreal_db.run", return_value=[]) as mock_run,
+            patch("extractor.surreal_db.first_result", return_value=[]),
+        ):
+            surreal_documents.list_document_uuids(anonymous=True)
+        sql = mock_run.call_args[0][0]
+        self.assertIn("uploaded_by_id = NONE", sql)
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_user_scope_binds_visibility_clause(self):
+        with (
+            patch("extractor.surreal_db.run", return_value=[]) as mock_run,
+            patch("extractor.surreal_db.first_result", return_value=[]),
+        ):
+            surreal_documents.list_document_uuids(user_id="42")
+        sql, params = mock_run.call_args[0]
+        self.assertIn("uploaded_by_id = $user_id", sql)
+        self.assertEqual(params["user_id"], "42")
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_document_uuids_filter_uses_bound_list(self):
+        with (
+            patch("extractor.surreal_db.run", return_value=[]) as mock_run,
+            patch("extractor.surreal_db.first_result", return_value=[{"doc_uuid": "u9"}]),
+        ):
+            result = surreal_documents.list_document_uuids(document_uuids=["u9", "u8"])
+        self.assertEqual(result, ["u9"])
+        sql, params = mock_run.call_args[0]
+        self.assertIn("doc_uuid INSIDE $document_ids", sql)
+        self.assertEqual(params["document_ids"], ["u9", "u8"])
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_completed_uuids_filter_on_status(self):
+        with (
+            patch("extractor.surreal_db.run", return_value=[]) as mock_run,
+            patch("extractor.surreal_db.first_result", return_value=[{"doc_uuid": "done-1"}]),
+        ):
+            result = surreal_documents.list_completed_document_uuids()
+        self.assertEqual(result, ["done-1"])
+        self.assertIn("status = 'COMPLETED'", mock_run.call_args[0][0])

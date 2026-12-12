@@ -946,6 +946,75 @@ def list_document_statuses(user_id: str | None = None, limit: int | None = None)
     return surreal_db.first_result(surreal_db.run(sql, params))
 
 
+def list_document_uuids(
+    *,
+    anonymous: bool = False,
+    user_id: str | None = None,
+    document_uuids: list[str] | None = None,
+) -> list[str]:
+    """Return ``doc_uuid`` strings for documents in the requested visibility scope.
+
+    ``anonymous=True`` restricts to unowned rows (``uploaded_by_id = NONE``);
+    ``user_id`` applies the own + unowned visibility clause; neither returns
+    every document (staff scope). ``document_uuids`` adds an exact-id filter —
+    an empty list matches nothing rather than widening the result.
+    """
+
+    from extractor import surreal_db
+
+    if is_offline():
+        from extractor.models import SourceDocument
+
+        qs = SourceDocument.objects.all()
+        if anonymous:
+            qs = qs.filter(uploaded_by__isnull=True)
+        elif user_id is not None:
+            qs = qs.filter(document_visibility_q(user_id))
+        if document_uuids is not None:
+            qs = qs.filter(uuid__in=[str(u) for u in document_uuids])
+        return [str(doc.uuid) for doc in qs]
+
+    where_clauses: list[str] = []
+    params: dict[str, Any] = {}
+    if anonymous:
+        where_clauses.append("uploaded_by_id = NONE")
+    elif user_id is not None:
+        where_clauses.append(surreal_document_visibility_clause())
+        params["user_id"] = str(user_id)
+    if document_uuids is not None:
+        where_clauses.append("doc_uuid INSIDE $document_ids")
+        params["document_ids"] = [str(u) for u in document_uuids]
+
+    sql = "SELECT doc_uuid FROM documents"
+    if where_clauses:
+        sql += " WHERE " + " AND ".join(where_clauses) + ";"
+    else:
+        sql += ";"
+    rows = surreal_db.first_result(surreal_db.run(sql, params))
+    return [str(r["doc_uuid"]) for r in rows if isinstance(r, dict) and r.get("doc_uuid")]
+
+
+def list_completed_document_uuids() -> list[str]:
+    """Return ``doc_uuid`` strings for COMPLETED documents.
+
+    Used to scope chunk loading for staff/superuser RAG queries where no
+    per-user document filter applies.
+    """
+
+    from extractor import surreal_db
+
+    if is_offline():
+        from extractor.models import DocumentStatus, SourceDocument
+
+        return [
+            str(uuid)
+            for uuid in SourceDocument.objects.filter(status=DocumentStatus.COMPLETED).values_list("uuid", flat=True)
+        ]
+
+    rows = surreal_db.first_result(surreal_db.run("SELECT doc_uuid FROM documents WHERE status = 'COMPLETED';"))
+    return [str(r["doc_uuid"]) for r in rows if isinstance(r, dict) and r.get("doc_uuid")]
+
+
 def get_user_total_spend(user_id: str | None = None, since: datetime | None = None) -> Decimal:
     """Aggregate monthly/live document spend in SurrealDB without loading document blobs."""
 

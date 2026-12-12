@@ -33,20 +33,21 @@ import uuid
 from collections.abc import Iterator
 from typing import Any, cast
 
-from extractor.documents.document_record import ChunkSearchRecord
+from extractor.documents.document_record import ChunkSearchRecord, DocumentMetadataRecord
 from extractor.llm.llm_gateway import (
     generate_llm_content_unified,
     generate_llm_stream_unified,
     record_unified_response_spend,
 )
 from extractor.rag import rag_chunks, rag_embeddings
+from extractor.rag.rag_record import RagAnswerRecord, RagSourceRecord
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
 
 
-def _hydrate_source_from_uuid(uuid_str: str) -> dict[str, Any]:
+def _hydrate_source_from_uuid(uuid_str: str) -> RagSourceRecord:
     """Convert a bare UUID string (from rag_cache) to the source-object schema.
 
     The rag_cache table stores sources as UUID strings. The JS frontend expects
@@ -57,13 +58,13 @@ def _hydrate_source_from_uuid(uuid_str: str) -> dict[str, Any]:
     return {
         "id": meta["id"],
         "uuid": uuid_str,
-        "title": meta.get("title", "Unknown"),
-        "author": meta.get("author", "Unknown"),
-        "language": meta.get("language", "Unknown"),
-        "publisher": meta.get("publisher", "Unknown"),
-        "publication_year": meta.get("publication_year", ""),
-        "license_type": meta.get("license_type", "Unknown"),
-        "doi": meta.get("doi", ""),
+        "title": meta["title"],
+        "author": meta["author"],
+        "language": meta["language"],
+        "publisher": meta["publisher"],
+        "publication_year": meta["publication_year"],
+        "license_type": meta["license_type"],
+        "doi": meta["doi"],
         # Cached answers only retain source UUIDs, so real citation
         # coordinates are unavailable — emit empty values rather than
         # fabricated page/chunk/anchor data the UI would render as fact.
@@ -91,7 +92,7 @@ def _lookup_semantic_cache(
     document_ids: list[str] | list[int] | None,
     actor_id: str | None = None,
     allowed_uuids: list[str] | None = None,
-) -> dict[str, Any] | None:
+) -> RagAnswerRecord | None:
     from extractor import surreal_db
 
     if allowed_uuids is None:
@@ -108,7 +109,7 @@ def _lookup_semantic_cache(
                 # them into the full source-object schema that the JS frontend
                 # (main.js) expects (uuid, title, language, chunk_index, etc.).
                 hydrated = [_hydrate_source_from_uuid(s) for s in hit_sources]
-                result = {"answer": hit["answer_text"], "sources": hydrated}
+                result: RagAnswerRecord = {"answer": hit["answer_text"], "sources": hydrated}
                 try:
                     surreal_db.kv_cache_set(cache_key, result, ttl_seconds=86400)
                 except Exception as exc:
@@ -124,7 +125,7 @@ def _save_caches(
     cache_key: str,
     query_cleaned: str,
     query_embedding: list[float],
-    result: dict[str, Any],
+    result: RagAnswerRecord,
 ) -> None:
     from extractor import surreal_db
 
@@ -146,7 +147,9 @@ def _save_caches(
         logger.debug("[Semantic Cache] Failed to KV-cache result: %s", exc)
 
 
-def _lookup_kv_cache(cache_key, user, document_ids, actor_id: str | None = None, allowed_uuids=None):
+def _lookup_kv_cache(
+    cache_key, user, document_ids, actor_id: str | None = None, allowed_uuids=None
+) -> RagAnswerRecord | None:
     from extractor import surreal_db
 
     try:
@@ -158,7 +161,7 @@ def _lookup_kv_cache(cache_key, user, document_ids, actor_id: str | None = None,
             cached_sources = [s.get("uuid") for s in cached_result.get("sources", [])]
             if allowed_uuids is None or all(s in allowed_uuids for s in cached_sources):
                 logger.info("[Cache Hit] KV cache hit for key '%s' ($0.00 LLM cost)", cache_key)
-                return cached_result
+                return cast(RagAnswerRecord, cached_result)
     except Exception as exc:
         logger.warning("[Cache] KV cache lookup failed: %s", exc)
     return None
@@ -167,20 +170,12 @@ def _lookup_kv_cache(cache_key, user, document_ids, actor_id: str | None = None,
 def _ensure_chunks_loaded(allowed_uuids):
     if allowed_uuids is not None:
         rag_chunks.ensure_document_chunks_loaded(allowed_uuids)
-    else:
-        # For admins/superusers (allowed_uuids is None), ensure chunks are loaded for all completed documents
+        return
+    # For admins/superusers (allowed_uuids is None), ensure chunks are loaded
+    # for all completed documents.
+    from extractor import surreal_db
 
-        if is_offline():
-            from extractor.models import DocumentStatus, SourceDocument
-
-            all_uuids = SourceDocument.objects.filter(status=DocumentStatus.COMPLETED).values_list("uuid", flat=True)
-        else:
-            from extractor import surreal_db
-
-            sql = "SELECT doc_uuid FROM documents WHERE status = 'COMPLETED';"
-            rows = surreal_db.first_result(surreal_db.run(sql))
-            all_uuids = [r["doc_uuid"] for r in rows if "doc_uuid" in r]
-        rag_chunks.ensure_document_chunks_loaded(all_uuids)
+    rag_chunks.ensure_document_chunks_loaded(surreal_db.list_completed_document_uuids())
 
 
 def reciprocal_rank_fusion(
@@ -293,7 +288,7 @@ def _retrieve_grounded_context(
     query_cleaned: str,
     allowed_uuids: list[str] | None,
     top_k: int,
-) -> tuple[list[ChunkSearchRecord] | None, str, list[dict[str, Any]]]:
+) -> tuple[list[ChunkSearchRecord] | None, str, list[RagSourceRecord]]:
     """Run chunk retrieval and context assembly shared by sync and streaming RAG.
 
     Returns ``(matching_chunks, context_str, sources)``; ``matching_chunks`` is
@@ -313,7 +308,7 @@ def query_semantic_knowledge_rag(
     top_k: int = 5,
     user: Any = None,
     actor_id: str | None = None,
-) -> dict[str, Any]:
+) -> RagAnswerRecord:
     """
     Encodes the search query, runs SurrealDB Hybrid Dense-Sparse RAG chunk search (BM25 + HNSW RRF),
     and generates a grounded answer via the LLM gateway.
@@ -323,7 +318,7 @@ def query_semantic_knowledge_rag(
     plan = pipeline.prepare_rag_plan(query, document_ids, top_k, user, actor_id)
 
     if plan.status == "cache_hit":
-        return plan.result  # type: ignore[return-value]
+        return cast(RagAnswerRecord, plan.result)
     if plan.status == "embedding_failed":
         raise plan.error  # type: ignore[misc]
     if plan.status == "unavailable":
@@ -335,7 +330,7 @@ def query_semantic_knowledge_rag(
 
     # ── 8. Generate answer ────────────────────────────────────────────────────
     response = _generate_rag_answer(plan.query_cleaned, plan.context_str, plan.user_memories_block, plan.selected_model)
-    result = {"answer": response.text, "sources": plan.sources}
+    result: RagAnswerRecord = {"answer": response.text, "sources": plan.sources}
 
     # ── 9. Save to caches ─────────────────────────────────────────────────────
     _save_caches(plan.scope_part, plan.cache_key, plan.query_cleaned, plan.query_embedding, result)
@@ -343,12 +338,12 @@ def query_semantic_knowledge_rag(
     return result
 
 
-def _format_doc_info_parts(doc_meta: dict[str, Any], chunk: ChunkSearchRecord | None = None) -> str:
+def _format_doc_info_parts(doc_meta: DocumentMetadataRecord, chunk: ChunkSearchRecord | None = None) -> str:
     """Format academic and structural metadata header for a grounded RAG context block."""
     info_parts = [
-        f"Source: {doc_meta.get('title', 'Unknown')}",
-        f"Lang: {doc_meta.get('language', 'Unknown')}",
-        f"Author: {doc_meta.get('author', 'Unknown')}",
+        f"Source: {doc_meta['title']}",
+        f"Lang: {doc_meta['language']}",
+        f"Author: {doc_meta['author']}",
     ]
     if chunk:
         page_num = chunk.get("page_number")
@@ -358,23 +353,23 @@ def _format_doc_info_parts(doc_meta: dict[str, Any], chunk: ChunkSearchRecord | 
         if chap:
             info_parts.append(f"Chapter: {chap}")
 
-    if doc_meta.get("publisher") and doc_meta["publisher"] not in ("Unknown", ""):
+    if doc_meta["publisher"] not in ("Unknown", ""):
         info_parts.append(f"Publisher: {doc_meta['publisher']}")
-    if doc_meta.get("publication_year"):
+    if doc_meta["publication_year"]:
         info_parts.append(f"Year: {doc_meta['publication_year']}")
-    if doc_meta.get("license_type") and doc_meta["license_type"] not in ("Unknown", ""):
+    if doc_meta["license_type"] not in ("Unknown", ""):
         info_parts.append(f"License: {doc_meta['license_type']}")
-    if doc_meta.get("doi"):
+    if doc_meta["doi"]:
         info_parts.append(f"DOI: {doc_meta['doi']}")
     return info_parts[0] + " (" + ", ".join(info_parts[1:]) + ")"
 
 
 def _get_grounded_context_and_sources(
     matching_chunks: list[ChunkSearchRecord],
-) -> tuple[str, list[dict[str, Any]]]:
+) -> tuple[str, list[RagSourceRecord]]:
     context_blocks = []
-    sources = []
-    metadata_cache: dict[str, dict[str, Any]] = {}
+    sources: list[RagSourceRecord] = []
+    metadata_cache: dict[str, DocumentMetadataRecord] = {}
     for idx, chunk in enumerate(matching_chunks):
         doc_uuid_str = str(chunk.get("doc_uuid", "") or "")
         doc_meta = metadata_cache.get(doc_uuid_str)
@@ -391,15 +386,15 @@ def _get_grounded_context_and_sources(
         context_blocks.append(f"--- BLOCK {idx + 1} [{doc_info}] ---\n{chunk.get('content', '')}")
         sources.append(
             {
-                "id": doc_meta.get("id"),
+                "id": doc_meta["id"],
                 "uuid": doc_uuid_str,
-                "title": str(doc_meta.get("title", "Unknown")),
-                "author": str(doc_meta.get("author", "Unknown")),
-                "language": str(doc_meta.get("language", "Unknown")),
-                "publisher": str(doc_meta.get("publisher", "Unknown")),
-                "publication_year": str(doc_meta.get("publication_year", "")),
-                "license_type": str(doc_meta.get("license_type", "Unknown")),
-                "doi": str(doc_meta.get("doi", "")),
+                "title": doc_meta["title"],
+                "author": doc_meta["author"],
+                "language": doc_meta["language"],
+                "publisher": doc_meta["publisher"],
+                "publication_year": doc_meta["publication_year"],
+                "license_type": doc_meta["license_type"],
+                "doi": doc_meta["doi"],
                 "chunk_index": int(chunk.get("chunk_index", 0)),
                 "page_number": page_num,
                 "chapter_title": chap,
@@ -624,45 +619,24 @@ def _resolve_allowed_uuids_filter(document_ids) -> list[str]:
     return list(set(str_uuids))
 
 
-def _build_surreal_user_clause(user, actor_id: str | None) -> tuple[str | None, dict[str, Any]]:
-    """Build where clause and params for user tenant filtering."""
-    if not user or not user.is_authenticated:
-        return "uploaded_by_id = NONE", {}
-    if not is_staff_or_admin(user):
-        from extractor.tenant_scope import surreal_document_visibility_clause
-
-        return surreal_document_visibility_clause(), {"user_id": actor_id or str(user.id)}
-    return None, {}
-
-
 def _get_surreal_uuids(user, document_ids, actor_id: str | None = None) -> list[str] | None:
     from extractor import surreal_db
 
     if is_staff_or_admin(user) and not document_ids:
         return None
 
-    where_clauses = []
-    params: dict[str, Any] = {}
-    user_clause, user_params = _build_surreal_user_clause(user, actor_id)
-    if user_clause:
-        where_clauses.append(user_clause)
-        params.update(user_params)
-
-    if document_ids:
-        resolved_uuids = _resolve_allowed_uuids_filter(document_ids)
-        if not resolved_uuids:
-            # An explicit filter that resolves to nothing must not widen the
-            # search to every document the user can see.
-            return []
-        where_clauses.append("doc_uuid INSIDE $document_ids")
-        params["document_ids"] = resolved_uuids
-
-    sql = "SELECT doc_uuid FROM documents"
-    if where_clauses:
-        sql += " WHERE " + " AND ".join(where_clauses)
-
-    rows = surreal_db.first_result(surreal_db.run(sql, params))
-    return [str(r["doc_uuid"]) for r in rows if isinstance(r, dict) and r.get("doc_uuid")]
+    authenticated = bool(user and user.is_authenticated)
+    staff = is_staff_or_admin(user)
+    resolved_uuids = _resolve_allowed_uuids_filter(document_ids) if document_ids else None
+    if document_ids and not resolved_uuids:
+        # An explicit filter that resolves to nothing must not widen the
+        # search to every document the user can see.
+        return []
+    return surreal_db.list_document_uuids(
+        anonymous=not authenticated,
+        user_id=None if (not authenticated or staff) else (actor_id or str(user.id)),
+        document_uuids=resolved_uuids,
+    )
 
 
 def _get_allowed_doc_uuids(
@@ -680,7 +654,7 @@ def _get_allowed_doc_uuids(
     return _get_surreal_uuids(user, document_ids, actor_id=actor_id)
 
 
-def _get_doc_metadata(doc_uuid: str) -> dict[str, Any]:
+def _get_doc_metadata(doc_uuid: str) -> DocumentMetadataRecord:
     """Look up document ID/title/author/language from SurrealDB by UUID."""
     from extractor import surreal_db
 

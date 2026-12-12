@@ -1,9 +1,9 @@
-"""TypedDict models for SurrealDB document rows.
+"""TypedDict models for SurrealDB rows and document-facing read models.
 
-``schema.surql`` is the authoritative field list; this TypedDict mirrors the
-``documents`` table so consumers stop re-deriving field names through
-``dict[str, Any]``. ``total=False`` because SurrealDB rows are sparse and
-offline ORM conversions omit unset fields.
+``schema.surql`` is the authoritative field list; the row TypedDicts mirror
+their tables so consumers stop re-deriving field names through
+``dict[str, Any]``. ``total=False`` on row types because SurrealDB rows are
+sparse and offline ORM conversions omit unset fields.
 """
 
 from __future__ import annotations
@@ -74,6 +74,41 @@ class ChunkSearchRecord(ChunkRecord, total=False):
     """
 
     id: Any
+    score: float
+
+
+class DocumentMetadataRecord(TypedDict):
+    """Normalized document metadata projection returned by ``_get_doc_metadata``.
+
+    Both the SurrealDB and fallback paths emit every key with ``str`` values
+    (defaults already applied), so this record is total.
+    """
+
+    id: str
+    title: str
+    author: str
+    language: str
+    publisher: str
+    publication_year: str
+    license_type: str
+    doi: str
+
+
+class RagCacheRecord(TypedDict, total=False):
+    """A ``rag_cache`` row as returned by semantic-cache search.
+
+    ``sources`` holds bare ``doc_uuid`` strings per ``schema.surql``;
+    ``score`` is the computed KNN distance emitted only by search queries.
+    """
+
+    id: Any
+    user_id: str
+    query_text: str
+    query_embedding: list[float]
+    answer_text: str
+    sources: list[str]
+    created_at: Any
+    expires_at: Any
     score: float
 
 
