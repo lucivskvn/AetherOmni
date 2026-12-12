@@ -13,8 +13,11 @@ code or manifests stop matching this document.
 
 ## 1. IAM least-privilege boundaries
 
-Runtime identity: dedicated service account `korda-runner-sa` (created in
-`infra/pulumi/__main__.py`), used by both Cloud Run services and Cloud Tasks.
+Runtime identities: two dedicated service accounts created in
+`infra/pulumi/__main__.py` — `korda-runtime` carries the Cloud Run services'
+data-plane permissions, while `korda-tasks-invoker` is the separate identity
+used for Cloud Tasks/Eventarc OIDC invocation so task tokens hold no
+data-access roles.
 
 | Grant | Scope | Role |
 | --- | --- | --- |
