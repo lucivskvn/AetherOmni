@@ -252,6 +252,26 @@ class DocumentDeleteView(LoginRequiredMixin, View):
             raise RuntimeError("Stored file could not be deleted. The document was retained; retry deletion.") from e
 
     @staticmethod
+    def _purge_orphaned_file_if_unreferenced(file_rel_path: str, file_hash: str) -> None:
+        """Best-effort sweep for the shared-hash delete race.
+
+        The reference count is taken before the record delete, so a concurrent
+        delete of another document sharing this hash can leave the blob with
+        zero referrers after both rows are gone. Re-count now that our row is
+        deleted and remove the file only when nothing references it. Runs after
+        the record delete, so failures are logged rather than failing the
+        already-completed delete.
+        """
+        try:
+            remaining = surreal_db.count_documents_by_file_hash([file_hash]).get(file_hash, 0)
+            if remaining == 0:
+                DocumentDeleteView._purge_physical_file(file_rel_path, file_hash, 0)
+        except Exception:
+            logger.warning(
+                "[De-duplication Delete] Post-delete orphan sweep failed for hash %s.", file_hash, exc_info=True
+            )
+
+    @staticmethod
     def _abort_active_processing(doc, doc_uuid) -> None:
         if getattr(doc, "status", None) not in IN_FLIGHT_STATUSES:
             return
@@ -300,6 +320,13 @@ class DocumentDeleteView(LoginRequiredMixin, View):
             messages.error(request, DOCUMENT_DELETE_FAILURE_MSG)
             return redirect("dashboard")
 
+        response = self._post_delete_cleanup(
+            request, doc_uuid, doc, raw_doc, file_hash, shared_references, is_ajax, orig_name
+        )
+        return response or redirect("dashboard")
+
+    def _post_delete_cleanup(self, request, doc_uuid, doc, raw_doc, file_hash, shared_references, is_ajax, orig_name):
+        """Audit, mirror cleanup, orphan sweep, and broadcast after the record delete."""
         view_common.record_view_audit(
             request,
             AuditAction.DELETE,
@@ -314,13 +341,15 @@ class DocumentDeleteView(LoginRequiredMixin, View):
         except Exception as sqlite_cleanup_err:
             logger.warning("[Delete] SQLite cleanup for doc_uuid=%s skipped: %s", doc_uuid, sqlite_cleanup_err)
 
+        if shared_references != 0:
+            self._purge_orphaned_file_if_unreferenced(raw_doc.get("file", ""), file_hash)
+
         broadcast_status_change(str(doc_uuid), "DELETED", owner_id=raw_doc.get("uploaded_by_id"))
 
         if is_ajax:
             return JsonResponse({"status": "success", "message": f"Document '{orig_name}' deleted successfully."})
 
         messages.success(request, f"Document '{orig_name}' deleted successfully.")
-        return redirect("dashboard")
 
 
 class DocumentPurgeAllView(LoginRequiredMixin, UserPassesTestMixin, View):
@@ -545,7 +574,18 @@ def _delete_db_record(doc, doc_uuid) -> None:
     surreal_db.delete_document_with_mirror(doc, doc_uuid)
 
 
-def _delete_single_document(doc, hash_ref_counts, request, default_storage):
+def _sweep_bulk_orphaned_file(file_hash, file_rel_path, default_storage) -> None:
+    """Re-count references after the record delete; a concurrent same-hash
+    delete may have left the blob with zero referrers. Best-effort: the
+    document record is already gone, so failures are logged, not raised."""
+    try:
+        if surreal_db.count_documents_by_file_hash([file_hash]).get(file_hash, 0) == 0:
+            _cleanup_file_storage(file_rel_path, 0, default_storage)
+    except Exception:
+        logger.warning("[Bulk Delete] Post-delete orphan sweep failed for hash %s.", file_hash, exc_info=True)
+
+
+def _delete_single_document(doc, hash_ref_counts, request, default_storage, skipped_physical):
     file_hash = getattr(doc, "file_hash", None)
     orig_name = getattr(doc, "original_filename", "Unknown")
     doc_uuid = view_common.extract_clean_doc_uuid(doc)
@@ -560,6 +600,13 @@ def _delete_single_document(doc, hash_ref_counts, request, default_storage):
         hash_ref_counts[file_hash] = shared_references
 
     _delete_db_record(doc, doc_uuid)
+
+    # Physical delete was skipped while siblings still referenced the hash;
+    # record the candidate so _handle_bulk_delete can re-count once per hash
+    # after the batch — a concurrent same-hash delete may have left the blob
+    # with zero referrers (dedup clones share one storage path per hash).
+    if shared_references != 0 and file_hash:
+        skipped_physical[file_hash] = getattr(doc, "file", None)
 
     view_common.record_view_audit(
         request,
@@ -639,15 +686,19 @@ def _handle_bulk_delete(request, document_ids):
 
     deleted_count = 0
     failed_count = 0
+    skipped_physical: dict[str, Any] = {}
     for doc in docs:
         try:
-            _delete_single_document(doc, hash_ref_counts, request, default_storage)
+            _delete_single_document(doc, hash_ref_counts, request, default_storage, skipped_physical)
             deleted_count += 1
         except Exception as exc:
             failed_count += 1
             logger.exception(
                 "[Bulk Delete] Failed to delete document %s: %s", view_common.extract_clean_doc_uuid(doc), exc
             )
+
+    for file_hash, file_path in skipped_physical.items():
+        _sweep_bulk_orphaned_file(file_hash, file_path, default_storage)
 
     if failed_count:
         messages.warning(request, f"Deleted {deleted_count} documents; {failed_count} could not be removed.")

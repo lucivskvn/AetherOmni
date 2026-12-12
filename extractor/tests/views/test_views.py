@@ -165,6 +165,36 @@ class ViewsTestCase(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(SourceDocument.objects.filter(id=doc_to_delete.pk).count(), 0)
 
+    @patch("extractor.views.view_documents.DocumentDeleteView._purge_physical_file")
+    @patch("extractor.surreal_db.count_documents_by_file_hash")
+    def test_delete_orphan_sweep_removes_blob_when_last_ref_gone(self, mock_count, mock_purge):
+        """A concurrent same-hash delete can leave the blob with zero referrers
+        after our record is gone; the post-delete recount must purge it."""
+        from extractor.views.view_documents import DocumentDeleteView
+
+        mock_count.return_value = {"hash-orphan": 0}
+        DocumentDeleteView._purge_orphaned_file_if_unreferenced("uploads/x.pdf", "hash-orphan")
+        mock_purge.assert_called_once_with("uploads/x.pdf", "hash-orphan", 0)
+
+    @patch("extractor.views.view_documents.DocumentDeleteView._purge_physical_file")
+    @patch("extractor.surreal_db.count_documents_by_file_hash")
+    def test_delete_orphan_sweep_keeps_blob_while_referenced(self, mock_count, mock_purge):
+        from extractor.views.view_documents import DocumentDeleteView
+
+        mock_count.return_value = {"hash-kept": 2}
+        DocumentDeleteView._purge_orphaned_file_if_unreferenced("uploads/x.pdf", "hash-kept")
+        mock_purge.assert_not_called()
+
+    @patch("extractor.views.view_documents.DocumentDeleteView._purge_physical_file")
+    @patch("extractor.surreal_db.count_documents_by_file_hash")
+    def test_delete_orphan_sweep_swallows_errors(self, mock_count, mock_purge):
+        """The record delete already succeeded; sweep failures must not surface."""
+        from extractor.views.view_documents import DocumentDeleteView
+
+        mock_count.side_effect = RuntimeError("surreal down")
+        DocumentDeleteView._purge_orphaned_file_if_unreferenced("uploads/x.pdf", "hash-x")
+        mock_purge.assert_not_called()
+
     @override_settings(SURREALDB_OFFLINE=True)
     def test_document_purge_all_view_post(self):
         from extractor.models import MonthlySpendLog, UserMemory
@@ -2135,7 +2165,9 @@ class BulkDocumentActionTestCase(TestCase):
 
         doc_ids = [d.id for d in docs]
 
-        with self.assertNumQueries(37):
+        # +1 vs the pre-sweep count: the post-batch orphan recount issues a
+        # single grouped COUNT for the shared hash after all rows are gone.
+        with self.assertNumQueries(38):
             response = self.client.post(
                 reverse("bulk_action"),
                 {
@@ -2147,6 +2179,70 @@ class BulkDocumentActionTestCase(TestCase):
 
         # Verify they are all deleted from DB
         self.assertEqual(SourceDocument.objects.filter(id__in=doc_ids).count(), 0)
+
+    @patch("django.core.files.storage.default_storage.exists", return_value=True)
+    @patch("django.core.files.storage.default_storage.delete")
+    @patch("extractor.surreal_db.delete_chunks")
+    def test_bulk_delete_sweeps_orphaned_shared_hash(
+        self, mock_delete_chunks, mock_storage_delete, mock_storage_exists
+    ):
+        """Deleting every document sharing a hash must still remove the blob:
+        per-row counts skip the physical delete, so the post-batch recount
+        sweeps it once the last referrer is gone."""
+        self.client.force_login(self.user)
+        docs = [
+            SourceDocument.objects.create(
+                original_filename=f"shared_{i}.pdf",
+                file_hash="shared_orphan_hash",
+                file="uploads/shared_orphan.pdf",
+                title=f"Shared {i}",
+                status="COMPLETED",
+                uploaded_by=self.user,
+            )
+            for i in range(3)
+        ]
+
+        response = self.client.post(
+            reverse("bulk_action"),
+            {"action": "delete", "selected_documents": [d.id for d in docs]},
+        )
+
+        self.assertEqual(response.status_code, 302)
+        mock_storage_delete.assert_called_with("uploads/shared_orphan.pdf")
+
+    @patch("django.core.files.storage.default_storage.exists", return_value=True)
+    @patch("django.core.files.storage.default_storage.delete")
+    @patch("extractor.surreal_db.delete_chunks")
+    def test_bulk_delete_keeps_blob_while_hash_referenced(
+        self, mock_delete_chunks, mock_storage_delete, mock_storage_exists
+    ):
+        """A same-hash document outside the selection keeps the blob alive, so
+        the post-batch recount must not delete it."""
+        self.client.force_login(self.user)
+        selected = SourceDocument.objects.create(
+            original_filename="selected.pdf",
+            file_hash="kept_hash",
+            file="uploads/kept.pdf",
+            title="Selected",
+            status="COMPLETED",
+            uploaded_by=self.user,
+        )
+        SourceDocument.objects.create(
+            original_filename="keeper.pdf",
+            file_hash="kept_hash",
+            file="uploads/kept.pdf",
+            title="Keeper",
+            status="COMPLETED",
+            uploaded_by=self.user,
+        )
+
+        response = self.client.post(
+            reverse("bulk_action"),
+            {"action": "delete", "selected_documents": [selected.id]},
+        )
+
+        self.assertEqual(response.status_code, 302)
+        mock_storage_delete.assert_not_called()
 
 
 class CoreDesignHardeningTests(TestCase):

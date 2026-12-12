@@ -134,11 +134,25 @@ def _cleanup_single_expired_doc(doc: dict, hash_counts: dict, surreal_db) -> boo
     except Exception as sqlite_cleanup_err:
         logger.debug("[Cron] SQLite cleanup for doc_uuid=%s skipped: %s", doc_uuid, sqlite_cleanup_err)
 
+    if shared_references != 0 and file_hash:
+        _sweep_orphaned_expired_file(file_hash, file_rel_path, surreal_db)
+
     try:
         broadcast_status_change(str(doc_uuid), "DELETED", owner_id=doc.get("uploaded_by_id"))
     except Exception as bcast_err:
         logger.debug("[Cron] Failed to broadcast status DELETED for %s: %s", doc_uuid, bcast_err)
     return True
+
+
+def _sweep_orphaned_expired_file(file_hash, file_rel_path, surreal_db) -> None:
+    """Re-count references after the record delete and remove a blob left with
+    zero referrers by a concurrent delete of a same-hash document."""
+    try:
+        remaining = surreal_db.count_documents_by_file_hash([file_hash]).get(file_hash, 0)
+        if remaining == 0:
+            _delete_physical_file(None, file_rel_path, file_hash)
+    except Exception as exc:
+        logger.warning("[Cron] Post-delete orphan sweep failed for hash %s: %s", file_hash, exc)
 
 
 def _fetch_expired_docs_offline(now, surreal_db):

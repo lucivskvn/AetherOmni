@@ -669,6 +669,37 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         self.assertEqual(audit_event.actor_id, "supabase-user-uuid-999")
         self.assertEqual(audit_event.action, "DELETE")
 
+    @patch("extractor.tasks.tasks_maintenance._delete_physical_file", return_value=True)
+    def test_sweep_orphaned_expired_file_deletes_when_unreferenced(self, mock_del_file):
+        """Post-delete recount of zero means a concurrent same-hash delete left
+        the blob orphaned; the sweep must remove it."""
+        from extractor.tasks.tasks_maintenance import _sweep_orphaned_expired_file
+
+        mock_db = MagicMock()
+        mock_db.count_documents_by_file_hash.return_value = {"hash-x": 0}
+        _sweep_orphaned_expired_file("hash-x", "uploads/x.pdf", mock_db)
+        mock_del_file.assert_called_once_with(None, "uploads/x.pdf", "hash-x")
+
+    @patch("extractor.tasks.tasks_maintenance._delete_physical_file", return_value=True)
+    def test_sweep_orphaned_expired_file_keeps_blob_while_referenced(self, mock_del_file):
+        from extractor.tasks.tasks_maintenance import _sweep_orphaned_expired_file
+
+        mock_db = MagicMock()
+        mock_db.count_documents_by_file_hash.return_value = {"hash-x": 2}
+        _sweep_orphaned_expired_file("hash-x", "uploads/x.pdf", mock_db)
+        mock_del_file.assert_not_called()
+
+    @patch("extractor.tasks.tasks_maintenance._delete_physical_file", return_value=True)
+    def test_sweep_orphaned_expired_file_swallows_errors(self, mock_del_file):
+        """The record is already deleted; a recount/storage failure must not
+        propagate into the sweep loop."""
+        from extractor.tasks.tasks_maintenance import _sweep_orphaned_expired_file
+
+        mock_db = MagicMock()
+        mock_db.count_documents_by_file_hash.side_effect = RuntimeError("surreal down")
+        _sweep_orphaned_expired_file("hash-x", "uploads/x.pdf", mock_db)
+        mock_del_file.assert_not_called()
+
     @patch("django.core.files.storage.default_storage.delete")
     @patch("django.core.files.storage.default_storage.exists", return_value=True)
     def test_delete_physical_file_sanitizes_paths(self, mock_exists, mock_delete):
