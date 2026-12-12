@@ -338,7 +338,7 @@ def _update_document_surreal(doc_uuid, data) -> DocumentRecord:
     if task_name := surreal_db.document_task_name.get():
         condition = " AND cloud_task_name = $expected_task AND cancel_requested != true"
         params["expected_task"] = task_name
-    sql = f"UPDATE documents SET {', '.join(set_parts)} WHERE doc_uuid = $doc_uuid{condition};"  # nosec B608 # noqa: S608
+    sql = f"UPDATE documents SET {', '.join(set_parts)} WHERE doc_uuid = $doc_uuid{condition} RETURN AFTER;"  # nosec B608 # noqa: S608
     rows = surreal_db.first_result(surreal_db.run(sql, params))
     return cast(DocumentRecord, rows[0]) if rows else {}
 
@@ -384,7 +384,7 @@ def touch_document(doc_uuid: str, *, expected_task: str = "") -> bool:
     if expected_task:
         condition = " AND cloud_task_name = $expected_task AND cancel_requested != true"
         params["expected_task"] = expected_task
-    sql = f"UPDATE documents SET updated_at = time::now() WHERE doc_uuid = $doc_uuid{condition};"  # nosec B608 # noqa: S608
+    sql = f"UPDATE documents SET updated_at = time::now() WHERE doc_uuid = $doc_uuid{condition} RETURN AFTER;"  # nosec B608 # noqa: S608
     return bool(surreal_db.first_result(surreal_db.run(sql, params)))
 
 
@@ -582,7 +582,7 @@ def _cas_update_document_surreal(
     if task_name := surreal_db.document_task_name.get():
         conditions.append("cloud_task_name = $expected_task AND cancel_requested != true")
         params["expected_task"] = task_name
-    sql = f"UPDATE documents SET {', '.join(set_parts)} WHERE {' AND '.join(conditions)};"  # nosec B608 # noqa: S608
+    sql = f"UPDATE documents SET {', '.join(set_parts)} WHERE {' AND '.join(conditions)} RETURN AFTER;"  # nosec B608 # noqa: S608
     rows = surreal_db.first_result(surreal_db.run(sql, params))
     return cast(DocumentRecord, rows[0]) if rows else None
 
@@ -1011,15 +1011,26 @@ def count_documents_with_hash_excluding(file_hash: str, exclude_doc_uuid: str) -
 
         from extractor.models import SourceDocument
 
+        # Build the exclusion only from identifiers Django can actually
+        # compare: Q(uuid="5") or Q(uuid="not-a-uuid") raises ValidationError
+        # at evaluation, so each leg must be format-validated first.
+        exclude_conditions = []
         try:
-            int_id = int(exclude_doc_uuid)
-            return (
-                SourceDocument.objects.filter(file_hash=file_hash)
-                .exclude(Q(id=int_id) | Q(uuid=str(exclude_doc_uuid)))
-                .count()
-            )
+            exclude_conditions.append(Q(id=int(exclude_doc_uuid)))
         except ValueError, TypeError:
-            return SourceDocument.objects.filter(file_hash=file_hash).exclude(uuid=str(exclude_doc_uuid)).count()
+            pass
+        try:
+            uuid.UUID(str(exclude_doc_uuid))
+            exclude_conditions.append(Q(uuid=str(exclude_doc_uuid)))
+        except ValueError, TypeError, AttributeError:
+            pass
+        qs = SourceDocument.objects.filter(file_hash=file_hash)
+        if exclude_conditions:
+            combined = exclude_conditions[0]
+            for condition in exclude_conditions[1:]:
+                combined |= condition
+            qs = qs.exclude(combined)
+        return qs.count()
 
     sql = "SELECT doc_uuid FROM documents WHERE file_hash = $file_hash;"
     rows = surreal_db.first_result(surreal_db.run(sql, {"file_hash": file_hash}))
@@ -1133,6 +1144,11 @@ def delete_document_with_mirror(doc: Any, doc_uuid: str) -> None:
     doc_uuid = str(doc_uuid)
     if is_offline():
         if isinstance(doc, SourceDocument):
+            # Bulk delete hands us the ORM instance directly; mirror
+            # _delete_offline_document's chunk-store cleanup or the offline
+            # chunk index keeps serving a deleted document's embeddings.
+            for key in {doc_uuid, str(doc.uuid), str(doc.id)}:
+                surreal_offline_store.offline_chunks.pop(key, None)
             doc.delete()
         else:
             surreal_db.delete_document(doc_uuid)

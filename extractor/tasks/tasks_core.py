@@ -543,9 +543,16 @@ def _run_extraction_stage(working_path: str, document_id: str | int) -> Any:
         "cost_usd": float(Decimal(str(current_cost)) + stage1_cost),
         "status": DocumentStatus.REFINING,
     }
-    surreal_db.update_document(str(doc.get("doc_uuid")), updated_data)
+    updated = surreal_db.update_document(str(doc.get("doc_uuid")), updated_data)
     broadcast_status_change(str(doc.get("doc_uuid")), DocumentStatus.REFINING, owner_id=doc.get("uploaded_by_id"))
-    return doc
+    # Return the post-write view: ``doc`` was fetched before Stage 1 and still
+    # carries the upload-time (empty) raw_markdown, but Stage 2 consumes
+    # ``doc["raw_markdown"]`` — handing it the stale dict would refine "".
+    # A fenced-out write yields {} and falls back to the merged view; the
+    # pipeline's next check_pipeline_active fence still aborts cancelled work.
+    merged: dict[str, Any] = dict(doc)
+    merged.update(updated_data)
+    return cast(DocumentRecord, updated or merged)
 
 
 def _run_pipeline_stages(initial_doc: DocumentRecord, working_path: str, doc_uuid: str) -> bool:

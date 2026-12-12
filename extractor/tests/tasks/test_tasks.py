@@ -202,6 +202,41 @@ class ResilienceAndSafetyTestCase(TestCase):
         self.assertEqual(mock_bcast.call_args.args[1], "REFINING")
         self.assertIsNotNone(result)
 
+    @patch("extractor.tasks.tasks_core.broadcast_status_change")
+    @patch("extractor.tasks.tasks_core._acquire_stage1_raw_markdown")
+    @patch("extractor.tasks.tasks_core._get_doc_info_stage1")
+    @patch("extractor.surreal_db.update_document")
+    def test_run_stage1_online_returns_post_write_doc_for_stage2(
+        self, mock_update, mock_info, mock_acquire, mock_bcast
+    ):
+        """Stage 2 consumes ``doc["raw_markdown"]``; the dict fetched before
+        Stage 1 still holds the upload-time empty value, so the stage must
+        return the post-write row (or the merged write) — not the stale doc."""
+        from extractor.tasks import _run_extraction_stage
+        from extractor.tasks.stage_results import Stage1Result
+
+        stale_doc = {"doc_uuid": "doc-1", "raw_markdown": None, "uploaded_by_id": "u1"}
+        mock_info.return_value = (stale_doc, "doc.pdf", "doc-1")
+        mock_acquire.return_value = Stage1Result(
+            raw_markdown="# Real OCR text",
+            doc_type="PDF",
+            page_count=3,
+            cost_usd=Decimal("0.01"),
+            input_tokens=10,
+            output_tokens=5,
+        )
+        mock_update.return_value = {
+            "doc_uuid": "doc-1",
+            "raw_markdown": "# Real OCR text",
+            "status": "REFINING",
+        }
+
+        with self.settings(SURREALDB_OFFLINE=False):
+            result = _run_extraction_stage("/tmp/unused", "doc-1")
+
+        self.assertEqual(result["raw_markdown"], "# Real OCR text")
+        self.assertEqual(result["status"], "REFINING")
+
     @patch("extractor.gcs.get_gcs_bucket")
     @patch("extractor.tasks.surreal_db.get_document")
     def test_get_working_path_surreal_accepts_django_storage_object_key(self, mock_get_document, mock_get_bucket):

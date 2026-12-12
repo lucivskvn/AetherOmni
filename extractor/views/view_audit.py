@@ -168,6 +168,13 @@ def _parse_surreal_audit_log(rl, users_map, docs_map=None):
     return a
 
 
+def _audit_search_text(value: Any) -> str:
+    # SurrealDB fields are schema-less: a non-string value would make
+    # ``sq in <int>`` raise TypeError and degrade the whole page to the
+    # offline mirror — the same hazard _filter_dashboard_docs guards.
+    return str(value).lower() if value is not None else ""
+
+
 def _filter_audit_logs(logs, is_staff_or_superuser, action_filter, user_query, search_query):
     if action_filter:
         logs = [log_item for log_item in logs if normalize_audit_action(log_item.action) == action_filter]
@@ -176,7 +183,7 @@ def _filter_audit_logs(logs, is_staff_or_superuser, action_filter, user_query, s
         logs = [
             log_item
             for log_item in logs
-            if log_item.user and user_query.lower() in getattr(log_item.user, "username", "").lower()
+            if log_item.user and user_query.lower() in _audit_search_text(getattr(log_item.user, "username", ""))
         ]
 
     if search_query:
@@ -184,13 +191,13 @@ def _filter_audit_logs(logs, is_staff_or_superuser, action_filter, user_query, s
         logs = [
             log_item
             for log_item in logs
-            if sq in (log_item.details or "").lower()
-            or sq in (log_item.ip_address or "").lower()
-            or (log_item.document and sq in getattr(log_item.document, "original_filename", "").lower())
-            or (log_item.document and sq in getattr(log_item.document, "title", "").lower())
-            or (log_item.document and sq in getattr(log_item.document, "publisher", "").lower())
-            or (log_item.document and sq in getattr(log_item.document, "publication_year", "").lower())
-            or (log_item.document and sq in getattr(log_item.document, "doi", "").lower())
+            if sq in _audit_search_text(log_item.details)
+            or sq in _audit_search_text(log_item.ip_address)
+            or (log_item.document and sq in _audit_search_text(getattr(log_item.document, "original_filename", "")))
+            or (log_item.document and sq in _audit_search_text(getattr(log_item.document, "title", "")))
+            or (log_item.document and sq in _audit_search_text(getattr(log_item.document, "publisher", "")))
+            or (log_item.document and sq in _audit_search_text(getattr(log_item.document, "publication_year", "")))
+            or (log_item.document and sq in _audit_search_text(getattr(log_item.document, "doi", "")))
         ]
     return logs
 

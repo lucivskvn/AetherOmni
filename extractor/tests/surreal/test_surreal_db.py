@@ -380,6 +380,45 @@ class SurrealDBClientTestCase(TestCase):
         self.assertEqual(surreal_db.count_document_chunks(doc_uuid), 0)
         self.assertFalse(SourceDocument.objects.filter(uuid=doc_uuid).exists())
 
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_delete_document_with_mirror_orm_instance_purges_chunks(self):
+        # Offline bulk delete passes the SourceDocument ORM instance, not a
+        # dict — chunk-store entries must still be dropped or unscoped offline
+        # BM25 searches keep serving the deleted document's embeddings.
+        from extractor.models import SourceDocument
+
+        doc = SourceDocument.objects.create(
+            original_filename="mirror_test.pdf",
+            file_hash="mirror_hash_123",
+            title="Mirror Test Doc",
+        )
+        doc_uuid = str(doc.uuid)
+        chunks = [{"chunk_index": 0, "content": "Mirror offline text", "embedding": [0.0] * 768}]
+        surreal_db.recreate_chunks(doc_uuid, chunks)
+        self.assertEqual(surreal_db.count_document_chunks(doc_uuid), 1)
+
+        surreal_db.delete_document_with_mirror(doc, doc_uuid)
+        self.assertEqual(surreal_db.count_document_chunks(doc_uuid), 0)
+        self.assertFalse(SourceDocument.objects.filter(uuid=doc_uuid).exists())
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_count_documents_with_hash_excluding_offline_id_forms(self):
+        # Offline docs are addressable by int PK or UUID string; the exclude
+        # must not build a uuid lookup Django cannot evaluate ("5" is not a
+        # valid UUID and used to raise ValidationError mid-count).
+        from extractor.models import SourceDocument
+
+        doc_a = SourceDocument.objects.create(original_filename="a.pdf", file_hash="shared_hash", title="A")
+        SourceDocument.objects.create(original_filename="b.pdf", file_hash="shared_hash", title="B")
+
+        # UUID-string exclusion leaves the sibling counted.
+        self.assertEqual(surreal_db.count_documents_with_hash_excluding("shared_hash", str(doc_a.uuid)), 1)
+        # Integer-PK exclusion resolves the same row without a uuid lookup.
+        self.assertEqual(surreal_db.count_documents_with_hash_excluding("shared_hash", str(doc_a.id)), 1)
+        # Unparseable identifiers simply exclude nothing (over-count is the
+        # safe direction: the shared file is preserved, never wrongly purged).
+        self.assertEqual(surreal_db.count_documents_with_hash_excluding("shared_hash", "not-an-id"), 2)
+
     @override_settings(DEBUG=True)
     @patch("extractor.surreal_db.AsyncSurreal")
     def test_create_document_converts_datetime_strings_to_datetime_objects(self, mock_surreal):

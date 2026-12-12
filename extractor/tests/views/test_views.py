@@ -2721,6 +2721,34 @@ class ViewsExceptionPathsTestCase(TestCase):
         filtered_none = _filter_audit_logs(logs, False, "", "", "nonexistent-query")
         self.assertEqual(len(filtered_none), 0)
 
+    def test_filter_audit_logs_tolerates_non_string_document_fields(self):
+        """Schema-less Surreal rows can carry int metadata; search must coerce, not crash."""
+        from types import SimpleNamespace
+
+        from extractor.views.view_audit import _filter_audit_logs
+
+        doc = SimpleNamespace(
+            original_filename="paper.pdf",
+            title="Numeric Title",
+            publisher="",
+            publication_year=2026,
+            doi=None,
+        )
+        log1 = SimpleNamespace(
+            action="UPLOAD",
+            details="Uploaded file",
+            ip_address="127.0.0.1",
+            document=doc,
+            user=None,
+        )
+
+        filtered = _filter_audit_logs([log1], False, "", "", "2026")
+        self.assertEqual(len(filtered), 1)
+        # A non-string ip/details value must not raise either.
+        log1.ip_address = 12345
+        log1.details = None
+        self.assertEqual(_filter_audit_logs([log1], False, "", "", "nothing"), [])
+
     @patch("extractor.rag.core.stream_query_rag")
     def test_stream_query_rag_view(self, mock_stream):
         user = User.objects.create_user(username="stream_tester", password="Password123!")
