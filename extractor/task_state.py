@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from contextvars import ContextVar
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 # Task-identity fence for the document pipeline: the Cloud Task name of the
 # delivery currently executing on this worker context. SurrealDB write fences
@@ -25,9 +25,9 @@ class TaskPayload(TypedDict, total=False):
     text: str
 
 
-CLOUD_TASK_NAME = "cloud_task_name"
-CANCEL_REQUESTED = "cancel_requested"
-PENDING_OPERATION = "pending_operation"
+CLOUD_TASK_NAME: Literal["cloud_task_name"] = "cloud_task_name"
+CANCEL_REQUESTED: Literal["cancel_requested"] = "cancel_requested"
+PENDING_OPERATION: Literal["pending_operation"] = "pending_operation"
 
 # Document statuses that indicate pipeline work is still in flight; used by
 # failure paths and stale-task reaping to fence status-guarded updates.

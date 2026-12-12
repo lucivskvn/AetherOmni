@@ -510,18 +510,7 @@ def _delete_orphaned_document_blob(instance) -> None:
     try:
         from extractor import surreal_db
 
-        if is_offline():
-            still_referenced = (
-                SourceDocument.objects.filter(file_hash=instance.file_hash).exclude(pk=instance.pk).exists()
-            )
-        else:
-            rows = surreal_db.first_result(
-                surreal_db.run(
-                    "SELECT count() AS n FROM documents WHERE file_hash = $h AND doc_uuid != $u GROUP ALL;",
-                    {"h": instance.file_hash, "u": str(instance.uuid)},
-                )
-            )
-            still_referenced = bool(rows and rows[0].get("n", 0))
+        still_referenced = surreal_db.count_documents_with_hash_excluding(instance.file_hash, str(instance.uuid)) > 0
         if still_referenced:
             return
         from django.core.files.storage import default_storage

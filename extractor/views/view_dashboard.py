@@ -16,10 +16,9 @@ from django.views.decorators.cache import never_cache
 import extractor.views.view_common as view_common
 from extractor import surreal_db
 from extractor.currency import format_localized_cost, get_locale_currency_details
-from extractor.documents.document_record import DocumentRecord
+from extractor.documents.document_record import DocumentAggregatesRecord, DocumentRecord
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
-from extractor.tenant_scope import surreal_document_visibility_clause
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
@@ -27,7 +26,7 @@ SNAPSHOT_CAPPED = "snapshot_capped"
 SPEND_READ_INCOMPLETE = "spend_read_incomplete"
 
 
-def _get_unbounded_doc_aggregates(request) -> dict[str, Any]:
+def _get_unbounded_doc_aggregates(request) -> DocumentAggregatesRecord:
     """Spend/token/status aggregates over ALL scoped documents.
 
     The display snapshot is capped for page weight; stats derived from it
@@ -39,35 +38,7 @@ def _get_unbounded_doc_aggregates(request) -> dict[str, Any]:
     staff = is_staff_or_admin(user)
     actor_id = None if staff else view_common.get_request_actor_id(request)
 
-    if is_offline():
-        return _doc_aggregates_offline(actor_id)
-    return _doc_aggregates_surreal(actor_id)
-
-
-def _doc_aggregates_offline(actor_id: str | None) -> dict[str, Any]:
-    from django.db.models import Count, Sum
-
-    from extractor.models import DocumentStatus, SourceDocument
-    from extractor.tenant_scope import document_visibility_q
-
-    qs = SourceDocument.objects.all()
-    if actor_id:
-        # Match list_document_statuses scoping: own docs plus unowned ones.
-        qs = qs.filter(document_visibility_q(actor_id))
-    agg = qs.aggregate(
-        total_cost=Sum("cost_usd"),
-        total_in=Sum("input_tokens"),
-        total_out=Sum("output_tokens"),
-    )
-    pages = qs.filter(status=DocumentStatus.COMPLETED).aggregate(total=Sum("page_count"))["total"] or 0
-    status_counts = {row["status"]: row["n"] for row in qs.values("status").annotate(n=Count("id"))}
-    return {
-        "total_cost": Decimal(str(agg["total_cost"] or 0)),
-        "total_in": int(agg["total_in"] or 0),
-        "total_out": int(agg["total_out"] or 0),
-        "total_pages": int(pages),
-        "status_counts": status_counts,
-    }
+    return surreal_db.get_document_aggregates(actor_id)
 
 
 def _global_monthly_live_spend(since: datetime) -> Decimal:
@@ -86,35 +57,6 @@ def _global_monthly_live_spend(since: datetime) -> Decimal:
         agg = SourceDocument.objects.filter(updated_at__gte=since).aggregate(total=Sum("cost_usd"))
         return Decimal(str(agg["total"] or 0))
     return surreal_db.get_user_total_spend(None, since=since)
-
-
-def _doc_aggregates_surreal(actor_id: str | None) -> dict[str, Any]:
-    # Match list_document_statuses scoping: own docs plus unowned ones.
-    scope = f" WHERE {surreal_document_visibility_clause('uid')}" if actor_id else ""
-    params: dict[str, Any] = {"uid": actor_id} if actor_id else {}
-    cost_sql = (
-        "SELECT math::sum(cost_usd) AS total_cost, math::sum(input_tokens) AS tin, "  # noqa: S608 -- scope is a static clause; values are bound params
-        f"math::sum(output_tokens) AS tout FROM documents{scope} GROUP ALL;"  # nosec B608
-    )
-    cost_rows = surreal_db.first_result(surreal_db.run(cost_sql, params))
-    cost_row = cost_rows[0] if cost_rows and isinstance(cost_rows[0], dict) else {}
-    page_sql = (
-        "SELECT math::sum(page_count) AS tp FROM documents"  # noqa: S608 -- scope is a static clause; values are bound params
-        f"{scope}{' AND' if scope else ' WHERE'} status = 'COMPLETED' GROUP ALL;"  # nosec B608
-    )
-    page_rows = surreal_db.first_result(surreal_db.run(page_sql, params))
-    page_row = page_rows[0] if page_rows and isinstance(page_rows[0], dict) else {}
-    status_rows = surreal_db.first_result(
-        surreal_db.run(f"SELECT status, count() AS n FROM documents{scope} GROUP BY status;", params)  # nosec B608 # noqa: S608
-    )
-    status_counts = {str(r.get("status")): int(r.get("n") or 0) for r in (status_rows or []) if isinstance(r, dict)}
-    return {
-        "total_cost": Decimal(str(cost_row.get("total_cost") or 0)),
-        "total_in": int(cost_row.get("tin") or 0),
-        "total_out": int(cost_row.get("tout") or 0),
-        "total_pages": int(page_row.get("tp") or 0),
-        "status_counts": status_counts,
-    }
 
 
 def _nonlive_month_spend(now: datetime) -> tuple[Decimal, bool]:

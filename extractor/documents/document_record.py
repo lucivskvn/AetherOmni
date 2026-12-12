@@ -8,6 +8,7 @@ sparse and offline ORM conversions omit unset fields.
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any, TypedDict
 
 
@@ -110,6 +111,32 @@ class RagCacheRecord(TypedDict, total=False):
     created_at: Any
     expires_at: Any
     score: float
+
+
+class DocumentAggregatesRecord(TypedDict):
+    """Dashboard spend/token/page/status aggregates over a scoped document set.
+
+    Produced by ``surreal_documents.get_document_aggregates``; every key is
+    always emitted (zero/empty defaults applied).
+    """
+
+    total_cost: Decimal
+    total_in: int
+    total_out: int
+    total_pages: int
+    status_counts: dict[str, int]
+
+
+class AuditLogRecord(TypedDict, total=False):
+    """An ``audit_logs`` row (actor, action, target doc, metadata JSON, ip, timestamp)."""
+
+    id: Any
+    action: str
+    user_id: str
+    doc_uuid: str | None
+    metadata: str
+    ip_address: str
+    timestamp: Any
 
 
 class SystemSettingsRecord(TypedDict, total=False):

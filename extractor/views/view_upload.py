@@ -23,7 +23,7 @@ from extractor.documents.file_ingest import (
 )
 from extractor.models import AuditAction, DocumentStatus
 from extractor.request_utils import get_client_ip
-from extractor.task_state import IN_FLIGHT_STATUSES, PENDING_OPERATION, PROCESS_DOCUMENT_TASK
+from extractor.task_state import CANCEL_REQUESTED, IN_FLIGHT_STATUSES, PENDING_OPERATION, PROCESS_DOCUMENT_TASK
 from extractor.utils import broadcast_status_change
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
@@ -185,7 +185,7 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
             "status": DocumentStatus.PENDING,
             PENDING_OPERATION: "reembed" if pending_reembed else "",
             "error_message": "",
-            "cancel_requested": False,
+            CANCEL_REQUESTED: False,
             "retry_count": retry_cnt + 1,
         },
         allowed_statuses=[DocumentStatus.FAILED],

@@ -225,23 +225,15 @@ def _build_audit_docs_map(raw_logs):
 
 
 def _get_surreal_audit_logs(request, is_staff_or_superuser, action_filter, user_query, search_query):
-    where_clauses = []
-    params = {}
-    if not is_staff_or_superuser:
-        where_clauses.append("user_id = $user_id")
-        params["user_id"] = view_common.get_request_actor_id(request)
-    sql = "SELECT * FROM audit_logs"
-    if where_clauses:
-        sql += " WHERE " + " AND ".join(where_clauses)
+    audit_user_id = None if is_staff_or_superuser else view_common.get_request_actor_id(request)
     # Filter actions after normalizing legacy ledger values. This keeps old,
     # immutable entries discoverable while all new writes remain canonical.
     # Action/user/search predicates are applied in Python after the fetch, so
     # widen the window when filters are active — otherwise matches beyond the
     # newest rows are silently invisible (AUD-313).
     row_limit = 5000 if (action_filter or user_query or search_query) else 500
-    sql += f" ORDER BY timestamp DESC LIMIT {row_limit};"
 
-    raw_logs = surreal_db.first_result(surreal_db.run(sql, params))
+    raw_logs = surreal_db.list_audit_logs(user_id=audit_user_id, limit=row_limit)
 
     user_ids = {rl.get("user_id") for rl in raw_logs if rl.get("user_id")}
     users_map = view_common.build_users_map(user_ids, fallback_user=request.user)

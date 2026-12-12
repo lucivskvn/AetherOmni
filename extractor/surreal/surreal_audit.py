@@ -12,7 +12,9 @@ import json
 import logging
 from datetime import datetime
 from decimal import Decimal
+from typing import cast
 
+from extractor.documents.document_record import AuditLogRecord
 from extractor.surreal.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
@@ -198,6 +200,24 @@ def flush_document_cost(doc) -> bool:
     except Exception as exc:
         logger.exception("[Delete] Failed to flush cost to MonthlySpendLog in delete_document: %s", exc)
         return False
+
+
+def list_audit_logs(*, user_id: str | None = None, limit: int = 500) -> list[AuditLogRecord]:
+    """Newest-first ``audit_logs`` rows, optionally scoped to a single actor.
+
+    SurrealDB leg only — offline audit reads go through the Django ORM view
+    path, matching ``log_audit``'s offline early-return.
+    """
+    from extractor import surreal_db
+
+    sql = "SELECT * FROM audit_logs"
+    params: dict[str, str | int] = {}
+    if user_id is not None:
+        sql += " WHERE user_id = $user_id"
+        params["user_id"] = str(user_id)
+    sql += " ORDER BY timestamp DESC LIMIT $limit;"
+    params["limit"] = max(1, int(limit))
+    return cast(list[AuditLogRecord], surreal_db.first_result(surreal_db.run(sql, params)))
 
 
 def log_audit(
