@@ -528,12 +528,25 @@ steps:
             if [ "$${EXISTING_ROUTE}" = "korda-web" ]; then
               echo "Domain mapping for $${DOMAIN} is already active on korda-web."
             else
-              gcloud beta run domain-mappings create \
+              # Swallow only benign already-exists outcomes; quota, permission,
+              # invalid-domain, and mapped-elsewhere failures must fail the step.
+              if CREATE_OUT="$$(gcloud beta run domain-mappings create \
                 --domain="$${DOMAIN}" \
                 --service=korda-web \
                 --region=${_REGION} \
                 --platform=managed \
-                --quiet || echo "Domain mapping creation scheduled or already requested."
+                --quiet 2>&1)"; then
+                echo "$${CREATE_OUT}"
+              else
+                CREATE_STATUS=$$?
+                echo "$${CREATE_OUT}" >&2
+                if echo "$${CREATE_OUT}" | grep -qiE 'ALREADY_EXISTS|already exists|already been requested|already in use|already configured'; then
+                  echo "Domain mapping for $${DOMAIN} already exists or was previously requested."
+                else
+                  echo "ERROR: domain-mappings create failed for $${DOMAIN} (exit $${CREATE_STATUS})." >&2
+                  exit $${CREATE_STATUS}
+                fi
+              fi
             fi
           fi
         fi
