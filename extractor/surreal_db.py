@@ -720,8 +720,8 @@ from extractor.surreal.surreal_chunks import (  # noqa: F401
 from extractor.surreal.surreal_documents import (  # noqa: F401
     claim_document_for_processing,
     claim_document_for_reembedding,
-    count_documents_by_file_hash,
-    count_documents_with_hash_excluding,
+    count_documents_by_file_path,
+    count_documents_with_path_excluding,
     create_document,
     delete_document,
     delete_document_with_mirror,

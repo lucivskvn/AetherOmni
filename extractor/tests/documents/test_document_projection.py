@@ -85,6 +85,11 @@ class BuildSyntheticSurrealDocTests(SimpleTestCase):
         doc = self._doc(cost_usd=None)
         self.assertEqual(doc.cost_usd, Decimal("0"))
 
+    def test_none_retry_count_defaults_zero(self):
+        """Legacy rows hold retry_count=NONE; arithmetic on it must not 500."""
+        self.assertEqual(self._doc(retry_count=None).retry_count, 0)
+        self.assertEqual(self._doc().retry_count, 0)
+
     def test_missing_timestamps_get_epoch_sentinel(self):
         doc = self._doc()
         self.assertEqual(doc.created_at.year, 1970)

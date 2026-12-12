@@ -45,6 +45,18 @@ def _get_cached_realtime_pricing(cache) -> dict[str, dict[str, Decimal]] | None:
             }
         except (ArithmeticError, KeyError, ValueError, TypeError, AttributeError) as e:
             logger.exception("[Pricing API] Error parsing cached pricing values: %s. Clearing cache.", e)
+            # The malformed payload is falsy-safe but stays cached for 24h and
+            # re-logs on every call; drop both legs so the next fetch can heal.
+            try:
+                cache.delete("realtime_model_pricing")
+            except Exception:
+                logger.debug("[Pricing API] Failed to delete malformed Django cache entry.", exc_info=True)
+            try:
+                from extractor import surreal_db
+
+                surreal_db.kv_cache_delete("realtime_model_pricing")
+            except Exception:
+                logger.debug("[Pricing API] Failed to delete malformed SurrealDB cache entry.", exc_info=True)
 
     return None
 
@@ -110,25 +122,32 @@ def fetch_realtime_model_pricing() -> dict[str, dict[str, Decimal]] | None:
         response = httpx.get("https://openrouter.ai/api/v1/models", headers=headers, timeout=5.0, verify=True)
         if response.status_code == 200:
             pricing_map = _parse_openrouter_pricing_response(response.json())
-            try:
-                from extractor import surreal_db
+            if pricing_map:
+                try:
+                    from extractor import surreal_db
 
-                surreal_db.kv_cache_set("realtime_model_pricing", pricing_map, ttl_seconds=86400)
-            except (RuntimeError, ValueError, KeyError, AttributeError) as exc:
-                logger.debug("[Pricing API] Failed to write cache: %s", exc)
+                    surreal_db.kv_cache_set("realtime_model_pricing", pricing_map, ttl_seconds=86400)
+                except (RuntimeError, ValueError, KeyError, AttributeError) as exc:
+                    logger.debug("[Pricing API] Failed to write cache: %s", exc)
 
-            cache.set("realtime_model_pricing", pricing_map, 86400)
-            return {
-                k: {
-                    "prompt": Decimal(v["prompt"]),
-                    "completion": Decimal(v["completion"]),
+                cache.set("realtime_model_pricing", pricing_map, 86400)
+                return {
+                    k: {
+                        "prompt": Decimal(v["prompt"]),
+                        "completion": Decimal(v["completion"]),
+                    }
+                    for k, v in pricing_map.items()
                 }
-                for k, v in pricing_map.items()
-            }
-        # Non-200 responses (429/5xx) are as unavailable as transport errors:
-        # without arming the negative cache every cost calculation would block
-        # on a fresh 5s request while the endpoint stays degraded.
-        logger.warning("[Pricing API] OpenRouter pricing endpoint returned HTTP %s.", response.status_code)
+            # An empty-but-200 payload is as unusable as an error: {} is falsy
+            # so it would never hit the cache reads below, and without arming
+            # the negative cache every cost calculation would block on a fresh
+            # 5s request while the endpoint stays degraded.
+            logger.warning("[Pricing API] OpenRouter pricing endpoint returned no usable model rates.")
+        else:
+            # Non-200 responses (429/5xx) are as unavailable as transport errors:
+            # without arming the negative cache every cost calculation would block
+            # on a fresh 5s request while the endpoint stays degraded.
+            logger.warning("[Pricing API] OpenRouter pricing endpoint returned HTTP %s.", response.status_code)
         _pricing_fetch_failed_at = time.time()
     except (httpx.HTTPError, httpx.InvalidURL, ArithmeticError, ValueError, TypeError, KeyError, OSError) as exc:
         logger.exception("[Pricing API] Failed to fetch real-time model pricing: %s. Falling back.", exc)

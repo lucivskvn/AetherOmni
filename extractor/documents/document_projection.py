@@ -104,6 +104,13 @@ def get_offline_surreal_doc(doc_uuid: str | None) -> SourceDocument | None:
         return None
 
 
+def _coerce_retry_count(value: Any) -> int:
+    """Legacy rows hold retry_count=NONE; int comparisons must never see None."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return value
+
+
 def build_synthetic_surreal_doc(raw_doc: DocumentRecord, users_map: dict[str, Any] | None = None) -> SimpleNamespace:
     from extractor.models import SourceDocument
 
@@ -134,7 +141,7 @@ def build_synthetic_surreal_doc(raw_doc: DocumentRecord, users_map: dict[str, An
     doc_obj.license_type = raw_doc.get("license_type") or ""
     doc_obj.doi = raw_doc.get("doi") or ""
     doc_obj.error_message = raw_doc.get("error_message")
-    doc_obj.retry_count = raw_doc.get("retry_count", 0)
+    doc_obj.retry_count = _coerce_retry_count(raw_doc.get("retry_count"))
 
     # Missing/corrupt timestamps surface as the epoch sentinel rather than
     # "now" so they cannot be misattributed to the current budget month.

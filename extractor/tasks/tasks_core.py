@@ -769,9 +769,20 @@ def reembed_edited_document_task(payload: TaskPayload) -> None:
         if final_page_count < 0:
             return
 
-        surreal_db.update_document(
-            doc_uuid, {"page_count": final_page_count, "status": DocumentStatus.COMPLETED, PENDING_OPERATION: ""}
+        # CAS on the claimed EMBEDDING state: a cancel/delete landing between
+        # chunk replacement and this write must not be flapped to COMPLETED —
+        # the same guard the failure-restore path below already uses. Legacy
+        # deliveries without a task identity get no fence from update_document.
+        completed = surreal_db.update_document_cas(
+            doc_uuid,
+            {"page_count": final_page_count, "status": DocumentStatus.COMPLETED, PENDING_OPERATION: ""},
+            allowed_statuses=[DocumentStatus.EMBEDDING],
         )
+        if completed is None:
+            logger.info(
+                "[Worker] Re-embed completion write rejected for %s; document left EMBEDDING concurrently.", doc_uuid
+            )
+            return
         logger.info("[Worker] Re-embedding successful for Document UUID: %s!", doc_uuid)
         uploaded_by_id = doc.get("uploaded_by_id")
         user = resolve_user_by_id(uploaded_by_id)

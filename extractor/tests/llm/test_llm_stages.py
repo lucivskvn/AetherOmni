@@ -69,6 +69,13 @@ class NormalizeAnchorEntryTests(SimpleTestCase):
         self.assertAlmostEqual(result["start_sec"], 1.5)
         self.assertIsNone(result["end_sec"])
 
+    def test_non_finite_seconds_coerced_to_none(self):
+        # json.loads admits 1e999 -> inf and the NaN/Infinity literals; a
+        # non-finite timestamp must not reach schemafull anchor writes.
+        result = llm_stages._normalize_anchor_entry({"quote": "q", "start_sec": "nan", "end_sec": "inf"})
+        self.assertIsNone(result["start_sec"])
+        self.assertIsNone(result["end_sec"])
+
 
 class ParseAnchorExtractionResponseTests(SimpleTestCase):
     def _response(self, payload, usage=None):

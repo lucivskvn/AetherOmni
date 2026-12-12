@@ -166,6 +166,21 @@ class ProvenanceIngestTests(TestCase):
         self.assertEqual(compiler.format_anchor_coord({"start_sec": True}), "loc:unindexed")
         self.assertEqual(compiler.format_anchor_coord({}), "loc:unindexed")
 
+    def test_multiline_quote_stays_inside_evidence_list_item(self):
+        # A bare "\n> " continuation would restart the blockquote at column 0
+        # and break the evidence lines out of the bullet list.
+        from extractor.documents.compiler import _render_crystal_section
+
+        section = _render_crystal_section(
+            {
+                "title": "C",
+                "summary": "s",
+                "anchors": [{"source_id": "src-1", "quote": "line one\nline two", "page_num": 1}],
+            }
+        )
+        self.assertIn("  > line one\n  > line two", section)
+        self.assertNotIn("\n> line two", section)
+
     def test_format_anchor_coord_rejects_nonfinite_timestamps(self):
         # float() accepts "nan"/"inf"/overflow strings; they are not valid
         # seconds and must not leak into citation coordinates.

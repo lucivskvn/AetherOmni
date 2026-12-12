@@ -352,40 +352,57 @@ class MonthlySpendLog(models.Model):
         from decimal import Decimal as D
 
         if not is_offline():
-            import json
-
-            from extractor import surreal_db
-
-            total = D("0.0")
-            complete = True
-            # Legacy KV aggregate is frozen at cutover; new spend appends to
-            # monthly_spend_ledger, so summing both never double-counts.
-            key = f"monthly_spend_log:{year}:{month}"
-            try:
-                existing = surreal_db.kv_cache_get(key)
-                if existing:
-                    data = json.loads(existing) if isinstance(existing, str) else existing
-                    total += D(str(data.get("accumulated_cost_usd", 0.0)))
-            except Exception as exc:
-                complete = False
-                logger.warning("[SurrealDB] Failed to read cost from KV cache monthly log: %s", exc)
-            try:
-                ledger = surreal_db.monthly_spend_ledger_total(year, month)
-            except Exception as exc:
-                complete = False
-                ledger = None
-                logger.warning("[SurrealDB] Failed to read monthly spend ledger total: %s", exc)
-            if ledger is None:
-                complete = False
-            else:
-                total += D(str(ledger.get("cost_usd", 0.0)))
-            return total, complete
+            return cls._surreal_month_total(year, month)
 
         try:
             row = cls.objects.filter(year=year, month=month).first()
             return (row.accumulated_cost_usd if row else D("0.0")), True
         except Exception:  # pragma: no cover — handles pre-migration state
             return D("0.0"), False
+
+    @staticmethod
+    def _surreal_month_total(year: int, month: int) -> tuple[Decimal, bool]:
+        """Return ``(total, complete)`` summed across production spend backends.
+
+        The legacy KV aggregate is frozen at cutover while new spend appends to
+        monthly_spend_ledger, so summing both never double-counts. Any leg that
+        cannot be read — or yields a malformed payload — marks the total
+        incomplete so enforcement callers fail closed.
+        """
+        import json
+        from decimal import Decimal as D
+
+        from extractor import surreal_db
+
+        total = D("0.0")
+        complete = True
+        key = f"monthly_spend_log:{year}:{month}"
+        try:
+            existing = surreal_db.kv_cache_get(key)
+            if existing:
+                data = json.loads(existing) if isinstance(existing, str) else existing
+                total += D(str(data.get("accumulated_cost_usd", 0.0)))
+        except Exception as exc:
+            complete = False
+            logger.warning("[SurrealDB] Failed to read cost from KV cache monthly log: %s", exc)
+        try:
+            ledger = surreal_db.monthly_spend_ledger_total(year, month)
+        except Exception as exc:
+            complete = False
+            ledger = None
+            logger.warning("[SurrealDB] Failed to read monthly spend ledger total: %s", exc)
+        if ledger is None:
+            complete = False
+        else:
+            try:
+                # `or 0.0` covers a present-but-null cost_usd; any other
+                # malformed payload must fail closed via complete=False
+                # rather than raise and 500 the budget check.
+                total += D(str(ledger.get("cost_usd") or 0.0))
+            except Exception as exc:
+                complete = False
+                logger.warning("[SurrealDB] Malformed monthly spend ledger total: %s", exc)
+        return total, complete
 
 
 # ── Signal Receivers for Auth Event Auditing ──────────────────────────────────
