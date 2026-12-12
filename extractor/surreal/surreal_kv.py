@@ -67,7 +67,7 @@ def kv_cache_set(key: str, value: Any, *, ttl_seconds: int | None = None) -> Non
         # json.dumps inside the try: a non-serializable value must degrade to
         # a skipped cache write, not propagate to callers (AUD-373).
         json_value = json.dumps(value)
-        surreal_db.run(
+        res = surreal_db.run(
             sql,
             {
                 "cache_key": key,
@@ -75,6 +75,9 @@ def kv_cache_set(key: str, value: Any, *, ttl_seconds: int | None = None) -> Non
                 "expires_at": expires_at_val,
             },
         )
+        # ERR entries return without raising; surface them so the best-effort
+        # handler below logs the skipped write instead of staying silent.
+        surreal_db.check_surreal_error(res)
     except Exception as exc:
         # Cache writes are best-effort: a same-key race losing the UNIQUE
         # constraint must not propagate to callers (AUD-328).

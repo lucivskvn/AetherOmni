@@ -83,6 +83,13 @@ class RagCacheCrudTests(SimpleTestCase):
         self.assertGreaterEqual(expires, before + timedelta(seconds=55))
         self.assertLessEqual(expires, datetime.now(UTC) + timedelta(seconds=65))
 
+    @patch("extractor.surreal_db.run", return_value=[{"status": "ERR", "detail": "rejected"}])
+    def test_err_entry_raises(self, _mock_run):
+        # Statement-level ERR results do not raise from run(); the cache
+        # write must surface them so callers can log the skipped entry.
+        with self.assertRaises(RuntimeError):
+            surreal_cache.upsert_rag_cache("user-1", "q", [0.1], "a", ["d"])
+
     @patch("extractor.surreal_db.check_surreal_error")
     @patch("extractor.surreal_db.run")
     def test_purge_all_deletes_table(self, mock_run, _mock_check):

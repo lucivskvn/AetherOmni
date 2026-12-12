@@ -1509,7 +1509,10 @@ class UserIsolationDashboardAndRAGTestCase(TestCase):
         self.assertIn(self.doc_a.id, doc_ids)
         self.assertIn(self.doc_system.id, doc_ids)
         self.assertNotIn(self.doc_b.id, doc_ids)
-        self.assertEqual(data["stats"]["monthly_spent"], 0.03)
+        # monthly_spent feeds the global budget cap: it sums live spend across
+        # ALL documents (0.02 + 0.05 + 0.01 = 0.08), matching the worker gate
+        # and is_budget_exceeded — not the actor-scoped display aggregates.
+        self.assertEqual(data["stats"]["monthly_spent"], 0.08)
 
     @patch("extractor.rag.core.generate_llm_content_unified")
     @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")

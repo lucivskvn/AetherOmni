@@ -156,6 +156,39 @@ class DashboardReliabilityTests(TestCase):
         self.assertFalse(stats["spend_read_incomplete"])
         self.assertTrue(stats["budget_exceeded"])
 
+    def test_dashboard_monthly_spend_uses_global_live_total(self):
+        """The budget card must mirror global enforcement: live spend is summed
+        across ALL documents (user_id=None), not the actor-scoped aggregate,
+        or budget_exceeded diverges from the worker gate and pre-check."""
+        from extractor.views import view_dashboard
+
+        request = RequestFactory().get("/dashboard/")
+        request.user = self.user
+        request.session = {}
+        agg = {
+            "total_cost": Decimal("0"),
+            "total_in": 0,
+            "total_out": 0,
+            "total_pages": 0,
+            "status_counts": {},
+        }
+        with (
+            patch("extractor.views.view_dashboard.is_offline", return_value=False),
+            patch("extractor.views.view_dashboard._get_unbounded_doc_aggregates", return_value=agg),
+            patch(
+                "extractor.models.MonthlySpendLog.total_for_month_detail",
+                return_value=(Decimal("0"), True),
+            ),
+            patch("extractor.surreal_db.list_document_statuses", return_value=[]),
+            patch("extractor.surreal_db.get_user_total_spend", return_value=Decimal("7.5")) as mock_spend,
+            patch("extractor.surreal_db.deleted_document_spend_total", return_value=0.0),
+            patch("extractor.surreal_db.get_system_settings", return_value={"monthly_budget_usd": 10.0}),
+        ):
+            stats = view_dashboard._get_dashboard_stats(request)
+        mock_spend.assert_called_once()
+        self.assertIsNone(mock_spend.call_args[0][0])
+        self.assertEqual(stats["monthly_spent"], Decimal("7.5"))
+
     def test_total_for_month_detail_reports_ledger_leg_completeness(self):
         from extractor.models import MonthlySpendLog
 

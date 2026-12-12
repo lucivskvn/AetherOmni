@@ -27,7 +27,7 @@ SNAPSHOT_CAPPED = "snapshot_capped"
 SPEND_READ_INCOMPLETE = "spend_read_incomplete"
 
 
-def _get_unbounded_doc_aggregates(request, since: datetime | None = None) -> dict[str, Any]:
+def _get_unbounded_doc_aggregates(request) -> dict[str, Any]:
     """Spend/token/status aggregates over ALL scoped documents.
 
     The display snapshot is capped for page weight; stats derived from it
@@ -40,11 +40,11 @@ def _get_unbounded_doc_aggregates(request, since: datetime | None = None) -> dic
     actor_id = None if staff else view_common.get_request_actor_id(request)
 
     if is_offline():
-        return _doc_aggregates_offline(actor_id, since)
-    return _doc_aggregates_surreal(actor_id, since)
+        return _doc_aggregates_offline(actor_id)
+    return _doc_aggregates_surreal(actor_id)
 
 
-def _doc_aggregates_offline(actor_id: str | None, since: datetime | None) -> dict[str, Any]:
+def _doc_aggregates_offline(actor_id: str | None) -> dict[str, Any]:
     from django.db.models import Count, Sum
 
     from extractor.models import DocumentStatus, SourceDocument
@@ -59,7 +59,6 @@ def _doc_aggregates_offline(actor_id: str | None, since: datetime | None) -> dic
         total_in=Sum("input_tokens"),
         total_out=Sum("output_tokens"),
     )
-    monthly_cost = qs.filter(updated_at__gte=since).aggregate(total=Sum("cost_usd"))["total"] if since else None
     pages = qs.filter(status=DocumentStatus.COMPLETED).aggregate(total=Sum("page_count"))["total"] or 0
     status_counts = {row["status"]: row["n"] for row in qs.values("status").annotate(n=Count("id"))}
     return {
@@ -68,11 +67,28 @@ def _doc_aggregates_offline(actor_id: str | None, since: datetime | None) -> dic
         "total_out": int(agg["total_out"] or 0),
         "total_pages": int(pages),
         "status_counts": status_counts,
-        "monthly_cost": Decimal(str(monthly_cost or 0)),
     }
 
 
-def _doc_aggregates_surreal(actor_id: str | None, since: datetime | None) -> dict[str, Any]:
+def _global_monthly_live_spend(since: datetime) -> Decimal:
+    """Live-document spend across ALL documents for the monthly budget card.
+
+    The worker gate and the ``is_budget_exceeded`` pre-check sum spend
+    globally against the single system cap; an actor-scoped figure would
+    under-report and show ``budget_exceeded=False`` while enforcement
+    rejects work — the same divergence view_guards fixed in AUD-402.
+    """
+    if is_offline():
+        from django.db.models import Sum
+
+        from extractor.models import SourceDocument
+
+        agg = SourceDocument.objects.filter(updated_at__gte=since).aggregate(total=Sum("cost_usd"))
+        return Decimal(str(agg["total"] or 0))
+    return surreal_db.get_user_total_spend(None, since=since)
+
+
+def _doc_aggregates_surreal(actor_id: str | None) -> dict[str, Any]:
     # Match list_document_statuses scoping: own docs plus unowned ones.
     scope = f" WHERE {surreal_document_visibility_clause('uid')}" if actor_id else ""
     params: dict[str, Any] = {"uid": actor_id} if actor_id else {}
@@ -82,7 +98,6 @@ def _doc_aggregates_surreal(actor_id: str | None, since: datetime | None) -> dic
     )
     cost_rows = surreal_db.first_result(surreal_db.run(cost_sql, params))
     cost_row = cost_rows[0] if cost_rows and isinstance(cost_rows[0], dict) else {}
-    monthly_cost = _surreal_monthly_cost(scope, params, since)
     page_sql = (
         "SELECT math::sum(page_count) AS tp FROM documents"  # noqa: S608 -- scope is a static clause; values are bound params
         f"{scope}{' AND' if scope else ' WHERE'} status = 'COMPLETED' GROUP ALL;"  # nosec B608
@@ -99,20 +114,7 @@ def _doc_aggregates_surreal(actor_id: str | None, since: datetime | None) -> dic
         "total_out": int(cost_row.get("tout") or 0),
         "total_pages": int(page_row.get("tp") or 0),
         "status_counts": status_counts,
-        "monthly_cost": monthly_cost,
     }
-
-
-def _surreal_monthly_cost(scope: str, params: dict, since: datetime | None) -> Decimal:
-    if since is None:
-        return Decimal(0)
-    month_sql = (
-        "SELECT math::sum(cost_usd) AS mc FROM documents"  # noqa: S608 -- scope is a static clause; values are bound params
-        f"{scope}{' AND' if scope else ' WHERE'} updated_at >= type::datetime($since) GROUP ALL;"  # nosec B608
-    )
-    month_rows = surreal_db.first_result(surreal_db.run(month_sql, {**params, "since": since.isoformat()}))
-    month_row = month_rows[0] if month_rows and isinstance(month_rows[0], dict) else {}
-    return Decimal(str(month_row.get("mc") or 0))
 
 
 def _nonlive_month_spend(now: datetime) -> tuple[Decimal, bool]:
@@ -168,10 +170,11 @@ def _get_dashboard_stats(request, document_limit: int | None = None):
     # Unbounded aggregates: the display snapshot may be capped, but spend,
     # tokens, status counts, and pages must reflect every scoped document so
     # the page agrees with the worker budget gate and the status API (AUD-342).
-    # monthly_cost uses the same scope as the snapshot (own docs plus unowned),
-    # matching the pre-AUD-342 accounting that included unowned documents.
-    agg = _get_unbounded_doc_aggregates(request, since=first_of_month)
-    monthly_live = agg["monthly_cost"]
+    agg = _get_unbounded_doc_aggregates(request)
+    # The budget card mirrors global enforcement: the worker gate and the
+    # is_budget_exceeded pre-check sum live spend across ALL documents, so a
+    # per-actor figure would under-report and disagree with them (AUD-402).
+    monthly_live = _global_monthly_live_spend(first_of_month)
 
     # Add cost of documents that were deleted this month. Offline mode flushes
     # deleted spend into MonthlySpendLog at delete time; production keeps it in

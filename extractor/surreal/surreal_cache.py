@@ -50,7 +50,7 @@ def upsert_rag_cache(
         "  expires_at: $expires_at"
         "};"
     )
-    surreal_db.run(
+    res = surreal_db.run(
         sql,
         {
             "user_id": user_id,
@@ -61,6 +61,7 @@ def upsert_rag_cache(
             "expires_at": expires_at_val,
         },
     )
+    surreal_db.check_surreal_error(res)
 
 
 def search_rag_cache_hnsw(

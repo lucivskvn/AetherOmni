@@ -64,6 +64,14 @@ class KvCacheSetTests(SimpleTestCase):
         # AUD-373/AUD-328: cache writes degrade silently.
         surreal_kv.kv_cache_set("k", "v")
 
+    @patch("extractor.surreal.surreal_kv.logger")
+    @patch("extractor.surreal_db.run", return_value=[{"status": "ERR", "detail": "rejected"}])
+    def test_err_entry_degrades_to_logged_skip(self, _mock_run, mock_logger):
+        # ERR entries return without raising; they must still reach the
+        # best-effort handler so the skipped write is logged, not silent.
+        surreal_kv.kv_cache_set("k", "v")
+        mock_logger.debug.assert_called()
+
     @patch("extractor.surreal_db.run")
     def test_non_serializable_value_swallowed(self, mock_run):
         surreal_kv.kv_cache_set("k", object())
