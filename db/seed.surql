@@ -1,18 +1,21 @@
 -- ============================================================
 -- KORDA — SurrealDB Seed Data (dev/test only)
--- Apply AFTER schema.surql:
---   surreal import --conn $SURREAL_URL --user <user> --pass <pass> \
---     --ns korda --db extractor db/seed.surql
+-- Apply AFTER schema.surql via the /sql endpoint (same path as
+-- scripts/init_surreal.py; `surreal import` requires a leading
+-- OPTION IMPORT; directive this file does not carry):
+--   curl -fsS -X POST "http://localhost:8001/sql" \
+--     -H "surreal-ns: korda" -H "surreal-db: extractor" \
+--     -H "Accept: application/json" -H "Content-Type: text/plain" \
+--     -u "root:root" --data-binary @db/seed.surql
 --
 -- Covers the spec surface: media provenance (pdf page + video
 -- timestamps), typed RELATE edges, FSRS exam items, and attempts.
 -- Embeddings are intentionally omitted (option fields) — run the
 -- ingestion pipeline to populate real vectors.
 --
--- NOTE: `surreal import` runs under OPTION IMPORT, which skips field
--- DEFAULT processing — so every typed/defaulted field used by events
--- or ordering (fsrs_*, created_at, submitted_at, gcs_status, ...) is
--- set explicitly below.
+-- NOTE: typed/defaulted fields used by events or ordering (fsrs_*,
+-- created_at, submitted_at, gcs_status, ...) are set explicitly below
+-- so seed rows stay self-contained regardless of schema default drift.
 -- ============================================================
 
 LET $owner = "00000000-0000-4000-8000-0000000000aa";

@@ -416,15 +416,31 @@ merge while unresolved scanner or review threads remain.
 
 The container entrypoint applies `schema.surql` automatically through
 `scripts/init_surreal.py`, which also defines the `korda` namespace and
-`extractor` database idempotently. For a manual bootstrap, ensure that
-namespace and database exist, then import the file:
+`extractor` database idempotently. Do not apply the file with
+`surreal import`: SurrealDB v3 requires a leading `OPTION IMPORT;`
+directive for the `/import` endpoint, and `schema.surql` omits it on
+purpose — import semantics skip the field `DEFAULT` clauses and
+`DEFINE EVENT` side effects the schema relies on. For a manual bootstrap,
+ensure that namespace and database exist, then POST the file to the `/sql`
+endpoint exactly as `init_surreal.py` does, deriving the REST origin from
+`SURREAL_URL` (`wss://` maps to `https://`; the local docker-compose
+stack already serves plain HTTP on `127.0.0.1:8001`, so that origin can
+be used directly):
 
 ```bash
-surreal import --conn "$SURREAL_URL" \
-  --user "$SURREAL_USER" --pass "$SURREAL_PASS" \
-  --ns "${SURREAL_NS:-korda}" --db "${SURREAL_DB:-extractor}" \
-  schema.surql
+SURREAL_REST="${SURREAL_URL%/rpc}"; SURREAL_REST="${SURREAL_REST%/}"
+SURREAL_REST="$(printf '%s' "$SURREAL_REST" | sed 's|^wss://|https://|')"
+curl -fsS -X POST "${SURREAL_REST}/sql" \
+  -H "surreal-ns: ${SURREAL_NS:-korda}" \
+  -H "surreal-db: ${SURREAL_DB:-extractor}" \
+  -H "Accept: application/json" \
+  -H "Content-Type: text/plain" \
+  -u "${SURREAL_USER}:${SURREAL_PASS}" \
+  --data-binary @schema.surql
 ```
+
+`/sql` returns HTTP 200 with a per-statement JSON array; scan the response
+for `"status":"ERR"` entries before treating the bootstrap as complete.
 
 Do not copy schema statements from this guide: an embedded snapshot previously
 drifted behind `schema.surql` and omitted the spend-ledger, provenance, and

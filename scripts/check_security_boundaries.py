@@ -32,7 +32,10 @@ def read(rel: str) -> str:
     if not path.is_file():
         FAILURES.append(f"missing file: {rel}")
         return ""
-    return path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8")
+    # Drop full-line comments so a commented-out control cannot satisfy a
+    # presence assertion. YAML, Python, and shell configs all share `#`.
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
 
 
 def main() -> int:

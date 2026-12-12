@@ -8,8 +8,8 @@ managed by Django's ORM + pgvector. These are replaced by SurrealDB's
 Also removes the pgvector HNSW index extension that was created in 0003.
 
 This migration is irreversible — apply only after the SurrealDB schema
-has been initialised via:
-    surreal import schema.surql
+has been initialised (scripts/init_surreal.py applies schema.surql via
+the /sql endpoint at container startup).
 
 Dependencies: [('extractor', '0010_ragquerycache')]
 """

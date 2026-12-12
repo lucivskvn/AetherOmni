@@ -387,7 +387,7 @@ echo -e "\n${YELLOW}[Schema Audit] Verifying YAML & Configuration File Structure
 if command -v yamllint &> /dev/null; then
     yamllint bandit.yaml docker-compose.yml
     yamllint -d "{extends: default, rules: {line-length: {max: 180}, document-start: disable, comments: disable, truthy: disable, indentation: disable}}" \
-        docker-compose.yml bandit.yaml sgconfig.yml .agents/rules/no-eval.yml .github/workflows/ci.yml .markdownlint.json infra/gcp/service.yaml infra/gcp/service-worker.yaml infra/gcp/cloudbuild.yaml infra/pulumi/esc/korda-base.yaml
+        docker-compose.yml bandit.yaml sgconfig.yml .agents/rules/no-eval.yml .github/workflows/*.yml .github/dependabot.yml .markdownlint.json infra/gcp/service.yaml infra/gcp/service-worker.yaml infra/gcp/cloudbuild.yaml infra/pulumi/esc/korda-base.yaml
     echo -e "${GREEN}✓ Configuration schemas and YAML structures verified successfully.${NC}"
 else
     echo -e "${RED}✗ yamllint is required for configuration validation.${NC}" >&2

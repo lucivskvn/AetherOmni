@@ -1,13 +1,12 @@
 -- ============================================================
 -- KORDA — SurrealDB Schema (v3.x compatible)
--- Apply with:  surreal import --conn $SURREAL_URL \
---              --user <user> --pass <pass> --ns korda --db extractor \
---              schema.surql
---
--- For local dev (docker-compose):
---              surreal import --conn http://localhost:8001 \
---              --user root --pass root --ns korda --db extractor \
---              schema.surql
+-- Applied automatically at container startup by scripts/init_surreal.py
+-- through the /sql endpoint. For a manual bootstrap, POST this file to
+-- <rest-origin>/sql with surreal-ns/surreal-db headers — do NOT use
+-- `surreal import`: SurrealDB v3 requires a leading `OPTION IMPORT;`
+-- directive for /import, and import semantics skip the field DEFAULT
+-- clauses and DEFINE EVENT side effects this schema relies on.
+-- See docs/gcp_deployment_guide.md for the exact curl invocation.
 -- ============================================================
 
 -- Shared BM25 analyzer for all full-text indexes (chunks, anchor,
