@@ -57,6 +57,10 @@ DEFINE INDEX IF NOT EXISTS idx_documents_hash ON documents FIELDS file_hash;
 DEFINE INDEX IF NOT EXISTS idx_documents_status ON documents FIELDS status;
 DEFINE INDEX IF NOT EXISTS idx_documents_user   ON documents FIELDS uploaded_by_id;
 DEFINE INDEX IF NOT EXISTS idx_documents_created ON documents FIELDS created_at;
+-- Path-keyed dedup refcounting (delete/bulk-delete/expiry sweep) filters on
+-- the storage path; without this every refcount is a full table scan.
+DEFINE INDEX IF NOT EXISTS idx_documents_file ON documents FIELDS file;
+DEFINE INDEX IF NOT EXISTS idx_documents_expires ON documents FIELDS expires_at;
 
 -- ── 2. chunks ─────────────────────────────────────────────────
 -- Vector store for all document text chunks.
@@ -403,6 +407,9 @@ DEFINE FIELD IF NOT EXISTS submitted_at    ON attempt TYPE datetime DEFAULT time
 DEFINE INDEX IF NOT EXISTS idx_attempt_id           ON attempt FIELDS attempt_id UNIQUE;
 DEFINE INDEX IF NOT EXISTS idx_attempt_session      ON attempt FIELDS session_id, owner_id;
 DEFINE INDEX IF NOT EXISTS idx_attempt_session_item ON attempt FIELDS session_id, item_id, owner_id UNIQUE;
+-- Rating updates look up the latest attempt by (owner_id, item_id) ordered by
+-- submitted_at; the session-keyed indexes cannot serve that prefix.
+DEFINE INDEX IF NOT EXISTS idx_attempt_owner_item   ON attempt FIELDS owner_id, item_id, submitted_at;
 
 -- Auto-update FSRS stability, difficulty, and next due date when an attempt is recorded or self-rated.
 -- Computes from pre_stability / pre_difficulty when present so UPDATE self-ratings remain idempotent.
