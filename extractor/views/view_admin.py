@@ -12,6 +12,7 @@ from django.shortcuts import redirect
 from django.views import View
 
 import extractor.views.view_common as view_common
+from core.settings import is_shared_service_wildcard
 from extractor import surreal_db
 from extractor.models import AuditAction
 from extractor.request_utils import is_superuser_only
@@ -48,7 +49,12 @@ class SaveSettingsView(LoginRequiredMixin, UserPassesTestMixin, View):
 
     @staticmethod
     def _invalid_csrf_origins(csrf_trusted_origins: str) -> list[str]:
-        """Return origin entries that are not bare HTTPS origins."""
+        """Return origin entries the middleware would ignore at consumption time.
+
+        Mirrors DynamicCsrfTrustedOriginsMiddleware: bare HTTPS origins only,
+        and shared-service wildcards (*.run.app, *.cloudflareaccess.com) are
+        rejected up front instead of being persisted and silently dropped.
+        """
         raw_entries = [
             entry.strip() for line in csrf_trusted_origins.splitlines() for entry in line.split(",") if entry.strip()
         ]
@@ -63,6 +69,7 @@ class SaveSettingsView(LoginRequiredMixin, UserPassesTestMixin, View):
                 or parsed.query
                 or parsed.fragment
                 or parsed.path
+                or is_shared_service_wildcard(origin)
             ):
                 bad.append(origin)
         return bad
