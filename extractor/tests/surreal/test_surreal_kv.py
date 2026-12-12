@@ -136,6 +136,9 @@ class KvCacheDeleteIfValueTests(SimpleTestCase):
         self.assertTrue(surreal_kv.kv_cache_delete_if_value("k", "tok-1"))
         sql, params = mock_run.call_args[0]
         self.assertIn("cache_value = $cache_value", sql)
+        # Bare DELETE can return an empty result on SurrealDB 3.x; RETURN
+        # BEFORE makes the deleted-row boolean contract explicit.
+        self.assertIn("RETURN BEFORE", sql)
         self.assertEqual(params["cache_key"], "k")
         self.assertEqual(params["cache_value"], json.dumps("tok-1"))
 

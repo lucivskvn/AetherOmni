@@ -1,6 +1,7 @@
 """Regression coverage for cancellation, durable delivery, and complete UI snapshots."""
 
 import json
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from decimal import Decimal
@@ -176,6 +177,28 @@ class DashboardReliabilityTests(TestCase):
         self.assertEqual(total, Decimal("0.0"))
         self.assertFalse(complete)
 
+    def test_total_for_month_detail_offline_read_failure_is_incomplete(self):
+        """A failed ORM spend read must not report a verified zero total."""
+        from extractor.models import MonthlySpendLog
+
+        with (
+            patch("extractor.models.is_offline", return_value=True),
+            patch("extractor.models.MonthlySpendLog.objects") as mock_objects,
+        ):
+            mock_objects.filter.side_effect = OperationalError("db down")
+            total, complete = MonthlySpendLog.total_for_month_detail(2026, 1)
+        self.assertEqual(total, Decimal("0.0"))
+        self.assertFalse(complete)
+
+        with (
+            patch("extractor.models.is_offline", return_value=True),
+            patch("extractor.models.MonthlySpendLog.objects") as mock_objects,
+        ):
+            mock_objects.filter.return_value.first.return_value = None
+            total, complete = MonthlySpendLog.total_for_month_detail(2026, 1)
+        self.assertEqual(total, Decimal("0.0"))
+        self.assertTrue(complete)
+
     @override_settings(SURREALDB_OFFLINE=True)
     def test_offline_cas_update_rechecks_worker_task_fence(self):
         """Offline CAS must mirror the Surreal task-name fence: a superseded
@@ -236,6 +259,41 @@ class DashboardReliabilityTests(TestCase):
         state3, token3 = view_exports._acquire_export_lock(request)
         self.assertEqual(state3, view_exports._EXPORT_LOCK_ACQUIRED)
         view_exports._release_export_lock(request, token3)
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_offline_export_lock_release_is_serialized_with_acquire(self):
+        """The offline compare-and-delete must hold the same mutex as acquire,
+        so a replacement owner's cache.add cannot slip between get and delete."""
+        from extractor.views import view_exports
+
+        request = RequestFactory().post("/exports/zip/")
+        request.user = self.user
+        state, token = view_exports._acquire_export_lock(request)
+        self.assertEqual(state, view_exports._EXPORT_LOCK_ACQUIRED)
+        self.assertTrue(token)
+
+        view_exports._OFFLINE_EXPORT_LOCK_MUTEX.acquire()
+        started = threading.Event()
+        finished = threading.Event()
+
+        def release():
+            started.set()
+            view_exports._release_export_lock(request, token)
+            finished.set()
+
+        worker = threading.Thread(target=release)
+        worker.start()
+        self.assertTrue(started.wait(5))
+        # While the mutex is held the release cannot complete its
+        # compare-and-delete, so it cannot delete a replacement lock.
+        self.assertFalse(finished.wait(0.3))
+        view_exports._OFFLINE_EXPORT_LOCK_MUTEX.release()
+        self.assertTrue(finished.wait(5))
+        worker.join(5)
+
+        state2, token2 = view_exports._acquire_export_lock(request)
+        self.assertEqual(state2, view_exports._EXPORT_LOCK_ACQUIRED)
+        view_exports._release_export_lock(request, token2)
 
     def test_reembedding_claim_rejects_stale_cancelled_and_duplicate_deliveries(self):
         doc = SourceDocument.objects.create(

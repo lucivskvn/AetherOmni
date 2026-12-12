@@ -385,7 +385,7 @@ class MonthlySpendLog(models.Model):
             row = cls.objects.filter(year=year, month=month).first()
             return (row.accumulated_cost_usd if row else D("0.0")), True
         except Exception:  # pragma: no cover — handles pre-migration state
-            return D("0.0"), True
+            return D("0.0"), False
 
 
 # ── Signal Receivers for Auth Event Auditing ──────────────────────────────────

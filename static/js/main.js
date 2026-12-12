@@ -1955,8 +1955,13 @@ async function _processDocumentActionResponse(btn, response, endpointSuffix, def
         } else {
             globalThis.location.reload();
         }
+    } else if (data?.status === 'noop') {
+        // A terminal state won the race (e.g. cancel after completion): the
+        // document is fine, so refresh instead of surfacing an error.
+        globalThis.location.reload();
     } else {
         showClientSideAlert(data?.message || data?.error || defaultErrorMsg);
+        delete btn.dataset.loading;
         _setButtonLoading(btn, false);
     }
 }

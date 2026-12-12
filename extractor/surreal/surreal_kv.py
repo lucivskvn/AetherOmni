@@ -144,7 +144,7 @@ def kv_cache_delete_if_value(key: str, value: Any) -> bool:
 
     rows = surreal_db.first_result(
         surreal_db.run(
-            "DELETE FROM kv_cache WHERE cache_key = $cache_key AND cache_value = $cache_value;",
+            "DELETE FROM kv_cache WHERE cache_key = $cache_key AND cache_value = $cache_value RETURN BEFORE;",
             {"cache_key": key, "cache_value": json.dumps(value)},
         )
     )

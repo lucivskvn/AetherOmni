@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+import threading
 
 from django.conf import settings
 from django.contrib import messages
@@ -39,6 +40,11 @@ _EXPORT_LOCK_ACQUIRED = "acquired"
 _EXPORT_LOCK_BUSY = "busy"
 _EXPORT_LOCK_UNTRACKED = "untracked"
 
+# Serializes the offline cache.add acquire and the get+delete release so a
+# stale owner's compare cannot interleave with a replacement owner's acquire
+# (LocMemCache ops are individually atomic but the compound release is not).
+_OFFLINE_EXPORT_LOCK_MUTEX = threading.Lock()
+
 
 def _acquire_export_lock(request) -> tuple[str, str | None]:
     """Single-flight guard: exports fully buffer output in memory, so
@@ -70,8 +76,9 @@ def _acquire_export_lock(request) -> tuple[str, str | None]:
     from django.core.cache import cache
 
     try:
-        if cache.add(key, token, 900):
-            return _EXPORT_LOCK_ACQUIRED, token
+        with _OFFLINE_EXPORT_LOCK_MUTEX:
+            if cache.add(key, token, 900):
+                return _EXPORT_LOCK_ACQUIRED, token
         return _EXPORT_LOCK_BUSY, None
     except Exception as exc:
         logger.warning("[ExportLock] Cache backend error; allowing export: %s", exc)
@@ -92,9 +99,12 @@ def _release_export_lock(request, token: str | None) -> None:
         from django.core.cache import cache
 
         # Single-process backend: compare before delete so a replacement lock
-        # acquired after TTL expiry is not removed by the stale owner.
-        if cache.get(key) == token:
-            cache.delete(key)
+        # acquired after TTL expiry is not removed by the stale owner. The
+        # shared mutex keeps a new owner's cache.add from slipping between the
+        # comparison and the delete.
+        with _OFFLINE_EXPORT_LOCK_MUTEX:
+            if cache.get(key) == token:
+                cache.delete(key)
     except Exception as exc:
         logger.debug("[ExportLock] Failed to release export lock: %s", exc)
 
