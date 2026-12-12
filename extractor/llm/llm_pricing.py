@@ -177,8 +177,9 @@ def _soft_match_pricing(model_name: str, pricing_map: dict) -> tuple[Decimal, De
     Prefers the candidate whose model tail is closest in length to the
     request so "flash" is not priced as "flash-lite", and never binds a
     non-free model to a zero-priced ":free" variant which would
-    under-report spend. Matching is bidirectional substring containment on
-    the provider-stripped tails (e.g. request "gemini-2.5-flash" matching
+    under-report spend. Matching compares the request with both the full
+    map key and its provider-stripped tail using bidirectional substring
+    containment (e.g. request "gemini-2.5-flash" matching
     map entry "google/gemini-2.5-flash-001").
     """
     request_is_free = "free" in model_name
