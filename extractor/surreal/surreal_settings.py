@@ -69,7 +69,6 @@ ALLOWED_SETTINGS_KEYS = frozenset(
         "selected_model",
         "currency",
         "csrf_trusted_origins",
-        "source_library_uri",
     }
 )
 

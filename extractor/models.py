@@ -72,7 +72,7 @@ class SourceDocument(models.Model):
     )
 
     # File storage
-    file = models.FileField(upload_to="documents/%Y/%m/%d/", max_length=500)
+    file = models.FileField(upload_to="documents/%Y/%m/%d/", max_length=500, db_index=True)
     original_filename = models.CharField(max_length=255)
     file_hash = models.CharField(max_length=64, db_index=True)  # SHA-256 content address
 
@@ -121,7 +121,7 @@ class SourceDocument(models.Model):
     # Lifespans and GDPR auditing
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
-    expires_at = models.DateTimeField(null=True, blank=True)  # GDPR auto-cleanup target
+    expires_at = models.DateTimeField(null=True, blank=True, db_index=True)  # GDPR auto-cleanup target
 
     class Meta:
         ordering = ["-created_at"]
