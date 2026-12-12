@@ -541,7 +541,15 @@ steps:
                 CREATE_STATUS=$$?
                 echo "$${CREATE_OUT}" >&2
                 if echo "$${CREATE_OUT}" | grep -qiE 'ALREADY_EXISTS|already exists|already been requested|already in use|already configured'; then
-                  echo "Domain mapping for $${DOMAIN} already exists or was previously requested."
+                  # The same already-exists text covers mappings owned by other
+                  # services; accept only when the domain now routes to korda-web.
+                  ROUTE_NOW="$$(gcloud beta run domain-mappings describe --domain="$${DOMAIN}" --region=${_REGION} --format='value(spec.routeName)' 2>/dev/null || echo '')"
+                  if [ "$${ROUTE_NOW}" = "korda-web" ]; then
+                    echo "Domain mapping for $${DOMAIN} already exists or was previously requested."
+                  else
+                    echo "ERROR: domain mapping for $${DOMAIN} exists but routes to '$${ROUTE_NOW:-<none>}', not korda-web." >&2
+                    exit 1
+                  fi
                 else
                   echo "ERROR: domain-mappings create failed for $${DOMAIN} (exit $${CREATE_STATUS})." >&2
                   exit $${CREATE_STATUS}
