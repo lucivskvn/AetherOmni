@@ -93,7 +93,7 @@ class BulkDocumentActionTestCase(TestCase):
         self.assertEqual(SourceDocument.objects.filter(id__in=[self.doc1.id, self.doc2.id]).count(), 0)
 
     @patch(
-        "extractor.views.view_documents._delete_single_document",
+        "extractor.views.view_document_bulk._delete_single_document",
         side_effect=[RuntimeError("storage unavailable"), None],
     )
     def test_bulk_delete_continues_after_individual_failure(self, mock_delete):
@@ -566,7 +566,7 @@ class ViewsExceptionPathsTestCase(TestCase):
 
     def test_bulk_delete_with_uuid_strings_offline(self):
         """Verify bulk delete and _get_docs_for_delete handle string UUIDs in offline mode."""
-        from extractor.views.view_documents import _get_docs_for_delete
+        from extractor.views.view_document_bulk import _get_docs_for_delete
 
         user = User.objects.create_user(username="bulk_del_tester", password="Password123!")
         doc = SourceDocument.objects.create(
@@ -732,7 +732,7 @@ class ViewsExceptionPathsTestCase(TestCase):
         data = response.json()
         self.assertIn("Cannot cancel document in terminal state", data.get("error", ""))
 
-    @patch("extractor.views.view_documents.broadcast_status_change")
+    @patch("extractor.views.view_document_retry.broadcast_status_change")
     def test_document_cancel_inflight_success(self, mock_broadcast):
         """Verify DocumentCancelView cancels an in-flight extracting document."""
         user = User.objects.create_user(username="cancel_inflight_tester", password="Password123!")

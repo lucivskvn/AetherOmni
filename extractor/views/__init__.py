@@ -41,16 +41,17 @@ from extractor.views.view_dashboard import (
     DocumentStatusAPIView,
 )
 from extractor.views.view_deployment import DeploymentControllerView
-from extractor.views.view_documents import (
+from extractor.views.view_document_bulk import BulkDocumentActionView, DocumentPurgeAllView
+from extractor.views.view_document_retry import (
     CANCEL_PERM_DENIED_MSG,
     DOCUMENT_CANCEL_FAILURE_MSG,
-    DOCUMENT_DELETE_FAILURE_MSG,
-    BulkDocumentActionView,
     DocumentCancelView,
+    DocumentRetryView,
+)
+from extractor.views.view_documents import (
+    DOCUMENT_DELETE_FAILURE_MSG,
     DocumentDeleteView,
     DocumentDetailView,
-    DocumentPurgeAllView,
-    DocumentRetryView,
     DocumentSaveView,
 )
 from extractor.views.view_exports import (

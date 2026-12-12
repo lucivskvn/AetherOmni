@@ -823,7 +823,7 @@ class DurableDeliveryTests(SimpleTestCase):
     @patch("extractor.tasks.cloud_tasks.cancel_document_task")
     @patch("extractor.surreal_db.get_document")
     def test_bulk_delete_cancels_inflight_tasks(self, mock_get_document, mock_cancel):
-        from extractor.views.view_documents import _abort_inflight_processing
+        from extractor.views.view_document_bulk import _abort_inflight_processing
 
         mock_doc = MagicMock()
         mock_doc.status = "EXTRACTING"
