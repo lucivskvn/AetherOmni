@@ -256,14 +256,20 @@ def record_attempt(attempt: ExamAttempt) -> bool:
     safe_rating = max(1, min(int(rating), 4))
     safe_ms = max(0, int(response_ms))
     if is_offline():
-        if session_id and any(
+        # Mirror the Surreal leg: the attempt is only recorded when the item
+        # exists and belongs to the owner ($owned_item != NONE), and the
+        # (session_id, item_id, owner_id) dedup check runs unconditionally —
+        # an empty session_id still participates in idempotency there.
+        item = surreal_offline_store.offline_korda_exam_items.get(str(item_id))
+        if not item or item.get("owner_id") != str(owner_id):
+            return False
+        if any(
             a.get("session_id") == session_id and a.get("item_id") == item_id and a.get("owner_id") == str(owner_id)
             for a in surreal_offline_store.offline_korda_attempts
         ):
             return False
-        item = surreal_offline_store.offline_korda_exam_items.get(str(item_id))
-        pre_stab = float(cast(float, item.get("fsrs_stability")) or 1.0) if item else 1.0
-        pre_diff = float(cast(float, item.get(FIELD_FSRS_DIFFICULTY)) or 5.0) if item else 5.0
+        pre_stab = float(cast(float, item.get("fsrs_stability")) or 1.0)
+        pre_diff = float(cast(float, item.get(FIELD_FSRS_DIFFICULTY)) or 5.0)
         surreal_offline_store.offline_korda_attempts.append(
             {
                 "attempt_id": attempt_id,
@@ -277,8 +283,7 @@ def record_attempt(attempt: ExamAttempt) -> bool:
                 "pre_difficulty": pre_diff,
             }
         )
-        if item and item.get("owner_id") == str(owner_id):
-            _apply_offline_fsrs(item, is_correct=bool(is_correct), rating=safe_rating)
+        _apply_offline_fsrs(item, is_correct=bool(is_correct), rating=safe_rating)
         return True
     sql = """
     BEGIN TRANSACTION;
