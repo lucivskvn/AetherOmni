@@ -22,7 +22,7 @@ import json
 import logging
 import os
 import zipfile
-from typing import IO, Any
+from typing import IO, Any, cast
 
 logger = logging.getLogger(__name__)
 
@@ -459,8 +459,8 @@ def _extract_zipxml_cell_value(c_el: Any, shared_strings: list[str]) -> str:
     # malformed oversized index must not fail the whole worksheet parse.
     if cell_type == "s" and v_el.text.isdigit() and len(v_el.text) <= 9:
         idx = int(v_el.text)
-        return shared_strings[idx] if idx < len(shared_strings) else v_el.text
-    return v_el.text
+        return cast(str, shared_strings[idx] if idx < len(shared_strings) else v_el.text)
+    return cast(str, v_el.text)
 
 
 def _extract_sheet_rows_from_xml(

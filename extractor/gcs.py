@@ -25,7 +25,7 @@ hardcoded fallback bucket.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, cast
 
 from django.conf import settings
 
@@ -88,7 +88,7 @@ def generate_v4_signed_url(
             if getattr(creds, "service_account_email", None) and getattr(creds, "token", None):
                 kwargs["service_account_email"] = creds.service_account_email
                 kwargs["access_token"] = creds.token
-        return blob.generate_signed_url(**kwargs)
+        return cast(str | None, blob.generate_signed_url(**kwargs))
     except Exception as exc:
         logger.warning("[GCS] Failed to sign V4 URL for %s: %s", gcs_uri, exc)
         return None

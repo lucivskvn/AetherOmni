@@ -6,7 +6,7 @@ import logging
 import re
 import urllib.request
 import uuid
-from typing import Any
+from typing import Any, cast
 
 from django.conf import settings
 from django.contrib.auth.backends import ModelBackend
@@ -284,7 +284,7 @@ def _request_supabase_token(
         validate_url_scheme(url)
         req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=5) as response:  # nosec B310 nosemgrep
-            return json.loads(response.read().decode("utf-8"))
+            return cast(dict[str, Any] | None, json.loads(response.read().decode("utf-8")))
     except urllib.error.HTTPError as e:
         logger.warning("[Auth] Supabase authentication rejected: HTTP %s", e.code)
         if e.code == 429 or e.code >= 500:

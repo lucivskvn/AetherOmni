@@ -35,7 +35,7 @@ LIVE_TEST_ENABLED = os.getenv("SURREAL_LIVE_TEST") == "1" and shutil.which("surr
 def _free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+        return int(sock.getsockname()[1])
 
 
 def _wait_for_health(http_url: str, proc: subprocess.Popen, timeout: float = 20.0) -> None:

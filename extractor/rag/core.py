@@ -31,7 +31,7 @@ import hashlib
 import logging
 import uuid
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, cast
 
 from extractor.llm.llm_gateway import (
     generate_llm_content_unified,
@@ -242,7 +242,7 @@ def _get_query_embedding(query_cleaned: str) -> list[float]:
             # Provider failure, not bad input — keep it out of the ValueError
             # path so views don't misreport it as invalid search parameters.
             raise GeminiProcessingError("Embedding provider returned an empty vector.")
-        return values
+        return cast(list[float], values)
     except Exception as e:
         # Deterministic pseudo-embeddings live in a different vector space than
         # provider embeddings; using them against a production corpus returns
@@ -259,7 +259,7 @@ def _get_selected_rag_model() -> str:
 
     try:
         settings_obj = SystemSettings.get_or_create_settings()
-        return settings_obj.selected_model
+        return cast(str, settings_obj.selected_model)
     except Exception:
         logger.exception("[RAG Query] Unable to load selected RAG model; using automatic selection.")
         return "auto"
@@ -571,7 +571,7 @@ def _offline_document_id_filter(document_ids):
     return q_filter
 
 
-def _get_offline_uuids(user, document_ids):
+def _get_offline_uuids(user, document_ids) -> list[str] | None:
     from django.db.models import Q
 
     from extractor.models import SourceDocument
@@ -632,7 +632,7 @@ def _build_surreal_user_clause(user, actor_id: str | None) -> tuple[str | None, 
     return None, {}
 
 
-def _get_surreal_uuids(user, document_ids, actor_id: str | None = None):
+def _get_surreal_uuids(user, document_ids, actor_id: str | None = None) -> list[str] | None:
     from extractor import surreal_db
 
     if is_staff_or_admin(user) and not document_ids:
@@ -659,7 +659,7 @@ def _get_surreal_uuids(user, document_ids, actor_id: str | None = None):
         sql += " WHERE " + " AND ".join(where_clauses)
 
     rows = surreal_db.first_result(surreal_db.run(sql, params))
-    return [r.get("doc_uuid") for r in rows if isinstance(r, dict) and r.get("doc_uuid")]
+    return [str(r["doc_uuid"]) for r in rows if isinstance(r, dict) and r.get("doc_uuid")]
 
 
 def _get_allowed_doc_uuids(

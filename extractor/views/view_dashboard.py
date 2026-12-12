@@ -239,7 +239,7 @@ def _document_status_display(document: Any) -> str:
     """Return the display label for either an ORM document or wrapped SurrealDB record."""
     status_display = getattr(document, "get_status_display", None)
     if callable(status_display):
-        return status_display()
+        return cast(str, status_display())
     return document.status.title() if document.status else "Unknown"
 
 
