@@ -103,12 +103,16 @@ class LLMGatewayTestCase(TestCase):
         err_no_delay = Exception("Generic error with no delay")
         self.assertIsNone(extract_retry_delay(err_no_delay))
 
-    def test_refinement_output_removes_complete_markdown_heading_before_qa_block(self):
+    def test_refinement_output_preserves_markdown_headings_before_qa_block(self):
+        # Regression: a blanket `\n#...` strip deleted every heading line
+        # before the Q&A fence even though the refinement prompt mandates
+        # "# / ## / ###" hierarchy headings — curated documents lost all
+        # section structure whenever a Q&A dataset was extracted.
         refined_text, yaml_block, qa_list = parse_refinement_output(
             'Introduction\n# Model-generated heading\nDetails\n```json\n[{"question": "Q", "answer": "A"}]\n```'
         )
 
-        self.assertEqual(refined_text, "Introduction\nDetails")
+        self.assertEqual(refined_text, "Introduction\n# Model-generated heading\nDetails")
         self.assertEqual(yaml_block, "")
         self.assertEqual(qa_list, [{"question": "Q", "answer": "A"}])
 

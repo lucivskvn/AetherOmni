@@ -135,8 +135,13 @@ class ParseRefinementOutputTests(SimpleTestCase):
         text, _, _ = lrp.parse_refinement_output("``Body text``")
         self.assertEqual(text, "Body text")
 
-    def test_comment_lines_before_json_stripped(self):
-        raw = 'Body line.\n# a comment\n```json\n[{"question": "Q", "answer": "A"}]\n```'
+    def test_heading_lines_before_json_preserved(self):
+        # Regression: the refinement prompt mandates "# / ## / ###" hierarchy
+        # headings, but a blanket `\\n#...` strip deleted every heading line
+        # before the Q&A fence, silently flattening curated documents.
+        raw = 'Body line.\n# Section Title\n## Subsection\n### Detail\n```json\n[{"question": "Q", "answer": "A"}]\n```'
         text, _, qa = lrp.parse_refinement_output(raw)
-        self.assertNotIn("# a comment", text)
+        self.assertIn("# Section Title", text)
+        self.assertIn("## Subsection", text)
+        self.assertIn("### Detail", text)
         self.assertEqual(len(qa), 1)

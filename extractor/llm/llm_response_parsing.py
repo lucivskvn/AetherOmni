@@ -153,9 +153,9 @@ def parse_refinement_output(full_output: str | None) -> tuple[str, str, list[Any
     json_match = re.search(r"(`{3,4})json[ \t]*\r?\n(.*?)\r?\n\1", refined_text, re.DOTALL | re.IGNORECASE)
     if json_match:
         qa_list = _repair_and_parse_qa_json(json_match.group(2))
-        pre_json = refined_text[: json_match.start()].rstrip()
-        pre_json = re.sub(r"\r?\n#[^\r\n]*", "", pre_json).rstrip()
-        refined_text = pre_json
+        # Markdown has no comment syntax: every `#`-led line is a heading the
+        # refinement prompt explicitly requests, so none may be stripped here.
+        refined_text = refined_text[: json_match.start()].rstrip()
 
     # Clean any trailing or leading stray backticks, spaces, or lines from markdown split/model boundaries
     refined_text = refined_text.strip().lstrip("` \n\r").rstrip("` \n\r").strip()
