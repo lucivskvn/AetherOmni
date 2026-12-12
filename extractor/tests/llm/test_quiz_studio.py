@@ -291,6 +291,40 @@ class QuizStudioTests(SimpleTestCase):
         self.assertEqual(graded["results"][0]["evidence"][0]["card_type"], "tombstone")
         mock_attempt.assert_called_once()
 
+    def test_answers_match_rejects_empty_normalized_keys(self):
+        """Legacy/corrupt items with blank answer keys must not score skips correct."""
+        self.assertFalse(quiz_studio._answers_match("", "", "MCQ"))
+        self.assertFalse(quiz_studio._answers_match("...", "...", "MCQ"))
+        self.assertFalse(quiz_studio._answers_match([], [], "Multi-Select"))
+        self.assertFalse(quiz_studio._answers_match(["..."], ["..."], "Multi-Select"))
+        self.assertTrue(quiz_studio._answers_match("Paris", "paris.", "MCQ"))
+        self.assertTrue(quiz_studio._answers_match(["A", "B"], ["b", "a"], "Multi-Select"))
+
+    def test_grade_submission_rejects_bool_ratings(self):
+        """Boolean ratings must not pass the int check into FSRS storage."""
+        stored_items = [
+            {
+                "item_id": "item-1",
+                "stem": "Q1",
+                "item_format": "MCQ",
+                "choices": ["A", "B"],
+                "correct_answer": "A",
+                "anchor_ids": [],
+            }
+        ]
+        with patch("extractor.surreal_db.record_attempt") as mock_attempt:
+            quiz_studio.grade_mock_exam_submission(
+                owner_id="u1",
+                session_id="sess-1",
+                items=stored_items,
+                answers={"item-1": "A"},
+                ratings={"item-1": True},
+            )
+        attempt = mock_attempt.call_args.args[0]
+        # Correct answer defaults rating to 3, not bool True coerced through int checks.
+        self.assertEqual(attempt.rating, 3)
+        self.assertIsInstance(attempt.rating, int)
+
     def test_export_exam_markdown_toggleable_answer_key(self):
         items = [
             {

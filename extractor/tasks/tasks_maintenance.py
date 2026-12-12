@@ -79,13 +79,16 @@ def _abort_inflight_expired_doc(doc: dict, doc_uuid: str, surreal_db) -> None:
             logger.debug("[Cron] Could not cancel in-flight expired doc %s: %s", doc_uuid, abort_err)
 
 
-def _cleanup_single_expired_doc(doc: dict, hash_counts: dict, surreal_db) -> bool:
+def _cleanup_single_expired_doc(doc: dict, path_counts: dict, surreal_db) -> bool:
     """Purge one expired document and retain its record if storage deletion fails."""
     file_hash = doc.get("file_hash")
     doc_uuid = doc.get("doc_uuid")
-    file_rel_path = doc.get("file", "")
+    file_rel_path = str(doc.get("file") or "").strip()
+    # Refcounts key on the storage path, not the content hash: identical
+    # uploads by different tenants occupy distinct blobs.
+    file_path = file_rel_path or None
 
-    total_refs = hash_counts.get(file_hash, 0)
+    total_refs = path_counts.get(file_path, 0) if file_path else 0
     shared_references = max(0, total_refs - 1)
 
     _abort_inflight_expired_doc(doc, str(doc_uuid), surreal_db)
@@ -101,8 +104,8 @@ def _cleanup_single_expired_doc(doc: dict, hash_counts: dict, surreal_db) -> boo
             "[Cron] Skipping physical delete for hash %s (referenced by %s records).", file_hash, shared_references
         )
 
-    if file_hash in hash_counts:
-        hash_counts[file_hash] = max(0, hash_counts[file_hash] - 1)
+    if file_path in path_counts:
+        path_counts[file_path] = max(0, path_counts[file_path] - 1)
 
     # Cascade delete SurrealDB chunks for compliance
     try:
@@ -134,11 +137,25 @@ def _cleanup_single_expired_doc(doc: dict, hash_counts: dict, surreal_db) -> boo
     except Exception as sqlite_cleanup_err:
         logger.debug("[Cron] SQLite cleanup for doc_uuid=%s skipped: %s", doc_uuid, sqlite_cleanup_err)
 
+    if shared_references != 0 and file_path:
+        _sweep_orphaned_expired_file(file_path, file_rel_path, surreal_db)
+
     try:
         broadcast_status_change(str(doc_uuid), "DELETED", owner_id=doc.get("uploaded_by_id"))
     except Exception as bcast_err:
         logger.debug("[Cron] Failed to broadcast status DELETED for %s: %s", doc_uuid, bcast_err)
     return True
+
+
+def _sweep_orphaned_expired_file(file_path, file_rel_path, surreal_db) -> None:
+    """Re-count path references after the record delete and remove a blob left
+    with zero referrers by a concurrent delete of a same-path document."""
+    try:
+        remaining = surreal_db.count_documents_by_file_path([file_path]).get(file_path, 0)
+        if remaining == 0:
+            _delete_physical_file(None, file_rel_path, file_path)
+    except Exception as exc:
+        logger.warning("[Cron] Post-delete orphan sweep failed for path %s: %s", file_path, exc)
 
 
 def _fetch_expired_docs_offline(now, surreal_db):
@@ -149,15 +166,14 @@ def _fetch_expired_docs_offline(now, surreal_db):
     if not expired_docs:
         return [], {}
 
-    expired_hashes = {doc.get("file_hash") for doc in expired_docs if doc.get("file_hash")}
-    hash_counts = dict.fromkeys(expired_hashes, 0)
-    if expired_hashes:
-        counts = (
-            SourceDocument.objects.filter(file_hash__in=expired_hashes).values("file_hash").annotate(count=Count("id"))
-        )
+    expired_paths = {str(doc.get("file") or "").strip() for doc in expired_docs}
+    expired_paths.discard("")
+    path_counts = dict.fromkeys(expired_paths, 0)
+    if expired_paths:
+        counts = SourceDocument.objects.filter(file__in=expired_paths).values("file").annotate(count=Count("id"))
         for item in counts:
-            hash_counts[item["file_hash"]] = item["count"]
-    return expired_docs, hash_counts
+            path_counts[str(item["file"])] = item["count"]
+    return expired_docs, path_counts
 
 
 def _fetch_expired_docs_surreal(now_str, surreal_db):
@@ -167,17 +183,17 @@ def _fetch_expired_docs_surreal(now_str, surreal_db):
     if not expired_docs:
         return [], {}
 
-    expired_hashes = {doc.get("file_hash") for doc in expired_docs if doc.get("file_hash")}
-    hash_counts = dict.fromkeys(expired_hashes, 0)
-    if expired_hashes:
-        count_sql = (
-            "SELECT file_hash, count() AS n FROM documents WHERE file_hash IN $expired_hashes GROUP BY file_hash;"
-        )
-        res = surreal_db.first_result(surreal_db.run(count_sql, {"expired_hashes": list(expired_hashes)}))
+    expired_paths = {str(doc.get("file") or "").strip() for doc in expired_docs}
+    expired_paths.discard("")
+    path_counts = dict.fromkeys(expired_paths, 0)
+    if expired_paths:
+        count_sql = "SELECT file, count() AS n FROM documents WHERE file IN $expired_paths GROUP BY file;"
+        res = surreal_db.first_result(surreal_db.run(count_sql, {"expired_paths": list(expired_paths)}))
         if res:
             for row in res:
-                hash_counts[row.get("file_hash")] = row.get("n", 0)
-    return expired_docs, hash_counts
+                if row.get("file"):
+                    path_counts[str(row["file"])] = row.get("n", 0)
+    return expired_docs, path_counts
 
 
 def _fetch_stale_docs(stale_threshold, stale_threshold_str, surreal_db):
@@ -221,14 +237,14 @@ def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:
     now_str = format_datetime(now)
 
     if is_offline():
-        expired_docs, hash_counts = _fetch_expired_docs_offline(now, surreal_db)
+        expired_docs, path_counts = _fetch_expired_docs_offline(now, surreal_db)
     else:
-        expired_docs, hash_counts = _fetch_expired_docs_surreal(now_str, surreal_db)
+        expired_docs, path_counts = _fetch_expired_docs_surreal(now_str, surreal_db)
 
     purged_count = 0
     for doc in expired_docs:
         try:
-            if _cleanup_single_expired_doc(doc, hash_counts, surreal_db):
+            if _cleanup_single_expired_doc(doc, path_counts, surreal_db):
                 purged_count += 1
         except Exception as doc_err:
             # One persistently-failing document must not poison the whole
@@ -320,7 +336,9 @@ def _reap_single_stale_doc(doc: dict) -> bool:
     if not doc_uuid:
         return False
 
-    retry_count = doc.get("retry_count", 0)
+    # Rows predating the schema field hold NONE; .get's default only covers a
+    # missing key, and None < 3 would raise inside the per-doc guard forever.
+    retry_count = int(doc.get("retry_count") or 0)
     current_status = doc.get("status", "UNKNOWN")
 
     from extractor.tasks import cloud_tasks

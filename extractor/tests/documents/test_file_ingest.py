@@ -168,6 +168,18 @@ class FileIngestTestCase(TestCase):
         finally:
             os.unlink(tmp_path)
 
+    def test_xlsx_inline_string_excludes_phonetic_guides(self):
+        """inlineStr cells must skip <rPh> furigana exactly like shared strings."""
+        import defusedxml.ElementTree as ET
+
+        ruby_cell = ET.fromstring(
+            '<c r="A1" t="inlineStr"><is><r><t>東京</t></r><rPh sb="0" eb="2"><t>とうきょう</t></rPh></is></c>'
+        )
+        self.assertEqual(file_ingest._extract_zipxml_cell_value(ruby_cell, []), "東京")
+
+        plain_cell = ET.fromstring('<c t="inlineStr"><is><t>plain</t></is></c>')
+        self.assertEqual(file_ingest._extract_zipxml_cell_value(plain_cell, []), "plain")
+
     def test_xlsx_zipxml_budget_violation_propagates_instead_of_degrading(self):
         """Budget ValueErrors must reach the pipeline, not become 'unreadable' docs."""
         zip_buffer = io.BytesIO()

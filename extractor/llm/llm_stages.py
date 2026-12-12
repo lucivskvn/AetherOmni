@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import time
 from typing import Any
@@ -491,9 +492,15 @@ def _coerce_optional_number(val: Any, caster: type[int] | type[float]) -> int | 
     if val is None:
         return None
     try:
-        return caster(val)
+        result = caster(val)
     except TypeError, ValueError:
         return None
+    # float() accepts "nan"/"inf"/"1e999" (and json.loads admits the NaN and
+    # Infinity literals); non-finite timestamps would fail schemafull anchor
+    # writes or render as "nans"/"infs" inside citation coordinates.
+    if isinstance(result, float) and not math.isfinite(result):
+        return None
+    return result
 
 
 def _normalize_anchor_entry(raw_a: Any) -> dict[str, Any] | None:
@@ -523,11 +530,23 @@ def _parse_anchor_extraction_response(
         logger.warning("[VertexURI] Invalid JSON from %s for %s: %s", model_name, doc_slug or gcs_uri, exc)
         parsed = {}
     if not isinstance(parsed, dict):
+        logger.warning(
+            "[VertexURI] Anchor extraction for %s returned non-object JSON; treating as empty.",
+            doc_slug or gcs_uri,
+        )
         parsed = {}
     raw_anchors = parsed.get("anchors")
     anchors: list[dict[str, Any]] = []
     if isinstance(raw_anchors, list):
         anchors = [norm for raw_a in raw_anchors if (norm := _normalize_anchor_entry(raw_a)) is not None]
+    elif raw_anchors is not None:
+        # A malformed-but-parseable payload (e.g. {"anchors": "none"}) must not
+        # be indistinguishable from a legitimately anchor-free document: the
+        # eventarc path acknowledges success either way, so log the shape drift.
+        logger.warning(
+            "[VertexURI] Anchor extraction for %s returned non-list 'anchors'; treating as empty.",
+            doc_slug or gcs_uri,
+        )
     usage = getattr(response, "usage_metadata", None)
     return {
         "title": str(parsed.get("title") or doc_slug or "Untitled"),

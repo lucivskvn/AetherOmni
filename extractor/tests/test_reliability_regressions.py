@@ -449,6 +449,37 @@ class DashboardReliabilityTests(TestCase):
         self.assertEqual(payload["retry_count"], 2)
         mock_enqueue.assert_called_once_with(PROCESS_DOCUMENT_TASK, doc_ref, doc_uuid)
 
+    def test_upload_retry_tolerates_none_retry_count(self):
+        """Dict-shaped docs from rows predating the retry_count field can carry
+        NONE; .get's default only covers a missing key, so the comparison must
+        coerce before ``retry_cnt >= 3`` (same class as the reaper scan fix)."""
+        from extractor.task_state import PROCESS_DOCUMENT_TASK
+        from extractor.views.view_upload import _retry_failed_doc
+
+        request = RequestFactory().post("/upload/")
+        request.user = self.user
+        doc_uuid = "doc-none-retry"
+        existing_doc = {
+            "doc_uuid": doc_uuid,
+            "status": "FAILED",
+            "retry_count": None,
+            "pending_operation": "",
+            "uploaded_by_id": str(self.user.id),
+        }
+        doc_ref = {"doc_uuid": doc_uuid, "status": "PENDING"}
+        with (
+            patch("extractor.surreal_db.update_document_cas", return_value=doc_ref) as mock_cas,
+            patch("extractor.tasks.cloud_tasks.enqueue_document_task") as mock_enqueue,
+            patch("extractor.views.view_upload.broadcast_status_change"),
+            patch("extractor.views.view_common.invalidate_doc_rag_caches"),
+        ):
+            result = _retry_failed_doc(request, existing_doc, "legacy.txt")
+
+        self.assertEqual(result["status"], "success")
+        payload = mock_cas.call_args[0][1]
+        self.assertEqual(payload["retry_count"], 1)
+        mock_enqueue.assert_called_once_with(PROCESS_DOCUMENT_TASK, doc_ref, doc_uuid)
+
     def test_upload_retry_surfaces_cas_rejection(self):
         from extractor.views.view_upload import _retry_failed_doc
 

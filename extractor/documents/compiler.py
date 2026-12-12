@@ -82,7 +82,12 @@ def _render_crystal_section(crystal: Mapping[str, Any]) -> str:
         for anchor in anchors:
             coord = format_anchor_coord(anchor).replace("`", "")
             src_id = str(anchor.get("source_id", "unknown")).replace("`", "")
-            quote = str(anchor.get("quote") or "").strip().replace("\n", "\n> ")
+            # Continuation lines keep the two-space list indent: a bare "\n> "
+            # would restart the blockquote at column 0 and break out of the
+            # bullet's evidence block.
+            quote = (
+                str(anchor.get("quote") or "").strip().replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\n  > ")
+            )
             lines.append(f"- `[SRC: {src_id} | {coord}]`")
             lines.append(f"  > {quote}")
         lines.append("")

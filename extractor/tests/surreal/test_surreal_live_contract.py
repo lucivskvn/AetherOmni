@@ -720,6 +720,42 @@ class SurrealLiveContractTests(SimpleTestCase):
         self.assertIn(anchor_id, result)
         self.assertEqual(result[anchor_id]["gcs_status"], "active")
 
+    def test_path_keyed_refcounts_group_by_storage_path(self) -> None:
+        """Dedup refcounting keys on `file` (the storage path), not file_hash:
+        clones share a path while same-hash uploads at other paths must not
+        pin the blob."""
+        shared_path = f"uploads/{uuid.uuid4().hex[:8]}/shared.pdf"
+        other_path = f"uploads/{uuid.uuid4().hex[:8]}/other.pdf"
+        third_path = f"uploads/{uuid.uuid4().hex[:8]}/third.pdf"
+        clone_a, clone_b, other_tenant, unrelated = (str(uuid.uuid4()) for _ in range(4))
+
+        for doc_uuid, path, file_hash in (
+            (clone_a, shared_path, "hash-a"),
+            (clone_b, shared_path, "hash-a"),
+            (other_tenant, other_path, "hash-a"),
+            (unrelated, third_path, "hash-b"),
+        ):
+            sdb.create_document(
+                {
+                    "doc_uuid": doc_uuid,
+                    "file": path,
+                    "file_hash": file_hash,
+                    "original_filename": f"{doc_uuid}.pdf",
+                    "status": "COMPLETED",
+                    "uploaded_by_id": self.owner_a,
+                }
+            )
+
+        counts = sdb.count_documents_by_file_path([shared_path, other_path, third_path])
+        self.assertEqual(counts.get(shared_path), 2)
+        self.assertEqual(counts.get(other_path), 1)
+        self.assertEqual(counts.get(third_path), 1)
+
+        # Excluding one clone leaves exactly its same-path sibling counted;
+        # the same-hash doc at a different path is invisible to the refcount.
+        self.assertEqual(sdb.count_documents_with_path_excluding(shared_path, clone_a), 1)
+        self.assertEqual(sdb.count_documents_with_path_excluding(other_path, other_tenant), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

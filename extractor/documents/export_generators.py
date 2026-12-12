@@ -386,13 +386,20 @@ def _build_sft_pair(doc_info: _SftDocInfo, chunk_item: ChunkRecord) -> dict[str,
     chapter = chunk_item.get("chapter_title") or ""
     anchor = chunk_item.get("anchor_id") or f"page-{page}"
 
+    # Stored doc fields are user-controlled: collapse whitespace so a title or
+    # author containing newlines cannot break the prompt template's line
+    # structure or inject extra instructions into the training pair (same
+    # class as AUD-424 in the master archival document).
+    flat_title = " ".join(str(title).split())
+    flat_author = " ".join(str(author).split())
+
     user_prompt = (
-        f"Context from '{title}' by {author} (Page {page}"
+        f"Context from '{flat_title}' by {flat_author} (Page {page}"
         + (f", {chapter}" if chapter else "")
         + f"):\n\n{chunk_content}\n\n"
         "Question: Explain the key context, teachings, and significance of this excerpt."
     )
-    assistant_response = f"Based on '{title}', the text conveys:\n\n{chunk_content}"
+    assistant_response = f"Based on '{flat_title}', the text conveys:\n\n{chunk_content}"
 
     return {
         "prompt": user_prompt,

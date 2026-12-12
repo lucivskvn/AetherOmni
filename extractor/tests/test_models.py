@@ -57,6 +57,16 @@ class MonthlySpendLogTestCase(TestCase):
         with self.settings(SURREALDB_OFFLINE=False):
             self.assertEqual(str(MonthlySpendLog.total_for_month(2026, 7)), "13.5")
 
+    @patch("extractor.surreal_db.monthly_spend_ledger_total", return_value={"cost_usd": "corrupt"})
+    @patch("extractor.surreal_db.kv_cache_get", return_value=None)
+    def test_surreal_monthly_spend_malformed_ledger_fails_closed(self, _mock_get, _mock_ledger):
+        """A malformed ledger payload must mark the total incomplete so budget
+        enforcement fails closed, not raise Decimal() outside the try."""
+        with self.settings(SURREALDB_OFFLINE=False):
+            total, complete = MonthlySpendLog.total_for_month_detail(2026, 7)
+        self.assertFalse(complete)
+        self.assertEqual(total, Decimal("0.0"))
+
     @patch("extractor.surreal_db.monthly_spend_ledger_add", return_value=True)
     def test_surreal_add_cost_appends_to_ledger(self, mock_add):
         with self.settings(SURREALDB_OFFLINE=False):

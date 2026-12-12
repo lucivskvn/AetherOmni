@@ -271,6 +271,37 @@ class LLMGatewayTestCase(TestCase):
         self.assertIsNone(fetch_realtime_model_pricing())
         mock_httpx_get.assert_called_once()
 
+    @patch("extractor.llm.llm_pricing._get_cached_realtime_pricing", return_value=None)
+    @patch("extractor.llm.llm_gateway.httpx.get")
+    def test_fetch_realtime_model_pricing_empty_map_arms_negative_cache(self, mock_httpx_get, mock_get_cached):
+        """A 200 payload with zero usable rates must arm the negative cache:
+        an empty map is falsy so it never hits the cache reads, and caching it
+        would leave every cost calculation blocking on a fresh 5s fetch."""
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = {"data": []}
+        mock_httpx_get.return_value = mock_response
+
+        self.assertIsNone(fetch_realtime_model_pricing())
+        self.assertIsNone(fetch_realtime_model_pricing())
+        mock_httpx_get.assert_called_once()
+
+    def test_get_cached_realtime_pricing_clears_malformed_entry(self):
+        """A cached payload that fails Decimal coercion must be evicted from
+        both legs; otherwise it re-logs an exception on every cost call for
+        the rest of its 24h TTL."""
+        from extractor.llm.llm_pricing import _get_cached_realtime_pricing
+
+        fake_cache = MagicMock()
+        fake_cache.get.return_value = {"m": {"prompt": "not-a-number", "completion": "0"}}
+        with (
+            patch("extractor.surreal_db.kv_cache_get", return_value=None),
+            patch("extractor.surreal_db.kv_cache_delete") as mock_kv_delete,
+        ):
+            self.assertIsNone(_get_cached_realtime_pricing(fake_cache))
+        fake_cache.delete.assert_called_once_with("realtime_model_pricing")
+        mock_kv_delete.assert_called_once_with("realtime_model_pricing")
+
     @patch("extractor.llm.llm_gateway.httpx.post")
     @patch("extractor.llm.llm_transport._get_openrouter_api_key", return_value="test-key-123")
     def test_call_openrouter_enforces_ssl_verification(self, mock_key, mock_post):
