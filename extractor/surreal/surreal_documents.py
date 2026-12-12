@@ -17,7 +17,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, cast
 
-from extractor.documents.document_record import DocumentRecord
+from extractor.documents.document_record import DocumentAggregatesRecord, DocumentRecord
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, PENDING_OPERATION
@@ -530,7 +530,7 @@ def _cas_update_document_offline(
     # filtering on the pre-write value would reject that CAS offline while the
     # online path (which checks cancel_requested only under a worker task
     # fence) allows it.
-    if "cancel_requested" not in data:
+    if CANCEL_REQUESTED not in data:
         qs = qs.filter(cancel_requested=False)
     if allowed_pending_operations is not None:
         qs = qs.filter(pending_operation__in=list(allowed_pending_operations))
@@ -944,6 +944,227 @@ def list_document_statuses(user_id: str | None = None, limit: int | None = None)
     else:
         sql += ";"
     return surreal_db.first_result(surreal_db.run(sql, params))
+
+
+def list_document_uuids(
+    *,
+    anonymous: bool = False,
+    user_id: str | None = None,
+    document_uuids: list[str] | None = None,
+) -> list[str]:
+    """Return ``doc_uuid`` strings for documents in the requested visibility scope.
+
+    ``anonymous=True`` restricts to unowned rows (``uploaded_by_id = NONE``);
+    ``user_id`` applies the own + unowned visibility clause; neither returns
+    every document (staff scope). ``document_uuids`` adds an exact-id filter —
+    an empty list matches nothing rather than widening the result.
+    """
+
+    from extractor import surreal_db
+
+    if is_offline():
+        from extractor.models import SourceDocument
+
+        qs = SourceDocument.objects.all()
+        if anonymous:
+            qs = qs.filter(uploaded_by__isnull=True)
+        elif user_id is not None:
+            qs = qs.filter(document_visibility_q(user_id))
+        if document_uuids is not None:
+            qs = qs.filter(uuid__in=[str(u) for u in document_uuids])
+        return [str(doc.uuid) for doc in qs]
+
+    where_clauses: list[str] = []
+    params: dict[str, Any] = {}
+    if anonymous:
+        where_clauses.append("uploaded_by_id = NONE")
+    elif user_id is not None:
+        where_clauses.append(surreal_document_visibility_clause())
+        params["user_id"] = str(user_id)
+    if document_uuids is not None:
+        where_clauses.append("doc_uuid INSIDE $document_ids")
+        params["document_ids"] = [str(u) for u in document_uuids]
+
+    sql = "SELECT doc_uuid FROM documents"
+    if where_clauses:
+        sql += " WHERE " + " AND ".join(where_clauses) + ";"
+    else:
+        sql += ";"
+    rows = surreal_db.first_result(surreal_db.run(sql, params))
+    return [str(r["doc_uuid"]) for r in rows if isinstance(r, dict) and r.get("doc_uuid")]
+
+
+def list_completed_document_uuids() -> list[str]:
+    """Return ``doc_uuid`` strings for COMPLETED documents.
+
+    Used to scope chunk loading for staff/superuser RAG queries where no
+    per-user document filter applies.
+    """
+
+    from extractor import surreal_db
+
+    if is_offline():
+        from extractor.models import DocumentStatus, SourceDocument
+
+        return [
+            str(uuid)
+            for uuid in SourceDocument.objects.filter(status=DocumentStatus.COMPLETED).values_list("uuid", flat=True)
+        ]
+
+    rows = surreal_db.first_result(surreal_db.run("SELECT doc_uuid FROM documents WHERE status = 'COMPLETED';"))
+    return [str(r["doc_uuid"]) for r in rows if isinstance(r, dict) and r.get("doc_uuid")]
+
+
+def count_documents_with_hash_excluding(file_hash: str, exclude_doc_uuid: str) -> int:
+    """Count documents sharing ``file_hash`` other than ``exclude_doc_uuid``.
+
+    Backs the pre-delete signal deciding whether a content-addressed blob is
+    still referenced after a document row is removed.
+    """
+
+    from extractor import surreal_db
+
+    if is_offline():
+        from extractor.models import SourceDocument
+
+        return int(SourceDocument.objects.filter(file_hash=file_hash).exclude(uuid=exclude_doc_uuid).count())
+
+    rows = surreal_db.first_result(
+        surreal_db.run(
+            "SELECT count() AS n FROM documents WHERE file_hash = $h AND doc_uuid != $u GROUP ALL;",
+            {"h": file_hash, "u": str(exclude_doc_uuid)},
+        )
+    )
+    return int(rows[0].get("n", 0)) if rows and isinstance(rows[0], dict) else 0
+
+
+def _document_aggregates_offline(user_id: str | None) -> DocumentAggregatesRecord:
+    from django.db.models import Count, Sum
+
+    from extractor.models import DocumentStatus, SourceDocument
+
+    qs = SourceDocument.objects.all()
+    if user_id:
+        qs = qs.filter(document_visibility_q(user_id))
+    agg = qs.aggregate(
+        total_cost=Sum("cost_usd"),
+        total_in=Sum("input_tokens"),
+        total_out=Sum("output_tokens"),
+    )
+    pages = qs.filter(status=DocumentStatus.COMPLETED).aggregate(total=Sum("page_count"))["total"] or 0
+    status_counts = {row["status"]: row["n"] for row in qs.values("status").annotate(n=Count("id"))}
+    return DocumentAggregatesRecord(
+        total_cost=Decimal(str(agg["total_cost"] or 0)),
+        total_in=int(agg["total_in"] or 0),
+        total_out=int(agg["total_out"] or 0),
+        total_pages=int(pages),
+        status_counts=status_counts,
+    )
+
+
+def _aggregate_row(rows: list) -> dict:
+    return rows[0] if rows and isinstance(rows[0], dict) else {}
+
+
+def get_document_aggregates(user_id: str | None = None) -> DocumentAggregatesRecord:
+    """Spend/token/page/status aggregates over the visibility-scoped document set.
+
+    ``user_id=None`` aggregates all documents (staff scope); a value scopes to
+    own + unowned rows, matching ``list_document_statuses``.
+    """
+
+    from extractor import surreal_db
+
+    if is_offline():
+        return _document_aggregates_offline(user_id)
+
+    # Match list_document_statuses scoping: own docs plus unowned ones.
+    scope = f" WHERE {surreal_document_visibility_clause()}" if user_id else ""
+    params: dict[str, Any] = {"user_id": str(user_id)} if user_id else {}
+    cost_rows = surreal_db.first_result(
+        surreal_db.run(
+            "SELECT math::sum(cost_usd) AS total_cost, math::sum(input_tokens) AS tin, "  # noqa: S608 -- scope is a static clause; values are bound params
+            f"math::sum(output_tokens) AS tout FROM documents{scope} GROUP ALL;",  # nosec B608
+            params,
+        )
+    )
+    cost_row = _aggregate_row(cost_rows)
+    page_rows = surreal_db.first_result(
+        surreal_db.run(
+            "SELECT math::sum(page_count) AS tp FROM documents"  # noqa: S608 -- scope is a static clause; values are bound params
+            f"{scope}{' AND' if scope else ' WHERE'} status = 'COMPLETED' GROUP ALL;",  # nosec B608
+            params,
+        )
+    )
+    page_row = _aggregate_row(page_rows)
+    status_rows = surreal_db.first_result(
+        surreal_db.run(f"SELECT status, count() AS n FROM documents{scope} GROUP BY status;", params)  # nosec B608 # noqa: S608
+    )
+    status_counts = {str(r.get("status")): int(r.get("n") or 0) for r in (status_rows or []) if isinstance(r, dict)}
+    return DocumentAggregatesRecord(
+        total_cost=Decimal(str(cost_row.get("total_cost") or 0)),
+        total_in=int(cost_row.get("tin") or 0),
+        total_out=int(cost_row.get("tout") or 0),
+        total_pages=int(page_row.get("tp") or 0),
+        status_counts=status_counts,
+    )
+
+
+def list_expired_documents(now: datetime) -> list[DocumentRecord]:
+    """Documents whose ``expires_at`` is at or before ``now``."""
+
+    from extractor import surreal_db
+
+    if is_offline():
+        from extractor.models import SourceDocument
+
+        return [surreal_db.model_to_dict(d) for d in SourceDocument.objects.filter(expires_at__lte=now)]
+
+    from extractor.utils import format_datetime
+
+    rows = surreal_db.first_result(
+        surreal_db.run("SELECT * FROM documents WHERE expires_at <= <datetime> $now;", {"now": format_datetime(now)})
+    )
+    return cast(list[DocumentRecord], rows)
+
+
+def list_stale_documents(*, states: list[str], threshold: datetime) -> list[DocumentRecord]:
+    """In-flight documents stale before ``threshold`` plus COMPLETED docs
+    carrying a pending ``reembed`` marker past the same threshold.
+
+    ``states`` is the caller's in-flight status vocabulary (e.g.
+    ``task_state.IN_FLIGHT_STATUSES``); the re-embed leg is fixed by the
+    document lifecycle contract.
+    """
+
+    from extractor import surreal_db
+
+    if is_offline():
+        from extractor.models import DocumentStatus, SourceDocument
+
+        stale = SourceDocument.objects.filter(status__in=states, updated_at__lte=threshold)
+        marked = SourceDocument.objects.filter(
+            status=DocumentStatus.COMPLETED, pending_operation="reembed", updated_at__lte=threshold
+        )
+        return [surreal_db.model_to_dict(d) for d in list(stale) + list(marked)]
+
+    from extractor.utils import format_datetime
+
+    threshold_str = format_datetime(threshold)
+    in_flight = surreal_db.first_result(
+        surreal_db.run(
+            "SELECT * FROM documents WHERE status INSIDE $states AND updated_at <= <datetime> $threshold;",
+            {"states": list(states), "threshold": threshold_str},
+        )
+    )
+    marked = surreal_db.first_result(
+        surreal_db.run(
+            "SELECT * FROM documents WHERE status = 'COMPLETED' "
+            "AND pending_operation = 'reembed' AND updated_at <= <datetime> $threshold;",
+            {"threshold": threshold_str},
+        )
+    )
+    return cast(list[DocumentRecord], (in_flight or []) + (marked or []))
 
 
 def get_user_total_spend(user_id: str | None = None, since: datetime | None = None) -> Decimal:

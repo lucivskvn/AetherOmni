@@ -1,13 +1,14 @@
-"""TypedDict models for SurrealDB document rows.
+"""TypedDict models for SurrealDB rows and document-facing read models.
 
-``schema.surql`` is the authoritative field list; this TypedDict mirrors the
-``documents`` table so consumers stop re-deriving field names through
-``dict[str, Any]``. ``total=False`` because SurrealDB rows are sparse and
-offline ORM conversions omit unset fields.
+``schema.surql`` is the authoritative field list; the row TypedDicts mirror
+their tables so consumers stop re-deriving field names through
+``dict[str, Any]``. ``total=False`` on row types because SurrealDB rows are
+sparse and offline ORM conversions omit unset fields.
 """
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any, TypedDict
 
 
@@ -75,6 +76,67 @@ class ChunkSearchRecord(ChunkRecord, total=False):
 
     id: Any
     score: float
+
+
+class DocumentMetadataRecord(TypedDict):
+    """Normalized document metadata projection returned by ``_get_doc_metadata``.
+
+    Both the SurrealDB and fallback paths emit every key with ``str`` values
+    (defaults already applied), so this record is total.
+    """
+
+    id: str
+    title: str
+    author: str
+    language: str
+    publisher: str
+    publication_year: str
+    license_type: str
+    doi: str
+
+
+class RagCacheRecord(TypedDict, total=False):
+    """A ``rag_cache`` row as returned by semantic-cache search.
+
+    ``sources`` holds bare ``doc_uuid`` strings per ``schema.surql``;
+    ``score`` is the computed KNN distance emitted only by search queries.
+    """
+
+    id: Any
+    user_id: str
+    query_text: str
+    query_embedding: list[float]
+    answer_text: str
+    sources: list[str]
+    created_at: Any
+    expires_at: Any
+    score: float
+
+
+class DocumentAggregatesRecord(TypedDict):
+    """Dashboard spend/token/page/status aggregates over a scoped document set.
+
+    Produced by ``surreal_documents.get_document_aggregates``; every key is
+    always emitted (zero/empty defaults applied).
+    """
+
+    total_cost: Decimal
+    total_in: int
+    total_out: int
+    total_pages: int
+    status_counts: dict[str, int]
+
+
+class AuditLogRecord(TypedDict, total=False):
+    """An ``audit_logs`` row (actor, action, target doc, metadata JSON, ip, timestamp)."""
+
+    id: Any
+    action: str
+    user_id: str
+    doc_uuid: str | None
+    metadata: str
+    ip_address: str
+    timestamp: Any
 
 
 class SystemSettingsRecord(TypedDict, total=False):

@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from extractor.rag import rag_memory
+from extractor.rag.rag_record import RagAnswerRecord, RagSourceRecord
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +52,7 @@ class RagPlan:
     """
 
     status: str = "ready"
-    result: dict[str, Any] | None = None
+    result: RagAnswerRecord | None = None
     error: Exception | None = None
     query_cleaned: str = ""
     scope_part: str = ""
@@ -60,7 +61,7 @@ class RagPlan:
     query_embedding: list[float] = field(default_factory=list)
     user_memories_block: str = ""
     context_str: str = ""
-    sources: list[dict[str, Any]] = field(default_factory=list)
+    sources: list[RagSourceRecord] = field(default_factory=list)
     selected_model: str = ""
 
 

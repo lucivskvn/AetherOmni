@@ -21,7 +21,8 @@ from django.utils import timezone
 
 from extractor import surreal_db
 from extractor.documents.document_projection import resolve_user_by_id
-from extractor.models import AuditAction, DocumentStatus, SourceDocument
+from extractor.documents.document_record import DocumentRecord
+from extractor.models import AuditAction, DocumentStatus
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import (
     CANCEL_REQUESTED,
@@ -32,7 +33,7 @@ from extractor.task_state import (
     REEMBED_DOCUMENT_TASK,
     TaskPayload,
 )
-from extractor.utils import AuditEvent, broadcast_status_change, format_datetime, log_audit_event
+from extractor.utils import AuditEvent, broadcast_status_change, log_audit_event
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +70,7 @@ def _delete_physical_file(doc_obj, file_rel_path, file_hash):
         return False
 
 
-def _abort_inflight_expired_doc(doc: dict, doc_uuid: str, surreal_db) -> None:
+def _abort_inflight_expired_doc(doc: DocumentRecord, doc_uuid: str, surreal_db) -> None:
     if doc.get("status") in IN_FLIGHT_STATUSES:
         try:
             from extractor.tasks.cloud_tasks import abort_inflight_document
@@ -79,7 +80,7 @@ def _abort_inflight_expired_doc(doc: dict, doc_uuid: str, surreal_db) -> None:
             logger.debug("[Cron] Could not cancel in-flight expired doc %s: %s", doc_uuid, abort_err)
 
 
-def _cleanup_single_expired_doc(doc: dict, path_counts: dict, surreal_db) -> bool:
+def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict, surreal_db) -> bool:
     """Purge one expired document and retain its record if storage deletion fails."""
     file_hash = doc.get("file_hash")
     doc_uuid = doc.get("doc_uuid")
@@ -158,70 +159,6 @@ def _sweep_orphaned_expired_file(file_path, file_rel_path, surreal_db) -> None:
         logger.warning("[Cron] Post-delete orphan sweep failed for path %s: %s", file_path, exc)
 
 
-def _fetch_expired_docs_offline(now, surreal_db):
-    from django.db.models import Count
-
-    expired_qs = SourceDocument.objects.filter(expires_at__lte=now)
-    expired_docs = [surreal_db.model_to_dict(d) for d in expired_qs]
-    if not expired_docs:
-        return [], {}
-
-    expired_paths = {str(doc.get("file") or "").strip() for doc in expired_docs}
-    expired_paths.discard("")
-    path_counts = dict.fromkeys(expired_paths, 0)
-    if expired_paths:
-        counts = SourceDocument.objects.filter(file__in=expired_paths).values("file").annotate(count=Count("id"))
-        for item in counts:
-            path_counts[str(item["file"])] = item["count"]
-    return expired_docs, path_counts
-
-
-def _fetch_expired_docs_surreal(now_str, surreal_db):
-    expired_sql = "SELECT * FROM documents WHERE expires_at <= <datetime> $now;"
-    expired_docs = surreal_db.first_result(surreal_db.run(expired_sql, {"now": now_str}))
-
-    if not expired_docs:
-        return [], {}
-
-    expired_paths = {str(doc.get("file") or "").strip() for doc in expired_docs}
-    expired_paths.discard("")
-    path_counts = dict.fromkeys(expired_paths, 0)
-    if expired_paths:
-        count_sql = "SELECT file, count() AS n FROM documents WHERE file IN $expired_paths GROUP BY file;"
-        res = surreal_db.first_result(surreal_db.run(count_sql, {"expired_paths": list(expired_paths)}))
-        if res:
-            for row in res:
-                if row.get("file"):
-                    path_counts[str(row["file"])] = row.get("n", 0)
-    return expired_docs, path_counts
-
-
-def _fetch_stale_docs(stale_threshold, stale_threshold_str, surreal_db):
-
-    # COMPLETED documents carrying pending_operation="reembed" also owe work:
-    # producers (editor saves via rag_chunks, upload chunk repair) mark them
-    # before enqueue, and a lost delivery would otherwise leave stale chunks
-    # searchable forever because COMPLETED is outside IN_FLIGHT_STATUSES.
-    if is_offline():
-        from extractor.models import SourceDocument
-
-        stale_qs = SourceDocument.objects.filter(status__in=IN_FLIGHT_STATUSES, updated_at__lte=stale_threshold)
-        marked_qs = SourceDocument.objects.filter(
-            status=DocumentStatus.COMPLETED, pending_operation="reembed", updated_at__lte=stale_threshold
-        )
-        return [surreal_db.model_to_dict(d) for d in list(stale_qs) + list(marked_qs)]
-    stale_sql = "SELECT * FROM documents WHERE status INSIDE $states AND updated_at <= <datetime> $threshold;"
-    in_flight = surreal_db.first_result(
-        surreal_db.run(stale_sql, {"states": IN_FLIGHT_STATUSES, "threshold": stale_threshold_str})
-    )
-    marked_sql = (
-        "SELECT * FROM documents WHERE status = 'COMPLETED' "
-        "AND pending_operation = 'reembed' AND updated_at <= <datetime> $threshold;"
-    )
-    marked = surreal_db.first_result(surreal_db.run(marked_sql, {"threshold": stale_threshold_str}))
-    return (in_flight or []) + (marked or [])
-
-
 def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:
     """
     Reference-counted document garbage disposal.
@@ -234,12 +171,13 @@ def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:
 
     logger.info("[Cron] Starting reference-counted expired document cleanup...")
     now = timezone.now()
-    now_str = format_datetime(now)
 
-    if is_offline():
-        expired_docs, path_counts = _fetch_expired_docs_offline(now, surreal_db)
-    else:
-        expired_docs, path_counts = _fetch_expired_docs_surreal(now_str, surreal_db)
+    expired_docs = surreal_db.list_expired_documents(now)
+    expired_paths = {str(doc.get("file") or "").strip() for doc in expired_docs}
+    expired_paths.discard("")
+    path_counts = dict.fromkeys(expired_paths, 0)
+    if expired_paths:
+        path_counts.update(surreal_db.count_documents_by_file_path(list(expired_paths)))
 
     purged_count = 0
     for doc in expired_docs:
@@ -330,7 +268,7 @@ def _tombstone_source_if_missing(src: dict, surreal_db, default_storage) -> bool
     return bool(surreal_db.tombstone_source(str(src["source_id"]), str(src.get("owner_id") or "")))
 
 
-def _reap_single_stale_doc(doc: dict) -> bool:
+def _reap_single_stale_doc(doc: DocumentRecord) -> bool:
     """Check one stale document; auto-retry if under retry limit or mark FAILED. Returns True if reaped."""
     doc_uuid = str(doc.get("doc_uuid") or "")
     if not doc_uuid:
@@ -368,7 +306,7 @@ def _reap_single_stale_doc(doc: dict) -> bool:
     return _reap_mark_failed(doc, doc_uuid, current_status)
 
 
-def _reap_allowed_statuses(doc: dict, current_status: str) -> list[str]:
+def _reap_allowed_statuses(doc: DocumentRecord, current_status: str) -> list[str]:
     """Statuses the reaper CAS may transition from for this scanned doc."""
     allowed = list(IN_FLIGHT_STATUSES)
     # COMPLETED docs carrying pending_operation="reembed" are scanned by
@@ -380,7 +318,7 @@ def _reap_allowed_statuses(doc: dict, current_status: str) -> list[str]:
     return allowed
 
 
-def _reap_auto_retry(doc: dict, doc_uuid: str, task_name: str, retry_count: int, current_status: str) -> bool:
+def _reap_auto_retry(doc: DocumentRecord, doc_uuid: str, task_name: str, retry_count: int, current_status: str) -> bool:
     """CAS-claim a stale doc back to PENDING and re-enqueue its task."""
     from extractor.tasks import cloud_tasks
 
@@ -436,7 +374,7 @@ def _reap_auto_retry(doc: dict, doc_uuid: str, task_name: str, retry_count: int,
         return False
 
 
-def _reap_mark_failed(doc: dict, doc_uuid: str, current_status: str) -> bool:
+def _reap_mark_failed(doc: DocumentRecord, doc_uuid: str, current_status: str) -> bool:
     """Mark a stale doc FAILED after max retries and emit audit + broadcast."""
     failed = surreal_db.update_document_if_status(
         doc_uuid,
@@ -490,9 +428,8 @@ def reap_stale_tasks(_payload: TaskPayload | None = None) -> int:
     """
     logger.info("[Reaper] Scanning for stale or stuck tasks...")
     stale_threshold = timezone.now() - timedelta(minutes=5)
-    stale_threshold_str = format_datetime(stale_threshold)
 
-    stale_docs = _fetch_stale_docs(stale_threshold, stale_threshold_str, surreal_db)
+    stale_docs = surreal_db.list_stale_documents(states=IN_FLIGHT_STATUSES, threshold=stale_threshold)
     reaped_count = 0
 
     for doc in stale_docs or []:

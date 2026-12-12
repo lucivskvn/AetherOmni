@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
+from extractor.documents.document_record import RagCacheRecord
 from extractor.surreal.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
@@ -66,7 +67,7 @@ def upsert_rag_cache(
 
 def search_rag_cache_hnsw(
     user_id: str, query_embedding: list[float], *, threshold: float = 0.15, limit: int = 1
-) -> list[dict]:
+) -> list[RagCacheRecord]:
     """Search for a semantically similar cached answer for this user."""
     from extractor import surreal_db
 
@@ -94,7 +95,7 @@ def search_rag_cache_hnsw(
             },
         )
     )
-    return [r for r in results if r.get("score", 1.0) <= threshold]
+    return [cast(RagCacheRecord, r) for r in results if r.get("score", 1.0) <= threshold]
 
 
 def purge_expired_rag_cache() -> int:
