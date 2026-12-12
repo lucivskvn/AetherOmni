@@ -320,7 +320,9 @@ def _reap_single_stale_doc(doc: dict) -> bool:
     if not doc_uuid:
         return False
 
-    retry_count = doc.get("retry_count", 0)
+    # Rows predating the schema field hold NONE; .get's default only covers a
+    # missing key, and None < 3 would raise inside the per-doc guard forever.
+    retry_count = int(doc.get("retry_count") or 0)
     current_status = doc.get("status", "UNKNOWN")
 
     from extractor.tasks import cloud_tasks

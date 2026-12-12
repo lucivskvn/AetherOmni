@@ -622,6 +622,27 @@ class CleanupExpiredDocumentsTestCase(TestCase):
             allowed_pending_operations=[""],
         )
 
+    @patch("extractor.tasks.cloud_tasks.enqueue_document_task")
+    @patch("extractor.surreal_db.update_document_if_status")
+    def test_reap_single_stale_doc_treats_none_retry_count_as_zero(self, mock_update, mock_enqueue):
+        """Rows predating the schema field carry retry_count=NONE; the reaper
+        must coerce it to 0 instead of raising TypeError on `None < 3`."""
+        from extractor.tasks.tasks_maintenance import _reap_single_stale_doc
+
+        mock_update.return_value = {"doc_uuid": "doc-none-retry", "status": "PENDING"}
+        doc = {
+            "doc_uuid": "doc-none-retry",
+            "status": "EXTRACTING",
+            "retry_count": None,
+            "cancel_requested": False,
+            "original_filename": "legacy.pdf",
+        }
+        reaped = _reap_single_stale_doc(doc)
+        self.assertTrue(reaped)
+        payload = mock_update.call_args[0][1]
+        self.assertEqual(payload["retry_count"], 1)
+        mock_enqueue.assert_called_once()
+
     @patch("extractor.tasks.tasks_maintenance.log_audit_event")
     @patch("extractor.tasks.tasks_maintenance._delete_physical_file", return_value=True)
     @patch("extractor.surreal_db.delete_chunks")
