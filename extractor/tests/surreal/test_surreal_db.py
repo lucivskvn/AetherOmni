@@ -424,22 +424,26 @@ class SurrealDBClientTestCase(TestCase):
         self.assertFalse(SourceDocument.objects.filter(uuid=doc_uuid).exists())
 
     @override_settings(SURREALDB_OFFLINE=True)
-    def test_count_documents_with_hash_excluding_offline_id_forms(self):
+    def test_count_documents_with_path_excluding_offline_id_forms(self):
         # Offline docs are addressable by int PK or UUID string; the exclude
         # must not build a uuid lookup Django cannot evaluate ("5" is not a
         # valid UUID and used to raise ValidationError mid-count).
         from extractor.models import SourceDocument
 
-        doc_a = SourceDocument.objects.create(original_filename="a.pdf", file_hash="shared_hash", title="A")
-        SourceDocument.objects.create(original_filename="b.pdf", file_hash="shared_hash", title="B")
+        doc_a = SourceDocument.objects.create(
+            original_filename="a.pdf", file_hash="shared_hash", file="uploads/shared.pdf", title="A"
+        )
+        SourceDocument.objects.create(
+            original_filename="b.pdf", file_hash="shared_hash", file="uploads/shared.pdf", title="B"
+        )
 
         # UUID-string exclusion leaves the sibling counted.
-        self.assertEqual(surreal_db.count_documents_with_hash_excluding("shared_hash", str(doc_a.uuid)), 1)
+        self.assertEqual(surreal_db.count_documents_with_path_excluding("uploads/shared.pdf", str(doc_a.uuid)), 1)
         # Integer-PK exclusion resolves the same row without a uuid lookup.
-        self.assertEqual(surreal_db.count_documents_with_hash_excluding("shared_hash", str(doc_a.id)), 1)
+        self.assertEqual(surreal_db.count_documents_with_path_excluding("uploads/shared.pdf", str(doc_a.id)), 1)
         # Unparseable identifiers simply exclude nothing (over-count is the
         # safe direction: the shared file is preserved, never wrongly purged).
-        self.assertEqual(surreal_db.count_documents_with_hash_excluding("shared_hash", "not-an-id"), 2)
+        self.assertEqual(surreal_db.count_documents_with_path_excluding("uploads/shared.pdf", "not-an-id"), 2)
 
     @override_settings(DEBUG=True)
     @patch("extractor.surreal_db.AsyncSurreal")

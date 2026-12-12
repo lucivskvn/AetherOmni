@@ -456,7 +456,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         surreal = MagicMock()
         retained = _cleanup_single_expired_doc(
             {"doc_uuid": "retained-doc", "file_hash": "unique-hash", "file": "documents/retained.pdf"},
-            {"unique-hash": 1},
+            {"documents/retained.pdf": 1},
             surreal,
         )
 
@@ -491,7 +491,9 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         doc1.file = SimpleUploadedFile("expired_unique.pdf", b"content1")
         doc1.save()
 
-        # Create doc2 and doc3 (both expired, shared hash)
+        # Create doc2 and doc3 sharing one storage path (dedup clones) — the
+        # refcount is keyed on `file`, so only a same-path sibling preserves
+        # the blob; a same-hash doc with its own path does not.
         doc2 = SourceDocument.objects.create(
             original_filename="expired_shared2.pdf",
             file_hash="hash2",
@@ -507,7 +509,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
             status="COMPLETED",
             expires_at=now - timezone.timedelta(hours=1),
         )
-        doc3.file = SimpleUploadedFile("expired_shared3.pdf", b"content3")
+        doc3.file = doc2.file.name
         doc3.save()
 
         # Create doc4 (not expired, shares hash with doc1 to prevent deletion of hash1's file if it was still active)
@@ -539,15 +541,15 @@ class CleanupExpiredDocumentsTestCase(TestCase):
             cleanup_expired_documents_task()
 
             # Let's check which files were physically deleted.
-            # For doc1: unique expired, so it has 0 shared references, so physical delete must be called.
-            # For doc2 & doc3: both expired, during loop A excludes A (count = 1), B excludes B (count = 1).
-            # If we preserve the exact existing logic, shared_references is > 0 for both during the loop,
-            # so physical delete is NOT called (this is the existing behavior we discussed).
-            # For doc5: shares hash with active doc6, so shared references = 1, so physical delete is NOT called.
+            # For doc1: unique expired path, so it has 0 shared references, so physical delete must be called.
+            # For doc2 & doc3: both expired and share one storage path; the first processed sees a sibling
+            # reference and skips the physical delete, the last referrer deletes the blob once.
+            # For doc5: shares only the content hash with active doc6 — doc6 has its own storage path,
+            # so doc5's blob has no surviving referrer and is deleted.
 
-            # Since both hash1 and hash2 have no active references left,
-            # their files should be purged exactly once each.
-            self.assertEqual(mock_file_delete.call_count, 2)
+            # Physical deletes: doc1's blob, the shared doc2/doc3 blob (once, by the last
+            # referrer), and doc5's blob — 3 total.
+            self.assertEqual(mock_file_delete.call_count, 3)
 
         # Confirm documents 1, 2, 3, 5 are deleted from database.
         self.assertFalse(SourceDocument.objects.filter(id__in=[doc1.id, doc2.id, doc3.id, doc5.id]).exists())
@@ -660,9 +662,9 @@ class CleanupExpiredDocumentsTestCase(TestCase):
             "original_filename": "expired.pdf",
             "uploaded_by_id": "supabase-user-uuid-999",
         }
-        hash_counts = {"hash-exp-456": 1}
+        path_counts = {"uploads/expired.pdf": 1}
 
-        cleaned = _cleanup_single_expired_doc(doc, hash_counts, mock_db)
+        cleaned = _cleanup_single_expired_doc(doc, path_counts, mock_db)
         self.assertTrue(cleaned)
         mock_log_audit.assert_called_once()
         audit_event = mock_log_audit.call_args[0][0]
@@ -671,22 +673,22 @@ class CleanupExpiredDocumentsTestCase(TestCase):
 
     @patch("extractor.tasks.tasks_maintenance._delete_physical_file", return_value=True)
     def test_sweep_orphaned_expired_file_deletes_when_unreferenced(self, mock_del_file):
-        """Post-delete recount of zero means a concurrent same-hash delete left
+        """Post-delete recount of zero means a concurrent same-path delete left
         the blob orphaned; the sweep must remove it."""
         from extractor.tasks.tasks_maintenance import _sweep_orphaned_expired_file
 
         mock_db = MagicMock()
-        mock_db.count_documents_by_file_hash.return_value = {"hash-x": 0}
-        _sweep_orphaned_expired_file("hash-x", "uploads/x.pdf", mock_db)
-        mock_del_file.assert_called_once_with(None, "uploads/x.pdf", "hash-x")
+        mock_db.count_documents_by_file_path.return_value = {"uploads/x.pdf": 0}
+        _sweep_orphaned_expired_file("uploads/x.pdf", "uploads/x.pdf", mock_db)
+        mock_del_file.assert_called_once_with(None, "uploads/x.pdf", "uploads/x.pdf")
 
     @patch("extractor.tasks.tasks_maintenance._delete_physical_file", return_value=True)
     def test_sweep_orphaned_expired_file_keeps_blob_while_referenced(self, mock_del_file):
         from extractor.tasks.tasks_maintenance import _sweep_orphaned_expired_file
 
         mock_db = MagicMock()
-        mock_db.count_documents_by_file_hash.return_value = {"hash-x": 2}
-        _sweep_orphaned_expired_file("hash-x", "uploads/x.pdf", mock_db)
+        mock_db.count_documents_by_file_path.return_value = {"uploads/x.pdf": 2}
+        _sweep_orphaned_expired_file("uploads/x.pdf", "uploads/x.pdf", mock_db)
         mock_del_file.assert_not_called()
 
     @patch("extractor.tasks.tasks_maintenance._delete_physical_file", return_value=True)
@@ -696,8 +698,8 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         from extractor.tasks.tasks_maintenance import _sweep_orphaned_expired_file
 
         mock_db = MagicMock()
-        mock_db.count_documents_by_file_hash.side_effect = RuntimeError("surreal down")
-        _sweep_orphaned_expired_file("hash-x", "uploads/x.pdf", mock_db)
+        mock_db.count_documents_by_file_path.side_effect = RuntimeError("surreal down")
+        _sweep_orphaned_expired_file("uploads/x.pdf", "uploads/x.pdf", mock_db)
         mock_del_file.assert_not_called()
 
     @patch("django.core.files.storage.default_storage.delete")
@@ -745,9 +747,9 @@ class CleanupExpiredDocumentsTestCase(TestCase):
             "status": "EXTRACTING",
             "uploaded_by_id": "supabase-user-uuid-111",
         }
-        hash_counts = {"hash-inf-789": 1}
+        path_counts = {"uploads/inflight.pdf": 1}
 
-        cleaned = _cleanup_single_expired_doc(doc, hash_counts, mock_db)
+        cleaned = _cleanup_single_expired_doc(doc, path_counts, mock_db)
         self.assertTrue(cleaned)
         mock_cancel_task.assert_called_once_with("doc-inflight-789", {"cloud_task_name": "task-abc"})
         mock_bcast_utils.assert_any_call("doc-inflight-789", "FAILED", owner_id="supabase-user-uuid-111")

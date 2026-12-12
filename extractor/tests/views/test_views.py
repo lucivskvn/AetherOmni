@@ -166,27 +166,27 @@ class ViewsTestCase(TestCase):
         self.assertEqual(SourceDocument.objects.filter(id=doc_to_delete.pk).count(), 0)
 
     @patch("extractor.views.view_documents.DocumentDeleteView._purge_physical_file")
-    @patch("extractor.surreal_db.count_documents_by_file_hash")
+    @patch("extractor.surreal_db.count_documents_by_file_path")
     def test_delete_orphan_sweep_removes_blob_when_last_ref_gone(self, mock_count, mock_purge):
-        """A concurrent same-hash delete can leave the blob with zero referrers
+        """A concurrent same-path delete can leave the blob with zero referrers
         after our record is gone; the post-delete recount must purge it."""
         from extractor.views.view_documents import DocumentDeleteView
 
-        mock_count.return_value = {"hash-orphan": 0}
+        mock_count.return_value = {"uploads/x.pdf": 0}
         DocumentDeleteView._purge_orphaned_file_if_unreferenced("uploads/x.pdf", "hash-orphan")
         mock_purge.assert_called_once_with("uploads/x.pdf", "hash-orphan", 0)
 
     @patch("extractor.views.view_documents.DocumentDeleteView._purge_physical_file")
-    @patch("extractor.surreal_db.count_documents_by_file_hash")
+    @patch("extractor.surreal_db.count_documents_by_file_path")
     def test_delete_orphan_sweep_keeps_blob_while_referenced(self, mock_count, mock_purge):
         from extractor.views.view_documents import DocumentDeleteView
 
-        mock_count.return_value = {"hash-kept": 2}
+        mock_count.return_value = {"uploads/x.pdf": 2}
         DocumentDeleteView._purge_orphaned_file_if_unreferenced("uploads/x.pdf", "hash-kept")
         mock_purge.assert_not_called()
 
     @patch("extractor.views.view_documents.DocumentDeleteView._purge_physical_file")
-    @patch("extractor.surreal_db.count_documents_by_file_hash")
+    @patch("extractor.surreal_db.count_documents_by_file_path")
     def test_delete_orphan_sweep_swallows_errors(self, mock_count, mock_purge):
         """The record delete already succeeded; sweep failures must not surface."""
         from extractor.views.view_documents import DocumentDeleteView
@@ -2150,13 +2150,14 @@ class BulkDocumentActionTestCase(TestCase):
     ):
         self.client.force_login(self.user)
 
-        # Create 10 documents with the same file hash
+        # Create 10 documents sharing one storage path (dedup clones)
         docs = []
         for i in range(10):
             docs.append(
                 SourceDocument.objects.create(
                     original_filename=f"doc_same_{i}.pdf",
                     file_hash="shared_hash_123",
+                    file="uploads/shared_dedup.pdf",
                     title=f"Doc Same {i}",
                     status="COMPLETED",
                     uploaded_by=self.user,
@@ -2165,8 +2166,8 @@ class BulkDocumentActionTestCase(TestCase):
 
         doc_ids = [d.id for d in docs]
 
-        # +1 vs the pre-sweep count: the post-batch orphan recount issues a
-        # single grouped COUNT for the shared hash after all rows are gone.
+        # +2 vs the no-file baseline: one grouped path COUNT before the batch
+        # and one post-batch recount after all rows are gone.
         with self.assertNumQueries(38):
             response = self.client.post(
                 reverse("bulk_action"),

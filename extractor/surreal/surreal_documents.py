@@ -1006,8 +1006,14 @@ def get_document_by_hash(file_hash: str, user_id: str | None = None) -> Document
     return cast(DocumentRecord, rows[0]) if rows else None
 
 
-def count_documents_with_hash_excluding(file_hash: str, exclude_doc_uuid: str) -> int:
-    """Count other documents sharing a content hash (de-dup reference count)."""
+def count_documents_with_path_excluding(file_path: str, exclude_doc_uuid: str) -> int:
+    """Count other documents pointing at the same stored file path.
+
+    The physical blob is identified by ``file`` (the storage path), not
+    ``file_hash``: identical content uploaded by different tenants lands at
+    different paths, so a hash-wide count would retain blobs that no
+    surviving document references.
+    """
 
     from extractor import surreal_db
 
@@ -1029,7 +1035,7 @@ def count_documents_with_hash_excluding(file_hash: str, exclude_doc_uuid: str) -
             exclude_conditions.append(Q(uuid=str(exclude_doc_uuid)))
         except ValueError, TypeError, AttributeError:
             pass
-        qs = SourceDocument.objects.filter(file_hash=file_hash)
+        qs = SourceDocument.objects.filter(file=file_path)
         if exclude_conditions:
             combined = exclude_conditions[0]
             for condition in exclude_conditions[1:]:
@@ -1037,34 +1043,36 @@ def count_documents_with_hash_excluding(file_hash: str, exclude_doc_uuid: str) -
             qs = qs.exclude(combined)
         return qs.count()
 
-    sql = "SELECT doc_uuid FROM documents WHERE file_hash = $file_hash;"
-    rows = surreal_db.first_result(surreal_db.run(sql, {"file_hash": file_hash}))
+    sql = "SELECT doc_uuid FROM documents WHERE file = $file_path;"
+    rows = surreal_db.first_result(surreal_db.run(sql, {"file_path": file_path}))
     return len([r for r in rows if str(r.get("doc_uuid")) != str(exclude_doc_uuid)])
 
 
-def count_documents_by_file_hash(file_hashes: list[str]) -> dict[str, int]:
-    """Reference counts per file_hash across both backends.
+def count_documents_by_file_path(file_paths: list[str]) -> dict[str, int]:
+    """Reference counts per stored file path across both backends.
 
-    Used by bulk delete to compute how many documents share each stored
-    file before deciding whether the physical blob can be removed.
+    Used by document/expiry deletion to compute how many documents share
+    each physical blob before deciding whether it can be removed. Keyed on
+    ``file`` rather than ``file_hash`` so cross-tenant identical uploads —
+    which occupy distinct storage paths — never pin each other's blobs.
     """
 
     from extractor import surreal_db
 
-    hashes = [h for h in file_hashes if h]
-    if not hashes:
+    paths = [p for p in file_paths if p]
+    if not paths:
         return {}
     if is_offline():
         from django.db.models import Count
 
         from extractor.models import SourceDocument
 
-        counts = SourceDocument.objects.filter(file_hash__in=hashes).values("file_hash").annotate(n=Count("file_hash"))
-        return {item["file_hash"]: item["n"] for item in counts}
+        counts = SourceDocument.objects.filter(file__in=paths).values("file").annotate(n=Count("file"))
+        return {str(item["file"]): item["n"] for item in counts}
 
-    count_sql = "SELECT file_hash, count() AS n FROM documents WHERE file_hash IN $file_hashes GROUP BY file_hash;"
-    res = surreal_db.first_result(surreal_db.run(count_sql, {"file_hashes": hashes}))
-    return {r["file_hash"]: r.get("n", 0) for r in (res or []) if isinstance(r, dict) and "file_hash" in r}
+    count_sql = "SELECT file, count() AS n FROM documents WHERE file IN $file_paths GROUP BY file;"
+    res = surreal_db.first_result(surreal_db.run(count_sql, {"file_paths": paths}))
+    return {str(r["file"]): r.get("n", 0) for r in (res or []) if isinstance(r, dict) and "file" in r}
 
 
 def _delete_offline_document(doc_uuid: str) -> None:
