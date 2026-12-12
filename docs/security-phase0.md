@@ -41,7 +41,9 @@ contract-checked).
 ## 2. GCS bucket posture
 
 Both buckets are created by `ComplianceBucket` (`infra/pulumi/components.py`)
-with `uniform_bucket_level_access=True` — no ACLs, no per-object IAM.
+with `uniform_bucket_level_access=True` and
+`public_access_prevention="enforced"` — no ACLs, no per-object IAM, and no
+public access even if an over-broad binding is added later.
 
 - **Media bucket** (`ephemeral=True`): Soft Delete retention `0`, versioning
   **off**, lifecycle deletes `raw/ephemeral/` objects after 1 day, `exports/`

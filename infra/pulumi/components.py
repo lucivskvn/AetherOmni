@@ -90,6 +90,7 @@ class ComplianceBucket(pulumi.ComponentResource):
             location=location,
             project=project,
             uniform_bucket_level_access=True,
+            public_access_prevention="enforced",
             soft_delete_policy=soft_delete,
             versioning=versioning,
             lifecycle_rules=lifecycle_rules,

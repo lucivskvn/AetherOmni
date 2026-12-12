@@ -46,6 +46,7 @@ def main() -> int:
 
     print("[1] GCS bucket posture (ComplianceBucket)")
     check("uniform_bucket_level_access=True" in components, "UBLA enabled on buckets")
+    check('public_access_prevention="enforced"' in components, "public access prevention enforced on buckets")
     check("retention_duration_seconds=0" in components, "ephemeral bucket soft-delete disabled")
     check(
         "enabled=False" in components and "BucketVersioningArgs" in components,
