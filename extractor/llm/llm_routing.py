@@ -29,6 +29,7 @@ from __future__ import annotations
 import logging
 import os
 from decimal import Decimal
+from typing import cast
 
 from extractor.llm.llm_pricing import resolve_realtime_pricing
 from extractor.llm.llm_transport import (
@@ -74,7 +75,7 @@ def get_cheapest_regional_gemini_model(region: str | None = None, is_vision: boo
     cache_key = f"cheapest_gemini_model_{resolved_region}_{is_vision}"
     cached_model = cache.get(cache_key)
     if cached_model:
-        return cached_model
+        return cast(str, cached_model)
 
     # Prioritized candidate models ordered by cost efficiency (cheapest first)
     if is_vision:

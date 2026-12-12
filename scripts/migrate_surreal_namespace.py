@@ -136,7 +136,7 @@ class SurrealNamespaceMigrator:
                 else:
                     resp = client.post(endpoint, content=sql_query, headers=headers)
                 resp.raise_for_status()
-                return resp.json()
+                return cast(list[dict[str, Any]], resp.json())
         except Exception:
             logger.exception("[Migration] SQL execution failed on NS '%s'", ns)
             raise
