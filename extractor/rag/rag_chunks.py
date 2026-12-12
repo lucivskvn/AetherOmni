@@ -133,8 +133,13 @@ def ensure_document_chunks_loaded(doc_uuids: Any) -> None:
     try:
         counts = surreal_db.count_documents_chunks(doc_uuid_strs)
     except Exception as exc:
-        logger.warning("[Surreal Sync] Failed to check chunks count for list: %s", exc)
-        counts = {}
+        # Cannot distinguish "chunks missing" from "count query failed";
+        # treating every doc as missing would convert a read outage into a
+        # re-embed enqueue storm (staff scope can span the whole corpus).
+        # Skip regeneration this pass — retrieval degrades gracefully and
+        # the next query retries the count.
+        logger.warning("[Surreal Sync] Failed to check chunks count for list; skipping regeneration pass: %s", exc)
+        return
 
     missing_uuids = [u for u in doc_uuid_strs if counts.get(u, 0) == 0]
     if missing_uuids:
