@@ -2675,6 +2675,41 @@ class ViewsExceptionPathsTestCase(TestCase):
             self.assertEqual(response.status_code, 302)
             self.assertNotEqual(SystemSettings.get_or_create_settings().csrf_trusted_origins, origin)
 
+    def test_save_settings_rejects_shared_service_wildcard_origins(self):
+        """Shared-service wildcards are dropped by the middleware at read time;
+        the settings form must reject them instead of persisting dead config."""
+        user = User.objects.create_superuser(username="wildcard-settings-admin", password="Password123!")
+        self.client.force_login(user)
+        for origin in ("https://*.run.app", "https://*.cloudflareaccess.com", "https://*.a.run.app"):
+            response = self.client.post(
+                reverse("save_settings"),
+                {
+                    "csrf_trusted_origins": origin,
+                    "monthly_budget_usd": "20.00",
+                    "currency": "USD",
+                    "selected_model": "auto",
+                },
+            )
+            self.assertEqual(response.status_code, 302)
+            self.assertNotEqual(SystemSettings.get_or_create_settings().csrf_trusted_origins, origin)
+
+        # Custom-domain wildcards and exact team origins remain valid
+        # (AUD-426 contract; only registerable shared-service wildcards drop).
+        response = self.client.post(
+            reverse("save_settings"),
+            {
+                "csrf_trusted_origins": "https://*.customer-example.com, https://team.cloudflareaccess.com",
+                "monthly_budget_usd": "20.00",
+                "currency": "USD",
+                "selected_model": "auto",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            SystemSettings.get_or_create_settings().csrf_trusted_origins,
+            "https://*.customer-example.com, https://team.cloudflareaccess.com",
+        )
+
     def test_staff_user_cannot_change_global_settings(self):
         user = User.objects.create_user(username="settings-staff", password="Password123!", is_staff=True)
         self.client.force_login(user)

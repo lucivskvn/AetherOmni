@@ -514,14 +514,18 @@ raw_trigger = EventarcRawTrigger(
 )
 
 # 6. Cloud Run Web Service (korda-web, public, scale-to-zero)
+# APP_URL feeds Supabase auth redirects and the auto-derived CSRF trusted
+# origin, so it must always be set: the custom domain when configured,
+# otherwise the deterministic project-number run.app URL (same derivation
+# as worker_task_base_url above and the Cloud Build WEB_URL fallback).
+app_url = f"https://{custom_domain}" if custom_domain else f"https://korda-web-{project_info.number}.{region}.run.app"
 web_env = [
     gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="GUNICORN_WORKERS", value="2"),
     # Match the worker/Cloud Run 900s request ceiling: SSE RAG streams and large
     # exports legitimately exceed Gunicorn's 120s default worker timeout.
     gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="GUNICORN_TIMEOUT", value="900"),
+    gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="APP_URL", value=app_url),
 ]
-if custom_domain:
-    web_env.append(gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="APP_URL", value=f"https://{custom_domain}"))
 
 web_component = ScaleToZeroWorker(
     "korda-web",

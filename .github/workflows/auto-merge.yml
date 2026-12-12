@@ -26,6 +26,7 @@ concurrency:
 jobs:
   manage-pr-lifecycle:
     name: PR Mergeability Guard
+    timeout-minutes: 10
     # pull_request_review does not support a branches filter, so scope it here.
     if: github.event_name != 'pull_request_review' || contains(fromJSON('["main", "next"]'), github.event.pull_request.base.ref)
     runs-on: ubuntu-24.04

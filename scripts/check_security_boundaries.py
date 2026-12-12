@@ -32,7 +32,10 @@ def read(rel: str) -> str:
     if not path.is_file():
         FAILURES.append(f"missing file: {rel}")
         return ""
-    return path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8")
+    # Drop full-line comments so a commented-out control cannot satisfy a
+    # presence assertion. YAML, Python, and shell configs all share `#`.
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
 
 
 def main() -> int:
@@ -46,6 +49,7 @@ def main() -> int:
 
     print("[1] GCS bucket posture (ComplianceBucket)")
     check("uniform_bucket_level_access=True" in components, "UBLA enabled on buckets")
+    check('public_access_prevention="enforced"' in components, "public access prevention enforced on buckets")
     check("retention_duration_seconds=0" in components, "ephemeral bucket soft-delete disabled")
     check(
         "enabled=False" in components and "BucketVersioningArgs" in components,

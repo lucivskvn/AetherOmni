@@ -55,10 +55,11 @@ def _check_infra_contracts(
         ),
         "Pulumi must retain memory floors, private worker invoker role, Eventarc raw/ scope, and backup schedule.",
     )
+    deployment_text = "\n".join((service_manifest, worker_manifest, cloudbuild, pulumi))
     if ":latest" in service_manifest or ":latest" in worker_manifest:
         errors.append("Cloud Run service manifests must not deploy :latest container images.")
-    if "https://*.run.app" in service_manifest or "https://*.run.app" in worker_manifest:
-        errors.append("Cloud Run service manifests must not trust the shared run.app wildcard for CSRF.")
+    if "https://*.run.app" in deployment_text:
+        errors.append("Deployment configuration must not trust the shared run.app wildcard for CSRF.")
     if "TRUSTED_PROXY_CIDRS" not in service_manifest or "TRUSTED_PROXY_CIDRS" not in worker_manifest:
         errors.append("Cloud Run service manifests must configure explicit trusted proxy CIDRs.")
     broad_proxy_tokens = (
@@ -67,7 +68,6 @@ def _check_infra_contracts(
         "192.168.0.0/16",  # NOSONAR python:S1313 -- private CIDR denylist needle, not a trusted endpoint
         "fc00::/7",
     )
-    deployment_text = "\n".join((service_manifest, worker_manifest, cloudbuild, pulumi))
     if any(token in deployment_text for token in broad_proxy_tokens):
         errors.append("Cloud Run trusted proxy configuration must not re-encode broad private-network trust.")
     if "*.cloudflareaccess.com" in deployment_text or ",.cloudflareaccess.com" in deployment_text:

@@ -193,6 +193,13 @@ gcloud projects add-iam-policy-binding ${PROJECT_ID} \
   --role="roles/run.invoker"
 ```
 
+> [!NOTE]
+> This fallback grants project-level `roles/run.invoker` to keep manual
+> bootstrapping simple. The Pulumi-managed deployment instead uses a dedicated
+> `korda-tasks-invoker` service account with worker-scoped invocation and
+> queue-scoped task deletion; prefer Pulumi for any environment running the
+> Cloud Tasks worker.
+
 ---
 
 ## 6. Secret Manager Configuration
@@ -381,7 +388,7 @@ The shell-free Python container entrypoint runs migrations, starts `init_surreal
 
 ### Manual Schema Initialization
 
-If you need to manually initialize or verify the SurrealDB schema, run the following queries (compatible with SurrealDB v3.x HNSW syntax).
+If you need to manually initialize or verify the SurrealDB schema, use the canonical [`schema.surql`](../schema.surql) at the repository root (SurrealDB v3.x compatible).
 
 > **SurrealQL Validation**: Before importing, validate the schema file locally using the official `surreal` CLI:
 >
@@ -396,151 +403,50 @@ If you need to manually initialize or verify the SurrealDB schema, run the follo
 
 GitHub Action dependencies are pinned to reviewed commit SHAs, preventing a mutable action tag from changing the deployment or quality-gate workflow unexpectedly.
 
-The PR lifecycle workflow uses the repository identity explicitly when it refreshes
-open branches after a `main` merge. It compares the PR base SHA to its target
-branch before updating, enables squash auto-merge only for a mergeable PR, and
-fails visibly if GitHub cannot refresh the branch or enable auto-merge. Branch
-protection also requires conversation resolution, so green checks do not complete
-the merge while unresolved scanner or review threads remain.
+`.github/workflows/auto-merge.yml` is an intentionally read-only mergeability
+guard despite its compatibility filename: it inspects each open pull request's
+mergeable state, merge-state status, review decision, and existing auto-merge
+request, and reports them in the job summary without modifying repository
+state. It must not be described as performing branch synchronization,
+auto-merge, conversation resolution, or cleanup. Strict required checks
+demand a current head, so a `BEHIND` pull request requires an explicit reviewed
+branch update (`gh pr update-branch`) before native squash auto-merge can
+complete; required conversation resolution means green checks alone do not
+merge while unresolved scanner or review threads remain.
 
-```surrealql
--- ── 1. documents ─────────────────────────────────────────────
-DEFINE TABLE IF NOT EXISTS documents SCHEMAFULL;
+The container entrypoint applies `schema.surql` automatically through
+`scripts/init_surreal.py`, which also defines the `korda` namespace and
+`extractor` database idempotently. Do not apply the file with
+`surreal import`: SurrealDB v3 requires a leading `OPTION IMPORT;`
+directive for the `/import` endpoint, and `schema.surql` omits it on
+purpose — import semantics skip the field `DEFAULT` clauses and
+`DEFINE EVENT` side effects the schema relies on. For a manual bootstrap,
+ensure that namespace and database exist, then POST the file to the `/sql`
+endpoint exactly as `init_surreal.py` does, deriving the REST origin from
+`SURREAL_URL` (`wss://` maps to `https://`; the local docker-compose
+stack already serves plain HTTP on `127.0.0.1:8001`, so that origin can
+be used directly). Set `SURREAL_URL`, `SURREAL_PASS`, and optionally
+`SURREAL_USER` (which defaults to the Compose `root` account) in the
+shell first, then run:
 
-DEFINE FIELD IF NOT EXISTS doc_uuid          ON documents TYPE string;
-DEFINE FIELD IF NOT EXISTS uploaded_by_id    ON documents TYPE option<string>;
-DEFINE FIELD IF NOT EXISTS file              ON documents TYPE string;
-DEFINE FIELD IF NOT EXISTS original_filename ON documents TYPE string;
-DEFINE FIELD IF NOT EXISTS file_hash         ON documents TYPE string;
-DEFINE FIELD IF NOT EXISTS status            ON documents TYPE string;
-DEFINE FIELD IF NOT EXISTS error_message     ON documents TYPE string DEFAULT "";
-DEFINE FIELD IF NOT EXISTS language          ON documents TYPE string DEFAULT "Unknown";
-DEFINE FIELD IF NOT EXISTS author            ON documents TYPE string DEFAULT "Unknown";
-DEFINE FIELD IF NOT EXISTS title             ON documents TYPE string DEFAULT "Untitled";
-DEFINE FIELD IF NOT EXISTS document_type     ON documents TYPE string DEFAULT "PDF";
-DEFINE FIELD IF NOT EXISTS page_count        ON documents TYPE int    DEFAULT 0;
-DEFINE FIELD IF NOT EXISTS raw_markdown      ON documents TYPE string DEFAULT "";
-DEFINE FIELD IF NOT EXISTS refined_markdown  ON documents TYPE string DEFAULT "";
-DEFINE FIELD IF NOT EXISTS yaml_metadata     ON documents TYPE string DEFAULT "";
-DEFINE FIELD IF NOT EXISTS qa_dataset        ON documents TYPE array  DEFAULT [];
-DEFINE FIELD IF NOT EXISTS input_tokens      ON documents TYPE int    DEFAULT 0;
-DEFINE FIELD IF NOT EXISTS output_tokens     ON documents TYPE int    DEFAULT 0;
-DEFINE FIELD IF NOT EXISTS cost_usd          ON documents TYPE float  DEFAULT 0.0;
-DEFINE FIELD IF NOT EXISTS semantic_signature ON documents TYPE string DEFAULT "";
-DEFINE FIELD IF NOT EXISTS retry_count       ON documents TYPE int    DEFAULT 0;
-DEFINE FIELD IF NOT EXISTS expires_at        ON documents TYPE option<datetime>;
-DEFINE FIELD IF NOT EXISTS publisher         ON documents TYPE option<string> DEFAULT "Unknown";
-DEFINE FIELD IF NOT EXISTS publication_year  ON documents TYPE option<string> DEFAULT "";
-DEFINE FIELD IF NOT EXISTS license_type      ON documents TYPE option<string> DEFAULT "Unknown";
-DEFINE FIELD IF NOT EXISTS doi               ON documents TYPE option<string> DEFAULT "";
-DEFINE FIELD IF NOT EXISTS created_at        ON documents TYPE datetime DEFAULT time::now();
-DEFINE FIELD IF NOT EXISTS updated_at        ON documents TYPE datetime DEFAULT time::now();
-
-DEFINE INDEX IF NOT EXISTS idx_documents_uuid ON documents FIELDS doc_uuid UNIQUE;
-DEFINE INDEX IF NOT EXISTS idx_documents_hash ON documents FIELDS file_hash;
-
--- ── 2. chunks ─────────────────────────────────────────────────
-DEFINE TABLE IF NOT EXISTS chunks SCHEMAFULL;
-
-DEFINE FIELD IF NOT EXISTS doc_uuid        ON chunks TYPE string;
-DEFINE FIELD IF NOT EXISTS chunk_index     ON chunks TYPE int;
-DEFINE FIELD IF NOT EXISTS content         ON chunks TYPE string;
-DEFINE FIELD IF NOT EXISTS token_count     ON chunks TYPE int    DEFAULT 0;
-DEFINE FIELD IF NOT EXISTS language        ON chunks TYPE string DEFAULT "";
-DEFINE FIELD IF NOT EXISTS page_number     ON chunks TYPE option<int> DEFAULT 1;
-DEFINE FIELD IF NOT EXISTS chapter_title   ON chunks TYPE option<string> DEFAULT "";
-DEFINE FIELD IF NOT EXISTS anchor_id       ON chunks TYPE option<string> DEFAULT "";
-DEFINE FIELD IF NOT EXISTS embedding       ON chunks TYPE array<float>;
-DEFINE FIELD IF NOT EXISTS created_at      ON chunks TYPE datetime DEFAULT time::now();
-
-DEFINE INDEX IF NOT EXISTS idx_chunks_doc  ON chunks FIELDS doc_uuid;
-DEFINE INDEX IF NOT EXISTS idx_chunks_hnsw ON chunks FIELDS embedding HNSW DIMENSION 768 DIST COSINE;
-
--- ── 3. rag_cache ──────────────────────────────────────────────
-DEFINE TABLE IF NOT EXISTS rag_cache SCHEMAFULL;
-
-DEFINE FIELD IF NOT EXISTS query_text      ON rag_cache TYPE string;
-DEFINE FIELD IF NOT EXISTS query_embedding ON rag_cache TYPE array<float>;
-DEFINE FIELD IF NOT EXISTS answer_text     ON rag_cache TYPE string;
-DEFINE FIELD IF NOT EXISTS sources         ON rag_cache TYPE array<string>;
-DEFINE FIELD IF NOT EXISTS user_id         ON rag_cache TYPE string;
-DEFINE FIELD IF NOT EXISTS created_at      ON rag_cache TYPE datetime DEFAULT time::now();
-DEFINE FIELD IF NOT EXISTS expires_at      ON rag_cache TYPE datetime DEFAULT time::now() + 7d;
-
-DEFINE INDEX IF NOT EXISTS idx_rag_cache_user ON rag_cache FIELDS user_id;
-DEFINE INDEX IF NOT EXISTS idx_rag_cache_hnsw ON rag_cache FIELDS query_embedding HNSW DIMENSION 768 DIST COSINE;
-
--- ── 4. kv_cache ───────────────────────────────────────────────
-DEFINE TABLE IF NOT EXISTS kv_cache SCHEMAFULL;
-
-DEFINE FIELD IF NOT EXISTS cache_key       ON kv_cache TYPE string;
-DEFINE FIELD IF NOT EXISTS cache_value     ON kv_cache TYPE string;
-DEFINE FIELD IF NOT EXISTS expires_at      ON kv_cache TYPE option<datetime>;
-DEFINE FIELD IF NOT EXISTS created_at      ON kv_cache TYPE datetime DEFAULT time::now();
-
-DEFINE INDEX IF NOT EXISTS idx_kv_cache_key ON kv_cache FIELDS cache_key UNIQUE;
-
--- ── 5. audit_logs ─────────────────────────────────────────────
-DEFINE TABLE IF NOT EXISTS audit_logs SCHEMAFULL;
-
-DEFINE FIELD IF NOT EXISTS action          ON audit_logs TYPE string;
-DEFINE FIELD IF NOT EXISTS user_id         ON audit_logs TYPE string;
-DEFINE FIELD IF NOT EXISTS doc_uuid        ON audit_logs TYPE option<string>;
-DEFINE FIELD IF NOT EXISTS metadata        ON audit_logs TYPE string DEFAULT "{}";
-DEFINE FIELD IF NOT EXISTS ip_address      ON audit_logs TYPE string DEFAULT "";
-DEFINE FIELD IF NOT EXISTS timestamp       ON audit_logs TYPE datetime DEFAULT time::now();
-
-DEFINE INDEX IF NOT EXISTS idx_audit_user  ON audit_logs FIELDS user_id;
-DEFINE INDEX IF NOT EXISTS idx_audit_time  ON audit_logs FIELDS timestamp;
-
--- ── 6. user_memories ─────────────────────────────────────────
-DEFINE TABLE IF NOT EXISTS user_memories SCHEMAFULL;
-
-DEFINE FIELD IF NOT EXISTS user_id          ON user_memories TYPE string;
-DEFINE FIELD IF NOT EXISTS memory_text      ON user_memories TYPE string;
-DEFINE FIELD IF NOT EXISTS category         ON user_memories TYPE string DEFAULT "general";
-DEFINE FIELD IF NOT EXISTS confidence       ON user_memories TYPE float DEFAULT 1.0;
-DEFINE FIELD IF NOT EXISTS embedding        ON user_memories TYPE array<float>;
-DEFINE FIELD IF NOT EXISTS last_accessed_at ON user_memories TYPE datetime DEFAULT time::now();
-DEFINE FIELD IF NOT EXISTS created_at       ON user_memories TYPE datetime DEFAULT time::now();
-
-DEFINE INDEX IF NOT EXISTS idx_mem_user     ON user_memories FIELDS user_id;
-DEFINE INDEX IF NOT EXISTS idx_mem_cat      ON user_memories FIELDS category;
-DEFINE INDEX IF NOT EXISTS idx_mem_hnsw     ON user_memories FIELDS embedding HNSW DIMENSION 768 DIST COSINE;
-
--- ── 7. system_settings ───────────────────────────────────────
-DEFINE TABLE IF NOT EXISTS system_settings SCHEMAFULL;
-DEFINE FIELD IF NOT EXISTS monthly_budget_usd ON system_settings TYPE float DEFAULT 10.00;
-DEFINE FIELD IF NOT EXISTS selected_model     ON system_settings TYPE string DEFAULT "auto";
-DEFINE FIELD IF NOT EXISTS currency           ON system_settings TYPE string DEFAULT "auto";
-
--- ── 8. context_cache ─────────────────────────────────────────
-DEFINE TABLE IF NOT EXISTS context_cache SCHEMAFULL;
-DEFINE FIELD IF NOT EXISTS context_hash    ON context_cache TYPE string;
-DEFINE FIELD IF NOT EXISTS doc_uuid        ON context_cache TYPE option<string>;
-DEFINE FIELD IF NOT EXISTS user_id         ON context_cache TYPE option<string>;
-DEFINE FIELD IF NOT EXISTS context_text    ON context_cache TYPE string;
-DEFINE FIELD IF NOT EXISTS token_count     ON context_cache TYPE int DEFAULT 0;
-DEFINE FIELD IF NOT EXISTS hit_count       ON context_cache TYPE int DEFAULT 0;
-DEFINE FIELD IF NOT EXISTS expires_at      ON context_cache TYPE datetime DEFAULT time::now() + 3d;
-DEFINE FIELD IF NOT EXISTS created_at      ON context_cache TYPE datetime DEFAULT time::now();
-DEFINE FIELD IF NOT EXISTS updated_at      ON context_cache TYPE datetime DEFAULT time::now();
-
-DEFINE INDEX IF NOT EXISTS idx_context_hash ON context_cache FIELDS context_hash UNIQUE;
-DEFINE INDEX IF NOT EXISTS idx_context_doc  ON context_cache FIELDS doc_uuid;
-DEFINE INDEX IF NOT EXISTS idx_context_exp  ON context_cache FIELDS expires_at;
-
--- ── 9. rate_limits ───────────────────────────────────────────
-DEFINE TABLE IF NOT EXISTS rate_limits SCHEMAFULL;
-DEFINE FIELD IF NOT EXISTS key             ON rate_limits TYPE string;
-DEFINE FIELD IF NOT EXISTS request_count   ON rate_limits TYPE int DEFAULT 0;
-DEFINE FIELD IF NOT EXISTS token_count     ON rate_limits TYPE int DEFAULT 0;
-DEFINE FIELD IF NOT EXISTS window_start    ON rate_limits TYPE datetime DEFAULT time::now();
-DEFINE FIELD IF NOT EXISTS expires_at      ON rate_limits TYPE datetime DEFAULT time::now() + 1h;
-
-DEFINE INDEX IF NOT EXISTS idx_rate_limits_key ON rate_limits FIELDS key UNIQUE;
-DEFINE INDEX IF NOT EXISTS idx_rate_limits_exp ON rate_limits FIELDS expires_at;
+```bash
+SURREAL_REST="$(printf '%s' "${SURREAL_URL:?Set SURREAL_URL to the wss:// or http:// origin}" \
+  | sed -e 's|/*$||' -e 's|/rpc$||' -e 's|/*$||' -e 's|^wss://|https://|')"
+curl -fsS -X POST "${SURREAL_REST}/sql" \
+  -H "surreal-ns: ${SURREAL_NS:-korda}" \
+  -H "surreal-db: ${SURREAL_DB:-extractor}" \
+  -H "Accept: application/json" \
+  -H "Content-Type: text/plain" \
+  -u "${SURREAL_USER:-root}:${SURREAL_PASS:?Set SURREAL_PASS}" \
+  --data-binary @schema.surql
 ```
+
+`/sql` returns HTTP 200 with a per-statement JSON array; scan the response
+for `"status":"ERR"` entries before treating the bootstrap as complete.
+
+Do not copy schema statements from this guide: an embedded snapshot previously
+drifted behind `schema.surql` and omitted the spend-ledger, provenance, and
+quiz tables, so following it produced an incomplete database.
 
 ---
 
