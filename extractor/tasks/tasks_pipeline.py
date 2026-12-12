@@ -172,7 +172,10 @@ def _execute_stage2_chunks_refinement(raw_markdown: str, selected_model: str, re
             continue
 
         refined_parts.append(chunk_results["refined_markdown"])
-        if idx == 1:
+        # Take the first non-empty YAML block: chunk 1 carries the title page
+        # but a failed refinement there must not discard metadata produced by
+        # later chunks.
+        if not yaml_metadata_block:
             yaml_metadata_block = chunk_results["yaml_metadata"]
 
         for qa in chunk_results.get("qa_dataset", []):

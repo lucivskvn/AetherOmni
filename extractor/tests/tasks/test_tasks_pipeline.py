@@ -227,6 +227,36 @@ class RefinementCacheKeyTests(SimpleTestCase):
         self.assertEqual(self._run(self._doc(None))["key"], "refine:unowned:h1")
 
 
+class Stage2ChunksRefinementYamlTests(SimpleTestCase):
+    """YAML metadata must come from the first SUCCESSFUL chunk, not strictly
+    chunk index 1 — a failed first-chunk refinement must not discard metadata
+    produced by later chunks."""
+
+    def test_yaml_metadata_falls_back_to_later_chunk(self):
+        def fake_refine(chunk, model_name=None):
+            if "chunk1" in chunk:
+                raise RuntimeError("chunk1 failed")
+            return {
+                "refined_markdown": "refined-2",
+                "yaml_metadata": "title: From Chunk Two",
+                "qa_dataset": [],
+                "cost_usd": 0.01,
+                "input_tokens": 1,
+                "output_tokens": 1,
+            }
+
+        with (
+            patch.object(tp, "split_markdown_into_chunks", return_value=["chunk1 text", "chunk2 text"]),
+            patch.object(tp, "enforce_monthly_budget"),
+            patch.object(tp, "run_stage2_editorial_refinement", side_effect=fake_refine),
+        ):
+            result = tp._execute_stage2_chunks_refinement("# md", "auto", "")
+
+        self.assertEqual(result.yaml_metadata, "title: From Chunk Two")
+        self.assertIn("chunk1 text", result.refined_markdown)
+        self.assertIn("refined-2", result.refined_markdown)
+
+
 class HeartbeatTests(SimpleTestCase):
     def test_beats_until_stop_event(self):
         import time
