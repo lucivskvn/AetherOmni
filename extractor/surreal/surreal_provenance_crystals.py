@@ -1,0 +1,198 @@
+"""KORDA SurrealDB Provenance Crystal Synthesis Adapter
+
+Lane 1 crystal functions split out of ``surreal_db.py``: crystal
+creation with atomic grounded_in edge replacement, owner-scoped listing,
+and anchor enrichment for synthesis review.
+Infrastructure (``run``, result helpers, offline ``_test_korda_*``
+stores) is resolved through ``extractor.surreal_db`` at call time to
+preserve mock.patch semantics.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, cast
+
+from extractor.documents.document_record import CrystalRecord
+from extractor.surreal import surreal_offline_store
+from extractor.surreal.surreal_offline_store import is_offline
+
+
+@dataclass(frozen=True)
+class CrystalGrounding:
+    """Payload for create_crystal_with_provenance: crystal fields plus anchor grounding."""
+
+    crystal_id: str
+    owner_id: str
+    doc_slug: str
+    title: str
+    summary: str
+    anchor_ids: list[str]
+    status: str = "verified"
+    tags: list[str] | None = None
+
+
+def _create_crystal_offline(crystal: CrystalGrounding, dedup_aids: list[str], safe_status: str) -> CrystalRecord:
+    crystal_id = crystal.crystal_id
+    owner_id = crystal.owner_id
+    existing_crystal = surreal_offline_store.offline_korda_crystals.get(crystal_id)
+    if existing_crystal is not None and existing_crystal.get("owner_id") != str(owner_id):
+        raise PermissionError("Crystal record belongs to a different owner.")
+    owned_aids = [
+        aid
+        for aid in dedup_aids
+        if surreal_offline_store.offline_korda_anchors.get(aid, {}).get("owner_id") == str(owner_id)
+        and surreal_offline_store.offline_korda_anchors.get(aid, {}).get("status", "active") == "active"
+    ]
+    effective_status = safe_status if (safe_status != "verified" or owned_aids) else "draft"
+    rec: CrystalRecord = {
+        "crystal_id": crystal_id,
+        "owner_id": str(owner_id),
+        "doc_slug": crystal.doc_slug,
+        "title": crystal.title,
+        "summary": crystal.summary,
+        "status": effective_status,
+        "tags": list(crystal.tags or []),
+        "anchor_ids": owned_aids,
+    }
+    surreal_offline_store.offline_korda_crystals[crystal_id] = rec
+    return rec
+
+
+def _crystal_record_from_live_result(last: Any, dedup_aids: list[str], crystal_id: str) -> CrystalRecord:
+    if isinstance(last, dict) and isinstance(last.get("crystal"), dict):
+        record = cast(CrystalRecord, dict(last["crystal"]))
+        owned = {str(a) for a in (last.get("anchor_ids") or []) if a}
+        record["anchor_ids"] = [aid for aid in dedup_aids if aid in owned]
+        return record
+    if isinstance(last, dict):
+        return cast(CrystalRecord, last)
+    raise RuntimeError(f"Failed to persist crystal {crystal_id}")
+
+
+def create_crystal_with_provenance(crystal: CrystalGrounding) -> CrystalRecord:
+    """Create a crystal record and RELATE grounded_in edges to owner-verified supporting anchors."""
+    from extractor import surreal_db
+
+    crystal_id = crystal.crystal_id
+    owner_id = crystal.owner_id
+    doc_slug = crystal.doc_slug
+    title = crystal.title
+    summary = crystal.summary
+    anchor_ids = crystal.anchor_ids
+    status = crystal.status
+    tags = crystal.tags
+    dedup_aids = list(dict.fromkeys(str(a) for a in (anchor_ids or []) if a))
+    safe_status = status if status in {"draft", "verified", "archived"} else "draft"
+    if is_offline():
+        return _create_crystal_offline(crystal, dedup_aids, safe_status)
+    sql = """
+    BEGIN TRANSACTION;
+    // Only active anchors may ground a crystal — superseded-version anchors
+    // must not validate new "verified" crystals (AUD-327).
+    LET $owned_anchors = (SELECT VALUE anchor_id FROM anchor WHERE owner_id = $owner_id AND status = "active" AND anchor_id INSIDE $anchor_ids);
+    LET $effective_status = IF $status == "verified" AND array::len($owned_anchors) == 0 THEN "draft" ELSE $status END;
+    LET $c = type::record("crystal", $crystal_id);
+    LET $existing_crystal = (SELECT * FROM $c)[0];
+    IF $existing_crystal != NONE AND $existing_crystal.owner_id != $owner_id {
+        THROW "Crystal record belongs to a different owner.";
+    };
+    LET $created = (UPSERT $c MERGE {
+        crystal_id: $crystal_id,
+        owner_id: $owner_id,
+        doc_slug: $doc_slug,
+        title: $title,
+        summary: $summary,
+        status: $effective_status,
+        tags: $tags,
+        updated_at: time::now()
+    });
+    // Replace grounding edges on re-synthesis: UPSERT updates the crystal but
+    // stale grounded_in edges would otherwise accumulate and keep superseded
+    // anchors reachable (AUD-368).
+    DELETE grounded_in WHERE in = $c;
+    FOR $aid IN $owned_anchors {
+        LET $a = type::record("anchor", $aid);
+        RELATE $c->grounded_in->$a;
+    };
+    RETURN { crystal: $created[0], anchor_ids: $owned_anchors };
+    COMMIT TRANSACTION;
+    """
+    res = surreal_db.run(
+        sql,
+        {
+            "crystal_id": crystal_id,
+            "owner_id": str(owner_id),
+            "doc_slug": doc_slug,
+            "title": title,
+            "summary": summary,
+            "status": safe_status,
+            "tags": list(tags or []),
+            "anchor_ids": dedup_aids,
+        },
+    )
+    surreal_db.check_surreal_error(res)
+    return _crystal_record_from_live_result(surreal_db.last_non_null_result(res), dedup_aids, crystal_id)
+
+
+def list_crystals_for_user(
+    owner_id: str,
+    *,
+    doc_slug: str | None = None,
+    status: str = "verified",
+    limit: int = 100,
+) -> list[CrystalRecord]:
+    """Fetch user-owned crystals along with their grounded anchor_ids."""
+    from extractor import surreal_db
+
+    k_limit = max(1, min(int(limit), 500))
+    if is_offline():
+        rows = [
+            c
+            for c in surreal_offline_store.offline_korda_crystals.values()
+            if c.get("owner_id") == str(owner_id)
+            and c.get("status") == status
+            and (not doc_slug or c.get("doc_slug") == doc_slug)
+        ]
+        return rows[:k_limit]
+    params: dict[str, Any] = {
+        "owner_id": str(owner_id),
+        "status": status,
+        "limit": k_limit,
+    }
+    slug_clause = ""
+    if doc_slug:
+        slug_clause = " AND doc_slug = $doc_slug"
+        params["doc_slug"] = doc_slug
+    sql = (
+        f"SELECT *, ->grounded_in->anchor.anchor_id AS anchor_ids "  # nosec B608 # noqa: S608 -- static clause
+        f"FROM crystal WHERE owner_id = $owner_id AND status = $status{slug_clause} "
+        "ORDER BY updated_at DESC LIMIT $limit;"
+    )
+    return cast(list[CrystalRecord], surreal_db.first_result(surreal_db.run(sql, params)))
+
+
+def list_crystals_with_anchors(
+    owner_id: str,
+    *,
+    doc_slug: str | None = None,
+    status: str = "verified",
+    limit: int = 100,
+) -> list[CrystalRecord]:
+    """Fetch user crystals with grounded ``anchors`` records attached in one read.
+
+    Returns copies so offline-store rows are never mutated by callers, and keeps
+    the anchor-id collection, batch fetch, and map-back join inside the store
+    boundary.
+    """
+    from extractor.surreal.surreal_exam import get_anchors_by_ids
+
+    crystals = list_crystals_for_user(owner_id, doc_slug=doc_slug, status=status, limit=limit)
+    anchor_ids = list({aid for c in crystals for aid in (c.get("anchor_ids") or []) if aid})
+    anchors_by_id = get_anchors_by_ids(anchor_ids, owner_id)
+    result: list[CrystalRecord] = []
+    for crystal in crystals:
+        enriched = cast(CrystalRecord, dict(crystal))
+        enriched["anchors"] = [anchors_by_id[aid] for aid in (enriched.get("anchor_ids") or []) if aid in anchors_by_id]
+        result.append(enriched)
+    return result

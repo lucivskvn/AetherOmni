@@ -367,7 +367,7 @@ def _check_provenance_contracts(errors: list[str], sources: dict[str, str]) -> N
         errors,
         surreal,
         (
-            "_execute_write_transaction",
+            "execute_write_transaction",
             '"version": ver,\n            "anchors": payload_anchors,',
             "source_version",
             "$version = $counter_version",

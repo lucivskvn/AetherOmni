@@ -12,7 +12,7 @@ from extractor.surreal import (
     surreal_exam,
     surreal_memory,
     surreal_offline_store,
-    surreal_provenance,
+    surreal_provenance_anchors,
     surreal_rate_limit,
 )
 
@@ -204,7 +204,7 @@ class AnchorPayloadTests(SimpleTestCase):
             {"quote": "q1", "page_num": 3, "embedding": None},
             {"anchor_id": "custom", "quote": "q2", "start_sec": 12.5},
         ]
-        out = surreal_provenance._build_anchor_payloads("src-1", 2, anchors)
+        out = surreal_provenance_anchors._build_anchor_payloads("src-1", 2, anchors)
         self.assertEqual(out[0]["anchor_id"], "src-1:v2:0")
         self.assertEqual(out[0]["page_num"], 3)
         self.assertNotIn("embedding", out[0])
@@ -212,7 +212,7 @@ class AnchorPayloadTests(SimpleTestCase):
         self.assertEqual(out[1]["start_sec"], 12.5)
 
     def test_build_anchor_payloads_empty(self):
-        self.assertEqual(surreal_provenance._build_anchor_payloads("s", 1, []), [])
+        self.assertEqual(surreal_provenance_anchors._build_anchor_payloads("s", 1, []), [])
 
 
 class UncheckedWriteResultTests(SimpleTestCase):
@@ -274,8 +274,8 @@ class UncheckedWriteResultTests(SimpleTestCase):
             captured["sql"] = sql
             return [{"result": True}]
 
-        with patch.object(surreal_provenance, "_execute_write_transaction", side_effect=fake_txn):
-            count = surreal_provenance.create_anchors_with_provenance(
+        with patch("extractor.surreal_db.execute_write_transaction", side_effect=fake_txn):
+            count = surreal_provenance_anchors.create_anchors_with_provenance(
                 source_id="src-1",
                 doc_slug="slug",
                 owner_id="owner",
