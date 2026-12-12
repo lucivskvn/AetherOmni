@@ -21,6 +21,7 @@ import logging
 import os
 import sys
 import threading
+import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -603,6 +604,21 @@ def check_surreal_error(obj: Any) -> None:
         raise RuntimeError(f"SurrealDB query failed: {detail}")
 
 
+def execute_write_transaction(sql: str, variables: dict[str, Any], attempts: int = 5) -> list[dict[str, Any]]:
+    """Run an idempotent write transaction, retrying snapshot commit conflicts."""
+    for attempt in range(attempts):
+        res = run(sql, variables)
+        try:
+            check_surreal_error(res)
+            return res
+        except RuntimeError as exc:
+            conflict = "failed transaction" in str(exc).lower()
+            if not conflict or attempt == attempts - 1:
+                raise
+            time.sleep(0.01 * 2**attempt)
+    raise RuntimeError("unreachable write transaction retry state")
+
+
 def _result_payload(item: Any) -> Any:
     return item.get("result") if isinstance(item, dict) and "result" in item else item
 
@@ -765,19 +781,26 @@ from extractor.surreal.surreal_memory import (  # noqa: F401
     purge_expired_user_memories,
     search_user_memories,
 )
-from extractor.surreal.surreal_provenance import (  # noqa: F401
-    CrystalGrounding,
-    SourceUpsert,
+from extractor.surreal.surreal_provenance_anchors import (  # noqa: F401
     create_anchors_with_provenance,
+    search_anchors_hybrid,
+)
+from extractor.surreal.surreal_provenance_crystals import (  # noqa: F401
+    CrystalGrounding,
     create_crystal_with_provenance,
-    get_next_source_version,
-    get_source,
-    list_active_gcs_sources,
     list_crystals_for_user,
     list_crystals_with_anchors,
-    search_anchors_hybrid,
+)
+from extractor.surreal.surreal_provenance_sources import (  # noqa: F401
+    SourceUpsert,
+    SourceVersionState,
+    get_next_source_version,
+    get_source,
+    get_source_version_state,
+    list_active_gcs_sources,
     tombstone_source,
     upsert_source,
+    upsert_source_version_state,
 )
 from extractor.surreal.surreal_rate_limit import (  # noqa: F401
     check_rate_limit_atomic,
