@@ -152,7 +152,12 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
     from extractor.tasks import cloud_tasks
 
     ip = get_client_ip(request)
-    retry_cnt = existing_doc.retry_count if hasattr(existing_doc, "retry_count") else existing_doc.get("retry_count", 0)
+    # Dict-shaped docs can carry retry_count=NONE from rows predating the
+    # schema field; .get's default only covers a missing key.
+    if hasattr(existing_doc, "retry_count"):
+        retry_cnt = existing_doc.retry_count
+    else:
+        retry_cnt = existing_doc.get("retry_count") or 0
     if retry_cnt >= 3:
         return {
             "status": "error",
