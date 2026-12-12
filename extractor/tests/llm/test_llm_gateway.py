@@ -187,6 +187,19 @@ class LLMGatewayTestCase(TestCase):
         with self.assertRaises(BudgetExceededException):
             enforce_monthly_budget()
 
+    @patch("extractor.models.MonthlySpendLog.total_for_month_detail", return_value=(Decimal("0"), True))
+    @patch("extractor.surreal_db.run")
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_check_budget_excludes_reconciliations_for_live_documents(self, mock_run, mock_spend):
+        """A committed spend flush followed by a rolled-back delete leaves a
+        reconciliation row for a still-live document; the budget transaction
+        must not count it alongside the live leg (double-count)."""
+        mock_run.return_value = [{"result": {"live_spent": 0.0, "deleted_spent": 0.0, "cap": 10.0}}]
+        enforce_monthly_budget()
+        sql = mock_run.call_args[0][0]
+        self.assertIn("SELECT VALUE doc_uuid FROM documents", sql)
+        self.assertIn("doc_uuid NOTINSIDE $live_doc_uuids", sql)
+
     @patch("extractor.llm.llm_pricing._get_cached_realtime_pricing", return_value=None)
     @patch("extractor.llm.llm_gateway.httpx.get")
     def test_fetch_realtime_model_pricing_success(self, mock_httpx_get, mock_get_cached):

@@ -19,18 +19,21 @@ logger = logging.getLogger(__name__)
 
 
 def _record_document_spend(doc_uuid: str, spend_month: datetime, cost: float, in_tok: int, out_tok: int) -> bool:
-    """Atomically record one deleted document's spend, tolerating retry attempts."""
+    """Atomically record one deleted document's spend, tolerating retry attempts.
+
+    DELETE+CREATE rather than create-if-absent: a retry after additional
+    pipeline spend must refresh the row, not silently keep the first flush's
+    stale total while the document row survives a rolled-back delete.
+    """
     from extractor import surreal_db
 
     sql = (
         "BEGIN TRANSACTION; "
-        "LET $existing = (SELECT id FROM document_spend_reconciliations "
-        "WHERE doc_uuid = $doc_uuid LIMIT 1); "
-        "IF array::len($existing) = 0 { "
+        "DELETE FROM document_spend_reconciliations WHERE doc_uuid = $doc_uuid; "
         "CREATE document_spend_reconciliations CONTENT { "
         "doc_uuid: $doc_uuid, year: $year, month: $month, cost_usd: $cost_usd, "
         "input_tokens: $input_tokens, output_tokens: $output_tokens "
-        "}; }; COMMIT TRANSACTION;"
+        "}; COMMIT TRANSACTION;"
     )
     try:
         res = surreal_db.run(
@@ -119,14 +122,19 @@ def deleted_document_spend_total(year: int, month: int) -> float | None:
     """Return summed spend of deleted documents for a calendar month.
 
     Deleted-document spend lives in document_spend_reconciliations so removal
-    cannot erase budget consumption. Returns None on failure so callers can
-    fail closed rather than under-count the monthly total.
+    cannot erase budget consumption. Reconciliation rows whose document is
+    still live (flush committed but the delete transaction rolled back) are
+    excluded: that spend is already counted by the live-documents leg, and
+    counting both would double-charge the monthly budget until the retried
+    delete lands. Returns None on failure so callers can fail closed rather
+    than under-count the monthly total.
     """
     from extractor import surreal_db
 
     sql = (
         "SELECT math::sum(cost_usd) AS cost_usd FROM document_spend_reconciliations "
-        "WHERE year = $year AND month = $month GROUP ALL;"
+        "WHERE year = $year AND month = $month "
+        "AND doc_uuid NOTINSIDE (SELECT VALUE doc_uuid FROM documents) GROUP ALL;"
     )
     try:
         rows = surreal_db.first_result(surreal_db.run(sql, {"year": int(year), "month": int(month)}))

@@ -308,21 +308,31 @@ class DashboardReliabilityTests(TestCase):
         view_exports._OFFLINE_EXPORT_LOCK_MUTEX.acquire()
         started = threading.Event()
         finished = threading.Event()
+        worker = None
 
         def release():
             started.set()
             view_exports._release_export_lock(request, token)
             finished.set()
 
-        worker = threading.Thread(target=release)
-        worker.start()
-        self.assertTrue(started.wait(5))
-        # While the mutex is held the release cannot complete its
-        # compare-and-delete, so it cannot delete a replacement lock.
-        self.assertFalse(finished.wait(0.3))
-        view_exports._OFFLINE_EXPORT_LOCK_MUTEX.release()
+        try:
+            worker = threading.Thread(target=release)
+            worker.start()
+            self.assertTrue(started.wait(5))
+            # While the mutex is held the release cannot complete its
+            # compare-and-delete, so it cannot delete a replacement lock.
+            self.assertFalse(finished.wait(0.3))
+        finally:
+            # Always release the mutex and reap the worker: a failed assertion
+            # must report the failure, not hang every later export-lock test
+            # on a permanently held mutex.
+            try:
+                view_exports._OFFLINE_EXPORT_LOCK_MUTEX.release()
+            except RuntimeError:
+                pass
+            if worker is not None:
+                worker.join(5)
         self.assertTrue(finished.wait(5))
-        worker.join(5)
 
         state2, token2 = view_exports._acquire_export_lock(request)
         self.assertEqual(state2, view_exports._EXPORT_LOCK_ACQUIRED)
@@ -664,6 +674,37 @@ class DashboardReliabilityTests(TestCase):
         data = json.loads(response.content)
         self.assertIn("Preview rate limit reached", data["message"])
         mock_atomic.assert_called_once()
+
+
+class CacheInvalidationTests(SimpleTestCase):
+    """invalidate_doc_rag_caches must isolate each purge leg: a failure in one
+    must not skip the other, or stale RAG answers stay reusable until TTL."""
+
+    def test_document_purge_failure_does_not_skip_actor_kv_purge(self):
+        from extractor.views import view_common
+
+        with (
+            patch(
+                "extractor.surreal_db.delete_rag_cache_for_document",
+                side_effect=RuntimeError("surreal unavailable"),
+            ),
+            patch("extractor.surreal_db.kv_cache_delete_pattern") as mock_kv,
+        ):
+            view_common.invalidate_doc_rag_caches("doc-1", actor_id="actor-1")
+        mock_kv.assert_called_once()
+
+    def test_actor_kv_failure_does_not_propagate_or_skip_document_purge(self):
+        from extractor.views import view_common
+
+        with (
+            patch("extractor.surreal_db.delete_rag_cache_for_document") as mock_doc,
+            patch(
+                "extractor.surreal_db.kv_cache_delete_pattern",
+                side_effect=RuntimeError("kv unavailable"),
+            ),
+        ):
+            view_common.invalidate_doc_rag_caches("doc-1", actor_id="actor-1")
+        mock_doc.assert_called_once_with("doc-1")
 
 
 class DurableDeliveryTests(SimpleTestCase):

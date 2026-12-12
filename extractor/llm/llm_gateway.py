@@ -89,12 +89,16 @@ def enforce_monthly_budget() -> None:
         if not spend_read_complete:
             raise RuntimeError("Monthly spend read is incomplete; failing closed on budget check.")
 
-        # EDGE-03 / Q2 decision: SurrealDB BEGIN TRANSACTION block for atomic budget evaluation
+        # EDGE-03 / Q2 decision: SurrealDB BEGIN TRANSACTION block for atomic budget evaluation.
+        # Reconciliation rows for still-live documents (flush committed but the
+        # delete rolled back) are excluded so their spend is not double-counted
+        # alongside the live leg — mirrors deleted_document_spend_total.
         transaction_sql = """
         BEGIN TRANSACTION;
         LET $live = (SELECT math::sum(cost_usd) AS total FROM documents WHERE updated_at >= <datetime> $first_of_month GROUP ALL);
         LET $spent = IF array::len($live) > 0 AND $live[0].total != NONE THEN $live[0].total ELSE 0.0 END;
-        LET $deleted = (SELECT math::sum(cost_usd) AS total FROM document_spend_reconciliations WHERE year = $year AND month = $month GROUP ALL);
+        LET $live_doc_uuids = (SELECT VALUE doc_uuid FROM documents);
+        LET $deleted = (SELECT math::sum(cost_usd) AS total FROM document_spend_reconciliations WHERE year = $year AND month = $month AND doc_uuid NOTINSIDE $live_doc_uuids GROUP ALL);
         LET $deleted_spent = IF array::len($deleted) > 0 AND $deleted[0].total != NONE THEN $deleted[0].total ELSE 0.0 END;
         LET $settings = (SELECT monthly_budget_usd FROM system_settings:1);
         LET $cap = IF array::len($settings) > 0 AND $settings[0].monthly_budget_usd != NONE THEN $settings[0].monthly_budget_usd ELSE 10.0 END;

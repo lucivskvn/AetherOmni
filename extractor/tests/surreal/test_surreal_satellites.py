@@ -240,6 +240,30 @@ class UncheckedWriteResultTests(SimpleTestCase):
             )
 
     @override_settings(SURREALDB_OFFLINE=False)
+    def test_record_document_spend_replaces_prior_row_on_retry(self):
+        """A retried flush must refresh the reconciliation row, not keep the
+        first flush's stale total when the document survived a rolled-back
+        delete and accrued more spend."""
+        with patch("extractor.surreal_db.run", return_value=[{"status": "OK", "result": []}]) as mock_run:
+            self.assertTrue(surreal_audit._record_document_spend("doc-1", datetime(2026, 1, 15, tzinfo=UTC), 2.0, 3, 4))
+        sql = mock_run.call_args[0][0]
+        self.assertIn("DELETE FROM document_spend_reconciliations WHERE doc_uuid = $doc_uuid", sql)
+        self.assertIn("CREATE document_spend_reconciliations CONTENT", sql)
+        self.assertNotIn("LET $existing", sql)
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_deleted_document_spend_total_excludes_live_documents(self):
+        """Reconciliation rows for still-live documents (committed flush +
+        rolled-back delete) must not double-count alongside the live leg."""
+        with patch(
+            "extractor.surreal_db.run",
+            return_value=[{"status": "OK", "result": [{"cost_usd": 1.5}]}],
+        ) as mock_run:
+            self.assertEqual(surreal_audit.deleted_document_spend_total(2026, 1), 1.5)
+        sql = mock_run.call_args[0][0]
+        self.assertIn("doc_uuid NOTINSIDE (SELECT VALUE doc_uuid FROM documents)", sql)
+
+    @override_settings(SURREALDB_OFFLINE=False)
     def test_add_user_memory_err_entry_raises(self):
         with patch("extractor.surreal_db.run", return_value=self._ERR), self.assertRaises(RuntimeError):
             surreal_memory.add_user_memory("u1", "prefers concise answers", [0.1] * 768)
