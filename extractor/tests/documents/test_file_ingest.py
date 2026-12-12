@@ -121,6 +121,53 @@ class FileIngestTestCase(TestCase):
         finally:
             os.unlink(tmp_path)
 
+    def test_json_table_cells_escape_pipes(self):
+        """JSON-sourced table cells inherit '|' escaping from the sheet formatter."""
+        import json as _json
+
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as tmp:
+            tmp.write(_json.dumps({"rows": [{"name": "a|b", "note": "x\ny"}]}))
+            tmp_path = tmp.name
+        try:
+            result = file_ingest.convert_json_local_to_markdown(tmp_path)
+            self.assertIn("a\\|b", result)
+            self.assertIn("x<br>y", result)
+        finally:
+            os.unlink(tmp_path)
+
+    def test_json_scalar_values_cannot_inject_markdown_structure(self):
+        """Scalar JSON values with newlines must not inject headings/links."""
+        import json as _json
+
+        payload = {"author": "Real Author\n\n# Injected Heading\n\nmore"}
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as tmp:
+            tmp.write(_json.dumps(payload))
+            tmp_path = tmp.name
+        try:
+            result = file_ingest.convert_json_local_to_markdown(tmp_path)
+            # Newlines collapse to spaces: the value can no longer open a new
+            # block, so '# Injected Heading' stays literal mid-line text.
+            self.assertNotIn("\n# Injected Heading", result)
+            self.assertIn("Real Author # Injected Heading more", result)
+        finally:
+            os.unlink(tmp_path)
+
+    def test_json_top_level_scalar_cannot_inject_markdown_structure(self):
+        """A bare JSON string is document content too — collapse its newlines."""
+        import json as _json
+
+        payload = _json.dumps("Real\n\n# Injected Heading\n\n[click](https://evil.example)")
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as tmp:
+            tmp.write(payload)
+            tmp_path = tmp.name
+        try:
+            result = file_ingest.convert_json_local_to_markdown(tmp_path)
+            self.assertNotIn("\n# Injected Heading", result)
+            self.assertNotIn("\n\n[click]", result)
+            self.assertIn("Real # Injected Heading [click](https://evil.example)", result)
+        finally:
+            os.unlink(tmp_path)
+
     def test_xlsx_zipxml_budget_violation_propagates_instead_of_degrading(self):
         """Budget ValueErrors must reach the pipeline, not become 'unreadable' docs."""
         zip_buffer = io.BytesIO()
