@@ -8,6 +8,12 @@
 --     -H "Accept: application/json" -H "Content-Type: text/plain" \
 --     -u "root:root" --data-binary @db/seed.surql
 --
+-- /sql answers HTTP 200 with a per-statement JSON array, so `curl -f`
+-- alone cannot detect failure: a second run hits the UNIQUE indexes
+-- and returns "status":"ERR" entries. Scan the response body for ERR
+-- before treating the seed as applied (same check the deployment
+-- guide documents for schema.surql).
+--
 -- Covers the spec surface: media provenance (pdf page + video
 -- timestamps), typed RELATE edges, FSRS exam items, and attempts.
 -- Embeddings are intentionally omitted (option fields) — run the

@@ -425,17 +425,19 @@ ensure that namespace and database exist, then POST the file to the `/sql`
 endpoint exactly as `init_surreal.py` does, deriving the REST origin from
 `SURREAL_URL` (`wss://` maps to `https://`; the local docker-compose
 stack already serves plain HTTP on `127.0.0.1:8001`, so that origin can
-be used directly):
+be used directly). Set `SURREAL_URL`, `SURREAL_PASS`, and optionally
+`SURREAL_USER` (which defaults to the Compose `root` account) in the
+shell first, then run:
 
 ```bash
-SURREAL_REST="${SURREAL_URL%/rpc}"; SURREAL_REST="${SURREAL_REST%/}"
-SURREAL_REST="$(printf '%s' "$SURREAL_REST" | sed 's|^wss://|https://|')"
+SURREAL_REST="$(printf '%s' "${SURREAL_URL:?Set SURREAL_URL to the wss:// or http:// origin}" \
+  | sed -e 's|/*$||' -e 's|/rpc$||' -e 's|/*$||' -e 's|^wss://|https://|')"
 curl -fsS -X POST "${SURREAL_REST}/sql" \
   -H "surreal-ns: ${SURREAL_NS:-korda}" \
   -H "surreal-db: ${SURREAL_DB:-extractor}" \
   -H "Accept: application/json" \
   -H "Content-Type: text/plain" \
-  -u "${SURREAL_USER}:${SURREAL_PASS}" \
+  -u "${SURREAL_USER:-root}:${SURREAL_PASS:?Set SURREAL_PASS}" \
   --data-binary @schema.surql
 ```
 
