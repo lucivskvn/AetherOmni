@@ -289,7 +289,7 @@ class CloudTaskHandlerView(View):
             if body and not json_nesting_within_budget(body):
                 raise json.JSONDecodeError("JSON nesting depth exceeded", body.decode("utf-8", errors="replace"), 0)
             payload = json.loads(body) if body else {}
-        except json.JSONDecodeError, RecursionError:
+        except UnicodeDecodeError, json.JSONDecodeError, RecursionError:
             return JsonResponse({"error": "Invalid JSON payload"}, status=400)
 
         if not isinstance(payload, dict):

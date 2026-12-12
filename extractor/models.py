@@ -337,6 +337,18 @@ class MonthlySpendLog(models.Model):
     @classmethod
     def total_for_month(cls, year: int, month: int) -> Decimal:
         """Return the total spend for the given calendar month."""
+        return cls.total_for_month_detail(year, month)[0]
+
+    @classmethod
+    def total_for_month_detail(cls, year: int, month: int) -> tuple[Decimal, bool]:
+        """Return ``(total, complete)`` for the given calendar month.
+
+        ``complete`` is False when a spend leg could not be read, so display
+        callers can flag an under-reported total instead of presenting it as
+        verified. Enforcement callers (``enforce_monthly_budget``,
+        ``is_budget_exceeded``) must fail closed when ``complete`` is False
+        rather than treating the partial total as authoritative.
+        """
         from decimal import Decimal as D
 
         if not is_offline():
@@ -345,6 +357,7 @@ class MonthlySpendLog(models.Model):
             from extractor import surreal_db
 
             total = D("0.0")
+            complete = True
             # Legacy KV aggregate is frozen at cutover; new spend appends to
             # monthly_spend_ledger, so summing both never double-counts.
             key = f"monthly_spend_log:{year}:{month}"
@@ -354,17 +367,25 @@ class MonthlySpendLog(models.Model):
                     data = json.loads(existing) if isinstance(existing, str) else existing
                     total += D(str(data.get("accumulated_cost_usd", 0.0)))
             except Exception as exc:
+                complete = False
                 logger.warning("[SurrealDB] Failed to read cost from KV cache monthly log: %s", exc)
-            ledger = surreal_db.monthly_spend_ledger_total(year, month)
-            if ledger:
+            try:
+                ledger = surreal_db.monthly_spend_ledger_total(year, month)
+            except Exception as exc:
+                complete = False
+                ledger = None
+                logger.warning("[SurrealDB] Failed to read monthly spend ledger total: %s", exc)
+            if ledger is None:
+                complete = False
+            else:
                 total += D(str(ledger.get("cost_usd", 0.0)))
-            return total
+            return total, complete
 
         try:
             row = cls.objects.filter(year=year, month=month).first()
-            return row.accumulated_cost_usd if row else D("0.0")
+            return (row.accumulated_cost_usd if row else D("0.0")), True
         except Exception:  # pragma: no cover — handles pre-migration state
-            return D("0.0")
+            return D("0.0"), False
 
 
 # ── Signal Receivers for Auth Event Auditing ──────────────────────────────────

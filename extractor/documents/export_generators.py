@@ -66,6 +66,11 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
         return default
 
 
+def _doc_page_count(doc: Any) -> int:
+    """Return the stored page count; 0 is legitimate for non-paginated sources."""
+    return _safe_int(getattr(doc, "page_count", None), 0)
+
+
 @dataclass
 class ZipExportContext:
     seen_lang_paths: set[str]
@@ -185,7 +190,7 @@ def _process_zip_doc(idx: int, doc: Any, ctx: ZipExportContext):
             "publication_year": get_doc_field_str(doc, "publication_year"),
             "doi": get_doc_field_str(doc, "doi"),
             "license_type": get_doc_field_str(doc, "license_type"),
-            "page_count": _safe_int(getattr(doc, "page_count", 1) or 1, 1),
+            "page_count": _doc_page_count(doc),
             "cost_usd": _safe_float(getattr(doc, "cost_usd", 0.0) or 0.0),
             "hash": doc.file_hash,
             "export_path": doc_path,
@@ -356,10 +361,26 @@ class _SftDocInfo(NamedTuple):
     license_type: str
 
 
+_SFT_MIN_ECHO_CHUNK_CHARS = 40
+
+
+def _is_degenerate_sft_echo(chunk_content: str, doc_info: _SftDocInfo) -> bool:
+    """Return True when a pair's completion is a bare echo with no signal.
+
+    The templated completion restates the chunk verbatim, so chunks that are
+    boilerplate-sized or identical to the document title produce completions
+    that only teach the model to parrot the prompt (SFT-COMPLETION-ECHO-01).
+    """
+    normalized = " ".join(chunk_content.split()).lower()
+    if len(normalized) < _SFT_MIN_ECHO_CHUNK_CHARS:
+        return True
+    return normalized == " ".join(doc_info.title.split()).lower()
+
+
 def _build_sft_pair(doc_info: _SftDocInfo, chunk_item: ChunkRecord) -> dict[str, Any] | None:
     doc_uuid, title, author, language, publisher, publication_year, doi, license_type = doc_info
     chunk_content = str(chunk_item.get("content") or "")
-    if not chunk_content.strip():
+    if not chunk_content.strip() or _is_degenerate_sft_echo(chunk_content, doc_info):
         return None
     page = chunk_item.get("page_number") or 1
     chapter = chunk_item.get("chapter_title") or ""
@@ -416,17 +437,13 @@ def _offline_doc_chunks(doc: Any) -> list[ChunkRecord]:
 
 
 def _get_doc_chunks(doc: Any, doc_uuid: str, limit: int) -> list[ChunkRecord]:
-
+    """Return bounded SFT chunks; retrieval errors propagate so exports fail loudly."""
     from extractor import surreal_db
 
     if is_offline():
         return _offline_doc_chunks(doc)[:limit]
 
-    try:
-        return surreal_db.get_document_chunks(doc_uuid, limit=limit)
-    except Exception as e:
-        logger.warning("[SFT Dataset] Failed to retrieve chunks for %s: %s", doc_uuid, e)
-        return []
+    return surreal_db.get_document_chunks(doc_uuid, limit=limit)
 
 
 def _iter_all_doc_chunks(doc: Any, doc_uuid: str):
@@ -595,7 +612,7 @@ def _insert_sqlite_document(cursor: Any, doc: Any) -> str:
             get_doc_field_str(doc, "doi"),
             get_doc_field_str(doc, "license_type"),
             get_doc_field_str(doc, "file_hash"),
-            _safe_int(getattr(doc, "page_count", 1) or 1, 1),
+            _doc_page_count(doc),
             _safe_float(getattr(doc, "cost_usd", 0.0) or 0.0),
             created_at_val,
         ),
@@ -757,7 +774,7 @@ def _build_csv_row_for_doc(doc: Any) -> list[Any]:
         get_doc_field_str(doc, "doi"),
         get_doc_field_str(doc, "license_type"),
         get_doc_field_str(doc, "file_hash"),
-        _safe_int(getattr(doc, "page_count", 1) or 1, 1),
+        _doc_page_count(doc),
         _safe_float(getattr(doc, "cost_usd", 0.0) or 0.0),
         _safe_int(getattr(doc, "input_tokens", 0) or 0),
         _safe_int(getattr(doc, "output_tokens", 0) or 0),

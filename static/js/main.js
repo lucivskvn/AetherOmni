@@ -1658,6 +1658,8 @@ function _updateBudgetCard(stats) {
         progressBar.setAttribute('aria-valuenow', String(pct));
         if (progressBar.tagName === 'PROGRESS') progressBar.value = pct;
     }
+    const spendNote = document.querySelector('.metrics-row .metric-card:first-child .spend-incomplete-note');
+    if (spendNote) spendNote.hidden = !stats.spend_read_incomplete;
 }
 
 function updateDashboardStats(stats) {
@@ -1953,8 +1955,13 @@ async function _processDocumentActionResponse(btn, response, endpointSuffix, def
         } else {
             globalThis.location.reload();
         }
+    } else if (data?.status === 'noop') {
+        // A terminal state won the race (e.g. cancel after completion): the
+        // document is fine, so refresh instead of surfacing an error.
+        globalThis.location.reload();
     } else {
         showClientSideAlert(data?.message || data?.error || defaultErrorMsg);
+        delete btn.dataset.loading;
         _setButtonLoading(btn, false);
     }
 }

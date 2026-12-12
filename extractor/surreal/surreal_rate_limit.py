@@ -84,6 +84,97 @@ def check_rate_limit_atomic(key: str, max_requests: int, *, window_seconds: int 
         return False
 
 
+def check_rate_limit_pair_atomic(
+    key1: str,
+    max_requests1: int,
+    key2: str,
+    max_requests2: int,
+    *,
+    window_seconds: int = 60,
+) -> bool:
+    """
+    Atomic two-key fixed-window rate limit check in SurrealDB.
+
+    Reserves one slot on BOTH keys inside a single transaction, or none at
+    all: callers that gate on two independent keys (e.g. export's per-actor
+    and per-IP limits) must not leave a partial reservation burning the
+    first key's quota when the second key is already exhausted. Identical
+    keys delegate to ``check_rate_limit_atomic`` with the stricter cap.
+
+    Returns True only when both windows have quota remaining; backend
+    errors or indeterminate results return False (fail-closed), matching
+    ``check_rate_limit_atomic``.
+    """
+    from extractor import surreal_db
+
+    if is_offline():
+        return True
+    if key1 == key2:
+        return check_rate_limit_atomic(key1, min(max_requests1, max_requests2), window_seconds=window_seconds)
+
+    try:
+        from datetime import timedelta
+
+        from django.utils import timezone as tz
+
+        window_sec = max(1, int(window_seconds))
+        expires_at = tz.now() + timedelta(seconds=window_sec)
+        sql = (
+            "BEGIN TRANSACTION;"
+            "DELETE FROM rate_limits WHERE key = $key1 AND expires_at <= time::now();"
+            "DELETE FROM rate_limits WHERE key = $key2 AND expires_at <= time::now();"
+            "LET $c1 = (SELECT VALUE request_count FROM rate_limits WHERE key = $key1 AND expires_at > time::now() LIMIT 1)[0];"
+            "LET $c2 = (SELECT VALUE request_count FROM rate_limits WHERE key = $key2 AND expires_at > time::now() LIMIT 1)[0];"
+            "LET $ok1 = $c1 == NONE OR $c1 < $max1;"
+            "LET $ok2 = $c2 == NONE OR $c2 < $max2;"
+            "IF $ok1 AND $ok2 {"
+            "  IF $c1 == NONE {"
+            "    INSERT INTO rate_limits { key: $key1, request_count: 1, window_start: time::now(), expires_at: $expires_at };"
+            "  } ELSE {"
+            "    UPDATE rate_limits SET request_count += 1 WHERE key = $key1;"
+            "  };"
+            "  IF $c2 == NONE {"
+            "    INSERT INTO rate_limits { key: $key2, request_count: 1, window_start: time::now(), expires_at: $expires_at };"
+            "  } ELSE {"
+            "    UPDATE rate_limits SET request_count += 1 WHERE key = $key2;"
+            "  };"
+            "  RETURN true;"
+            "} ELSE {"
+            "  RETURN false;"
+            "};"
+            "COMMIT TRANSACTION;"
+        )
+        params = {
+            "key1": key1,
+            "key2": key2,
+            "max1": max(1, int(max_requests1)),
+            "max2": max(1, int(max_requests2)),
+            "expires_at": expires_at,
+        }
+        # Same retry rationale as check_rate_limit_atomic: the UNIQUE key
+        # index aborts losing concurrent first-request transactions; one
+        # retry observes the committed rows and decides correctly (AUD-374).
+        decision = None
+        last_exc: Exception | None = None
+        for _attempt in range(2):
+            try:
+                res = surreal_db.run(sql, params)
+                decision = _parse_rate_limit_transaction_result(res, max(params["max1"], params["max2"]))
+                break
+            except Exception as exc:
+                last_exc = exc
+                logger.debug("[RateLimit] Pair transaction attempt %d failed: %s", _attempt + 1, exc)
+        if last_exc is not None and decision is None:
+            raise last_exc
+        if decision is not None:
+            return decision
+        logger.warning("[RateLimit] Unexpected SurrealDB pair transaction result; denying request.")
+        return False
+    except Exception as exc:
+        logger.warning("[RateLimit] Error checking pair rate limit in SurrealDB; denying request: %s", exc)
+        return False
+
+
 def _extract_stmt_decision(val: Any, max_requests: int) -> bool | None:
     if isinstance(val, bool):
         return val

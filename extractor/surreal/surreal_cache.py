@@ -50,7 +50,7 @@ def upsert_rag_cache(
         "  expires_at: $expires_at"
         "};"
     )
-    surreal_db.run(
+    res = surreal_db.run(
         sql,
         {
             "user_id": user_id,
@@ -61,6 +61,7 @@ def upsert_rag_cache(
             "expires_at": expires_at_val,
         },
     )
+    surreal_db.check_surreal_error(res)
 
 
 def search_rag_cache_hnsw(
@@ -111,7 +112,8 @@ def purge_all_rag_cache() -> None:
     """Delete all entries from rag_cache table."""
     from extractor import surreal_db
 
-    surreal_db.run("DELETE FROM rag_cache;")
+    res = surreal_db.run("DELETE FROM rag_cache;")
+    surreal_db.check_surreal_error(res)
 
 
 def _purge_expired_table(table: str, *, reap_null_expires_at: bool = False) -> int:
@@ -171,4 +173,7 @@ def delete_rag_cache_for_document(doc_uuid: str) -> None:
 
     if is_offline():
         return
-    surreal_db.run("DELETE FROM rag_cache WHERE $doc_uuid INSIDE sources;", {"doc_uuid": str(doc_uuid)})
+    res = surreal_db.run("DELETE FROM rag_cache WHERE $doc_uuid INSIDE sources;", {"doc_uuid": str(doc_uuid)})
+    # Statement-level ERR entries must surface: callers rely on this delete to
+    # keep stale grounded answers from being served after content changes.
+    surreal_db.check_surreal_error(res)

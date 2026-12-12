@@ -127,6 +127,10 @@ def _clone_deduplicated_doc(request, existing_doc, orig_name: str, file_hash: st
             from extractor.task_state import REEMBED_DOCUMENT_TASK
             from extractor.tasks import cloud_tasks
 
+            # claim_document_for_reembedding only claims documents carrying
+            # the pending_operation="reembed" marker, which is also what
+            # fences duplicate at-least-once deliveries after completion.
+            surreal_db.update_document(new_uuid, {PENDING_OPERATION: "reembed"})
             cloud_tasks.enqueue_document_task(REEMBED_DOCUMENT_TASK, doc, new_uuid)
         except Exception as enqueue_err:
             logger.warning("[Upload] Failed to enqueue chunk-repair re-embed for %s: %s", new_uuid, enqueue_err)
@@ -144,6 +148,7 @@ def _clone_deduplicated_doc(request, existing_doc, orig_name: str, file_hash: st
 
 
 def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
+    from extractor.task_state import REEMBED_DOCUMENT_TASK
     from extractor.tasks import cloud_tasks
 
     ip = get_client_ip(request)
@@ -157,20 +162,29 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
 
     doc_uuid = view_common.extract_clean_doc_uuid(existing_doc)
     actor_id = view_common.get_request_actor_id(request)
+    # A doc marked pending_operation="reembed" carries user edits in
+    # refined_markdown; routing it through full re-extraction would destroy
+    # them (AUD-355). Keep the marker and re-enqueue only the re-embed,
+    # mirroring the documents-view retry path. The marker is also pinned in
+    # the CAS so a concurrent state change cannot be clobbered (AUD-433).
+    pending_marker = _get_dedup_field(existing_doc, PENDING_OPERATION) or ""
+    pending_reembed = pending_marker == "reembed"
     # CAS on FAILED: a concurrent retry/reaper/cancel between the dedup read and
     # this write must not be clobbered back to PENDING. Spend fields are left
     # untouched — zeroing them would erase already-incurred cost from budget
-    # accounting (see AUD-311).
-    doc_ref = surreal_db.update_document_if_status(
+    # accounting (see AUD-311). update_document_cas (not update_document_if_status)
+    # is required: the reaper whitelist drops pending_operation writes.
+    doc_ref = surreal_db.update_document_cas(
         doc_uuid,
         {
             "status": DocumentStatus.PENDING,
-            PENDING_OPERATION: "",
+            PENDING_OPERATION: "reembed" if pending_reembed else "",
             "error_message": "",
             "cancel_requested": False,
             "retry_count": retry_cnt + 1,
         },
         allowed_statuses=[DocumentStatus.FAILED],
+        allowed_pending_operations=[pending_marker],
     )
     if doc_ref is None:
         return {
@@ -187,7 +201,8 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
         ip=ip,
     )
 
-    cloud_tasks.enqueue_document_task(PROCESS_DOCUMENT_TASK, doc_ref, doc_uuid)
+    task_name = REEMBED_DOCUMENT_TASK if pending_reembed else PROCESS_DOCUMENT_TASK
+    cloud_tasks.enqueue_document_task(task_name, doc_ref, doc_uuid)
 
     # Reprocessing may change derived content; drop cached answers built on it.
     view_common.invalidate_doc_rag_caches(doc_uuid, actor_id)
@@ -336,14 +351,6 @@ class UploadView(LoginRequiredMixin, View):
             messages.error(request, f"Too many files in one batch (max {MAX_UPLOAD_BATCH_SIZE}).")
             return redirect("dashboard")
 
-        # Per-user throttle: batches can contain up to DATA_UPLOAD_MAX_NUMBER_FILES
-        # files, so unbounded upload POSTs could flood storage and the task queue.
-        actor_id = view_common.get_request_actor_id(request)
-        rl_key = f"upload:{actor_id}"
-        if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=10, window_seconds=60):
-            messages.error(request, view_common.ERR_RATE_LIMIT)
-            return redirect("dashboard")
-
         # Budget pre-check: block new LLM processing when monthly budget is exhausted
         if view_common.is_budget_exceeded(request.user):
             messages.error(
@@ -351,6 +358,14 @@ class UploadView(LoginRequiredMixin, View):
                 "Monthly AI budget has been reached. New document processing is paused until the budget resets "
                 "or an administrator increases the budget cap.",
             )
+            return redirect("dashboard")
+
+        # Per-user throttle: batches can contain up to DATA_UPLOAD_MAX_NUMBER_FILES
+        # files, so unbounded upload POSTs could flood storage and the task queue.
+        actor_id = view_common.get_request_actor_id(request)
+        rl_key = f"upload:{actor_id}"
+        if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=10, window_seconds=60):
+            messages.error(request, view_common.ERR_RATE_LIMIT)
             return redirect("dashboard")
 
         successful_uploads = []

@@ -31,6 +31,7 @@ class PurgeAllOnlineTests(SimpleTestCase):
             "rag_cache",
             "user_memories",
             "anchor",
+            "source_version",
             "crystal",
             "exam_item",
             "attempt",

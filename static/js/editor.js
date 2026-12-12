@@ -26,7 +26,7 @@ function parseInline(text) {
             if (!cleanSrc || !isSafePreviewUrl(cleanSrc)) {
                 return '';
             }
-            return `<img src="${escapeHtml(cleanSrc)}" alt="${escapeHtml(alt)}" style="max-width:100%;border-radius:6px;margin:8px 0;">`;
+            return `<img src="${escapeHtmlAttribute(cleanSrc)}" alt="${escapeHtmlAttribute(alt)}" style="max-width:100%;border-radius:6px;margin:8px 0;">`;
         });
 
         // Link: [text](href)
@@ -89,8 +89,7 @@ function replaceMarkdownLinks(text) {
         }
 
         const safeLabel = escapeHtml(label);
-        const safeUrl = escapeHtml(url);
-        output += `${remaining.slice(0, start)}<a href="${safeUrl}" target="_blank" rel="noopener" class="preview-link">${safeLabel}</a>`;
+        output += `${remaining.slice(0, start)}<a href="${escapeHtmlAttribute(url)}" target="_blank" rel="noopener" class="preview-link">${safeLabel}</a>`;
         remaining = remaining.slice(urlEnd + 1);
     }
 
@@ -645,6 +644,22 @@ function escapeHtml(raw) {
     return div.innerHTML;
 }
 
+/**
+ * Escapes text for interpolation into a double-quoted HTML attribute.
+ * escapeHtml() leaves quotes raw (innerHTML does not encode them), so a '"'
+ * would terminate the attribute and allow event-handler injection.
+ * @param {string} raw - Raw string to attribute-encode.
+ * @returns {string} HTML-entity-encoded string safe inside "..." attributes.
+ */
+function escapeHtmlAttribute(raw) {
+    // Regex replaces (not replaceAll) per the blocking Semgrep rule
+    // javascript.audit.detect-replaceall-sanitization, matching the
+    // non-DOM escapeHtml fallback above.
+    return escapeHtml(raw)
+        .replace(/"/g, '&quot;') // NOSONAR -- regex form required by detect-replaceall-sanitization.
+        .replace(/'/g, '&#039;'); // NOSONAR -- see the compatibility rationale above.
+}
+
 function compileMarkdown(markdown) {
     if (!markdown) return '<p class="preview-empty">No content yet.</p>';
 
@@ -686,6 +701,7 @@ function compileMarkdown(markdown) {
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
         escapeHtml,
+        escapeHtmlAttribute,
         compileMarkdown,
         _slugifyHeading,
         _parseYamlFrontmatter,

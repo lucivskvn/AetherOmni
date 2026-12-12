@@ -150,6 +150,43 @@ class HybridRAGTestCase(TestCase):
 
     @override_settings(SURREALDB_OFFLINE=False)
     @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")
+    def test_fetch_missing_embeddings_short_batch_does_not_shift_indices(self, mock_embed):
+        from types import SimpleNamespace
+
+        from extractor.rag.rag_embeddings import _fetch_missing_embeddings
+
+        def _response(model_name=None, contents=None, **_kwargs):
+            # First batch (20 texts) returns only 19 embeddings; the second
+            # batch (1 text) returns its single embedding.
+            count = 19 if len(contents) == 20 else 1
+            value = [0.2] * 768 if len(contents) == 1 else [0.1] * 768
+            return SimpleNamespace(embeddings=[SimpleNamespace(values=value) for _ in range(count)])
+
+        mock_embed.side_effect = _response
+        result = _fetch_missing_embeddings(list(range(21)), [f"chunk {i}" for i in range(21)], "text-embedding-004")
+
+        # Index 19 (tail of the short batch) stays unfetched so the per-chunk
+        # fallback retries it; index 20 keeps its own vector instead of being
+        # shifted onto index 19.
+        self.assertIsNone(result.get(19))
+        self.assertEqual(result[0], [0.1] * 768)
+        self.assertEqual(result[20], [0.2] * 768)
+        self.assertEqual(mock_embed.call_count, 2)
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback", side_effect=OSError("connection reset"))
+    def test_fill_missing_fallbacks_nonstandard_exception_becomes_sentinel(self, mock_embed):
+        from extractor.rag.rag_embeddings import _EMBEDDING_FAILED_SENTINEL, _fill_missing_fallbacks
+
+        # Transport-level errors (OSError and friends) previously escaped the
+        # narrow except tuple and aborted the whole document's embedding pass;
+        # they must degrade to the failed sentinel like every other failure.
+        final_embeddings = [None, None]
+        _fill_missing_fallbacks(final_embeddings, ["Chunk A", "Chunk B"], "text-embedding-004")
+        self.assertEqual(final_embeddings, [_EMBEDDING_FAILED_SENTINEL] * 2)
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")
     def test_fill_missing_fallbacks_empty_values_become_sentinel(self, mock_embed):
         from types import SimpleNamespace
 

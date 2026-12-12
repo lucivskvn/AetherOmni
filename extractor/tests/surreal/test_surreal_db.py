@@ -280,6 +280,49 @@ class SurrealDBClientTestCase(TestCase):
 
     @override_settings(SURREALDB_OFFLINE=False)
     @patch("extractor.surreal_db.run")
+    def test_rate_limit_pair_atomic_single_transaction(self, run):
+        run.return_value = [
+            {"status": "OK", "result": None},
+            {"status": "OK", "result": None},
+            {"status": "OK", "result": None},
+            {"status": "OK", "result": None},
+            {"status": "OK", "result": None},
+            {"status": "OK", "result": None},
+            {"status": "OK", "result": None},
+            {"status": "OK", "result": True},
+            {"status": "OK", "result": None},
+        ]
+        allowed = surreal_db.check_rate_limit_pair_atomic("export:actor", 1, "export:ip", 1, window_seconds=60)
+        self.assertTrue(allowed)
+        self.assertEqual(run.call_count, 1)
+        sql, params = run.call_args.args[0], run.call_args.args[1]
+        self.assertIn("BEGIN TRANSACTION", sql)
+        self.assertIn("COMMIT TRANSACTION", sql)
+        self.assertIn("$ok1 AND $ok2", sql)
+        self.assertEqual(params["key1"], "export:actor")
+        self.assertEqual(params["key2"], "export:ip")
+        self.assertEqual(params["max1"], 1)
+        self.assertEqual(params["max2"], 1)
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    @patch("extractor.surreal_db.run")
+    def test_rate_limit_pair_atomic_denies_without_partial_reserve(self, run):
+        run.return_value = [{"status": "OK", "result": False}]
+        allowed = surreal_db.check_rate_limit_pair_atomic("export:actor", 1, "export:ip", 1, window_seconds=60)
+        self.assertFalse(allowed)
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    @patch("extractor.surreal.surreal_rate_limit.check_rate_limit_atomic", return_value=True)
+    def test_rate_limit_pair_atomic_identical_keys_delegate(self, single):
+        self.assertTrue(surreal_db.check_rate_limit_pair_atomic("same", 5, "same", 2))
+        single.assert_called_once_with("same", 2, window_seconds=60)
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_rate_limit_pair_atomic_offline_allows(self):
+        self.assertTrue(surreal_db.check_rate_limit_pair_atomic("a", 1, "b", 1))
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    @patch("extractor.surreal_db.run")
     def test_purge_expired_kv_cache_counts_and_deletes_only_expired(self, mock_run):
         # AUD-375: count + delete now run in a single transaction.
         mock_run.return_value = [{"status": "OK", "result": [{"n": 7}]}]
@@ -336,6 +379,45 @@ class SurrealDBClientTestCase(TestCase):
         surreal_db.delete_document(doc_uuid)
         self.assertEqual(surreal_db.count_document_chunks(doc_uuid), 0)
         self.assertFalse(SourceDocument.objects.filter(uuid=doc_uuid).exists())
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_delete_document_with_mirror_orm_instance_purges_chunks(self):
+        # Offline bulk delete passes the SourceDocument ORM instance, not a
+        # dict — chunk-store entries must still be dropped or unscoped offline
+        # BM25 searches keep serving the deleted document's embeddings.
+        from extractor.models import SourceDocument
+
+        doc = SourceDocument.objects.create(
+            original_filename="mirror_test.pdf",
+            file_hash="mirror_hash_123",
+            title="Mirror Test Doc",
+        )
+        doc_uuid = str(doc.uuid)
+        chunks = [{"chunk_index": 0, "content": "Mirror offline text", "embedding": [0.0] * 768}]
+        surreal_db.recreate_chunks(doc_uuid, chunks)
+        self.assertEqual(surreal_db.count_document_chunks(doc_uuid), 1)
+
+        surreal_db.delete_document_with_mirror(doc, doc_uuid)
+        self.assertEqual(surreal_db.count_document_chunks(doc_uuid), 0)
+        self.assertFalse(SourceDocument.objects.filter(uuid=doc_uuid).exists())
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_count_documents_with_hash_excluding_offline_id_forms(self):
+        # Offline docs are addressable by int PK or UUID string; the exclude
+        # must not build a uuid lookup Django cannot evaluate ("5" is not a
+        # valid UUID and used to raise ValidationError mid-count).
+        from extractor.models import SourceDocument
+
+        doc_a = SourceDocument.objects.create(original_filename="a.pdf", file_hash="shared_hash", title="A")
+        SourceDocument.objects.create(original_filename="b.pdf", file_hash="shared_hash", title="B")
+
+        # UUID-string exclusion leaves the sibling counted.
+        self.assertEqual(surreal_db.count_documents_with_hash_excluding("shared_hash", str(doc_a.uuid)), 1)
+        # Integer-PK exclusion resolves the same row without a uuid lookup.
+        self.assertEqual(surreal_db.count_documents_with_hash_excluding("shared_hash", str(doc_a.id)), 1)
+        # Unparseable identifiers simply exclude nothing (over-count is the
+        # safe direction: the shared file is preserved, never wrongly purged).
+        self.assertEqual(surreal_db.count_documents_with_hash_excluding("shared_hash", "not-an-id"), 2)
 
     @override_settings(DEBUG=True)
     @patch("extractor.surreal_db.AsyncSurreal")

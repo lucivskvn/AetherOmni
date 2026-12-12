@@ -143,10 +143,12 @@ def sync_supabase_user(
         is_promoted_admin = _evaluate_admin_claim(user_email, user_info)
 
         role_changed = user.is_superuser != is_promoted_admin or user.is_staff != is_promoted_admin
-        if role_changed and user.is_superuser and not is_promoted_admin:
+        if role_changed and (user.is_superuser or user.is_staff) and not is_promoted_admin:
             # Explicit demotion path: ADMIN_EMAIL is the sole authority, so a
-            # superuser absent from it loses privileges on next login (AUD-295).
-            logger.warning("[Auth] Demoting superuser %s: email not in ADMIN_EMAIL.", user_email)
+            # privileged account absent from it loses privileges on next login
+            # (AUD-295). Log staff-only demotions too — privilege removal must
+            # never be silent.
+            logger.warning("[Auth] Demoting privileged user %s: email not in ADMIN_EMAIL.", user_email)
         user.is_superuser = is_promoted_admin
         user.is_staff = is_promoted_admin
 

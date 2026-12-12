@@ -868,14 +868,28 @@ class DocumentCancelView(LoginRequiredMixin, View):
         from extractor.tasks.cloud_tasks import cancel_document_task
 
         try:
-            cancel_document_task(doc_uuid, raw_doc)
+            cancelled_doc = cancel_document_task(doc_uuid, raw_doc)
         except RuntimeError:
             logger.exception("Document task cancellation failed for %s", doc_uuid)
             if is_ajax:
                 return JsonResponse({"error": DOCUMENT_CANCEL_FAILURE_MSG}, status=503)
             messages.error(request, DOCUMENT_CANCEL_FAILURE_MSG)
             return redirect("dashboard")
-        broadcast_status_change(str(doc_uuid), DocumentStatus.FAILED, owner_id=raw_doc.get("uploaded_by_id"))
+
+        # The guarded status write may have lost a race to a terminal state
+        # (e.g. the pipeline completed first); report the real outcome rather
+        # than claiming a stop that never landed.
+        final_status = (
+            cancelled_doc.get("status") if isinstance(cancelled_doc, dict) else None
+        ) or DocumentStatus.FAILED
+        broadcast_status_change(str(doc_uuid), final_status, owner_id=raw_doc.get("uploaded_by_id"))
+
+        if final_status != DocumentStatus.FAILED:
+            noop_msg = f"Document already reached state '{final_status}'; nothing to stop."
+            if is_ajax:
+                return JsonResponse({"status": "noop", "document_status": final_status, "message": noop_msg})
+            messages.info(request, noop_msg)
+            return redirect("dashboard")
 
         view_common.record_view_audit(
             request,

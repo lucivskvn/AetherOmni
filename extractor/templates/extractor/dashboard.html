@@ -26,6 +26,7 @@
         <div class="metric-sub">
             Cap: {{ formatted_budget_cap }}
             <progress class="budget-bar-container" aria-label="Monthly AI compute budget used" max="100" value="{% if budget_exceeded %}100{% else %}{{ stats.percent_spent|default:0 }}{% endif %}"></progress>
+            <span class="spend-incomplete-note" {% if not spend_read_incomplete %}hidden{% endif %}>Spend total may be incomplete.</span>
         </div>
     </div>
 

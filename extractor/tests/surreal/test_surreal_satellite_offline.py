@@ -74,6 +74,36 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
             )
 
     @override_settings(SURREALDB_OFFLINE=True)
+    def test_upsert_source_version_survives_slug_change(self):
+        # Caller-influenced Eventarc metadata can reuse one source_id under a
+        # new doc_slug; the fresh slug's counter starts empty, so the version
+        # must floor above the existing row or anchor ids
+        # (source_id:v{ver}:{idx}) would collide with the old slug's anchors.
+        base = {
+            "source_id": "u1:shared",
+            "owner_id": "u1",
+            "title": "Doc",
+            "mime_type": "application/pdf",
+            "sha256": "sha-old",
+        }
+        first = surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                **base, doc_slug="old", gcs_uri="gs://b/raw/latest/u1/old/a.pdf", gcs_generation=100, version=1
+            )
+        )
+        self.assertEqual(first["version"], 1)
+        moved = surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                **{**base, "sha256": "sha-new"},
+                doc_slug="new",
+                gcs_uri="gs://b/raw/latest/u1/new/a.pdf",
+                gcs_generation=200,
+                version=1,
+            )
+        )
+        self.assertGreaterEqual(moved["version"], 2)
+
+    @override_settings(SURREALDB_OFFLINE=True)
     def test_upsert_source_ignores_older_gcs_generation(self):
         base = {
             "source_id": "u1:doc",
@@ -112,6 +142,78 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
         second = surreal_db.upsert_source(surreal_db.SourceUpsert(**base, gcs_generation=101, version=2))
         retry = surreal_db.upsert_source(surreal_db.SourceUpsert(**base, gcs_generation=101, version=3))
         self.assertEqual((first["version"], second["version"], retry["version"]), (1, 2, 2))
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_shared_doc_slug_sources_allocate_unique_slug_versions(self):
+        base = {
+            "doc_slug": "shared",
+            "owner_id": "u1",
+            "title": "Doc",
+            "mime_type": "application/pdf",
+        }
+        first = surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                **base,
+                source_id="u1:a",
+                gcs_uri="gs://b/raw/latest/u1/shared/a.pdf",
+                sha256="sha-a1",
+                gcs_generation=100,
+                version=1,
+            )
+        )
+        second = surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                **base,
+                source_id="u1:b",
+                gcs_uri="gs://b/raw/latest/u1/shared/b.pdf",
+                sha256="sha-b1",
+                gcs_generation=101,
+                version=2,
+            )
+        )
+        third = surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                **base,
+                source_id="u1:a",
+                gcs_uri="gs://b/raw/latest/u1/shared/a2.pdf",
+                sha256="sha-a2",
+                gcs_generation=102,
+                version=2,
+            )
+        )
+        self.assertEqual((first["version"], second["version"], third["version"]), (1, 2, 3))
+
+        retry = surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                **base,
+                source_id="u1:b",
+                gcs_uri="gs://b/raw/latest/u1/shared/b.pdf",
+                sha256="sha-b1",
+                gcs_generation=101,
+                version=3,
+            )
+        )
+        self.assertEqual(retry["version"], 2)
+        self.assertEqual(
+            surreal_db.create_anchors_with_provenance(
+                source_id="u1:b",
+                doc_slug="shared",
+                owner_id="u1",
+                version=2,
+                anchors=[{"quote": "stale slug version"}],
+            ),
+            0,
+        )
+        self.assertEqual(
+            surreal_db.create_anchors_with_provenance(
+                source_id="u1:a",
+                doc_slug="shared",
+                owner_id="u1",
+                version=3,
+                anchors=[{"quote": "current slug version"}],
+            ),
+            1,
+        )
 
     @override_settings(SURREALDB_OFFLINE=True)
     def test_stale_anchor_version_cannot_reactivate_superseded_anchors(self):
@@ -236,6 +338,19 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
         )
         self.assertEqual(unanchored["status"], "draft")
 
+        with self.assertRaises(PermissionError):
+            surreal_db.create_crystal_with_provenance(
+                surreal_db.CrystalGrounding(
+                    crystal_id="c1",
+                    owner_id="u2",
+                    doc_slug="doc",
+                    title="Hijack",
+                    summary="Cross-owner crystal id reuse must fail.",
+                    anchor_ids=[],
+                    status="verified",
+                )
+            )
+
     @override_settings(SURREALDB_OFFLINE=True)
     def test_record_attempt_offline_dedup_and_rating_update(self):
         surreal_db.save_exam_items(
@@ -271,6 +386,49 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
         self.assertIsNone(
             surreal_db.update_attempt_rating(session_id="sess-1", item_id="item-1", owner_id="u2", rating=1)
         )
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_attempt_rating_update_requires_latest_attempt(self):
+        surreal_db.save_exam_items(
+            "u1",
+            [
+                {
+                    "item_id": "item-1",
+                    "topic": "T",
+                    "difficulty": "Easy",
+                    "item_format": "MCQ",
+                    "stem": "Q?",
+                    "choices": ["A", "B"],
+                    "correct_answer": "A",
+                }
+            ],
+        )
+        surreal_db.record_attempt(
+            surreal_db.ExamAttempt(
+                attempt_id="att-old",
+                session_id="sess-old",
+                item_id="item-1",
+                owner_id="u1",
+                is_correct=True,
+                rating=4,
+            )
+        )
+        surreal_db.record_attempt(
+            surreal_db.ExamAttempt(
+                attempt_id="att-new",
+                session_id="sess-new",
+                item_id="item-1",
+                owner_id="u1",
+                is_correct=True,
+                rating=3,
+            )
+        )
+        self.assertIsNone(
+            surreal_db.update_attempt_rating(session_id="sess-old", item_id="item-1", owner_id="u1", rating=1)
+        )
+        updated = surreal_db.update_attempt_rating(session_id="sess-new", item_id="item-1", owner_id="u1", rating=4)
+        assert updated is not None, "latest attempt rating update should succeed"
+        self.assertEqual(updated["rating"], 4)
 
     @override_settings(SURREALDB_OFFLINE=True)
     def test_get_anchors_by_ids_offline_enriches_from_source(self):

@@ -62,12 +62,18 @@ def invalidate_doc_rag_caches(doc_uuid: str, actor_id: str | None = None) -> Non
     after content changes (edit, retry, restart). Failure-isolated: cache
     purge errors are logged, never raised into the request path.
     """
+    # Each leg is isolated: a failure purging document-scoped RAG entries must
+    # not skip the actor-scoped KV invalidation (and vice versa), or stale
+    # answers stay eligible for reuse until their TTL expires.
     try:
         surreal_db.delete_rag_cache_for_document(str(doc_uuid))
-        if actor_id:
-            surreal_db.kv_cache_delete_pattern(f"{surreal_db.RAG_SEARCH_CACHE_PREFIX}{actor_id}:")
     except Exception as exc:
-        logger.warning("[RAGCache] Invalidation failed for %s: %s", doc_uuid, exc)
+        logger.warning("[RAGCache] Document cache purge failed for %s: %s", doc_uuid, exc)
+    if actor_id:
+        try:
+            surreal_db.kv_cache_delete_pattern(f"{surreal_db.RAG_SEARCH_CACHE_PREFIX}{actor_id}:")
+        except Exception as exc:
+            logger.warning("[RAGCache] Actor cache purge failed for %s: %s", actor_id, exc)
 
 
 def record_view_audit(request, action, details: str, document=None, ip: str | None = None) -> None:

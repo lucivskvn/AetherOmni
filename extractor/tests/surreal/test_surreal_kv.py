@@ -64,6 +64,14 @@ class KvCacheSetTests(SimpleTestCase):
         # AUD-373/AUD-328: cache writes degrade silently.
         surreal_kv.kv_cache_set("k", "v")
 
+    @patch("extractor.surreal.surreal_kv.logger")
+    @patch("extractor.surreal_db.run", return_value=[{"status": "ERR", "detail": "rejected"}])
+    def test_err_entry_degrades_to_logged_skip(self, _mock_run, mock_logger):
+        # ERR entries return without raising; they must still reach the
+        # best-effort handler so the skipped write is logged, not silent.
+        surreal_kv.kv_cache_set("k", "v")
+        mock_logger.debug.assert_called()
+
     @patch("extractor.surreal_db.run")
     def test_non_serializable_value_swallowed(self, mock_run):
         surreal_kv.kv_cache_set("k", object())
@@ -96,6 +104,28 @@ class KvCacheAddTests(SimpleTestCase):
         # export single-flight lock fails open under real contention.
         self.assertFalse(surreal_kv.kv_cache_add("k", "v"))
 
+    @patch(
+        "extractor.surreal_db.run",
+        return_value=[
+            {"status": "OK"},
+            {
+                "status": "ERR",
+                "detail": "Database index `idx_kv_cache_key` already contains 'k', with record `kv_cache:abc`",
+            },
+        ],
+    )
+    def test_unexpired_key_still_returns_false_after_expired_reclaim(self, _mock_run):
+        # The pre-insert DELETE only removes expired rows; a live unique-index
+        # rejection on INSERT must still report contention.
+        self.assertFalse(surreal_kv.kv_cache_add("k", "v", ttl_seconds=10))
+
+    @patch("extractor.surreal_db.run", return_value=[{"status": "OK"}, {"status": "OK"}])
+    def test_add_reclaims_expired_key_before_insert(self, mock_run):
+        self.assertTrue(surreal_kv.kv_cache_add("k", "v", ttl_seconds=10))
+        sql = mock_run.call_args[0][0]
+        self.assertIn("DELETE FROM kv_cache WHERE cache_key = $cache_key AND expires_at <= time::now()", sql)
+        self.assertLess(sql.index("DELETE FROM kv_cache"), sql.index("INSERT INTO kv_cache"))
+
     @patch("extractor.surreal_db.run", return_value=[{"status": "ERR", "detail": "permission denied"}])
     def test_non_duplicate_error_raises(self, _mock_run):
         with self.assertRaises(RuntimeError):
@@ -106,6 +136,25 @@ class KvCacheAddTests(SimpleTestCase):
         # Callers apply their own fail-open policy — add() must not swallow.
         with self.assertRaises(ConnectionError):
             surreal_kv.kv_cache_add("k", "v")
+
+
+class KvCacheDeleteIfValueTests(SimpleTestCase):
+    @patch("extractor.surreal_db.run", return_value=[{"result": [{"id": "kv_cache:1"}]}])
+    def test_matching_value_deletes_and_returns_true(self, mock_run):
+        self.assertTrue(surreal_kv.kv_cache_delete_if_value("k", "tok-1"))
+        sql, params = mock_run.call_args[0]
+        self.assertIn("cache_value = $cache_value", sql)
+        # Bare DELETE can return an empty result on SurrealDB 3.x; RETURN
+        # BEFORE makes the deleted-row boolean contract explicit.
+        self.assertIn("RETURN BEFORE", sql)
+        self.assertEqual(params["cache_key"], "k")
+        self.assertEqual(params["cache_value"], json.dumps("tok-1"))
+
+    @patch("extractor.surreal_db.run", return_value=[{"result": []}])
+    def test_mismatched_value_keeps_row_and_returns_false(self, _mock_run):
+        # A reclaimed lock row holds the newer owner's token; the stale
+        # owner's release must not match it.
+        self.assertFalse(surreal_kv.kv_cache_delete_if_value("k", "old-token"))
 
 
 class KvCacheDeleteTests(SimpleTestCase):

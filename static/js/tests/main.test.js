@@ -826,6 +826,41 @@ describe('Document State Actions (Retry and Cancel)', () => {
     confirmSpy.mockRestore();
   });
 
+  it('reloads without an error alert when cancel returns noop', async () => {
+    initializeCancelActions();
+
+    vi.spyOn(globalThis, 'confirm').mockReturnValue(true);
+    globalThis.fetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ status: 'noop', document_status: 'COMPLETED', message: 'Already finished' }),
+    });
+
+    const cancelBtn = document.querySelector('.btn-cancel-doc');
+    cancelBtn.click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(globalThis.location.reload).toHaveBeenCalled();
+    expect(document.querySelector('.alert-container')).toBeNull();
+  });
+
+  it('clears the loading guard when an action returns an unexpected status', async () => {
+    initializeCancelActions();
+
+    vi.spyOn(globalThis, 'confirm').mockReturnValue(true);
+    globalThis.fetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ status: 'unexpected', message: 'Odd state' }),
+    });
+
+    const cancelBtn = document.querySelector('.btn-cancel-doc');
+    cancelBtn.click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(cancelBtn.dataset.loading).toBeUndefined();
+    expect(cancelBtn.disabled).toBe(false);
+    expect(document.querySelector('.alert-container')).not.toBeNull();
+  });
+
   it('triggers confirmation before POST to /document/:id/delete/ on delete button click', async () => {
     document.body.innerHTML += `
       <button class="btn btn-secondary btn-delete-doc" data-doc-id="doc-uuid-789">

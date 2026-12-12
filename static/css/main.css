@@ -667,6 +667,21 @@ dialog.settings-dialog .dialog-footer {
     color: var(--text-muted);
 }
 
+.spend-incomplete-note {
+    display: block;
+    margin-top: 4px;
+    color: #fbbf24;
+    font-weight: 600;
+}
+
+.spend-incomplete-note[hidden] {
+    display: none;
+}
+
+[data-theme="light"] .spend-incomplete-note {
+    color: #b45309;
+}
+
 .budget-bar-container {
     appearance: none;
     -webkit-appearance: none;

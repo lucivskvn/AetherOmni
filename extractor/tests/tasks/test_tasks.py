@@ -25,6 +25,7 @@ class ReembeddingTestCase(TestCase):
             title="Old Title",
             status="COMPLETED",
             refined_markdown="This is paragraph one.\n\nThis is paragraph two.",
+            pending_operation="reembed",
         )
 
         # Now edit document markdown
@@ -65,6 +66,7 @@ class ReembeddingTestCase(TestCase):
             title="Old Title",
             status="COMPLETED",
             refined_markdown="This is paragraph one.\n\nThis is paragraph two.",
+            pending_operation="reembed",
         )
 
         from extractor.tasks import reembed_edited_document_task
@@ -89,6 +91,7 @@ class ReembeddingTestCase(TestCase):
             status="COMPLETED",
             refined_markdown="",
             raw_markdown="",
+            pending_operation="reembed",
         )
 
         from extractor.tasks import reembed_edited_document_task
@@ -99,6 +102,34 @@ class ReembeddingTestCase(TestCase):
         self.assertEqual(doc.status, "COMPLETED")
         mock_recreate.assert_called_once()
         self.assertEqual(mock_recreate.call_args[0][1], [])
+
+    @patch("extractor.tasks.tasks_core.broadcast_status_change")
+    @patch("extractor.tasks.tasks_core.generate_surreal_embeddings")
+    def test_reembed_failure_does_not_restore_cancelled_document(self, mock_embeddings, mock_broadcast):
+        """A user cancel during re-embed must not be flapped back to COMPLETED."""
+        doc = SourceDocument.objects.create(
+            original_filename="cancelled.txt",
+            file_hash="cancel-hash",
+            status="COMPLETED",
+            refined_markdown="Paragraph one.\n\nParagraph two.",
+            pending_operation="reembed",
+        )
+
+        def cancel_mid_flight(*_args, **_kwargs):
+            SourceDocument.objects.filter(pk=doc.pk).update(status="FAILED", cancel_requested=True)
+            raise RuntimeError("embedding provider down")
+
+        mock_embeddings.side_effect = cancel_mid_flight
+
+        from extractor.tasks import reembed_edited_document_task
+
+        reembed_edited_document_task({"document_id": doc.id})
+
+        doc.refresh_from_db()
+        self.assertEqual(doc.status, "FAILED")
+        self.assertTrue(doc.cancel_requested)
+        for call in mock_broadcast.call_args_list:
+            self.assertNotEqual(call.args[1], "COMPLETED")
 
 
 class ResilienceAndSafetyTestCase(TestCase):
@@ -171,6 +202,41 @@ class ResilienceAndSafetyTestCase(TestCase):
         self.assertEqual(mock_bcast.call_args.args[1], "REFINING")
         self.assertIsNotNone(result)
 
+    @patch("extractor.tasks.tasks_core.broadcast_status_change")
+    @patch("extractor.tasks.tasks_core._acquire_stage1_raw_markdown")
+    @patch("extractor.tasks.tasks_core._get_doc_info_stage1")
+    @patch("extractor.surreal_db.update_document")
+    def test_run_stage1_online_returns_post_write_doc_for_stage2(
+        self, mock_update, mock_info, mock_acquire, mock_bcast
+    ):
+        """Stage 2 consumes ``doc["raw_markdown"]``; the dict fetched before
+        Stage 1 still holds the upload-time empty value, so the stage must
+        return the post-write row (or the merged write) — not the stale doc."""
+        from extractor.tasks import _run_extraction_stage
+        from extractor.tasks.stage_results import Stage1Result
+
+        stale_doc = {"doc_uuid": "doc-1", "raw_markdown": None, "uploaded_by_id": "u1"}
+        mock_info.return_value = (stale_doc, "doc.pdf", "doc-1")
+        mock_acquire.return_value = Stage1Result(
+            raw_markdown="# Real OCR text",
+            doc_type="PDF",
+            page_count=3,
+            cost_usd=Decimal("0.01"),
+            input_tokens=10,
+            output_tokens=5,
+        )
+        mock_update.return_value = {
+            "doc_uuid": "doc-1",
+            "raw_markdown": "# Real OCR text",
+            "status": "REFINING",
+        }
+
+        with self.settings(SURREALDB_OFFLINE=False):
+            result = _run_extraction_stage("/tmp/unused", "doc-1")
+
+        self.assertEqual(result["raw_markdown"], "# Real OCR text")
+        self.assertEqual(result["status"], "REFINING")
+
     @patch("extractor.gcs.get_gcs_bucket")
     @patch("extractor.tasks.surreal_db.get_document")
     def test_get_working_path_surreal_accepts_django_storage_object_key(self, mock_get_document, mock_get_bucket):
@@ -235,6 +301,43 @@ class ResilienceAndSafetyTestCase(TestCase):
         self.assertEqual(doc_failed_refreshed.status, "FAILED")
         self.assertIn("Task timed out or terminated unexpectedly", doc_failed_refreshed.error_message)
         self.assertEqual(doc_healthy_refreshed.status, "EXTRACTING")
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    @patch("django.utils.timezone.now")
+    def test_reap_stale_tasks_recovers_completed_doc_with_reembed_marker(self, mock_now, mock_enqueue):
+        from datetime import datetime, timedelta
+
+        from extractor.task_state import REEMBED_DOCUMENT_TASK
+        from extractor.tasks.tasks_maintenance import reap_stale_tasks
+
+        base_time = datetime(2026, 6, 19, 12, 0, 0, tzinfo=UTC)
+        mock_now.return_value = base_time
+
+        doc = SourceDocument.objects.create(
+            original_filename="edited.pdf",
+            file_hash="edited-hash",
+            status="COMPLETED",
+            retry_count=0,
+            pending_operation="reembed",
+        )
+        SourceDocument.objects.filter(id=doc.id).update(updated_at=base_time - timedelta(minutes=6))
+
+        # A stale COMPLETED doc without the marker owes no work and must not be reaped.
+        clean = SourceDocument.objects.create(
+            original_filename="clean.pdf", file_hash="clean-hash", status="COMPLETED", retry_count=0
+        )
+        SourceDocument.objects.filter(id=clean.id).update(updated_at=base_time - timedelta(minutes=6))
+
+        reaped = reap_stale_tasks()
+        doc.refresh_from_db()
+        clean.refresh_from_db()
+
+        self.assertEqual(reaped, 1)
+        self.assertEqual(doc.status, "PENDING")
+        self.assertEqual(doc.retry_count, 1)
+        self.assertEqual(doc.pending_operation, "reembed")
+        self.assertEqual(clean.status, "COMPLETED")
+        self.assertEqual(mock_enqueue.call_args.args[0], REEMBED_DOCUMENT_TASK)
 
     @patch("extractor.tasks.cloud_tasks.enqueue")
     def test_document_retry_view(self, mock_enqueue):
@@ -516,6 +619,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
                 ),
             },
             allowed_statuses=["PENDING", "EXTRACTING", "REFINING", "EMBEDDING"],
+            allowed_pending_operations=[""],
         )
 
     @patch("extractor.tasks.tasks_maintenance.log_audit_event")
@@ -605,8 +709,10 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         with self.settings(SURREALDB_OFFLINE=False):
             reaped = reap_stale_tasks()
             self.assertEqual(reaped, 0)
-            mock_run.assert_called_once()
-            mock_first_res.assert_called_once()
+            # One fetch for in-flight statuses, one for COMPLETED docs
+            # carrying the reembed marker.
+            self.assertEqual(mock_run.call_count, 2)
+            self.assertEqual(mock_first_res.call_count, 2)
 
 
 class VideoIngestionRoutingTestCase(TestCase):

@@ -19,21 +19,24 @@ logger = logging.getLogger(__name__)
 
 
 def _record_document_spend(doc_uuid: str, spend_month: datetime, cost: float, in_tok: int, out_tok: int) -> bool:
-    """Atomically record one deleted document's spend, tolerating retry attempts."""
+    """Atomically record one deleted document's spend, tolerating retry attempts.
+
+    DELETE+CREATE rather than create-if-absent: a retry after additional
+    pipeline spend must refresh the row, not silently keep the first flush's
+    stale total while the document row survives a rolled-back delete.
+    """
     from extractor import surreal_db
 
     sql = (
         "BEGIN TRANSACTION; "
-        "LET $existing = (SELECT id FROM document_spend_reconciliations "
-        "WHERE doc_uuid = $doc_uuid LIMIT 1); "
-        "IF array::len($existing) = 0 { "
+        "DELETE FROM document_spend_reconciliations WHERE doc_uuid = $doc_uuid; "
         "CREATE document_spend_reconciliations CONTENT { "
         "doc_uuid: $doc_uuid, year: $year, month: $month, cost_usd: $cost_usd, "
         "input_tokens: $input_tokens, output_tokens: $output_tokens "
-        "}; }; COMMIT TRANSACTION;"
+        "}; COMMIT TRANSACTION;"
     )
     try:
-        surreal_db.run(
+        res = surreal_db.run(
             sql,
             {
                 "doc_uuid": doc_uuid,
@@ -44,6 +47,10 @@ def _record_document_spend(doc_uuid: str, spend_month: datetime, cost: float, in
                 "output_tokens": out_tok,
             },
         )
+        # Statement-level {"status": "ERR"} results do not raise from run();
+        # without this check a rejected CREATE reports success and the
+        # document's spend is silently dropped before deletion.
+        surreal_db.check_surreal_error(res)
     except Exception as exc:
         logger.exception("[Delete] Failed to reconcile document spend: %s", exc)
         return False
@@ -68,7 +75,7 @@ def monthly_spend_ledger_add(year: int, month: int, *, cost_usd: float, input_to
         "input_tokens: $input_tokens, output_tokens: $output_tokens};"
     )
     try:
-        surreal_db.run(
+        res = surreal_db.run(
             sql,
             {
                 "year": int(year),
@@ -78,6 +85,9 @@ def monthly_spend_ledger_add(year: int, month: int, *, cost_usd: float, input_to
                 "output_tokens": int(output_tokens or 0),
             },
         )
+        # Same ERR-entry contract as _record_document_spend: a rejected ledger
+        # INSERT must report False so the budget total stays honest.
+        surreal_db.check_surreal_error(res)
     except Exception as exc:
         logger.exception("[SurrealDB] Failed to append monthly spend ledger entry: %s", exc)
         return False
@@ -112,14 +122,19 @@ def deleted_document_spend_total(year: int, month: int) -> float | None:
     """Return summed spend of deleted documents for a calendar month.
 
     Deleted-document spend lives in document_spend_reconciliations so removal
-    cannot erase budget consumption. Returns None on failure so callers can
-    fail closed rather than under-count the monthly total.
+    cannot erase budget consumption. Reconciliation rows whose document is
+    still live (flush committed but the delete transaction rolled back) are
+    excluded: that spend is already counted by the live-documents leg, and
+    counting both would double-charge the monthly budget until the retried
+    delete lands. Returns None on failure so callers can fail closed rather
+    than under-count the monthly total.
     """
     from extractor import surreal_db
 
     sql = (
         "SELECT math::sum(cost_usd) AS cost_usd FROM document_spend_reconciliations "
-        "WHERE year = $year AND month = $month GROUP ALL;"
+        "WHERE year = $year AND month = $month "
+        "AND doc_uuid NOTINSIDE (SELECT VALUE doc_uuid FROM documents) GROUP ALL;"
     )
     try:
         rows = surreal_db.first_result(surreal_db.run(sql, {"year": int(year), "month": int(month)}))
@@ -212,6 +227,7 @@ def log_audit(
         "};"
     )
     try:
-        surreal_db.run(sql, params)
+        res = surreal_db.run(sql, params)
+        surreal_db.check_surreal_error(res)
     except Exception as exc:
         logger.exception("[SurrealDB] Failed to write audit log for action=%s user=%s: %s", action, user_id, exc)

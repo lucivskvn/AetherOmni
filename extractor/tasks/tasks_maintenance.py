@@ -182,15 +182,28 @@ def _fetch_expired_docs_surreal(now_str, surreal_db):
 
 def _fetch_stale_docs(stale_threshold, stale_threshold_str, surreal_db):
 
+    # COMPLETED documents carrying pending_operation="reembed" also owe work:
+    # producers (editor saves via rag_chunks, upload chunk repair) mark them
+    # before enqueue, and a lost delivery would otherwise leave stale chunks
+    # searchable forever because COMPLETED is outside IN_FLIGHT_STATUSES.
     if is_offline():
         from extractor.models import SourceDocument
 
         stale_qs = SourceDocument.objects.filter(status__in=IN_FLIGHT_STATUSES, updated_at__lte=stale_threshold)
-        return [surreal_db.model_to_dict(d) for d in stale_qs]
+        marked_qs = SourceDocument.objects.filter(
+            status=DocumentStatus.COMPLETED, pending_operation="reembed", updated_at__lte=stale_threshold
+        )
+        return [surreal_db.model_to_dict(d) for d in list(stale_qs) + list(marked_qs)]
     stale_sql = "SELECT * FROM documents WHERE status INSIDE $states AND updated_at <= <datetime> $threshold;"
-    return surreal_db.first_result(
+    in_flight = surreal_db.first_result(
         surreal_db.run(stale_sql, {"states": IN_FLIGHT_STATUSES, "threshold": stale_threshold_str})
     )
+    marked_sql = (
+        "SELECT * FROM documents WHERE status = 'COMPLETED' "
+        "AND pending_operation = 'reembed' AND updated_at <= <datetime> $threshold;"
+    )
+    marked = surreal_db.first_result(surreal_db.run(marked_sql, {"threshold": stale_threshold_str}))
+    return (in_flight or []) + (marked or [])
 
 
 def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:
@@ -312,19 +325,22 @@ def _reap_single_stale_doc(doc: dict) -> bool:
 
     from extractor.tasks import cloud_tasks
 
-    # A PENDING document whose recorded Cloud Task still exists is genuinely
-    # queued behind a busy worker, not dead — reaping it would burn retry
-    # budget and eventually mark a healthy backlog item FAILED (AUD-315).
-    if current_status == DocumentStatus.PENDING:
-        recorded_task = doc.get(CLOUD_TASK_NAME)
-        if recorded_task and cloud_tasks.document_task_still_queued(recorded_task):
-            return False
-
     # Documents saved via the editor await re-embedding, not a full pipeline
     # re-run; re-enqueue the matching task type so a lost delivery cannot
     # overwrite user edits with fresh extraction (AUD-318).
     pending_operation = doc.get(PENDING_OPERATION) or ""
     task_name = REEMBED_DOCUMENT_TASK if pending_operation == "reembed" else PROCESS_DOCUMENT_TASK
+    owes_reembed = pending_operation == "reembed"
+
+    # A PENDING document whose recorded Cloud Task still exists is genuinely
+    # queued behind a busy worker, not dead — reaping it would burn retry
+    # budget and eventually mark a healthy backlog item FAILED (AUD-315).
+    # COMPLETED docs carrying the reembed marker are equally "queued work":
+    # a live reembed delivery keeps them at COMPLETED until it claims.
+    if current_status == DocumentStatus.PENDING or (current_status == DocumentStatus.COMPLETED and owes_reembed):
+        recorded_task = doc.get(CLOUD_TASK_NAME)
+        if recorded_task and cloud_tasks.document_task_still_queued(recorded_task):
+            return False
 
     # If document is stuck in PENDING or had a worker restart and has retries left, auto-re-enqueue it
     # only if the user has not explicitly requested cancellation.
@@ -332,6 +348,18 @@ def _reap_single_stale_doc(doc: dict) -> bool:
         return _reap_auto_retry(doc, doc_uuid, task_name, retry_count, current_status)
 
     return _reap_mark_failed(doc, doc_uuid, current_status)
+
+
+def _reap_allowed_statuses(doc: dict, current_status: str) -> list[str]:
+    """Statuses the reaper CAS may transition from for this scanned doc."""
+    allowed = list(IN_FLIGHT_STATUSES)
+    # COMPLETED docs carrying pending_operation="reembed" are scanned by
+    # _fetch_stale_docs precisely because they owe re-embed work; the CAS
+    # must be allowed to move them back to PENDING/FAILED like any other
+    # stuck document. Marker-less COMPLETED docs are never scanned.
+    if current_status == DocumentStatus.COMPLETED and (doc.get(PENDING_OPERATION) or "") == "reembed":
+        allowed.append(DocumentStatus.COMPLETED)
+    return allowed
 
 
 def _reap_auto_retry(doc: dict, doc_uuid: str, task_name: str, retry_count: int, current_status: str) -> bool:
@@ -347,6 +375,10 @@ def _reap_auto_retry(doc: dict, doc_uuid: str, task_name: str, retry_count: int,
     # The status-guarded write is a compare-and-swap: if a live worker moved the
     # document to a terminal state after the scan, the UPDATE matches zero rows
     # and we must not enqueue a duplicate processing task.
+    # The status guard alone reads the scan snapshot: a re-embed that completed
+    # after the scan clears pending_operation while status stays COMPLETED, so
+    # pin the observed marker too or the write would resurrect a finished doc.
+    marker_guard = [doc.get(PENDING_OPERATION) or ""]
     claimed = surreal_db.update_document_if_status(
         doc_uuid,
         {
@@ -355,7 +387,8 @@ def _reap_auto_retry(doc: dict, doc_uuid: str, task_name: str, retry_count: int,
             "error_message": "",
             CANCEL_REQUESTED: False,
         },
-        allowed_statuses=IN_FLIGHT_STATUSES,
+        allowed_statuses=_reap_allowed_statuses(doc, current_status),
+        allowed_pending_operations=marker_guard,
     )
     if claimed is None:
         logger.info(
@@ -380,6 +413,7 @@ def _reap_auto_retry(doc: dict, doc_uuid: str, task_name: str, retry_count: int,
             doc_uuid,
             {"retry_count": retry_count, "status": current_status},
             allowed_statuses=[DocumentStatus.PENDING],
+            allowed_pending_operations=[doc.get(PENDING_OPERATION) or ""],
         )
         return False
 
@@ -395,7 +429,8 @@ def _reap_mark_failed(doc: dict, doc_uuid: str, current_status: str) -> bool:
                 "The background worker may have scaled down, been preempted, or queue permissions were missing."
             ),
         },
-        allowed_statuses=IN_FLIGHT_STATUSES,
+        allowed_statuses=_reap_allowed_statuses(doc, current_status),
+        allowed_pending_operations=[doc.get(PENDING_OPERATION) or ""],
     )
     if failed is None:
         logger.info(
@@ -531,17 +566,19 @@ def store_user_memory_task(payload: TaskPayload) -> None:
 
     try:
         embeddings = generate_surreal_embeddings([distilled], model_name="text-embedding-004")
-        vector = embeddings[0] if embeddings else None
     except Exception as exc:
         logger.exception("[Memory Task] Failed to generate embedding for distilled preference: %s", exc)
-        return
-
+        raise
+    vector = embeddings[0] if embeddings else None
     if not vector:
-        logger.warning("[Memory Task] No valid embedding generated for preference '%s'. Skipped.", distilled)
-        return
+        # generate_surreal_embeddings uses None as the failed-embedding sentinel.
+        # For a single preference write that sentinel means no durable outcome
+        # was reached, so keep the delivery retryable instead of acking a loss.
+        raise RuntimeError("Memory embedding unavailable; delivery remains retryable.")
 
     try:
         surreal_db.add_user_memory(effective_user_id, distilled, vector)
-        logger.info("[Memory Task] Memory indexed in SurrealDB for user %s: '%s'", user_display, distilled)
     except Exception as s_err:
         logger.warning("[Memory Task] Failed to index memory in SurrealDB: %s", s_err)
+        raise
+    logger.info("[Memory Task] Memory indexed in SurrealDB for user %s: '%s'", user_display, distilled)

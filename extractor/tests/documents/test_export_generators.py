@@ -82,6 +82,41 @@ class ExportGeneratorsTestCase(TestCase):
         self.assertIn("**License:** Public Domain", master_str)
 
     @patch("extractor.documents.export_generators.slugify")
+    def test_process_zip_doc_preserves_zero_page_count(self, mock_slugify):
+        mock_slugify.side_effect = lambda x, **k: x.lower()
+        manifest = {"documents": []}
+
+        doc = MagicMock(spec=SourceDocument)
+        doc.id = 789
+        doc.language = "English"
+        doc.author = "Uploader"
+        doc.title = "Video Notes"
+        doc.document_type = "VIDEO"
+        doc.original_filename = "notes.mp4"
+        doc.page_count = 0
+        doc.cost_usd = 0.0
+        doc.file_hash = "hash0"
+        doc.publisher = ""
+        doc.publication_year = ""
+        doc.doi = ""
+        doc.license_type = ""
+        doc.refined_markdown = "transcript"
+        doc.raw_markdown = None
+
+        zip_buffer = io.BytesIO()
+        with zipfile.ZipFile(zip_buffer, "w") as zip_file:
+            ctx = export_generators.ZipExportContext(
+                seen_lang_paths=set(),
+                seen_author_paths=set(),
+                manifest=manifest,
+                master_content=[],
+                zip_file=zip_file,
+            )
+            export_generators._process_zip_doc(idx=0, doc=doc, ctx=ctx)
+
+        self.assertEqual(manifest["documents"][0]["page_count"], 0)
+
+    @patch("extractor.documents.export_generators.slugify")
     @patch("extractor.models.SourceDocument.objects.filter")
     def test_generate_curated_zip_bundle(self, mock_filter, mock_slugify):
         mock_slugify.side_effect = lambda x, **k: x.lower()
@@ -234,6 +269,34 @@ class ExportGeneratorsTestCase(TestCase):
             with self.assertRaises(ValueError) as ctx:
                 export_generators.generate_sft_dataset_pairs([99999])
             self.assertIn("No completed documents", str(ctx.exception))
+
+    def test_build_sft_pair_drops_degenerate_echo_chunks(self):
+        doc_info = export_generators._SftDocInfo(
+            doc_uuid="d1",
+            title="Real Title",
+            author="A",
+            language="en",
+            publisher="",
+            publication_year="",
+            doi="",
+            license_type="",
+        )
+        self.assertIsNone(export_generators._build_sft_pair(doc_info, {"content": "Hi"}))
+        self.assertIsNone(export_generators._build_sft_pair(doc_info, {"content": "  Real Title  "}))
+        pair = export_generators._build_sft_pair(
+            doc_info, {"content": "A substantive excerpt with real informational content for training."}
+        )
+        self.assertIsNotNone(pair)
+        self.assertIn("prompt", pair)
+        self.assertIn("completion", pair)
+
+    def test_get_doc_chunks_propagates_live_retrieval_errors(self):
+        with (
+            patch("extractor.documents.export_generators.is_offline", return_value=False),
+            patch("extractor.surreal_db.get_document_chunks", side_effect=RuntimeError("surreal down")),
+            self.assertRaises(RuntimeError),
+        ):
+            export_generators._get_doc_chunks(MagicMock(), "doc-uuid", 10)
 
     def test_insert_sqlite_chunks_batching_and_special_chars(self):
         import sqlite3

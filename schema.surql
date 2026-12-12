@@ -289,6 +289,16 @@ DEFINE INDEX IF NOT EXISTS idx_source_id     ON source FIELDS source_id UNIQUE;
 DEFINE INDEX IF NOT EXISTS idx_source_slug   ON source FIELDS doc_slug, owner_id;
 DEFINE INDEX IF NOT EXISTS idx_source_sha256 ON source FIELDS sha256, owner_id;
 
+-- ── 13a. source_version (Slug-scoped monotonic version allocator) ──
+DEFINE TABLE IF NOT EXISTS source_version SCHEMAFULL;
+
+DEFINE FIELD IF NOT EXISTS owner_id   ON source_version TYPE string;
+DEFINE FIELD IF NOT EXISTS doc_slug   ON source_version TYPE string;
+DEFINE FIELD IF NOT EXISTS version    ON source_version TYPE int;
+DEFINE FIELD IF NOT EXISTS updated_at ON source_version TYPE datetime DEFAULT time::now();
+
+DEFINE INDEX IF NOT EXISTS idx_source_version_slug ON source_version FIELDS owner_id, doc_slug UNIQUE;
+
 -- ── 14. anchor (Deterministic Verbatim Evidence Coordinates) ──
 DEFINE TABLE IF NOT EXISTS anchor SCHEMAFULL;
 

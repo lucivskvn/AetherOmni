@@ -55,19 +55,19 @@ def _fetch_missing_embeddings(
     offline_mode = is_offline()
     logger.info("[Embeddings] Fetching %s new embeddings from API...", len(missing_texts))
     batch_size = 20
-    generated_embeddings: list[list[float] | None] = []
+    result: dict[int, list[float] | None] = {}
     for i in range(0, len(missing_texts), batch_size):
         batch = missing_texts[i : i + batch_size]
+        batch_indices = missing_indices[i : i + batch_size]
         try:
             response = execute_embed_content_with_fallback(model_name=model_name, contents=batch)
-            for embedding_obj in response.embeddings:
-                # Empty values keep positional alignment but route to the
-                # per-chunk fallback instead of storing a corrupt [] vector.
-                generated_embeddings.append(embedding_obj.values or None)
+            values = [embedding_obj.values or None for embedding_obj in response.embeddings]
         except Exception as e:
-            generated_embeddings.extend(_fallback_batch_embeddings(batch, e, offline_mode))
-
-    return dict(zip(missing_indices, generated_embeddings, strict=False))
+            values = _fallback_batch_embeddings(batch, e, offline_mode)
+        # Align within each batch: a short provider response must not shift
+        # later batches' vectors onto the wrong chunk indices.
+        result.update(zip(batch_indices, values))
+    return result
 
 
 def _lookup_cached_embeddings(
@@ -169,11 +169,15 @@ def _fill_missing_fallbacks(final_embeddings, chunks_list, model_name):
                 raise ValueError("Embedding provider returned no embeddings.")
             final_embeddings[idx] = response.embeddings[0].values or None
             consecutive_failures = 0
-        except RuntimeError, ValueError, AttributeError:
+        except Exception as exc:
+            # Match _fetch_missing_embeddings' contract: any provider/transport
+            # failure degrades this chunk to the failed sentinel instead of
+            # aborting the whole document's embedding pass.
             consecutive_failures += 1
             logger.warning(
-                "[Embeddings] Live embedding failed for chunk %s — storing sentinel value to exclude from HNSW queries.",
+                "[Embeddings] Live embedding failed for chunk %s (%s) — storing sentinel value to exclude from HNSW queries.",
                 idx,
+                exc,
             )
             final_embeddings[idx] = _EMBEDDING_FAILED_SENTINEL
 

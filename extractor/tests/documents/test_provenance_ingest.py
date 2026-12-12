@@ -166,6 +166,13 @@ class ProvenanceIngestTests(TestCase):
         self.assertEqual(compiler.format_anchor_coord({"start_sec": True}), "loc:unindexed")
         self.assertEqual(compiler.format_anchor_coord({}), "loc:unindexed")
 
+    def test_format_anchor_coord_rejects_nonfinite_timestamps(self):
+        # float() accepts "nan"/"inf"/overflow strings; they are not valid
+        # seconds and must not leak into citation coordinates.
+        for bad in ("nan", "inf", "-inf", "1e999"):
+            self.assertEqual(compiler.format_anchor_coord({"start_sec": bad}), "loc:unindexed")
+        self.assertIn("12.5s", compiler.format_anchor_coord({"start_sec": "12.5"}))
+
     @override_settings(DEBUG=False)
     def test_eventarc_gcs_raw_view_ignores_non_raw_prefix_with_valid_oidc(self):
         payload = json.dumps({"bucket": "b", "name": "exports/out.md"}).encode("utf-8")

@@ -1,6 +1,7 @@
 """Regression coverage for cancellation, durable delivery, and complete UI snapshots."""
 
 import json
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from decimal import Decimal
@@ -94,8 +95,253 @@ class DashboardReliabilityTests(TestCase):
         self.assertEqual(len(data["dashboard_document_ids"]), 50)
         self.assertEqual(data["stats"]["total_docs_count"], 102)
 
+    def test_dashboard_flags_incomplete_spend_when_ledger_read_fails(self):
+        from extractor.views import view_dashboard
+
+        request = RequestFactory().get("/dashboard/")
+        request.user = self.user
+        request.session = {}
+        agg = {
+            "total_cost": Decimal("0"),
+            "total_in": 0,
+            "total_out": 0,
+            "total_pages": 0,
+            "status_counts": {},
+            "monthly_cost": Decimal("0"),
+        }
+        with (
+            patch("extractor.views.view_dashboard.is_offline", return_value=False),
+            patch("extractor.views.view_dashboard._get_unbounded_doc_aggregates", return_value=agg),
+            patch(
+                "extractor.models.MonthlySpendLog.total_for_month_detail",
+                return_value=(Decimal("0"), False),
+            ),
+            patch("extractor.surreal_db.list_document_statuses", return_value=[]),
+            patch("extractor.surreal_db.deleted_document_spend_total", return_value=0.0),
+            patch("extractor.surreal_db.get_system_settings", return_value={"monthly_budget_usd": 10.0}),
+        ):
+            stats = view_dashboard._get_dashboard_stats(request)
+        self.assertTrue(stats["spend_read_incomplete"])
+
+    def test_dashboard_includes_ledger_amount_from_single_read(self):
+        """The ledger amount and its completeness must come from one read:
+        a failed ``total_for_month`` leg can no longer be masked by a
+        succeeding probe whose amount was discarded."""
+        from extractor.views import view_dashboard
+
+        request = RequestFactory().get("/dashboard/")
+        request.user = self.user
+        request.session = {}
+        agg = {
+            "total_cost": Decimal("0"),
+            "total_in": 0,
+            "total_out": 0,
+            "total_pages": 0,
+            "status_counts": {},
+            "monthly_cost": Decimal("0"),
+        }
+        with (
+            patch("extractor.views.view_dashboard.is_offline", return_value=False),
+            patch("extractor.views.view_dashboard._get_unbounded_doc_aggregates", return_value=agg),
+            patch(
+                "extractor.models.MonthlySpendLog.total_for_month_detail",
+                return_value=(Decimal("12.5"), True),
+            ),
+            patch("extractor.surreal_db.list_document_statuses", return_value=[]),
+            patch("extractor.surreal_db.deleted_document_spend_total", return_value=0.0),
+            patch("extractor.surreal_db.get_system_settings", return_value={"monthly_budget_usd": 10.0}),
+        ):
+            stats = view_dashboard._get_dashboard_stats(request)
+        self.assertEqual(stats["monthly_spent"], Decimal("12.5"))
+        self.assertFalse(stats["spend_read_incomplete"])
+        self.assertTrue(stats["budget_exceeded"])
+
+    def test_dashboard_monthly_spend_uses_global_live_total(self):
+        """The budget card must mirror global enforcement: live spend is summed
+        across ALL documents (user_id=None), not the actor-scoped aggregate,
+        or budget_exceeded diverges from the worker gate and pre-check."""
+        from extractor.views import view_dashboard
+
+        request = RequestFactory().get("/dashboard/")
+        request.user = self.user
+        request.session = {}
+        agg = {
+            "total_cost": Decimal("0"),
+            "total_in": 0,
+            "total_out": 0,
+            "total_pages": 0,
+            "status_counts": {},
+        }
+        with (
+            patch("extractor.views.view_dashboard.is_offline", return_value=False),
+            patch("extractor.views.view_dashboard._get_unbounded_doc_aggregates", return_value=agg),
+            patch(
+                "extractor.models.MonthlySpendLog.total_for_month_detail",
+                return_value=(Decimal("0"), True),
+            ),
+            patch("extractor.surreal_db.list_document_statuses", return_value=[]),
+            patch("extractor.surreal_db.get_user_total_spend", return_value=Decimal("7.5")) as mock_spend,
+            patch("extractor.surreal_db.deleted_document_spend_total", return_value=0.0),
+            patch("extractor.surreal_db.get_system_settings", return_value={"monthly_budget_usd": 10.0}),
+        ):
+            stats = view_dashboard._get_dashboard_stats(request)
+        mock_spend.assert_called_once()
+        self.assertIsNone(mock_spend.call_args[0][0])
+        self.assertEqual(stats["monthly_spent"], Decimal("7.5"))
+
+    def test_total_for_month_detail_reports_ledger_leg_completeness(self):
+        from extractor.models import MonthlySpendLog
+
+        with (
+            patch("extractor.models.is_offline", return_value=False),
+            patch("extractor.surreal_db.kv_cache_get", return_value=None),
+            patch("extractor.surreal_db.monthly_spend_ledger_total", return_value={"cost_usd": 12.0}),
+        ):
+            total, complete = MonthlySpendLog.total_for_month_detail(2026, 1)
+        self.assertEqual(total, Decimal("12.0"))
+        self.assertTrue(complete)
+
+        with (
+            patch("extractor.models.is_offline", return_value=False),
+            patch("extractor.surreal_db.kv_cache_get", return_value=None),
+            patch("extractor.surreal_db.monthly_spend_ledger_total", return_value=None),
+        ):
+            total, complete = MonthlySpendLog.total_for_month_detail(2026, 1)
+        self.assertEqual(total, Decimal("0.0"))
+        self.assertFalse(complete)
+
+    def test_total_for_month_detail_offline_read_failure_is_incomplete(self):
+        """A failed ORM spend read must not report a verified zero total."""
+        from extractor.models import MonthlySpendLog
+
+        with (
+            patch("extractor.models.is_offline", return_value=True),
+            patch("extractor.models.MonthlySpendLog.objects") as mock_objects,
+        ):
+            mock_objects.filter.side_effect = OperationalError("db down")
+            total, complete = MonthlySpendLog.total_for_month_detail(2026, 1)
+        self.assertEqual(total, Decimal("0.0"))
+        self.assertFalse(complete)
+
+        with (
+            patch("extractor.models.is_offline", return_value=True),
+            patch("extractor.models.MonthlySpendLog.objects") as mock_objects,
+        ):
+            mock_objects.filter.return_value.first.return_value = None
+            total, complete = MonthlySpendLog.total_for_month_detail(2026, 1)
+        self.assertEqual(total, Decimal("0.0"))
+        self.assertTrue(complete)
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_offline_cas_update_rechecks_worker_task_fence(self):
+        """Offline CAS must mirror the Surreal task-name fence: a superseded
+        worker cannot restore a document now owned by its retry."""
+        doc = SourceDocument.objects.create(
+            original_filename="cas-fenced.txt",
+            status="EMBEDDING",
+            cloud_task_name="current",
+            pending_operation="reembed",
+        )
+        token = surreal_db.document_task_name.set("stale")
+        try:
+            rejected = surreal_db.update_document_cas(
+                str(doc.uuid),
+                {"status": "COMPLETED", "pending_operation": ""},
+                allowed_statuses=["EMBEDDING"],
+                allowed_pending_operations=["reembed"],
+            )
+        finally:
+            surreal_db.document_task_name.reset(token)
+        self.assertIsNone(rejected)
+        doc.refresh_from_db()
+        self.assertEqual(doc.status, "EMBEDDING")
+        self.assertEqual(doc.pending_operation, "reembed")
+
+        token = surreal_db.document_task_name.set("current")
+        try:
+            accepted = surreal_db.update_document_cas(
+                str(doc.uuid),
+                {"status": "COMPLETED", "pending_operation": ""},
+                allowed_statuses=["EMBEDDING"],
+                allowed_pending_operations=["reembed"],
+            )
+        finally:
+            surreal_db.document_task_name.reset(token)
+        self.assertIsNotNone(accepted)
+        doc.refresh_from_db()
+        self.assertEqual(doc.status, "COMPLETED")
+
+    def test_export_lock_release_only_deletes_own_token(self):
+        """An expired export lock reclaimed by a newer export must not be
+        deleted by the stale owner's release."""
+        from extractor.views import view_exports
+
+        request = RequestFactory().post("/exports/zip/")
+        request.user = self.user
+        state, token = view_exports._acquire_export_lock(request)
+        self.assertEqual(state, view_exports._EXPORT_LOCK_ACQUIRED)
+        self.assertTrue(token)
+
+        # A foreign token must not remove the live lock.
+        view_exports._release_export_lock(request, "someone-elses-token")
+        state2, _ = view_exports._acquire_export_lock(request)
+        self.assertEqual(state2, view_exports._EXPORT_LOCK_BUSY)
+
+        # The owner's token releases it.
+        view_exports._release_export_lock(request, token)
+        state3, token3 = view_exports._acquire_export_lock(request)
+        self.assertEqual(state3, view_exports._EXPORT_LOCK_ACQUIRED)
+        view_exports._release_export_lock(request, token3)
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_offline_export_lock_release_is_serialized_with_acquire(self):
+        """The offline compare-and-delete must hold the same mutex as acquire,
+        so a replacement owner's cache.add cannot slip between get and delete."""
+        from extractor.views import view_exports
+
+        request = RequestFactory().post("/exports/zip/")
+        request.user = self.user
+        state, token = view_exports._acquire_export_lock(request)
+        self.assertEqual(state, view_exports._EXPORT_LOCK_ACQUIRED)
+        self.assertTrue(token)
+
+        view_exports._OFFLINE_EXPORT_LOCK_MUTEX.acquire()
+        started = threading.Event()
+        finished = threading.Event()
+        worker = None
+
+        def release():
+            started.set()
+            view_exports._release_export_lock(request, token)
+            finished.set()
+
+        try:
+            worker = threading.Thread(target=release)
+            worker.start()
+            self.assertTrue(started.wait(5))
+            # While the mutex is held the release cannot complete its
+            # compare-and-delete, so it cannot delete a replacement lock.
+            self.assertFalse(finished.wait(0.3))
+        finally:
+            # Always release the mutex and reap the worker: a failed assertion
+            # must report the failure, not hang every later export-lock test
+            # on a permanently held mutex.
+            try:
+                view_exports._OFFLINE_EXPORT_LOCK_MUTEX.release()
+            except RuntimeError:
+                pass
+            if worker is not None:
+                worker.join(5)
+        self.assertTrue(finished.wait(5))
+
+        state2, token2 = view_exports._acquire_export_lock(request)
+        self.assertEqual(state2, view_exports._EXPORT_LOCK_ACQUIRED)
+        view_exports._release_export_lock(request, token2)
+
     def test_reembedding_claim_rejects_stale_cancelled_and_duplicate_deliveries(self):
-        doc = SourceDocument.objects.create(original_filename="edit.txt", cloud_task_name="current")
+        doc = SourceDocument.objects.create(
+            original_filename="edit.txt", cloud_task_name="current", pending_operation="reembed"
+        )
         token = surreal_db.document_task_name.set("stale")
         try:
             self.assertIsNone(surreal_db.claim_document_for_reembedding(str(doc.uuid)))
@@ -111,12 +357,23 @@ class DashboardReliabilityTests(TestCase):
             surreal_db.document_task_name.reset(token)
 
     def test_reembedding_claim_allows_legacy_delivery_without_task_name(self):
-        doc = SourceDocument.objects.create(original_filename="legacy-edit.txt", status="COMPLETED")
+        doc = SourceDocument.objects.create(
+            original_filename="legacy-edit.txt", status="COMPLETED", pending_operation="reembed"
+        )
         self.assertEqual(surreal_db.claim_document_for_reembedding(str(doc.uuid))["status"], "EMBEDDING")
+
+    def test_reembedding_claim_rejects_document_without_reembed_marker(self):
+        # A duplicate at-least-once delivery arriving after the first run
+        # cleared pending_operation must not re-claim and re-spend embeddings.
+        doc = SourceDocument.objects.create(original_filename="consumed.txt", status="COMPLETED")
+        self.assertIsNone(surreal_db.claim_document_for_reembedding(str(doc.uuid)))
 
     def test_reembedding_claim_allows_completed_document_with_current_task_identity(self):
         doc = SourceDocument.objects.create(
-            original_filename="queued-edit.txt", status="COMPLETED", cloud_task_name="current"
+            original_filename="queued-edit.txt",
+            status="COMPLETED",
+            cloud_task_name="current",
+            pending_operation="reembed",
         )
         token = surreal_db.document_task_name.set("current")
         try:
@@ -125,6 +382,93 @@ class DashboardReliabilityTests(TestCase):
             surreal_db.document_task_name.reset(token)
 
         self.assertEqual(claimed["status"], "EMBEDDING")
+
+    def test_upload_retry_preserves_reembed_marker_and_enqueues_reembed(self):
+        """Re-uploading a FAILED doc that owes a re-embed must keep the marker
+        and enqueue only the re-embed task — full re-extraction would overwrite
+        the user's refined_markdown edits (AUD-355)."""
+        from extractor.task_state import REEMBED_DOCUMENT_TASK
+        from extractor.views.view_upload import _retry_failed_doc
+
+        request = RequestFactory().post("/upload/")
+        request.user = self.user
+        doc_uuid = "doc-reembed-retry"
+        existing_doc = {
+            "doc_uuid": doc_uuid,
+            "status": "FAILED",
+            "retry_count": 0,
+            "pending_operation": "reembed",
+            "uploaded_by_id": str(self.user.id),
+        }
+        doc_ref = {"doc_uuid": doc_uuid, "status": "PENDING", "pending_operation": "reembed"}
+        with (
+            patch("extractor.surreal_db.update_document_cas", return_value=doc_ref) as mock_cas,
+            patch("extractor.tasks.cloud_tasks.enqueue_document_task") as mock_enqueue,
+            patch("extractor.views.view_upload.broadcast_status_change"),
+            patch("extractor.views.view_common.invalidate_doc_rag_caches"),
+        ):
+            result = _retry_failed_doc(request, existing_doc, "edited.txt")
+
+        self.assertEqual(result["status"], "success")
+        _args, kwargs = mock_cas.call_args
+        self.assertEqual(kwargs["allowed_statuses"], ["FAILED"])
+        self.assertEqual(kwargs["allowed_pending_operations"], ["reembed"])
+        payload = mock_cas.call_args[0][1]
+        self.assertEqual(payload["pending_operation"], "reembed")
+        mock_enqueue.assert_called_once_with(REEMBED_DOCUMENT_TASK, doc_ref, doc_uuid)
+
+    def test_upload_retry_without_marker_runs_full_pipeline(self):
+        """A FAILED doc with no re-embed marker (or a legacy row predating the
+        field) still gets the full process_document pipeline."""
+        from extractor.task_state import PROCESS_DOCUMENT_TASK
+        from extractor.views.view_upload import _retry_failed_doc
+
+        request = RequestFactory().post("/upload/")
+        request.user = self.user
+        doc_uuid = "doc-plain-retry"
+        existing_doc = {
+            "doc_uuid": doc_uuid,
+            "status": "FAILED",
+            "retry_count": 1,
+            "uploaded_by_id": str(self.user.id),
+        }
+        doc_ref = {"doc_uuid": doc_uuid, "status": "PENDING"}
+        with (
+            patch("extractor.surreal_db.update_document_cas", return_value=doc_ref) as mock_cas,
+            patch("extractor.tasks.cloud_tasks.enqueue_document_task") as mock_enqueue,
+            patch("extractor.views.view_upload.broadcast_status_change"),
+            patch("extractor.views.view_common.invalidate_doc_rag_caches"),
+        ):
+            result = _retry_failed_doc(request, existing_doc, "broken.txt")
+
+        self.assertEqual(result["status"], "success")
+        _args, kwargs = mock_cas.call_args
+        self.assertEqual(kwargs["allowed_pending_operations"], [""])
+        payload = mock_cas.call_args[0][1]
+        self.assertEqual(payload["pending_operation"], "")
+        self.assertEqual(payload["retry_count"], 2)
+        mock_enqueue.assert_called_once_with(PROCESS_DOCUMENT_TASK, doc_ref, doc_uuid)
+
+    def test_upload_retry_surfaces_cas_rejection(self):
+        from extractor.views.view_upload import _retry_failed_doc
+
+        request = RequestFactory().post("/upload/")
+        request.user = self.user
+        existing_doc = {
+            "doc_uuid": "doc-raced-retry",
+            "status": "FAILED",
+            "retry_count": 0,
+            "pending_operation": "",
+            "uploaded_by_id": str(self.user.id),
+        }
+        with (
+            patch("extractor.surreal_db.update_document_cas", return_value=None),
+            patch("extractor.tasks.cloud_tasks.enqueue_document_task") as mock_enqueue,
+        ):
+            result = _retry_failed_doc(request, existing_doc, "raced.txt")
+
+        self.assertEqual(result["status"], "error")
+        mock_enqueue.assert_not_called()
 
     @override_settings(SURREALDB_OFFLINE=True)
     def test_offline_worker_update_rechecks_task_fence_under_lock(self):
@@ -332,6 +676,37 @@ class DashboardReliabilityTests(TestCase):
         mock_atomic.assert_called_once()
 
 
+class CacheInvalidationTests(SimpleTestCase):
+    """invalidate_doc_rag_caches must isolate each purge leg: a failure in one
+    must not skip the other, or stale RAG answers stay reusable until TTL."""
+
+    def test_document_purge_failure_does_not_skip_actor_kv_purge(self):
+        from extractor.views import view_common
+
+        with (
+            patch(
+                "extractor.surreal_db.delete_rag_cache_for_document",
+                side_effect=RuntimeError("surreal unavailable"),
+            ),
+            patch("extractor.surreal_db.kv_cache_delete_pattern") as mock_kv,
+        ):
+            view_common.invalidate_doc_rag_caches("doc-1", actor_id="actor-1")
+        mock_kv.assert_called_once()
+
+    def test_actor_kv_failure_does_not_propagate_or_skip_document_purge(self):
+        from extractor.views import view_common
+
+        with (
+            patch("extractor.surreal_db.delete_rag_cache_for_document") as mock_doc,
+            patch(
+                "extractor.surreal_db.kv_cache_delete_pattern",
+                side_effect=RuntimeError("kv unavailable"),
+            ),
+        ):
+            view_common.invalidate_doc_rag_caches("doc-1", actor_id="actor-1")
+        mock_doc.assert_called_once_with("doc-1")
+
+
 class DurableDeliveryTests(SimpleTestCase):
     def test_aborted_final_stage_does_not_report_completion(self):
         from extractor import tasks
@@ -474,6 +849,40 @@ class DurableDeliveryTests(SimpleTestCase):
             self.assertFalse(_reap_single_stale_doc(doc))
         mock_enqueue.assert_not_called()
 
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    @patch("extractor.surreal_db.update_document_if_status")
+    def test_reaper_pins_scanned_pending_operation_marker(self, mock_update, mock_enqueue):
+        """A COMPLETED doc whose reembed finished after the scan cleared its
+        marker; the reaper CAS must require the live marker to still match the
+        snapshot or it would flip the finished doc back to PENDING/FAILED."""
+        from extractor.task_state import PENDING_OPERATION
+        from extractor.tasks.tasks_maintenance import _reap_single_stale_doc
+
+        mock_update.return_value = {"doc_uuid": "doc-marker-1", "status": "PENDING"}
+        doc = {
+            "doc_uuid": "doc-marker-1",
+            "status": "COMPLETED",
+            PENDING_OPERATION: "reembed",
+            "retry_count": 0,
+            "original_filename": "stuck-reembed.pdf",
+        }
+        with patch("extractor.utils.broadcast_status_change"):
+            self.assertTrue(_reap_single_stale_doc(doc))
+        self.assertEqual(mock_update.call_args[1]["allowed_pending_operations"], ["reembed"])
+        self.assertIn("COMPLETED", mock_update.call_args[1]["allowed_statuses"])
+
+        mock_update.reset_mock()
+        mock_update.return_value = {"doc_uuid": "doc-marker-2", "status": "PENDING"}
+        plain = {
+            "doc_uuid": "doc-marker-2",
+            "status": "EXTRACTING",
+            "retry_count": 0,
+            "original_filename": "plain.pdf",
+        }
+        with patch("extractor.utils.broadcast_status_change"):
+            self.assertTrue(_reap_single_stale_doc(plain))
+        self.assertEqual(mock_update.call_args[1]["allowed_pending_operations"], [""])
+
     @patch("extractor.llm.llm_stages._init_refinement_client")
     @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
     @patch("extractor.rag.rag_embeddings.generate_surreal_embeddings")
@@ -518,3 +927,47 @@ class DurableDeliveryTests(SimpleTestCase):
         mock_record_spend.assert_called_once()
         mock_embeddings.assert_not_called()
         mock_add_memory.assert_not_called()
+
+    @patch("extractor.tasks.tasks_maintenance._record_memory_distill_spend")
+    @patch("extractor.llm.llm_stages._init_refinement_client")
+    @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
+    @patch("extractor.rag.rag_embeddings.generate_surreal_embeddings")
+    @patch("extractor.surreal_db.add_user_memory")
+    def test_store_user_memory_retries_when_embedding_unavailable(
+        self, mock_add_memory, mock_embeddings, mock_gen, mock_init_client, mock_record_spend
+    ):
+        from extractor.tasks.tasks_maintenance import store_user_memory_task
+
+        mock_gen_response = MagicMock()
+        mock_gen_response.text = "User prefers detailed summaries."
+        mock_gen_response.usage_metadata = None
+        mock_gen.return_value = (mock_gen_response, 50)
+        mock_embeddings.return_value = [None]
+
+        with self.assertRaisesRegex(RuntimeError, "embedding unavailable"):
+            store_user_memory_task({"user_id": "user-uuid-1", "text": "Please provide detailed responses."})
+
+        mock_embeddings.assert_called_once()
+        mock_add_memory.assert_not_called()
+
+    @patch("extractor.tasks.tasks_maintenance._record_memory_distill_spend")
+    @patch("extractor.llm.llm_stages._init_refinement_client")
+    @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
+    @patch("extractor.rag.rag_embeddings.generate_surreal_embeddings")
+    @patch("extractor.surreal_db.add_user_memory")
+    def test_store_user_memory_propagates_index_failure(
+        self, mock_add_memory, mock_embeddings, mock_gen, mock_init_client, mock_record_spend
+    ):
+        from extractor.tasks.tasks_maintenance import store_user_memory_task
+
+        mock_gen_response = MagicMock()
+        mock_gen_response.text = "User prefers detailed summaries."
+        mock_gen_response.usage_metadata = None
+        mock_gen.return_value = (mock_gen_response, 50)
+        mock_embeddings.return_value = [[0.1] * 768]
+        mock_add_memory.side_effect = RuntimeError("surreal unavailable")
+
+        with self.assertRaisesRegex(RuntimeError, "surreal unavailable"):
+            store_user_memory_task({"user_id": "user-uuid-1", "text": "Please provide detailed responses."})
+
+        mock_add_memory.assert_called_once()

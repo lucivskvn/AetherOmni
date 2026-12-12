@@ -20,6 +20,7 @@ import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import httpx
 from django.test import SimpleTestCase, override_settings
@@ -240,6 +241,75 @@ class SurrealLiveContractTests(SimpleTestCase):
         self.assertGreaterEqual(saved["version"], 1)
         self.assertLessEqual(saved["version"], 10)
 
+    def test_shared_doc_slug_source_ids_allocate_unique_versions(self) -> None:
+        slug = f"doc-{uuid.uuid4().hex[:8]}"
+
+        def upsert(source_id: str, generation: int, sha256: str, version: int):
+            return sdb.upsert_source(
+                sdb.SourceUpsert(
+                    source_id=source_id,
+                    doc_slug=slug,
+                    owner_id=self.owner_a,
+                    title="Doc",
+                    mime_type="application/pdf",
+                    gcs_uri=f"gs://bucket/{source_id}.pdf",
+                    sha256=sha256,
+                    gcs_generation=generation,
+                    version=version,
+                )
+            )
+
+        first = upsert(f"{self.owner_a}:a", 100, "sha-a1", 1)
+        second = upsert(f"{self.owner_a}:b", 101, "sha-b1", 2)
+        third = upsert(f"{self.owner_a}:a", 102, "sha-a2", 2)
+        self.assertEqual((first["version"], second["version"], third["version"]), (1, 2, 3))
+
+        retry = upsert(f"{self.owner_a}:b", 101, "sha-b1", 3)
+        self.assertEqual(retry["version"], 2)
+        self.assertEqual(
+            sdb.create_anchors_with_provenance(
+                source_id=f"{self.owner_a}:b",
+                doc_slug=slug,
+                owner_id=self.owner_a,
+                version=2,
+                anchors=[{"quote": "stale slug version"}],
+            ),
+            0,
+        )
+        self.assertEqual(
+            sdb.create_anchors_with_provenance(
+                source_id=f"{self.owner_a}:a",
+                doc_slug=slug,
+                owner_id=self.owner_a,
+                version=3,
+                anchors=[{"quote": "current slug version"}],
+            ),
+            1,
+        )
+
+    def test_concurrent_shared_doc_slug_sources_allocate_unique_versions(self) -> None:
+        slug = f"doc-{uuid.uuid4().hex[:8]}"
+
+        def write_source(index: int):
+            return sdb.upsert_source(
+                sdb.SourceUpsert(
+                    source_id=f"{self.owner_a}:src-{index}",
+                    doc_slug=slug,
+                    owner_id=self.owner_a,
+                    title="Doc",
+                    mime_type="application/pdf",
+                    gcs_uri=f"gs://bucket/{index}.pdf",
+                    sha256=f"sha-{index}",
+                    gcs_generation=100 + index,
+                    version=1,
+                )
+            )
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(write_source, range(4)))
+        versions = sorted(int(row["version"]) for row in results)
+        self.assertEqual(versions, [1, 2, 3, 4])
+
     def test_empty_sha_does_not_collapse_distinct_gcs_generations(self) -> None:
         source_id = f"src-{uuid.uuid4().hex[:8]}"
         base = {
@@ -292,6 +362,57 @@ class SurrealLiveContractTests(SimpleTestCase):
             )
         )
         self.assertEqual(len(rows), 1)
+
+    def test_concurrent_mixed_anchor_versions_converge_to_current_source(self) -> None:
+        source_id = f"src-{uuid.uuid4().hex[:8]}"
+        doc_slug = f"doc-{uuid.uuid4().hex[:8]}"
+        base: dict[str, Any] = {
+            "source_id": source_id,
+            "doc_slug": doc_slug,
+            "owner_id": self.owner_a,
+            "title": "Doc",
+            "mime_type": "application/pdf",
+            "gcs_uri": "gs://bucket/doc.pdf",
+        }
+        sdb.upsert_source(sdb.SourceUpsert(**base, sha256="sha-v1", version=1))
+        self.assertEqual(
+            sdb.create_anchors_with_provenance(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                version=1,
+                anchors=[{"anchor_id": "initial", "quote": "initial quote"}],
+            ),
+            1,
+        )
+        sdb.upsert_source(sdb.SourceUpsert(**base, sha256="sha-v2", version=2))
+
+        def write_batch(item: tuple[int, int]) -> int:
+            version, index = item
+            return sdb.create_anchors_with_provenance(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                version=version,
+                anchors=[{"anchor_id": f"mixed-{version}-{index}", "quote": f"quote {version}-{index}"}],
+            )
+
+        tasks = [(1, 0), (2, 0), (1, 1), (2, 1), (2, 2), (1, 2)]
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            results = list(pool.map(write_batch, tasks))
+
+        self.assertEqual(results, [0, 1, 0, 1, 1, 0])
+        rows = sdb.first_result(
+            sdb.run(
+                "SELECT version, status FROM anchor WHERE owner_id = $owner_id AND doc_slug = $doc_slug;",
+                {"owner_id": self.owner_a, "doc_slug": doc_slug},
+            )
+        )
+        statuses = [(row["version"], row["status"]) for row in rows]
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(statuses.count((1, "superseded")), 1)
+        self.assertEqual(statuses.count((1, "active")), 0)
+        self.assertEqual(statuses.count((2, "active")), 3)
 
     def test_stale_anchor_version_cannot_reactivate_superseded_anchors(self) -> None:
         source_id = f"src-{uuid.uuid4().hex[:8]}"
@@ -408,6 +529,7 @@ class SurrealLiveContractTests(SimpleTestCase):
             )
         )
         self.assertEqual(draft_crystal["status"], "draft")
+        self.assertEqual(draft_crystal.get("anchor_ids"), [])
 
         # Owned + foreign anchors: only the owned one may be linked.
         crystal_id = f"cry-{uuid.uuid4().hex[:8]}"
@@ -423,6 +545,7 @@ class SurrealLiveContractTests(SimpleTestCase):
             )
         )
         self.assertEqual(crystal["status"], "verified")
+        self.assertEqual(crystal.get("anchor_ids"), [owned_anchor])
         edges = sdb.first_result(
             sdb.run(
                 "SELECT out AS target FROM grounded_in WHERE in = type::record('crystal', $cid);",
@@ -461,6 +584,24 @@ class SurrealLiveContractTests(SimpleTestCase):
             )
         )
         self.assertEqual(len(retry_edges), 1)
+
+        with self.assertRaises(RuntimeError):
+            sdb.create_crystal_with_provenance(
+                sdb.CrystalGrounding(
+                    crystal_id=crystal_id,
+                    owner_id=self.owner_b,
+                    doc_slug="doc-1",
+                    title="Hijack",
+                    summary="Cross-owner crystal id reuse must fail.",
+                    anchor_ids=[],
+                    status="verified",
+                )
+            )
+        owner_rows = sdb.first_result(
+            sdb.run("SELECT owner_id, status FROM crystal WHERE crystal_id = $cid;", {"cid": crystal_id})
+        )
+        self.assertEqual(owner_rows[0]["owner_id"], self.owner_a)
+        self.assertEqual(owner_rows[0]["status"], "verified")
 
     def test_attempt_create_increments_fsrs_reps_once_and_rating_update_does_not(self) -> None:
         item_id = f"item-{uuid.uuid4().hex[:8]}"
@@ -526,6 +667,48 @@ class SurrealLiveContractTests(SimpleTestCase):
         )
         rows = sdb.first_result(sdb.run("SELECT rating FROM attempt WHERE attempt_id = $aid;", {"aid": attempt_id}))
         self.assertEqual(rows[0]["rating"], 4)
+
+    def test_attempt_rating_update_requires_latest_attempt(self) -> None:
+        item_id = f"item-{uuid.uuid4().hex[:8]}"
+        old_session = f"sess-old-{uuid.uuid4().hex[:8]}"
+        new_session = f"sess-new-{uuid.uuid4().hex[:8]}"
+        self._insert(
+            "exam_item",
+            {
+                "item_id": item_id,
+                "owner_id": self.owner_a,
+                "stem": "2+2?",
+                "correct_answer": "4",
+            },
+        )
+        for session_id, rating in ((old_session, 4), (new_session, 3)):
+            self.assertTrue(
+                sdb.record_attempt(
+                    sdb.ExamAttempt(
+                        attempt_id=f"att-{uuid.uuid4().hex[:8]}",
+                        session_id=session_id,
+                        item_id=item_id,
+                        owner_id=self.owner_a,
+                        is_correct=True,
+                        rating=rating,
+                    )
+                )
+            )
+        before = sdb.first_result(
+            sdb.run("SELECT fsrs_stability, fsrs_reps FROM exam_item WHERE item_id = $iid;", {"iid": item_id})
+        )[0]
+        self.assertIsNone(
+            sdb.update_attempt_rating(session_id=old_session, item_id=item_id, owner_id=self.owner_a, rating=1)
+        )
+        after_failed = sdb.first_result(
+            sdb.run("SELECT fsrs_stability, fsrs_reps FROM exam_item WHERE item_id = $iid;", {"iid": item_id})
+        )[0]
+        self.assertEqual(after_failed, before)
+        updated = sdb.update_attempt_rating(session_id=new_session, item_id=item_id, owner_id=self.owner_a, rating=4)
+        assert updated is not None, "latest attempt rating update should succeed"
+        self.assertEqual(updated["rating"], 4)
+        rows = sdb.first_result(sdb.run("SELECT fsrs_reps FROM exam_item WHERE item_id = $iid;", {"iid": item_id}))
+        self.assertEqual(rows[0]["fsrs_reps"], 2)
 
     def test_get_anchors_by_ids_tenant_isolation(self) -> None:
         source_id = f"src-{uuid.uuid4().hex[:8]}"

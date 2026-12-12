@@ -265,6 +265,22 @@ class TaskHandlersTestCase(TestCase):
         finally:
             task_handlers.TASK_REGISTRY.pop("json_test", None)
 
+    def test_post_dispatch_invalid_utf8_json_returns_400(self):
+        task_handlers.TASK_REGISTRY["utf8_test"] = lambda p: None
+        try:
+            request = self.factory.post(
+                "/internal/tasks/utf8_test/", data=b"\xff\xfe{", content_type="application/json"
+            )
+            with (
+                patch("extractor.tasks.task_handlers.verify_oidc_token", return_value=True),
+                patch("extractor.tasks.task_handlers._verify_source_ip", return_value=True),
+            ):
+                response = CloudTaskHandlerView().post(request, "utf8_test")
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(json.loads(response.content).get("error"), "Invalid JSON payload")
+        finally:
+            task_handlers.TASK_REGISTRY.pop("utf8_test", None)
+
     def test_post_dispatch_deeply_nested_json_returns_400(self):
         task_handlers.TASK_REGISTRY["json_deep_test"] = lambda p: None
         try:

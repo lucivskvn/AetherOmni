@@ -53,6 +53,11 @@ def _write_worker_chunks(doc_uuid: str, payloads: list[dict] | None = None) -> b
         mutation = _CHUNK_UPSERT_MUTATION
     sql = f"BEGIN TRANSACTION; LET $guard = array::len({exists}) > 0; IF $guard {{ {mutation} }} RETURN $guard; COMMIT TRANSACTION;"  # nosec B608
     res = surreal_db.run(sql, params)
+    # Statement-level SurrealQL errors arrive as {"status": "ERR"} entries, not
+    # exceptions; without this check a failed mutation is indistinguishable
+    # from a fenced write and chunks are silently dropped (same contract as
+    # _write_unfenced_chunks).
+    surreal_db.check_surreal_error(res)
     return _transaction_flag(res)
 
 
@@ -438,7 +443,7 @@ def _bm25_offline_chunks(
     if terms:
         candidates = [c for c in chunks if any(t in str(c.get("content") or "").lower() for t in lowered)]
     else:
-        candidates = [c for c in chunks if query_text.lower() in c.get("content", "").lower()]
+        candidates = [c for c in chunks if query_text.lower() in str(c.get("content") or "").lower()]
     return _rank_bm25_rows(candidates, terms, limit)
 
 

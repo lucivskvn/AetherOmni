@@ -97,6 +97,7 @@ def model_to_dict(doc: SourceDocument | None) -> DocumentRecord:
             "cost_usd": float(doc.cost_usd),
             "semantic_signature": doc.semantic_signature,
             "retry_count": doc.retry_count,
+            "pending_operation": doc.pending_operation,
             # Pass datetime objects directly — SurrealDB 2.x requires Python datetime for
             # datetime-typed schema fields; ISO-8601 strings fail coercion on INSERT.
             "created_at": doc.created_at if doc.created_at else None,
@@ -738,6 +739,7 @@ from extractor.surreal.surreal_documents import (  # noqa: F401
 from extractor.surreal.surreal_exam import (  # noqa: F401
     FIELD_FSRS_DIFFICULTY,
     ExamAttempt,
+    attempt_session_exists,
     get_anchors_by_ids,
     get_exam_items_by_ids,
     list_exam_items,
@@ -749,6 +751,7 @@ from extractor.surreal.surreal_kv import (  # noqa: F401
     RAG_SEARCH_CACHE_PREFIX,
     kv_cache_add,
     kv_cache_delete,
+    kv_cache_delete_if_value,
     kv_cache_delete_pattern,
     kv_cache_get,
     kv_cache_set,
@@ -776,6 +779,7 @@ from extractor.surreal.surreal_provenance import (  # noqa: F401
 )
 from extractor.surreal.surreal_rate_limit import (  # noqa: F401
     check_rate_limit_atomic,
+    check_rate_limit_pair_atomic,
     purge_expired_rate_limits,
 )
 from extractor.surreal.surreal_settings import (  # noqa: F401

@@ -24,9 +24,10 @@ from extractor.tenant_scope import surreal_document_visibility_clause
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
 SNAPSHOT_CAPPED = "snapshot_capped"
+SPEND_READ_INCOMPLETE = "spend_read_incomplete"
 
 
-def _get_unbounded_doc_aggregates(request, since: datetime | None = None) -> dict[str, Any]:
+def _get_unbounded_doc_aggregates(request) -> dict[str, Any]:
     """Spend/token/status aggregates over ALL scoped documents.
 
     The display snapshot is capped for page weight; stats derived from it
@@ -39,11 +40,11 @@ def _get_unbounded_doc_aggregates(request, since: datetime | None = None) -> dic
     actor_id = None if staff else view_common.get_request_actor_id(request)
 
     if is_offline():
-        return _doc_aggregates_offline(actor_id, since)
-    return _doc_aggregates_surreal(actor_id, since)
+        return _doc_aggregates_offline(actor_id)
+    return _doc_aggregates_surreal(actor_id)
 
 
-def _doc_aggregates_offline(actor_id: str | None, since: datetime | None) -> dict[str, Any]:
+def _doc_aggregates_offline(actor_id: str | None) -> dict[str, Any]:
     from django.db.models import Count, Sum
 
     from extractor.models import DocumentStatus, SourceDocument
@@ -58,7 +59,6 @@ def _doc_aggregates_offline(actor_id: str | None, since: datetime | None) -> dic
         total_in=Sum("input_tokens"),
         total_out=Sum("output_tokens"),
     )
-    monthly_cost = qs.filter(updated_at__gte=since).aggregate(total=Sum("cost_usd"))["total"] if since else None
     pages = qs.filter(status=DocumentStatus.COMPLETED).aggregate(total=Sum("page_count"))["total"] or 0
     status_counts = {row["status"]: row["n"] for row in qs.values("status").annotate(n=Count("id"))}
     return {
@@ -67,11 +67,28 @@ def _doc_aggregates_offline(actor_id: str | None, since: datetime | None) -> dic
         "total_out": int(agg["total_out"] or 0),
         "total_pages": int(pages),
         "status_counts": status_counts,
-        "monthly_cost": Decimal(str(monthly_cost or 0)),
     }
 
 
-def _doc_aggregates_surreal(actor_id: str | None, since: datetime | None) -> dict[str, Any]:
+def _global_monthly_live_spend(since: datetime) -> Decimal:
+    """Live-document spend across ALL documents for the monthly budget card.
+
+    The worker gate and the ``is_budget_exceeded`` pre-check sum spend
+    globally against the single system cap; an actor-scoped figure would
+    under-report and show ``budget_exceeded=False`` while enforcement
+    rejects work — the same divergence view_guards fixed in AUD-402.
+    """
+    if is_offline():
+        from django.db.models import Sum
+
+        from extractor.models import SourceDocument
+
+        agg = SourceDocument.objects.filter(updated_at__gte=since).aggregate(total=Sum("cost_usd"))
+        return Decimal(str(agg["total"] or 0))
+    return surreal_db.get_user_total_spend(None, since=since)
+
+
+def _doc_aggregates_surreal(actor_id: str | None) -> dict[str, Any]:
     # Match list_document_statuses scoping: own docs plus unowned ones.
     scope = f" WHERE {surreal_document_visibility_clause('uid')}" if actor_id else ""
     params: dict[str, Any] = {"uid": actor_id} if actor_id else {}
@@ -81,7 +98,6 @@ def _doc_aggregates_surreal(actor_id: str | None, since: datetime | None) -> dic
     )
     cost_rows = surreal_db.first_result(surreal_db.run(cost_sql, params))
     cost_row = cost_rows[0] if cost_rows and isinstance(cost_rows[0], dict) else {}
-    monthly_cost = _surreal_monthly_cost(scope, params, since)
     page_sql = (
         "SELECT math::sum(page_count) AS tp FROM documents"  # noqa: S608 -- scope is a static clause; values are bound params
         f"{scope}{' AND' if scope else ' WHERE'} status = 'COMPLETED' GROUP ALL;"  # nosec B608
@@ -98,20 +114,32 @@ def _doc_aggregates_surreal(actor_id: str | None, since: datetime | None) -> dic
         "total_out": int(cost_row.get("tout") or 0),
         "total_pages": int(page_row.get("tp") or 0),
         "status_counts": status_counts,
-        "monthly_cost": monthly_cost,
     }
 
 
-def _surreal_monthly_cost(scope: str, params: dict, since: datetime | None) -> Decimal:
-    if since is None:
-        return Decimal(0)
-    month_sql = (
-        "SELECT math::sum(cost_usd) AS mc FROM documents"  # noqa: S608 -- scope is a static clause; values are bound params
-        f"{scope}{' AND' if scope else ' WHERE'} updated_at >= type::datetime($since) GROUP ALL;"  # nosec B608
-    )
-    month_rows = surreal_db.first_result(surreal_db.run(month_sql, {**params, "since": since.isoformat()}))
-    month_row = month_rows[0] if month_rows and isinstance(month_rows[0], dict) else {}
-    return Decimal(str(month_row.get("mc") or 0))
+def _nonlive_month_spend(now: datetime) -> tuple[Decimal, bool]:
+    """Deleted-document spend leg for the monthly total.
+
+    Returns ``(deleted_spend, spend_read_complete)``. Deleted-document spend
+    lives in ``document_spend_reconciliations`` (which ``total_for_month``
+    does not cover — AUD-394), so it is read directly like the budget gate
+    does in ``view_guards`` (AUD-402). The ledger leg's completeness comes
+    from ``MonthlySpendLog.total_for_month_detail`` so both figures derive
+    from a single ledger read.
+    """
+    deleted_spend = Decimal(0)
+    if is_offline():
+        return deleted_spend, True
+    try:
+        deleted_total = surreal_db.deleted_document_spend_total(now.year, now.month)
+        if deleted_total is None:
+            raise RuntimeError("deleted-document spend read failed")
+        return Decimal(str(deleted_total)), True
+    except Exception as exc:
+        # Do not present the total as complete: flag it so callers can
+        # distinguish a verified figure from an under-reported one.
+        logger.warning("[Dashboard] Deleted-document spend read failed; monthly total may under-report: %s", exc)
+        return deleted_spend, False
 
 
 def _get_dashboard_stats(request, document_limit: int | None = None):
@@ -142,10 +170,11 @@ def _get_dashboard_stats(request, document_limit: int | None = None):
     # Unbounded aggregates: the display snapshot may be capped, but spend,
     # tokens, status counts, and pages must reflect every scoped document so
     # the page agrees with the worker budget gate and the status API (AUD-342).
-    # monthly_cost uses the same scope as the snapshot (own docs plus unowned),
-    # matching the pre-AUD-342 accounting that included unowned documents.
-    agg = _get_unbounded_doc_aggregates(request, since=first_of_month)
-    monthly_live = agg["monthly_cost"]
+    agg = _get_unbounded_doc_aggregates(request)
+    # The budget card mirrors global enforcement: the worker gate and the
+    # is_budget_exceeded pre-check sum live spend across ALL documents, so a
+    # per-actor figure would under-report and disagree with them (AUD-402).
+    monthly_live = _global_monthly_live_spend(first_of_month)
 
     # Add cost of documents that were deleted this month. Offline mode flushes
     # deleted spend into MonthlySpendLog at delete time; production keeps it in
@@ -154,20 +183,9 @@ def _get_dashboard_stats(request, document_limit: int | None = None):
     # can show budget_exceeded=False while the gate rejects work (AUD-394).
     from extractor.models import MonthlySpendLog
 
-    monthly_logged = MonthlySpendLog.total_for_month(now.year, now.month)
-    deleted_spend = Decimal(0)
-    spend_read_incomplete = False
-    if not is_offline():
-        try:
-            deleted_total = surreal_db.deleted_document_spend_total(now.year, now.month)
-            if deleted_total is None:
-                raise RuntimeError("deleted-document spend read failed")
-            deleted_spend = Decimal(str(deleted_total))
-        except Exception as exc:
-            # Do not present the total as complete: flag it so callers can
-            # distinguish a verified figure from an under-reported one.
-            spend_read_incomplete = True
-            logger.warning("[Dashboard] Deleted-document spend read failed; monthly total may under-report: %s", exc)
+    monthly_logged, spend_legs_complete = MonthlySpendLog.total_for_month_detail(now.year, now.month)
+    deleted_spend, deleted_spend_complete = _nonlive_month_spend(now)
+    spend_read_incomplete = not (spend_legs_complete and deleted_spend_complete)
     monthly_spent = monthly_live + monthly_logged + deleted_spend
 
     total_spent_usd = agg["total_cost"]
@@ -198,7 +216,7 @@ def _get_dashboard_stats(request, document_limit: int | None = None):
 
     return {
         "monthly_spent": monthly_spent,
-        "spend_read_incomplete": spend_read_incomplete,
+        SPEND_READ_INCOMPLETE: spend_read_incomplete,
         "total_spent_usd": total_spent_usd,
         "prompt_tokens": prompt_tokens,
         "candidates_tokens": cand_tokens,
@@ -317,6 +335,7 @@ class DashboardView(LoginRequiredMixin, View):
             "formatted_monthly_spent": stats["formatted_monthly_spent"],
             "formatted_budget_cap": stats["formatted_budget_cap"],
             "budget_exceeded": stats["budget_exceeded"],
+            SPEND_READ_INCOMPLETE: stats[SPEND_READ_INCOMPLETE],
             "snapshot_capped": stats.get(SNAPSHOT_CAPPED, False),
             "currency_details": stats["currency_details"],
             "sort_by": sort_by,
@@ -390,6 +409,7 @@ class DocumentStatusAPIView(LoginRequiredMixin, View):
                 "formatted_total_spent": stats["formatted_total_spent"],
                 "formatted_budget_cap": stats["formatted_budget_cap"],
                 "budget_exceeded": stats["budget_exceeded"],
+                SPEND_READ_INCOMPLETE: stats[SPEND_READ_INCOMPLETE],
             },
         }
         return JsonResponse(data)

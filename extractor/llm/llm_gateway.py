@@ -65,8 +65,11 @@ def enforce_monthly_budget() -> None:
     now = timezone.now()
     first_of_month = datetime(now.year, now.month, 1, tzinfo=UTC)
 
-    # EDGE-03 / Q2 fix: Deleted documents (flushed to log before removal)
-    logged_spent = MonthlySpendLog.total_for_month(now.year, now.month)
+    # EDGE-03 / Q2 fix: Deleted documents (flushed to log before removal).
+    # Single-read detail keeps the KV and ledger legs consistent: a separate
+    # ledger probe could succeed after the total's ledger leg failed, letting
+    # an undercounted total bypass the cap (divergent-read window).
+    logged_spent, spend_read_complete = MonthlySpendLog.total_for_month_detail(now.year, now.month)
 
     if is_offline():
         # Attribute spend by updated_at (last pipeline activity), not
@@ -81,17 +84,21 @@ def enforce_monthly_budget() -> None:
         from extractor import surreal_db
         from extractor.utils import format_datetime
 
-        # Fail closed: MonthlySpendLog.total_for_month treats a failed ledger
-        # read as zero spend, which would silently bypass the monthly budget.
-        if surreal_db.monthly_spend_ledger_total(now.year, now.month) is None:
-            raise RuntimeError("Monthly spend ledger is unavailable; failing closed on budget check.")
+        # Fail closed: any spend leg that could not be read (KV aggregate or
+        # ledger) undercounts the monthly total and would bypass the cap.
+        if not spend_read_complete:
+            raise RuntimeError("Monthly spend read is incomplete; failing closed on budget check.")
 
-        # EDGE-03 / Q2 decision: SurrealDB BEGIN TRANSACTION block for atomic budget evaluation
+        # EDGE-03 / Q2 decision: SurrealDB BEGIN TRANSACTION block for atomic budget evaluation.
+        # Reconciliation rows for still-live documents (flush committed but the
+        # delete rolled back) are excluded so their spend is not double-counted
+        # alongside the live leg — mirrors deleted_document_spend_total.
         transaction_sql = """
         BEGIN TRANSACTION;
         LET $live = (SELECT math::sum(cost_usd) AS total FROM documents WHERE updated_at >= <datetime> $first_of_month GROUP ALL);
         LET $spent = IF array::len($live) > 0 AND $live[0].total != NONE THEN $live[0].total ELSE 0.0 END;
-        LET $deleted = (SELECT math::sum(cost_usd) AS total FROM document_spend_reconciliations WHERE year = $year AND month = $month GROUP ALL);
+        LET $live_doc_uuids = (SELECT VALUE doc_uuid FROM documents);
+        LET $deleted = (SELECT math::sum(cost_usd) AS total FROM document_spend_reconciliations WHERE year = $year AND month = $month AND doc_uuid NOTINSIDE $live_doc_uuids GROUP ALL);
         LET $deleted_spent = IF array::len($deleted) > 0 AND $deleted[0].total != NONE THEN $deleted[0].total ELSE 0.0 END;
         LET $settings = (SELECT monthly_budget_usd FROM system_settings:1);
         LET $cap = IF array::len($settings) > 0 AND $settings[0].monthly_budget_usd != NONE THEN $settings[0].monthly_budget_usd ELSE 10.0 END;

@@ -43,6 +43,7 @@ TABLES_TO_MIGRATE = [
     "chunk_references",
     "entity_relations",
     "source",
+    "source_version",
     "anchor",
     "crystal",
     "anchored_in",
@@ -85,7 +86,7 @@ DATETIME_FIELDS = {
     "window_start",
     "extracted_at",
 }
-_RECORD_ID_VALUE = re.compile(r"^\w+:[\w.\-\u27e8\u27e9]+$", re.ASCII)
+_RECORD_ID_VALUE = re.compile(r"^(?:\w+:[\w.\-\u27e8\u27e9]+|\w+:`[A-Za-z0-9_.:@-]+`)$", re.ASCII)
 
 
 class SurrealNamespaceMigrator:

@@ -16,6 +16,22 @@ class QuizStudioTests(SimpleTestCase):
         self.assertEqual(card["signed_url"], "https://signed")
         mock_sign.assert_called_once_with("gs://bucket/doc.pdf", generation=123)
 
+    def test_superseded_anchor_evidence_does_not_sign_current_generation(self):
+        with patch("extractor.gcs.generate_v4_signed_url", return_value="https://signed") as mock_sign:
+            card = quiz_studio._build_evidence_card(
+                {
+                    "anchor_id": "a2",
+                    "gcs_uri": "gs://bucket/doc.pdf",
+                    "gcs_generation": 124,
+                    "quote": "old quote",
+                    "status": "superseded",
+                }
+            )
+        self.assertIsNone(card["signed_url"])
+        self.assertEqual(card["card_type"], "superseded")
+        self.assertEqual(card["anchor_status"], "superseded")
+        mock_sign.assert_not_called()
+
     def test_generate_quiz_items_persists_hints_rationales_and_mandatory_anchors(self):
         fake_crystals = [
             {
@@ -107,6 +123,39 @@ class QuizStudioTests(SimpleTestCase):
         prompt = mock_client.models.generate_content.call_args.kwargs["contents"][0]
         self.assertIn("correct_answer must exactly match one or more choice strings", prompt)
 
+    def test_generate_quiz_sanitizes_malformed_llm_field_types(self):
+        llm_payload = {
+            "items": [
+                {
+                    "topic": "Scaling",
+                    "item_format": "MCQ",
+                    "stem": "Which setting scales to zero?",
+                    "choices": "AB",
+                    "correct_answer": 1,
+                    "hint": "Hint",
+                    "distractor_rationales": ["not", "a", "dict"],
+                    "anchor_ids": "anc-1",
+                }
+            ]
+        }
+        mock_response = MagicMock(text=json.dumps(llm_payload))
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = mock_response
+        crystals = [{"crystal_id": "cry-1", "anchor_ids": ["anc-1"]}]
+
+        with (
+            patch("extractor.llm.llm_stages.get_ocr_vertex_client", return_value=mock_client),
+            patch("extractor.surreal_db.save_exam_items", return_value=1),
+        ):
+            items = quiz_studio.generate_and_persist_quiz(
+                quiz_studio.QuizGenerationRequest(owner_id="u1", crystals=crystals, count=1, formats=["MCQ"])
+            )
+
+        self.assertEqual(items[0]["choices"], ["AB"])
+        self.assertEqual(items[0]["correct_answer"], "1")
+        self.assertEqual(items[0]["distractor_rationales"], {})
+        self.assertEqual(items[0]["anchor_ids"], ["anc-1"])
+
     def test_generate_quiz_rejects_malformed_or_empty_llm_payloads(self):
         fake_crystals = [{"crystal_id": "cry-1", "anchor_ids": ["anc-1"]}]
         request = quiz_studio.QuizGenerationRequest(
@@ -116,7 +165,14 @@ class QuizStudioTests(SimpleTestCase):
             count=1,
             formats=["MCQ"],
         )
-        for response_text in ("not-json", json.dumps({"items": []}), json.dumps({"unexpected": True})):
+        for response_text in (
+            "not-json",
+            json.dumps({"items": []}),
+            json.dumps({"unexpected": True}),
+            # Every item normalizes to an empty answer key — the browser's
+            # unanswered sentinel would otherwise mark skips correct.
+            json.dumps({"items": [{"item_format": "MCQ", "stem": "x", "choices": ["a"], "correct_answer": None}]}),
+        ):
             with self.subTest(response_text=response_text):
                 mock_response = MagicMock(text=response_text)
                 mock_client = MagicMock()
@@ -128,6 +184,44 @@ class QuizStudioTests(SimpleTestCase):
                 ):
                     quiz_studio.generate_and_persist_quiz(request)
                 mock_save.assert_not_called()
+
+    def test_generate_quiz_drops_items_with_empty_answer_keys(self):
+        llm_payload = {
+            "items": [
+                {
+                    "topic": "Scaling",
+                    "item_format": "MCQ",
+                    "stem": "Which setting scales to zero?",
+                    "choices": ["Scale to zero", "Keep one warm"],
+                    "correct_answer": "Scale to zero",
+                    "anchor_ids": ["anc-1"],
+                },
+                {
+                    "topic": "Scaling",
+                    "item_format": "Multi-Select",
+                    "stem": "Which settings are valid?",
+                    "choices": ["Alpha mode", "Beta mode"],
+                    "correct_answer": None,
+                    "anchor_ids": ["anc-1"],
+                },
+            ]
+        }
+        mock_response = MagicMock(text=json.dumps(llm_payload))
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = mock_response
+        crystals = [{"crystal_id": "cry-1", "anchor_ids": ["anc-1"]}]
+
+        with (
+            patch("extractor.llm.llm_stages.get_ocr_vertex_client", return_value=mock_client),
+            patch("extractor.surreal_db.save_exam_items", return_value=1) as mock_save,
+        ):
+            items = quiz_studio.generate_and_persist_quiz(
+                quiz_studio.QuizGenerationRequest(owner_id="u1", crystals=crystals, count=2, formats=["MCQ"])
+            )
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["correct_answer"], "Scale to zero")
+        self.assertEqual(len(mock_save.call_args[0][1]), 1)
 
     def test_mock_exam_session_shuffles_and_hides_answers_until_submit(self):
         stored_items = [
@@ -306,6 +400,160 @@ class QuizStudioTests(SimpleTestCase):
         ):
             unavail_resp = views.QuizGenerateAPIView.as_view()(unavail_req)
         self.assertEqual(unavail_resp.status_code, 503)
+
+    def test_load_quiz_crystals_honors_explicit_selection(self):
+        from extractor.views import view_quiz
+
+        crystals = [{"crystal_id": "cry-a"}, {"crystal_id": "cry-b"}]
+        with patch("extractor.surreal_db.list_crystals_for_user", return_value=crystals) as mock_list:
+            selected = view_quiz._load_quiz_crystals("u1", {"crystal_ids": ["cry-b", "missing"]})
+        self.assertEqual([c["crystal_id"] for c in selected], ["cry-b"])
+        self.assertEqual(mock_list.call_args.kwargs["limit"], 500)
+
+        with patch("extractor.surreal_db.list_crystals_for_user", return_value=crystals):
+            self.assertEqual(view_quiz._load_quiz_crystals("u1", {"crystal_ids": ["missing"]}), [])
+
+    def test_quiz_generate_api_rejects_unmatched_crystal_ids(self):
+        import json
+        from types import SimpleNamespace
+
+        from django.test import RequestFactory
+
+        from extractor import views
+        from extractor.views import view_common
+
+        rf = RequestFactory()
+        req = rf.post(
+            "/api/v1/quiz/generate/",
+            data=json.dumps({"count": 1, "crystal_ids": ["missing"]}),
+            content_type="application/json",
+        )
+        req.user = SimpleNamespace(is_authenticated=True, id=11, username="u11")
+        with (
+            patch.object(view_common, "get_request_actor_id", return_value="u11"),
+            patch.object(view_common, "is_budget_exceeded", return_value=False),
+            patch.object(view_common, "enforce_distributed_rate_limit", return_value=True),
+            patch("extractor.surreal_db.list_crystals_for_user", return_value=[{"crystal_id": "cry-1"}]),
+            patch("extractor.documents.quiz_studio.generate_and_persist_quiz") as mock_gen,
+        ):
+            resp = views.QuizGenerateAPIView.as_view()(req)
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(json.loads(resp.content)["error"], "No matching verified crystals selected.")
+        mock_gen.assert_not_called()
+
+    def test_quiz_rate_rejects_invalid_rating_values(self):
+        import json
+        from types import SimpleNamespace
+
+        from django.test import RequestFactory
+
+        from extractor import views
+        from extractor.views import view_common
+
+        rf = RequestFactory()
+        user = SimpleNamespace(is_authenticated=True, id=12, username="u12")
+        with (
+            patch.object(view_common, "get_request_actor_id", return_value="u12"),
+            patch.object(view_common, "enforce_distributed_rate_limit", return_value=True),
+            patch("extractor.surreal_db.update_attempt_rating") as mock_update,
+        ):
+            for rating in (0, 5, "4", 2.5, True, None):
+                req = rf.post(
+                    "/api/v1/quiz/rate/",
+                    data=json.dumps({"session_id": "s", "item_id": "i", "rating": rating}),
+                    content_type="application/json",
+                )
+                req.user = user
+                resp = views.QuizRateAPIView.as_view()(req)
+                self.assertEqual(resp.status_code, 400)
+        mock_update.assert_not_called()
+
+    def test_quiz_rate_returns_409_for_superseded_attempt(self):
+        import json
+        from types import SimpleNamespace
+
+        from django.test import RequestFactory, override_settings
+
+        from extractor import surreal_db, views
+        from extractor.views import view_common
+
+        surreal_offline_store.offline_korda_exam_items.clear()
+        surreal_offline_store.offline_korda_attempts.clear()
+        rf = RequestFactory()
+        user = SimpleNamespace(is_authenticated=True, id=9, username="u9")
+        with override_settings(SURREALDB_OFFLINE=True):
+            surreal_db.save_exam_items(
+                "9",
+                [
+                    {
+                        "item_id": "item-9",
+                        "topic": "FSRS",
+                        "difficulty": "Easy",
+                        "item_format": "MCQ",
+                        "stem": "Q?",
+                        "choices": ["A", "B"],
+                        "correct_answer": "A",
+                        "hint": "",
+                        "distractor_rationales": {},
+                        "anchor_ids": [],
+                    }
+                ],
+            )
+            for attempt_id, session_id in (("att-old", "sess-old"), ("att-new", "sess-new")):
+                surreal_db.record_attempt(
+                    surreal_db.ExamAttempt(
+                        attempt_id=attempt_id,
+                        session_id=session_id,
+                        item_id="item-9",
+                        owner_id="9",
+                        is_correct=True,
+                        rating=3,
+                    )
+                )
+            rate_req = rf.post(
+                "/api/v1/quiz/rate/",
+                data=json.dumps({"session_id": "sess-old", "item_id": "item-9", "rating": 4}),
+                content_type="application/json",
+            )
+            rate_req.user = user
+            with patch.object(view_common, "enforce_distributed_rate_limit", return_value=True):
+                resp = views.QuizRateAPIView.as_view()(rate_req)
+            self.assertEqual(resp.status_code, 409)
+            self.assertIn("newer attempt", json.loads(resp.content)["error"].lower())
+
+            latest_req = rf.post(
+                "/api/v1/quiz/rate/",
+                data=json.dumps({"session_id": "sess-new", "item_id": "item-9", "rating": 4}),
+                content_type="application/json",
+            )
+            latest_req.user = user
+            with patch.object(view_common, "enforce_distributed_rate_limit", return_value=True):
+                latest_resp = views.QuizRateAPIView.as_view()(latest_req)
+            self.assertEqual(latest_resp.status_code, 200)
+
+    def test_quiz_rate_returns_404_for_missing_attempt(self):
+        import json
+        from types import SimpleNamespace
+
+        from django.test import RequestFactory, override_settings
+
+        from extractor import surreal_db, views
+        from extractor.views import view_common
+
+        surreal_offline_store.offline_korda_attempts.clear()
+        rf = RequestFactory()
+        user = SimpleNamespace(is_authenticated=True, id=10, username="u10")
+        with override_settings(SURREALDB_OFFLINE=True):
+            rate_req = rf.post(
+                "/api/v1/quiz/rate/",
+                data=json.dumps({"session_id": "sess-x", "item_id": "item-x", "rating": 4}),
+                content_type="application/json",
+            )
+            rate_req.user = user
+            with patch.object(view_common, "enforce_distributed_rate_limit", return_value=True):
+                resp = views.QuizRateAPIView.as_view()(rate_req)
+            self.assertEqual(resp.status_code, 404)
+            self.assertFalse(surreal_db.attempt_session_exists(session_id="sess-x", item_id="item-x", owner_id="10"))
 
     def test_quiz_submit_api_offline_roundtrip(self):
         import json

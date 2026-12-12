@@ -11,6 +11,7 @@ semantics.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import time
 from dataclasses import dataclass
@@ -54,6 +55,11 @@ class CrystalGrounding:
 
 
 # ── KORDA Lane 1: Provenance Graph & Hybrid Anchor Retrieval ─────────────────
+
+
+def _source_version_key(owner_id: str, doc_slug: str) -> str:
+    digest = hashlib.sha256(f"{owner_id}\x00{doc_slug}".encode()).hexdigest()
+    return f"v{digest}"
 
 
 def get_next_source_version(owner_id: str, doc_slug: str) -> int:
@@ -107,22 +113,28 @@ def _execute_write_transaction(sql: str, variables: dict[str, Any], attempts: in
     raise RuntimeError("unreachable provenance transaction retry state")
 
 
-def _offline_source_version(existing: SourceRecord | None, source: SourceUpsert) -> int:
-    if existing is None:
-        return int(source.version)
+def _offline_same_content(existing: SourceRecord, source: SourceUpsert) -> bool:
     existing_generation = int(existing.get("gcs_generation") or 0)
     incoming_generation = int(source.gcs_generation or 0)
     if existing_generation and incoming_generation:
-        same_content = existing_generation == incoming_generation and existing.get("gcs_uri") == source.gcs_uri
-    else:
-        same_content = (
-            bool(source.sha256)
-            and existing.get("gcs_uri") == source.gcs_uri
-            and existing.get("sha256") == source.sha256
-        )
-    if same_content:
+        return existing_generation == incoming_generation and existing.get("gcs_uri") == source.gcs_uri
+    return bool(source.sha256) and existing.get("gcs_uri") == source.gcs_uri and existing.get("sha256") == source.sha256
+
+
+def _offline_source_version(existing: SourceRecord | None, source: SourceUpsert) -> int:
+    if existing is not None and _offline_same_content(existing, source):
         return int(existing.get("version") or 1)
-    return int(existing.get("version") or 1) + 1
+    slug_versions = [
+        int(src.get("version") or 1)
+        for src in surreal_offline_store.offline_korda_sources.values()
+        if src.get("owner_id") == str(source.owner_id) and src.get("doc_slug") == source.doc_slug
+    ]
+    next_version = max(int(source.version), max(slug_versions, default=0) + 1)
+    if existing is not None:
+        # Mirror the Surreal floor: a source_id that moved to a new doc_slug
+        # must not reuse the old slug's anchor-id version namespace.
+        next_version = max(next_version, int(existing.get("version") or 0) + 1)
+    return next_version
 
 
 def _upsert_source_offline(source: SourceUpsert) -> SourceRecord:
@@ -168,6 +180,7 @@ def upsert_source(source: SourceUpsert) -> SourceRecord:
     version = source.version
     gcs_generation = source.gcs_generation
     custom_time = source.custom_time
+    version_key = _source_version_key(str(owner_id), doc_slug)
     if is_offline():
         return _upsert_source_offline(source)
 
@@ -185,7 +198,27 @@ def upsert_source(source: SourceUpsert) -> SourceRecord:
     LET $incoming_generation = IF $gcs_generation != NONE AND $gcs_generation != NULL THEN $gcs_generation ELSE 0 END;
     LET $same_content = IF $incoming_generation > 0 AND $existing_generation > 0 THEN $incoming_generation = $existing_generation AND $existing.gcs_uri = $gcs_uri ELSE $existing != NONE AND $existing.gcs_uri = $gcs_uri AND $sha256 != "" AND $existing.sha256 = $sha256 END;
     LET $stale_generation = $existing != NONE AND $incoming_generation > 0 AND $existing_generation > 0 AND $incoming_generation < $existing_generation;
-    LET $next_ver = IF $same_content THEN $existing.version ELSE IF $existing != NONE THEN $existing.version + 1 ELSE $version END;
+    LET $counter = type::record("source_version", $version_key);
+    LET $counter_row = (SELECT * FROM $counter)[0];
+    LET $counter_version = IF $counter_row != NONE AND $counter_row.version != NONE THEN $counter_row.version ELSE 0 END;
+    LET $max_row = (SELECT math::max(version) AS max_ver FROM source WHERE owner_id = $owner_id AND doc_slug = $doc_slug GROUP ALL)[0];
+    LET $source_version = IF $max_row != NONE AND $max_row.max_ver != NONE THEN $max_row.max_ver ELSE 0 END;
+    LET $base_version = IF $counter_version > $source_version THEN $counter_version ELSE $source_version END;
+    LET $allocate_version = IF $existing = NONE THEN true ELSE ($same_content = false AND $stale_generation = false) END;
+    // A source_id can move across doc_slugs (caller-influenced Eventarc
+    // metadata): the new slug's counter starts empty, so floor the allocation
+    // above the existing row's version or anchor ids (source_id:v{ver}:{idx})
+    // would collide with and overwrite the old slug's anchors.
+    LET $existing_version = IF $existing != NONE AND $existing.version != NONE THEN $existing.version ELSE 0 END;
+    LET $version_floor = IF $existing_version + 1 > $base_version + 1 THEN $existing_version + 1 ELSE $base_version + 1 END;
+    LET $next_ver = IF $same_content THEN $existing.version ELSE IF $allocate_version THEN (IF $version > $version_floor THEN $version ELSE $version_floor END) ELSE $existing.version END;
+    LET $counter_version_next = IF $allocate_version THEN $next_ver ELSE $base_version END;
+    UPSERT $counter MERGE {
+        owner_id: $owner_id,
+        doc_slug: $doc_slug,
+        version: $counter_version_next,
+        updated_at: time::now()
+    };
     LET $saved = IF $stale_generation THEN [$existing] ELSE (UPSERT $s MERGE {
         source_id: $source_id,
         doc_slug: $doc_slug,
@@ -217,6 +250,7 @@ def upsert_source(source: SourceUpsert) -> SourceRecord:
             "gcs_generation": gcs_generation,
             "version": int(version),
             "custom_time": custom_time,
+            "version_key": version_key,
         },
     )
     row = surreal_db.last_non_null_result(res)
@@ -256,30 +290,52 @@ def _build_anchor_payloads(source_id: str, ver: int, anchors: list[dict[str, Any
     return payload_anchors
 
 
-def _persist_offline_anchors(
-    source_id: str, doc_slug: str, owner_id: str, ver: int, payload_anchors: list[dict[str, Any]]
-) -> int:
-
-    source_rec = surreal_offline_store.offline_korda_sources.get(source_id)
-    max_existing = max(
+def _offline_slug_current_version(owner_id: str, doc_slug: str) -> int:
+    return max(
         (
-            int(existing_anc.get("version") or 1)
-            for existing_anc in surreal_offline_store.offline_korda_anchors.values()
-            if existing_anc.get("owner_id") == str(owner_id) and existing_anc.get("doc_slug") == doc_slug
+            int(src.get("version") or 1)
+            for src in surreal_offline_store.offline_korda_sources.values()
+            if src.get("owner_id") == str(owner_id) and src.get("doc_slug") == doc_slug
         ),
         default=0,
     )
-    if source_rec is None or int(source_rec.get("version") or 1) != ver or ver < max_existing:
+
+
+def _offline_max_anchor_version(owner_id: str, doc_slug: str) -> int:
+    return max(
+        (
+            int(anchor.get("version") or 1)
+            for anchor in surreal_offline_store.offline_korda_anchors.values()
+            if anchor.get("owner_id") == str(owner_id) and anchor.get("doc_slug") == doc_slug
+        ),
+        default=0,
+    )
+
+
+def _offline_supersede_prior_anchors(owner_id: str, doc_slug: str, ver: int) -> None:
+    for existing_anc in surreal_offline_store.offline_korda_anchors.values():
+        if (
+            existing_anc.get("owner_id") == str(owner_id)
+            and existing_anc.get("doc_slug") == doc_slug
+            and int(existing_anc.get("version") or 1) < ver
+            and existing_anc.get("status") == "active"
+        ):
+            existing_anc["status"] = "superseded"
+
+
+def _persist_offline_anchors(
+    source_id: str, doc_slug: str, owner_id: str, ver: int, payload_anchors: list[dict[str, Any]]
+) -> int:
+    source_rec = surreal_offline_store.offline_korda_sources.get(source_id)
+    slug_current = _offline_slug_current_version(owner_id, doc_slug)
+    max_existing = _offline_max_anchor_version(owner_id, doc_slug)
+    stale_or_superseded = (
+        source_rec is None or int(source_rec.get("version") or 1) != ver or ver != slug_current or ver < max_existing
+    )
+    if stale_or_superseded:
         return 0
     if ver > 1:
-        for existing_anc in surreal_offline_store.offline_korda_anchors.values():
-            if (
-                existing_anc.get("owner_id") == str(owner_id)
-                and existing_anc.get("doc_slug") == doc_slug
-                and int(existing_anc.get("version") or 1) < ver
-                and existing_anc.get("status") == "active"
-            ):
-                existing_anc["status"] = "superseded"
+        _offline_supersede_prior_anchors(owner_id, doc_slug, ver)
     for item in payload_anchors:
         surreal_offline_store.offline_korda_anchors[item["anchor_id"]] = cast(
             AnchorRecord,
@@ -318,14 +374,24 @@ def create_anchors_with_provenance(
     sql = """
     BEGIN TRANSACTION;
     LET $s = type::record("source", $source_id);
-    // Conditionally write the shared source row so concurrent batches conflict
-    // at commit instead of allowing snapshot-isolated write skew. A batch whose
-    // source row already advanced to a newer version performs no write here.
-    LET $lock_rows = UPDATE source SET updated_at = time::now()
-    WHERE id = $s AND version = $version;
+    LET $source_row = (SELECT * FROM $s)[0];
+    LET $source_current = $source_row != NONE AND $source_row.version = $version;
+    // Write-lock the source row: a concurrent purge's DELETE FROM source must
+    // conflict at commit. Snapshot reads alone let an in-flight batch recreate
+    // anchors and anchored_in edges for a source deleted mid-transaction.
+    IF $source_current {
+        UPDATE $s SET version = $version;
+    };
+    LET $counter_row = (SELECT * FROM source_version WHERE owner_id = $owner_id AND doc_slug = $doc_slug LIMIT 1)[0];
+    LET $counter_version = IF $counter_row != NONE AND $counter_row.version != NONE THEN $counter_row.version ELSE 0 END;
+    // Conditionally write the slug's version counter so anchor batches conflict
+    // with source upserts and with each other at commit instead of allowing
+    // snapshot-isolated write skew across source_ids that share a doc_slug.
+    LET $lock_rows = UPDATE source_version SET updated_at = time::now()
+    WHERE owner_id = $owner_id AND doc_slug = $doc_slug;
     LET $max_row = (SELECT math::max(version) AS max_ver FROM anchor WHERE owner_id = $owner_id AND doc_slug = $doc_slug GROUP ALL)[0];
     LET $max_ver = $max_row.max_ver ?? 0;
-    LET $accepted = array::len($lock_rows) > 0 AND $version >= $max_ver;
+    LET $accepted = $source_current AND array::len($lock_rows) > 0 AND $version = $counter_version AND $version >= $max_ver;
     IF $accepted {
         // Supersede prior-version anchors for this owner+slug so hybrid search
         // only surfaces quotes from the current version (AUD-367). Same-version
@@ -489,6 +555,44 @@ def tombstone_source(source_id: str, owner_id: str) -> SourceRecord | None:
     return cast(SourceRecord, rows[0]) if rows else None
 
 
+def _create_crystal_offline(crystal: CrystalGrounding, dedup_aids: list[str], safe_status: str) -> CrystalRecord:
+    crystal_id = crystal.crystal_id
+    owner_id = crystal.owner_id
+    existing_crystal = surreal_offline_store.offline_korda_crystals.get(crystal_id)
+    if existing_crystal is not None and existing_crystal.get("owner_id") != str(owner_id):
+        raise PermissionError("Crystal record belongs to a different owner.")
+    owned_aids = [
+        aid
+        for aid in dedup_aids
+        if surreal_offline_store.offline_korda_anchors.get(aid, {}).get("owner_id") == str(owner_id)
+        and surreal_offline_store.offline_korda_anchors.get(aid, {}).get("status", "active") == "active"
+    ]
+    effective_status = safe_status if (safe_status != "verified" or owned_aids) else "draft"
+    rec: CrystalRecord = {
+        "crystal_id": crystal_id,
+        "owner_id": str(owner_id),
+        "doc_slug": crystal.doc_slug,
+        "title": crystal.title,
+        "summary": crystal.summary,
+        "status": effective_status,
+        "tags": list(crystal.tags or []),
+        "anchor_ids": owned_aids,
+    }
+    surreal_offline_store.offline_korda_crystals[crystal_id] = rec
+    return rec
+
+
+def _crystal_record_from_live_result(last: Any, dedup_aids: list[str], crystal_id: str) -> CrystalRecord:
+    if isinstance(last, dict) and isinstance(last.get("crystal"), dict):
+        record = cast(CrystalRecord, dict(last["crystal"]))
+        owned = {str(a) for a in (last.get("anchor_ids") or []) if a}
+        record["anchor_ids"] = [aid for aid in dedup_aids if aid in owned]
+        return record
+    if isinstance(last, dict):
+        return cast(CrystalRecord, last)
+    raise RuntimeError(f"Failed to persist crystal {crystal_id}")
+
+
 def create_crystal_with_provenance(crystal: CrystalGrounding) -> CrystalRecord:
     """Create a crystal record and RELATE grounded_in edges to owner-verified supporting anchors."""
     from extractor import surreal_db
@@ -504,25 +608,7 @@ def create_crystal_with_provenance(crystal: CrystalGrounding) -> CrystalRecord:
     dedup_aids = list(dict.fromkeys(str(a) for a in (anchor_ids or []) if a))
     safe_status = status if status in {"draft", "verified", "archived"} else "draft"
     if is_offline():
-        owned_aids = [
-            aid
-            for aid in dedup_aids
-            if surreal_offline_store.offline_korda_anchors.get(aid, {}).get("owner_id") == str(owner_id)
-            and surreal_offline_store.offline_korda_anchors.get(aid, {}).get("status", "active") == "active"
-        ]
-        effective_status = safe_status if (safe_status != "verified" or owned_aids) else "draft"
-        rec: CrystalRecord = {
-            "crystal_id": crystal_id,
-            "owner_id": str(owner_id),
-            "doc_slug": doc_slug,
-            "title": title,
-            "summary": summary,
-            "status": effective_status,
-            "tags": list(tags or []),
-            "anchor_ids": owned_aids,
-        }
-        surreal_offline_store.offline_korda_crystals[crystal_id] = rec
-        return rec
+        return _create_crystal_offline(crystal, dedup_aids, safe_status)
     sql = """
     BEGIN TRANSACTION;
     // Only active anchors may ground a crystal — superseded-version anchors
@@ -530,6 +616,10 @@ def create_crystal_with_provenance(crystal: CrystalGrounding) -> CrystalRecord:
     LET $owned_anchors = (SELECT VALUE anchor_id FROM anchor WHERE owner_id = $owner_id AND status = "active" AND anchor_id INSIDE $anchor_ids);
     LET $effective_status = IF $status == "verified" AND array::len($owned_anchors) == 0 THEN "draft" ELSE $status END;
     LET $c = type::record("crystal", $crystal_id);
+    LET $existing_crystal = (SELECT * FROM $c)[0];
+    IF $existing_crystal != NONE AND $existing_crystal.owner_id != $owner_id {
+        THROW "Crystal record belongs to a different owner.";
+    };
     LET $created = (UPSERT $c MERGE {
         crystal_id: $crystal_id,
         owner_id: $owner_id,
@@ -548,7 +638,7 @@ def create_crystal_with_provenance(crystal: CrystalGrounding) -> CrystalRecord:
         LET $a = type::record("anchor", $aid);
         RELATE $c->grounded_in->$a;
     };
-    RETURN $created[0];
+    RETURN { crystal: $created[0], anchor_ids: $owned_anchors };
     COMMIT TRANSACTION;
     """
     res = surreal_db.run(
@@ -565,10 +655,7 @@ def create_crystal_with_provenance(crystal: CrystalGrounding) -> CrystalRecord:
         },
     )
     surreal_db.check_surreal_error(res)
-    last = surreal_db.last_non_null_result(res)
-    if isinstance(last, dict):
-        return cast(CrystalRecord, last)
-    raise RuntimeError(f"Failed to persist crystal {crystal_id}")
+    return _crystal_record_from_live_result(surreal_db.last_non_null_result(res), dedup_aids, crystal_id)
 
 
 def list_crystals_for_user(

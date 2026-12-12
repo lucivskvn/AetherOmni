@@ -297,6 +297,17 @@ class ViewsTestCase(TestCase):
             self.assertEqual(new_doc.status, "PENDING")
             mock_enqueue.assert_called_once_with("process_document", {"document_id": new_doc.id})
 
+    @patch("extractor.views.view_common.enforce_distributed_rate_limit")
+    @patch("extractor.views.view_common.is_budget_exceeded", return_value=True)
+    def test_upload_view_budget_exceeded_skips_rate_limit(self, mock_budget, mock_rate_limit):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        uploaded_file = SimpleUploadedFile("budgeted.txt", b"plain text content")
+        response = self.client.post(reverse("upload_document"), {"file": uploaded_file})
+        self.assertEqual(response.status_code, 302)
+        mock_budget.assert_called_once()
+        mock_rate_limit.assert_not_called()
+
     @patch("extractor.views.view_upload.calculate_file_sha256")
     @patch("extractor.surreal_db.clone_chunks")
     @patch("extractor.tasks.cloud_tasks.enqueue")
@@ -643,6 +654,29 @@ class SecurityGatewayAndAuthTestCase(TestCase):
         doc_in_flight.refresh_from_db()
         self.assertEqual(doc_in_flight.status, "FAILED")
         self.assertIn("stopped by user", doc_in_flight.error_message)
+
+    @patch("extractor.tasks.cloud_tasks.cancel_document_task")
+    def test_document_cancel_view_reports_terminal_race(self, mock_cancel):
+        """A cancel losing the race to COMPLETED must not claim 'stopped'."""
+        self.client.force_login(self.user)
+        doc_in_flight = SourceDocument.objects.create(
+            original_filename="raced.pdf",
+            file_hash="mock-hash-raced",
+            title="Raced Doc",
+            status="EXTRACTING",
+            uploaded_by=self.user,
+        )
+        mock_cancel.return_value = {"status": "COMPLETED", "doc_uuid": str(doc_in_flight.uuid)}
+
+        response = self.client.post(
+            reverse("cancel_document", args=[doc_in_flight.uuid]),
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            HTTP_ACCEPT="application/json",
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["status"], "noop")
+        self.assertEqual(data["document_status"], "COMPLETED")
 
     def test_document_cancel_view_permission_denied(self):
         other_user = User.objects.create_user(
@@ -1475,7 +1509,10 @@ class UserIsolationDashboardAndRAGTestCase(TestCase):
         self.assertIn(self.doc_a.id, doc_ids)
         self.assertIn(self.doc_system.id, doc_ids)
         self.assertNotIn(self.doc_b.id, doc_ids)
-        self.assertEqual(data["stats"]["monthly_spent"], 0.03)
+        # monthly_spent feeds the global budget cap: it sums live spend across
+        # ALL documents (0.02 + 0.05 + 0.01 = 0.08), matching the worker gate
+        # and is_budget_exceeded — not the actor-scoped display aggregates.
+        self.assertEqual(data["stats"]["monthly_spent"], 0.08)
 
     @patch("extractor.rag.core.generate_llm_content_unified")
     @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")
@@ -2127,6 +2164,32 @@ class CoreDesignHardeningTests(TestCase):
         self.assertEqual(len(call_args.kwargs["document_ids"]), 50)
         self.assertEqual(call_args.args[0], "x" * 1000)
 
+    @patch("extractor.views.view_rag.query_semantic_knowledge_rag")
+    def test_document_rag_search_view_ignores_empty_id_slots_before_cap(self, mock_rag):
+        mock_rag.return_value = {"answer": "filtered", "sources": []}
+        empty_slots = ",".join([""] * 60)
+        response = self.client.get(reverse("rag_search") + f"?q=filtered&document_ids={empty_slots},7")
+        self.assertEqual(response.status_code, 200)
+        mock_rag.assert_called_once_with(
+            "filtered", document_ids=[7], top_k=5, user=self.user, actor_id=str(self.user.id)
+        )
+
+    @patch("extractor.views.view_common.enforce_distributed_rate_limit")
+    @patch("extractor.views.view_common.is_budget_exceeded", return_value=True)
+    def test_document_rag_search_view_budget_exceeded_skips_rate_limit(self, mock_budget, mock_rate_limit):
+        response = self.client.get(reverse("rag_search") + "?q=budgeted")
+        self.assertEqual(response.status_code, 402)
+        mock_budget.assert_called_once()
+        mock_rate_limit.assert_not_called()
+
+    @patch("extractor.views.view_common.enforce_distributed_rate_limit")
+    @patch("extractor.views.view_common.is_budget_exceeded", return_value=True)
+    def test_stream_query_rag_budget_exceeded_skips_rate_limit(self, mock_budget, mock_rate_limit):
+        response = self.client.get(reverse("stream_query_rag") + "?q=budgeted")
+        self.assertEqual(response.status_code, 402)
+        mock_budget.assert_called_once()
+        mock_rate_limit.assert_not_called()
+
 
 class DatetimeUtilityTestCase(TestCase):
     """Verifies robustness of parse_datetime utility function to prevent regressions."""
@@ -2657,6 +2720,34 @@ class ViewsExceptionPathsTestCase(TestCase):
         # Non-matching search
         filtered_none = _filter_audit_logs(logs, False, "", "", "nonexistent-query")
         self.assertEqual(len(filtered_none), 0)
+
+    def test_filter_audit_logs_tolerates_non_string_document_fields(self):
+        """Schema-less Surreal rows can carry int metadata; search must coerce, not crash."""
+        from types import SimpleNamespace
+
+        from extractor.views.view_audit import _filter_audit_logs
+
+        doc = SimpleNamespace(
+            original_filename="paper.pdf",
+            title="Numeric Title",
+            publisher="",
+            publication_year=2026,
+            doi=None,
+        )
+        log1 = SimpleNamespace(
+            action="UPLOAD",
+            details="Uploaded file",
+            ip_address="127.0.0.1",
+            document=doc,
+            user=None,
+        )
+
+        filtered = _filter_audit_logs([log1], False, "", "", "2026")
+        self.assertEqual(len(filtered), 1)
+        # A non-string ip/details value must not raise either.
+        log1.ip_address = 12345
+        log1.details = None
+        self.assertEqual(_filter_audit_logs([log1], False, "", "", "nothing"), [])
 
     @patch("extractor.rag.core.stream_query_rag")
     def test_stream_query_rag_view(self, mock_stream):
