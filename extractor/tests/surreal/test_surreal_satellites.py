@@ -264,6 +264,29 @@ class UncheckedWriteResultTests(SimpleTestCase):
         self.assertIn("doc_uuid NOTINSIDE (SELECT VALUE doc_uuid FROM documents)", sql)
 
     @override_settings(SURREALDB_OFFLINE=False)
+    def test_anchor_batch_write_locks_source_row(self):
+        """The provenance batch must write-lock the source row so a concurrent
+        purge's DELETE FROM source conflicts at commit instead of letting an
+        in-flight batch recreate anchors for a deleted source."""
+        captured: dict[str, str] = {}
+
+        def fake_txn(sql: str, _params: dict) -> list:
+            captured["sql"] = sql
+            return [{"result": True}]
+
+        with patch.object(surreal_provenance, "_execute_write_transaction", side_effect=fake_txn):
+            count = surreal_provenance.create_anchors_with_provenance(
+                source_id="src-1",
+                doc_slug="slug",
+                owner_id="owner",
+                version=1,
+                anchors=[{"quote": "q"}],
+            )
+        self.assertEqual(count, 1)
+        self.assertIn("IF $source_current", captured["sql"])
+        self.assertIn("UPDATE $s SET version = $version", captured["sql"])
+
+    @override_settings(SURREALDB_OFFLINE=False)
     def test_add_user_memory_err_entry_raises(self):
         with patch("extractor.surreal_db.run", return_value=self._ERR), self.assertRaises(RuntimeError):
             surreal_memory.add_user_memory("u1", "prefers concise answers", [0.1] * 768)

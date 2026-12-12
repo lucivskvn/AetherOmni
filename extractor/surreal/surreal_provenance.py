@@ -376,6 +376,12 @@ def create_anchors_with_provenance(
     LET $s = type::record("source", $source_id);
     LET $source_row = (SELECT * FROM $s)[0];
     LET $source_current = $source_row != NONE AND $source_row.version = $version;
+    // Write-lock the source row: a concurrent purge's DELETE FROM source must
+    // conflict at commit. Snapshot reads alone let an in-flight batch recreate
+    // anchors and anchored_in edges for a source deleted mid-transaction.
+    IF $source_current {
+        UPDATE $s SET version = $version;
+    };
     LET $counter_row = (SELECT * FROM source_version WHERE owner_id = $owner_id AND doc_slug = $doc_slug LIMIT 1)[0];
     LET $counter_version = IF $counter_row != NONE AND $counter_row.version != NONE THEN $counter_row.version ELSE 0 END;
     // Conditionally write the slug's version counter so anchor batches conflict
