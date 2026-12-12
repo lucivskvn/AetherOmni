@@ -33,6 +33,7 @@ import uuid
 from collections.abc import Iterator
 from typing import Any, cast
 
+from extractor.documents.document_record import ChunkSearchRecord
 from extractor.llm.llm_gateway import (
     generate_llm_content_unified,
     generate_llm_stream_unified,
@@ -183,17 +184,17 @@ def _ensure_chunks_loaded(allowed_uuids):
 
 
 def reciprocal_rank_fusion(
-    dense_results: list[dict[str, Any]],
-    sparse_results: list[dict[str, Any]],
+    dense_results: list[ChunkSearchRecord],
+    sparse_results: list[ChunkSearchRecord],
     k: int = 60,
     top_k: int = 5,
-) -> list[dict[str, Any]]:
+) -> list[ChunkSearchRecord]:
     """
     Fuses dense vector (HNSW) search results with sparse keyword (BM25) search results
     using Reciprocal Rank Fusion (RRF).
     """
     rrf_scores: dict[str, float] = {}
-    chunk_map: dict[str, dict[str, Any]] = {}
+    chunk_map: dict[str, ChunkSearchRecord] = {}
 
     for rank, chunk in enumerate(dense_results):
         chunk_id = str(chunk.get("id") or (str(chunk.get("doc_uuid", "")) + "_" + str(chunk.get("chunk_index", rank))))
@@ -214,7 +215,7 @@ def _retrieve_matching_chunks(
     query_cleaned: str,
     allowed_uuids: list[str] | None,
     top_k: int,
-) -> list[dict[str, Any]] | None:
+) -> list[ChunkSearchRecord] | None:
     """Return fused chunks, [] for a genuinely empty corpus, or None on backend failure.
 
     Callers must distinguish None (SurrealDB unreachable) from [] (no relevant
@@ -292,7 +293,7 @@ def _retrieve_grounded_context(
     query_cleaned: str,
     allowed_uuids: list[str] | None,
     top_k: int,
-) -> tuple[list[dict[str, Any]] | None, str, list[dict[str, Any]]]:
+) -> tuple[list[ChunkSearchRecord] | None, str, list[dict[str, Any]]]:
     """Run chunk retrieval and context assembly shared by sync and streaming RAG.
 
     Returns ``(matching_chunks, context_str, sources)``; ``matching_chunks`` is
@@ -342,7 +343,7 @@ def query_semantic_knowledge_rag(
     return result
 
 
-def _format_doc_info_parts(doc_meta: dict[str, Any], chunk: dict[str, Any] | None = None) -> str:
+def _format_doc_info_parts(doc_meta: dict[str, Any], chunk: ChunkSearchRecord | None = None) -> str:
     """Format academic and structural metadata header for a grounded RAG context block."""
     info_parts = [
         f"Source: {doc_meta.get('title', 'Unknown')}",
@@ -368,7 +369,9 @@ def _format_doc_info_parts(doc_meta: dict[str, Any], chunk: dict[str, Any] | Non
     return info_parts[0] + " (" + ", ".join(info_parts[1:]) + ")"
 
 
-def _get_grounded_context_and_sources(matching_chunks: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+def _get_grounded_context_and_sources(
+    matching_chunks: list[ChunkSearchRecord],
+) -> tuple[str, list[dict[str, Any]]]:
     context_blocks = []
     sources = []
     metadata_cache: dict[str, dict[str, Any]] = {}

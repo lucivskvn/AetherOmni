@@ -1,0 +1,171 @@
+"""Anchor-extraction and query-embedding helpers split out of ``llm_stages``.
+
+Holds verbatim anchor extraction from generation-pinned GCS URIs, anchor
+payload normalization, and query-embedding generation. The OCR Vertex
+client accessor is reached through ``llm_stages`` module-attribute access
+so ``mock.patch("extractor.llm.llm_stages.get_ocr_vertex_client")`` keeps
+intercepting calls at runtime.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+from typing import Any
+
+from django.conf import settings
+from google.genai import types
+
+from extractor.llm import llm_gateway as _llm
+from extractor.llm.llm_pricing import usage_token_counts
+
+logger = logging.getLogger(__name__)
+
+
+def _coerce_optional_number(val: Any, caster: type[int] | type[float]) -> int | float | None:
+    if val is None:
+        return None
+    try:
+        result = caster(val)
+    except TypeError, ValueError:
+        return None
+    # float() accepts "nan"/"inf"/"1e999" (and json.loads admits the NaN and
+    # Infinity literals); non-finite timestamps would fail schemafull anchor
+    # writes or render as "nans"/"infs" inside citation coordinates.
+    if isinstance(result, float) and not math.isfinite(result):
+        return None
+    return result
+
+
+def _normalize_anchor_entry(raw_a: Any) -> dict[str, Any] | None:
+    if not isinstance(raw_a, dict) or not raw_a.get("quote"):
+        return None
+    anc = dict(raw_a)
+    # Model-supplied anchor_id is untrusted: a fixed value would collide on
+    # idx_anchor_id UNIQUE across re-ingests and poison retries (AUD-263).
+    # Deterministic IDs are assigned downstream as {source_id}:v{ver}:{idx}.
+    anc.pop("anchor_id", None)
+    anc["quote"] = str(anc["quote"])
+    anc["page_num"] = _coerce_optional_number(anc.get("page_num"), int)
+    anc["start_sec"] = _coerce_optional_number(anc.get("start_sec"), float)
+    anc["end_sec"] = _coerce_optional_number(anc.get("end_sec"), float)
+    return anc
+
+
+def _parse_anchor_extraction_response(
+    response: Any,
+    model_name: str,
+    doc_slug: str,
+    gcs_uri: str,
+) -> dict[str, Any]:
+    try:
+        parsed = json.loads(response.text or "{}")
+    except json.JSONDecodeError as exc:
+        logger.warning("[VertexURI] Invalid JSON from %s for %s: %s", model_name, doc_slug or gcs_uri, exc)
+        parsed = {}
+    if not isinstance(parsed, dict):
+        logger.warning(
+            "[VertexURI] Anchor extraction for %s returned non-object JSON; treating as empty.",
+            doc_slug or gcs_uri,
+        )
+        parsed = {}
+    raw_anchors = parsed.get("anchors")
+    anchors: list[dict[str, Any]] = []
+    if isinstance(raw_anchors, list):
+        anchors = [norm for raw_a in raw_anchors if (norm := _normalize_anchor_entry(raw_a)) is not None]
+    elif raw_anchors is not None:
+        # A malformed-but-parseable payload (e.g. {"anchors": "none"}) must not
+        # be indistinguishable from a legitimately anchor-free document: the
+        # eventarc path acknowledges success either way, so log the shape drift.
+        logger.warning(
+            "[VertexURI] Anchor extraction for %s returned non-list 'anchors'; treating as empty.",
+            doc_slug or gcs_uri,
+        )
+    usage = getattr(response, "usage_metadata", None)
+    return {
+        "title": str(parsed.get("title") or doc_slug or "Untitled"),
+        "anchors": anchors,
+        "model_used": model_name,
+        "input_tokens": usage_token_counts(usage)[0],
+        "output_tokens": usage_token_counts(usage)[1],
+    }
+
+
+def extract_anchors_from_gcs_uri(
+    gcs_uri: str,
+    mime_type: str = _llm.MIME_PDF,
+    *,
+    dense_mode: bool = False,
+    doc_slug: str = "",
+    access_uri: str | None = None,
+) -> dict[str, Any]:
+    """Zero-copy GCS URI extraction returning verbatim anchors with deterministic coordinates."""
+    from extractor.llm import llm_stages
+
+    if not str(gcs_uri).startswith("gs://"):
+        raise ValueError("gcs_uri must be a valid gs:// URI.")
+    if access_uri is not None and not str(access_uri).startswith("https://"):
+        raise ValueError("access_uri must use https transport.")
+
+    client = llm_stages.get_ocr_vertex_client()
+    if client is None:
+        raise RuntimeError(_llm.VAL_ERROR_UNAVAILABLE)
+
+    model_name = settings.GEMINI_MODEL_PRO if dense_mode else settings.GEMINI_MODEL_LITE
+    prompt = (
+        "Extract verbatim factual quotes from this asset. For every anchor return JSON: "
+        '{"title": str, "anchors": [{"quote": str, "page_num": int|null, '
+        '"section_heading": str|null, "start_sec": float|null, "end_sec": float|null, "figure_id": str|null}]}.'
+    )
+    part = types.Part.from_uri(file_uri=access_uri or gcs_uri, mime_type=mime_type)
+    config_kwargs: dict[str, Any] = {
+        "temperature": 0.1,
+        "response_mime_type": _llm.APPLICATION_JSON,
+    }
+    if not dense_mode and "gemini-3" in model_name and hasattr(types, "ThinkingConfig"):
+        config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level=types.ThinkingLevel.MINIMAL)
+
+    response = _llm.execute_with_backoff(
+        lambda: client.models.generate_content(
+            model=model_name,
+            contents=[part, prompt],
+            config=types.GenerateContentConfig(**config_kwargs),
+        )
+    )
+    return _parse_anchor_extraction_response(response, model_name, doc_slug, gcs_uri)
+
+
+# HNSW vector indexes in schema.surql are fixed at 768 dimensions; an
+# env-overridden embedding model returning any other width would fail every
+# vector write, so mismatched output is rejected here and callers degrade to
+# BM25-only instead of poisoning the ingest pipeline.
+EMBEDDING_DIMENSION = 768
+
+
+def generate_query_embedding(text: str) -> list[float]:
+    """Generate a 768-dim embedding for Strict Librarian HNSW queries and anchor indexing."""
+    clean = (text or "").strip()
+    if not clean:
+        return []
+    try:
+        resp = _llm.execute_embed_content_with_fallback(
+            model_name=os.getenv("GEMINI_EMBEDDING_MODEL", "text-embedding-004"),
+            contents=[clean[:4000]],
+        )
+        embeddings = getattr(resp, "embeddings", None) or []
+        if embeddings and getattr(embeddings[0], "values", None):
+            values = [float(x) for x in embeddings[0].values]
+            if len(values) != EMBEDDING_DIMENSION:
+                logger.warning(
+                    "[Embedding] Model returned %d dims, expected %d; falling back to BM25-only. "
+                    "Check GEMINI_EMBEDDING_MODEL output dimensionality.",
+                    len(values),
+                    EMBEDDING_DIMENSION,
+                )
+                return []
+            return values
+    except Exception as exc:
+        logger.warning("[Embedding] Falling back to BM25-only (embedding unavailable): %s", exc)
+    return []
