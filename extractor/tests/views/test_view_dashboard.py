@@ -1,0 +1,205 @@
+from decimal import Decimal
+from unittest.mock import MagicMock, patch
+
+from django.contrib.auth.models import User
+from django.test import TestCase
+from django.urls import reverse
+
+from extractor.models import SourceDocument
+
+
+class UserIsolationDashboardAndRAGTestCase(TestCase):
+    """Verifies that dashboard stats, document lists, and RAG searches enforce user isolation."""
+
+    def setUp(self):
+
+        self.user_a = User.objects.create_user(username="user_a", password="password123")
+        self.user_b = User.objects.create_user(username="user_b", password="password123")
+
+        # User A's document
+        self.doc_a = SourceDocument.objects.create(
+            original_filename="doc_a.txt",
+            file_hash="hash-a",
+            title="User A's Sacred Document",
+            status="COMPLETED",
+            uploaded_by=self.user_a,
+            cost_usd=Decimal("0.02"),
+            input_tokens=100,
+            output_tokens=50,
+            page_count=1,
+        )
+
+        # User B's document
+        self.doc_b = SourceDocument.objects.create(
+            original_filename="doc_b.txt",
+            file_hash="hash-b",
+            title="User B's Private Document",
+            status="COMPLETED",
+            uploaded_by=self.user_b,
+            cost_usd=Decimal("0.05"),
+            input_tokens=200,
+            output_tokens=100,
+            page_count=2,
+        )
+
+        # System/Shared document (uploaded_by=None)
+        self.doc_system = SourceDocument.objects.create(
+            original_filename="doc_system.txt",
+            file_hash="hash-system",
+            title="System Wide Shared Document",
+            status="COMPLETED",
+            uploaded_by=None,
+            cost_usd=Decimal("0.01"),
+            input_tokens=50,
+            output_tokens=20,
+            page_count=1,
+        )
+
+        # No pgvector chunks to create (now stored in SurrealDB)
+
+    def test_dashboard_stats_and_document_list_are_user_isolated(self):
+        self.client.force_login(self.user_a)
+
+        # 1. Check Dashboard View
+        response = self.client.get(reverse("dashboard"))
+        self.assertEqual(response.status_code, 200)
+
+        # Dashboard docs should contain doc_a and doc_system, but NOT doc_b
+        docs_in_context = [item["obj"] for item in response.context["documents"]]
+        self.assertIn(self.doc_a, docs_in_context)
+        self.assertIn(self.doc_system, docs_in_context)
+        self.assertNotIn(self.doc_b, docs_in_context)
+
+        # Total spent statistics for user_a should be doc_a + doc_system = 0.02 + 0.01 = 0.03
+        self.assertEqual(response.context["total_spent_usd"], Decimal("0.03"))
+
+        # 2. Check DocumentStatusAPIView
+        response = self.client.get(reverse("document_status_api"))
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        doc_ids = [d["id"] for d in data["documents"]]
+        self.assertIn(self.doc_a.id, doc_ids)
+        self.assertIn(self.doc_system.id, doc_ids)
+        self.assertNotIn(self.doc_b.id, doc_ids)
+        # monthly_spent feeds the global budget cap: it sums live spend across
+        # ALL documents (0.02 + 0.05 + 0.01 = 0.08), matching the worker gate
+        # and is_budget_exceeded — not the actor-scoped display aggregates.
+        self.assertEqual(data["stats"]["monthly_spent"], 0.08)
+
+    @patch("extractor.rag.core.generate_llm_content_unified")
+    @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")
+    @patch("extractor.surreal_db.search_chunks_hnsw")
+    def test_rag_search_user_isolated(self, mock_search_chunks, mock_execute, mock_generate):
+        self.client.force_login(self.user_a)
+
+        # Mock the embedding call response for search query
+        mock_emb_val = MagicMock()
+        mock_emb_val.values = [1.0, 0.0] * 384
+        mock_query_resp = MagicMock()
+        mock_query_resp.embeddings = [mock_emb_val]
+        mock_execute.return_value = mock_query_resp
+
+        # Mock SurrealDB chunk search
+        mock_search_chunks.return_value = [
+            {"doc_uuid": str(self.doc_a.uuid), "content": "sacred-content-a: User A text", "chunk_index": 0}
+        ]
+
+        # Mock RAG answer generator
+        mock_unified_resp = MagicMock()
+        mock_unified_resp.text = "Answer generated using user A context only."
+        mock_generate.return_value = mock_unified_resp
+
+        with self.settings(GEMINI_API_KEY="mock-api-key"):
+            response = self.client.get(reverse("rag_search"), {"q": "sacred-content-a"})
+            self.assertEqual(response.status_code, 200)
+            data = response.json()
+
+            # Ensure answer is correct and sources only contain User A's doc / system doc, but NOT User B's doc
+            self.assertEqual(data["answer"], "Answer generated using user A context only.")
+            source_ids = [s["id"] for s in data["sources"]]
+            self.assertIn(str(self.doc_a.id), source_ids)
+            self.assertNotIn(str(self.doc_b.id), source_ids)
+
+    @patch("extractor.rag.core.generate_llm_content_unified")
+    @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")
+    @patch("extractor.surreal_db.search_rag_cache_hnsw")
+    def test_rag_search_semantic_cache_hit_returns_hydrated_sources(
+        self, mock_search_cache, mock_execute, mock_generate
+    ):
+        self.client.force_login(self.user_a)
+
+        mock_emb_val = MagicMock()
+        mock_emb_val.values = [1.0, 0.0] * 384
+        mock_query_resp = MagicMock()
+        mock_query_resp.embeddings = [mock_emb_val]
+        mock_execute.return_value = mock_query_resp
+
+        # Return a semantic cache hit containing raw UUID strings in 'sources'
+        mock_search_cache.return_value = [
+            {
+                "answer_text": "Cached answer from semantic cache.",
+                "sources": [str(self.doc_a.uuid)],
+                "score": 0.05,
+            }
+        ]
+
+        with self.settings(GEMINI_API_KEY="mock-api-key"):
+            response = self.client.get(reverse("rag_search"), {"q": "cached-query"})
+            self.assertEqual(response.status_code, 200)
+            data = response.json()
+
+            self.assertEqual(data["answer"], "Cached answer from semantic cache.")
+            self.assertTrue(len(data["sources"]) > 0)
+            src = data["sources"][0]
+            # Ensure the raw UUID string was hydrated into full dictionary schema
+            self.assertIsInstance(src, dict)
+            self.assertEqual(src["uuid"], str(self.doc_a.uuid))
+            self.assertIn("title", src)
+            self.assertIn("language", src)
+            self.assertIn("chunk_index", src)
+            self.assertIn("deep_link", src)
+            self.assertIn(f"/document/{self.doc_a.uuid}/", src["deep_link"])
+
+    def test_export_sqlite_view(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        self.client.force_login(self.user_a)
+        response = self.client.post(reverse("export_sqlite"), {"selected_documents": [self.doc_a.id]})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/x-sqlite3")
+        self.assertIn("attachment; filename=", response["Content-Disposition"])
+        self.assertTrue(len(response.content) > 0)
+
+    def test_export_csv_view(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        self.client.force_login(self.user_a)
+        response = self.client.post(reverse("export_csv"), {"selected_documents": [self.doc_a.id]})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "text/csv; charset=utf-8")
+        self.assertIn("attachment; filename=", response["Content-Disposition"])
+        self.assertIn(self.doc_a.title, response.content.decode("utf-8"))
+
+
+class DashboardFilterRobustnessTest(TestCase):
+    """Schema-less SurrealDB fields must not crash dashboard search."""
+
+    def test_filter_dashboard_docs_tolerates_non_string_fields(self):
+        from types import SimpleNamespace
+
+        from extractor.views.view_dashboard import _filter_dashboard_docs
+
+        doc = SimpleNamespace(
+            title="Report",
+            author="Ada",
+            language="en",
+            document_type="PDF",
+            publisher="Pub",
+            publication_year=2024,
+            doi="10.1/x",
+        )
+        self.assertEqual(_filter_dashboard_docs([doc], "2024"), [doc])
+        self.assertEqual(_filter_dashboard_docs([doc], "ada"), [doc])
+        self.assertEqual(_filter_dashboard_docs([doc], "nomatch"), [])
