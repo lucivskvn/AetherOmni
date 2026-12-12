@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from django.core.exceptions import ValidationError
 
@@ -98,7 +98,7 @@ def get_offline_surreal_doc(doc_uuid: str | None) -> SourceDocument | None:
     from extractor.models import SourceDocument
 
     try:
-        return SourceDocument.objects.get(uuid=doc_uuid)
+        return cast(SourceDocument, SourceDocument.objects.get(uuid=doc_uuid))
     except SourceDocument.DoesNotExist, ValueError, TypeError, ValidationError:
         logger.warning("[SurrealDB Wrapper] SourceDocument with doc_uuid=%s not found in database.", doc_uuid)
         return None
@@ -207,4 +207,4 @@ def render_sanitized_markdown(markdown_text: str) -> str:
 
     from extractor.documents.file_markup import render_markdown_to_html
 
-    return mark_safe(render_markdown_to_html(markdown_text))  # nosec B308 B703 # nosemgrep: python.django.security.audit.avoid-mark-safe.avoid-mark-safe -- render_markdown_to_html applies the bleach allowlist before marking sanitized HTML safe.
+    return cast(str, mark_safe(render_markdown_to_html(markdown_text)))  # nosec B308 B703 # nosemgrep: python.django.security.audit.avoid-mark-safe.avoid-mark-safe -- render_markdown_to_html applies the bleach allowlist before marking sanitized HTML safe.

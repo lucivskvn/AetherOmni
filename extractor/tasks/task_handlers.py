@@ -21,6 +21,7 @@ import re
 import threading
 from collections.abc import Callable
 from datetime import UTC, timedelta
+from typing import cast
 
 from django.conf import settings
 from django.http import HttpRequest, HttpResponse, JsonResponse
@@ -107,7 +108,7 @@ def get_task_registry() -> dict[str, Callable]:
 def _document_task_identity(task_name: str, payload: dict) -> str:
     """Return a write-fence identity only for a task that owns one document."""
     if task_name in DOCUMENT_TASK_NAMES:
-        return payload.get(CLOUD_TASK_NAME, "")
+        return cast(str, payload.get(CLOUD_TASK_NAME, ""))
     return ""
 
 

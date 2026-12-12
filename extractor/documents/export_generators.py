@@ -28,7 +28,7 @@ import zipfile
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from io import BytesIO
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 
 from django.utils.text import slugify
 
@@ -694,7 +694,7 @@ def _serialize_sqlite_conn(conn: Any) -> bytes:
     if hasattr(conn, "serialize"):
         raw_sqlite_bytes = conn.serialize()
         conn.close()
-        return raw_sqlite_bytes
+        return cast(bytes, raw_sqlite_bytes)
 
     tmp_path = None
     try:

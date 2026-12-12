@@ -100,7 +100,7 @@ def _is_valid_db_origin(origin: str) -> bool:
     )
 
 
-def _parse_db_origins(db_origins):
+def _parse_db_origins(db_origins) -> tuple[str, ...]:
     if not db_origins:
         return ()
     parsed = []

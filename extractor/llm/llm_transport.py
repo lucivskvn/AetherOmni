@@ -33,7 +33,7 @@ import re
 import time
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 import httpx
 from django.conf import settings
@@ -192,7 +192,7 @@ def get_vertex_client() -> Any | None:
     return client
 
 
-def _try_vertex_fallback_chain(model_name, contents, config):
+def _try_vertex_fallback_chain(model_name, contents, config) -> UnifiedResponse | None:
     for region in _vertex_region_fallback_chain():
         vertex_client = get_vertex_client_for_location(region)
         if vertex_client:
@@ -223,7 +223,7 @@ def _try_vertex_fallback_chain(model_name, contents, config):
     return None
 
 
-def _try_ai_studio_fallback(model_name, contents, config):
+def _try_ai_studio_fallback(model_name, contents, config) -> UnifiedResponse | None:
     api_key = getattr(settings, "GEMINI_API_KEY", "")
     if api_key and api_key.strip().lower() in ["", "none", "your-gemini-api-key", "placeholder"]:
         api_key = None
@@ -362,7 +362,7 @@ def _call_gemini_with_fallback(
 
     response, last_error = _try_direct_gemini_models(prompt, system_instruction, files, fallback_list)
     if response:
-        return response
+        return cast(UnifiedResponse, response)
 
     # If we reach here, all direct Gemini options failed.
     # Fall back to OpenRouter free router if the key is configured to maintain 100% service uptime
