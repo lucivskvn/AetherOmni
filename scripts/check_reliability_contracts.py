@@ -229,23 +229,13 @@ def _load_contract_sources() -> dict[str, str]:
     }
 
 
-def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> None:
+def _check_runtime_config_contracts(errors: list[str], sources: dict[str, str]) -> None:
+    """Runtime configuration, middleware order, debug rejection, and JSON depth budget."""
     settings = sources["settings"]
-    surreal = sources["surreal"]
-    exports = sources["exports"]
     views = sources["views"]
-    dashboard = sources["dashboard"]
-    login = sources["login"]
-    recovery = sources["recovery"]
-    base_template = sources["base_template"]
-    auth = sources["auth"]
-    models = sources["models"]
-    settings_normalizer = sources["settings_normalizer"]
-    surreal_schema = sources["surreal_schema"]
     json_security = sources["json_security"]
-    eventarc = sources["eventarc"]
     tasks_source = sources["tasks_source"]
-
+    eventarc = sources["eventarc"]
     _require(errors, settings, ("SURREAL_EXECUTOR_WORKERS", "max(1,"), "Executor worker count must be positive.")
     _require(
         errors,
@@ -272,6 +262,13 @@ def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> 
     ):
         if "json_nesting_within_budget" not in boundary_source:
             errors.append(f"{boundary_name} must apply the shared JSON nesting-depth budget before json.loads.")
+
+
+def _check_task_lifecycle_contracts(errors: list[str], sources: dict[str, str]) -> None:
+    """Re-embed fencing, bulk-delete cancellation, and reaper latch contracts."""
+    surreal = sources["surreal"]
+    views = sources["views"]
+    tasks_source = sources["tasks_source"]
     _require(
         errors,
         surreal,
@@ -290,6 +287,11 @@ def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> 
         ("def _reap_single_stale_doc", "CANCEL_REQUESTED: False"),
         "Task reaper auto-retry must clear CANCEL_REQUESTED to avoid recovery latch deadlock.",
     )
+
+
+def _check_export_contracts(errors: list[str], sources: dict[str, str]) -> None:
+    """Export escaping and XLSX parser budget contracts."""
+    exports = sources["exports"]
     _require(
         errors,
         exports,
@@ -302,6 +304,13 @@ def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> 
         ("_validate_xlsx_archive", "_XLSX_MAX_ROWS", "_XLSX_MAX_MARKDOWN_BYTES", "_bounded_excel_row"),
         "XLSX parsing must enforce archive, row, cell, and rendered-output budgets.",
     )
+
+
+def _check_dashboard_contracts(errors: list[str], sources: dict[str, str]) -> None:
+    """Dashboard polling, RAG streaming, and credential-storage contracts."""
+    dashboard = sources["dashboard"]
+    login = sources["login"]
+    recovery = sources["recovery"]
     _require(
         errors,
         dashboard,
@@ -316,6 +325,11 @@ def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> 
     )
     if "sessionStorage" in login or "sessionStorage" in recovery:
         errors.append("Recovery credentials must not be persisted in web storage.")
+
+
+def _check_dedup_contracts(errors: list[str], sources: dict[str, str]) -> None:
+    """Tenant-scoped document deduplication contracts."""
+    views = sources["views"]
     dedup_lookup = views.partition("def _find_existing_doc_by_hash")[2].partition("def _get_dedup_field")[0]
     if not dedup_lookup:
         errors.append("Tenant deduplication source anchors are missing.")
@@ -324,6 +338,12 @@ def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> 
         or "SourceDocument.objects.filter(file_hash=file_hash" in dedup_lookup
     ):
         errors.append("Private document deduplication must not fall back to a global hash lookup.")
+
+
+def _check_provenance_contracts(errors: list[str], sources: dict[str, str]) -> None:
+    """SurrealDB provenance UPSERT, Eventarc generation, and anchor versioning contracts."""
+    surreal = sources["surreal"]
+    surreal_schema = sources["surreal_schema"]
     _require(
         errors,
         surreal,
@@ -356,6 +376,12 @@ def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> 
         ),
         "Stale anchor versions must not reactivate superseded provenance in online or offline stores.",
     )
+
+
+def _check_rate_limit_contracts(errors: list[str], sources: dict[str, str]) -> None:
+    """Fail-closed rate-limit backend contracts across Surreal, export, RAG, and SFT paths."""
+    surreal = sources["surreal"]
+    views = sources["views"]
     _require(
         errors,
         surreal,
@@ -378,6 +404,15 @@ def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> 
         ),
         "RAG and SFT rate-limit backend failures must deny the request.",
     )
+
+
+def _check_auth_credential_contracts(errors: list[str], sources: dict[str, str]) -> None:
+    """Credential retirement, Supabase CAPTCHA, Turnstile, and admin-authority contracts."""
+    base_template = sources["base_template"]
+    models = sources["models"]
+    surreal_schema = sources["surreal_schema"]
+    views = sources["views"]
+    auth = sources["auth"]
     if "openrouter_api_key" in base_template:
         errors.append("The web console must not render an OpenRouter credential input.")
     if "openrouter_api_key" in models or "openrouter_api_key" in surreal_schema:
@@ -402,6 +437,13 @@ def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> 
         ("ADMIN_EMAIL", "app_metadata"),
         "Supabase app metadata must not be the authority for administrator access.",
     )
+
+
+def _check_settings_write_contracts(errors: list[str], sources: dict[str, str]) -> None:
+    """Deletion spend accounting, settings-write authority, and normalizer dry-run contracts."""
+    models = sources["models"]
+    views = sources["views"]
+    settings_normalizer = sources["settings_normalizer"]
     spend_delete_signal = models.partition("def flush_cost_to_monthly_log")[2].partition(
         "@receiver(post_save, sender=SourceDocument)"
     )[0]
@@ -423,6 +465,19 @@ def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> 
         ('parser.add_argument("--apply"', "Dry run only", "has_retired_field", "postcondition failed"),
         "System-settings normalization must remain dry-run by default and verify retired-field removal explicitly.",
     )
+
+
+def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> None:
+    """Run all application-level reliability contract checks in stable order."""
+    _check_runtime_config_contracts(errors, sources)
+    _check_task_lifecycle_contracts(errors, sources)
+    _check_export_contracts(errors, sources)
+    _check_dashboard_contracts(errors, sources)
+    _check_dedup_contracts(errors, sources)
+    _check_provenance_contracts(errors, sources)
+    _check_rate_limit_contracts(errors, sources)
+    _check_auth_credential_contracts(errors, sources)
+    _check_settings_write_contracts(errors, sources)
 
 
 def _check_migration_contract(errors: list[str], surreal_schema: str) -> None:
