@@ -388,6 +388,40 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
         )
 
     @override_settings(SURREALDB_OFFLINE=True)
+    def test_record_attempt_offline_rejects_missing_or_foreign_item(self):
+        # Mirror parity with the Surreal leg: $owned_item != NONE gates both
+        # the CREATE and the return value, so attempts on absent or
+        # foreign-owned items are refused rather than persisted.
+        surreal_db.save_exam_items(
+            "u1",
+            [
+                {
+                    "item_id": "item-owned",
+                    "topic": "T",
+                    "difficulty": "Easy",
+                    "item_format": "MCQ",
+                    "stem": "Q?",
+                    "choices": ["A", "B"],
+                    "correct_answer": "A",
+                }
+            ],
+        )
+        for item_id, owner_id in (("item-missing", "u1"), ("item-owned", "u2")):
+            self.assertFalse(
+                surreal_db.record_attempt(
+                    surreal_db.ExamAttempt(
+                        attempt_id=f"att-{item_id}-{owner_id}",
+                        session_id="sess-x",
+                        item_id=item_id,
+                        owner_id=owner_id,
+                        is_correct=True,
+                        rating=3,
+                    )
+                )
+            )
+        self.assertEqual(surreal_offline_store.offline_korda_attempts, [])
+
+    @override_settings(SURREALDB_OFFLINE=True)
     def test_attempt_rating_update_requires_latest_attempt(self):
         surreal_db.save_exam_items(
             "u1",
