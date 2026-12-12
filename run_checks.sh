@@ -524,10 +524,11 @@ if ! command -v uv &> /dev/null; then
     echo -e "${RED}✗ uv is required to verify the requirements.txt/uv.lock export contract.${NC}" >&2
     exit 1
 fi
-# uv export streams the resolved requirements to stderr; under git hooks that
-# fd is a non-blocking pipe and large dumps can panic uv with EAGAIN, so keep
-# stderr on a regular file and replay it only when the export actually fails.
-uv export --frozen --no-dev --format requirements-txt -o "$TMPDIR_AET/requirements_export.txt" 2>"$TMPDIR_AET/uv_export_no_dev.log" || { cat "$TMPDIR_AET/uv_export_no_dev.log" >&2; exit 1; }
+# uv export echoes the full resolved requirements to stdout even when -o
+# writes the file; under git hooks that fd is a non-blocking pipe and the
+# ~100KB dump can panic uv with EAGAIN, so keep both streams on regular
+# files and replay them only when the export actually fails.
+uv export --frozen --no-dev --format requirements-txt -o "$TMPDIR_AET/requirements_export.txt" >"$TMPDIR_AET/uv_export_no_dev.out" 2>"$TMPDIR_AET/uv_export_no_dev.log" || { cat "$TMPDIR_AET/uv_export_no_dev.out" "$TMPDIR_AET/uv_export_no_dev.log" >&2; exit 1; }
 # The generated header embeds the output path; compare package bodies only.
 if ! diff <(tail -n +3 "$TMPDIR_AET/requirements_export.txt") <(tail -n +3 requirements.txt) > /dev/null; then
     echo -e "${RED}✗ requirements.txt is out of sync with uv.lock.${NC}" >&2
@@ -538,7 +539,7 @@ echo -e "${GREEN}✓ requirements.txt is an exact uv.lock export (0 drift).${NC}
 
 # requirements-dev.txt pins the dev tools on top of `-r requirements.txt`;
 # verify each pin matches the locked --extra dev resolution.
-uv export --frozen --extra dev --format requirements-txt -o "$TMPDIR_AET/requirements_dev_export.txt" 2>"$TMPDIR_AET/uv_export_dev.log" || { cat "$TMPDIR_AET/uv_export_dev.log" >&2; exit 1; }
+uv export --frozen --extra dev --format requirements-txt -o "$TMPDIR_AET/requirements_dev_export.txt" >"$TMPDIR_AET/uv_export_dev.out" 2>"$TMPDIR_AET/uv_export_dev.log" || { cat "$TMPDIR_AET/uv_export_dev.out" "$TMPDIR_AET/uv_export_dev.log" >&2; exit 1; }
 DEV_DRIFT=$("$PYTHON_BIN" - "$TMPDIR_AET/requirements_dev_export.txt" <<'PYEOF'
 import re, sys
 locked = {}
