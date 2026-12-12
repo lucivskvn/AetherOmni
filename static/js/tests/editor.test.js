@@ -10,6 +10,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
   escapeHtml,
+  escapeHtmlAttribute,
   _slugifyHeading,
   isSafePreviewUrl,
   parseInline,
@@ -36,12 +37,13 @@ describe('escapeHtml', () => {
     expect(escapeHtml('a & b')).toBe('a &amp; b');
   });
 
-  it('escapes double quotes — browser innerHTML does not encode them', () => {
-    // document.createElement('div').innerHTML does NOT encode " to &quot;
-    // (only <, >, & are encoded). This matches the browser behaviour.
-    const result = escapeHtml('"hello"');
-    expect(result).toContain('hello');
-    expect(result).not.toContain('<');
+  it('leaves quotes raw — attribute contexts must use escapeHtmlAttribute', () => {
+    // document.createElement('div').innerHTML does NOT encode quotes; that is
+    // fine for text nodes but unsafe inside "..." attributes, so the dedicated
+    // attribute escaper exists for those interpolation sites.
+    expect(escapeHtml('a"b')).toBe('a"b');
+    expect(escapeHtmlAttribute('a"b')).toBe('a&quot;b');
+    expect(escapeHtmlAttribute("a'b")).toBe('a&#039;b');
   });
 
   it('leaves plain text unchanged', () => {
@@ -251,6 +253,23 @@ describe('compileMarkdown', () => {
     const html = compileMarkdown('<iframe src="https://evil.com"></iframe>');
     expect(html).not.toContain('<iframe');
     expect(html).toContain('&lt;iframe');
+  });
+
+  it('XSS: quote-breakout in image alt cannot inject an event handler', () => {
+    // escapeHtml leaves quotes raw in the DOM path; without quote encoding a
+    // '"' in alt text terminates the attribute and onerror= becomes live.
+    const html = compileMarkdown('![x" onerror="alert(document.domain)"](https://x.invalid/i.png)');
+    expect(html).toContain('<img');
+    expect(html).not.toContain('onerror="');
+    expect(html).not.toContain('onerror=alert');
+  });
+
+  it('XSS: quotes in link URL are entity-encoded inside href', () => {
+    // A '"' in the URL would terminate the href attribute and allow
+    // event-handler injection; escapeHtmlAttribute must encode it.
+    const html = compileMarkdown('[x](https://a.invalid/"quoted"path")');
+    expect(html).toContain('href="https://a.invalid/&quot;quoted&quot;path&quot;"');
+    expect(html).not.toContain('href="https://a.invalid/"');
   });
 
   it('XSS: style attributes on safe HTML tags are stripped', () => {

@@ -45,6 +45,26 @@ class SupabaseAuthBackendSecurityTests(TestCase):
         self.assertFalse(self.user.is_superuser)
         self.assertFalse(self.user.is_staff)
 
+    @override_settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="public-key")
+    @patch("urllib.request.urlopen")
+    def test_staff_only_demotion_is_logged(self, mock_urlopen):
+        # A staff-but-not-superuser account losing privileges must still emit
+        # the demotion warning — privilege removal is never silent.
+        self.user.is_staff = True
+        self.user.is_superuser = False
+        self.user.save()
+        mock_urlopen.return_value = self._successful_response(is_admin=False)
+
+        with self.assertLogs("extractor.auth", level="WARNING") as logs:
+            authenticated = SupabaseAuthBackend().authenticate(
+                MagicMock(POST={}), username=self.email, password=self.password
+            )
+
+        self.assertEqual(authenticated.pk, self.user.pk)
+        self.user.refresh_from_db()
+        self.assertFalse(self.user.is_staff)
+        self.assertTrue(any("Demoting privileged user" in line for line in logs.output))
+
     @override_settings(
         SUPABASE_URL="https://project.supabase.co",
         SUPABASE_PUBLIC_KEY="public-key",
