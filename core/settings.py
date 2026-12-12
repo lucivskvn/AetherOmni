@@ -140,9 +140,48 @@ for host in django_allowed_hosts.split(","):
             host_clean = host_clean[1:]  # *.run.app -> .run.app
         ALLOWED_HOSTS.append(host_clean)
 
+# Registerable shared-service suffixes: a wildcard over these extends trust
+# to every tenant of the platform — any Cloudflare Zero Trust team can claim
+# <team>.cloudflareaccess.com and every GCP customer shares *.run.app — so
+# they must never appear in host or CSRF origin allowlists. Exact
+# deployment-owned hosts (e.g. team.cloudflareaccess.com) remain allowed.
+_SHARED_WILDCARD_SUFFIXES = ("cloudflareaccess.com", "run.app")
+
+
+def _normalized_wildcard_host(value: str) -> tuple[bool, str]:
+    """Return (is_wildcard, bare_host) for host-or-origin strings."""
+    normalized = value.strip().lower().rstrip(".")
+    if "://" in normalized:
+        normalized = urllib.parse.urlparse(normalized).hostname or ""
+    is_wildcard = normalized.startswith(("*.", "."))
+    return is_wildcard, normalized.removeprefix("*.").removeprefix(".")
+
+
+def _is_wildcard_over_suffix(value: str, suffixes: tuple[str, ...]) -> bool:
+    is_wildcard, bare = _normalized_wildcard_host(value)
+    return is_wildcard and any(bare == suffix or bare.endswith("." + suffix) for suffix in suffixes)
+
+
+def is_cloudflare_access_wildcard(value: str) -> bool:
+    """True for the registerable Cloudflare Access wildcard, not exact team hosts."""
+    return _is_wildcard_over_suffix(value, ("cloudflareaccess.com",))
+
+
+def is_shared_service_wildcard(value: str) -> bool:
+    """True for wildcards over registerable shared-service suffixes.
+
+    Covers every suffix in ``_SHARED_WILDCARD_SUFFIXES`` at any subdomain
+    depth; non-wildcard hosts and exact deployment-owned origins are unaffected.
+    """
+    return _is_wildcard_over_suffix(value, _SHARED_WILDCARD_SUFFIXES)
+
+
 custom_domain = os.getenv("CUSTOM_DOMAIN")
-if custom_domain and custom_domain not in ALLOWED_HOSTS:
-    ALLOWED_HOSTS.append(custom_domain)
+if custom_domain:
+    if is_shared_service_wildcard(custom_domain):
+        logger.warning("[Security] Ignoring shared-service wildcard in CUSTOM_DOMAIN.")
+    elif custom_domain not in ALLOWED_HOSTS:
+        ALLOWED_HOSTS.append(custom_domain)
 
 app_url = os.getenv("APP_URL")
 if app_url:
@@ -156,18 +195,8 @@ if app_url:
     # strips them, so re-wrap when the netloc carried an IPv6 address.
     if parsed_host and ":" in parsed_host:
         parsed_host = f"[{parsed_host}]"
-    if parsed_host and parsed_host not in ALLOWED_HOSTS:
+    if parsed_host and parsed_host not in ALLOWED_HOSTS and not is_shared_service_wildcard(parsed_host):
         ALLOWED_HOSTS.append(parsed_host)
-
-
-def is_cloudflare_access_wildcard(value: str) -> bool:
-    """True for the registerable Cloudflare Access wildcard, not exact team hosts."""
-    normalized = value.strip().lower().rstrip(".")
-    if "://" in normalized:
-        normalized = urllib.parse.urlparse(normalized).hostname or ""
-    return normalized.removeprefix("*.").removeprefix(".") == "cloudflareaccess.com" and (
-        normalized.startswith(("*.", "."))
-    )
 
 
 # Extra allowed hosts are deployment-specific and must be supplied via env.
@@ -177,8 +206,8 @@ def is_cloudflare_access_wildcard(value: str) -> bool:
 # (CSRF_TRUSTED_ORIGINS is derived from ALLOWED_HOSTS below).
 extra_hosts_env = os.getenv("EXTRA_ALLOWED_HOSTS", "")
 for extra_host in [h.strip() for h in extra_hosts_env.split(",") if h.strip()]:
-    if is_cloudflare_access_wildcard(extra_host):
-        logger.warning("[Security] Ignoring registerable Cloudflare Access wildcard in EXTRA_ALLOWED_HOSTS.")
+    if is_shared_service_wildcard(extra_host):
+        logger.warning("[Security] Ignoring shared-service wildcard in EXTRA_ALLOWED_HOSTS.")
         continue
     if extra_host not in ALLOWED_HOSTS:
         ALLOWED_HOSTS.append(extra_host)
@@ -456,10 +485,8 @@ CSRF_TRUSTED_ORIGINS = []
 csrf_origins = os.getenv("DJANGO_CSRF_TRUSTED_ORIGINS", "")
 if csrf_origins:
     for origin in [o.strip() for o in csrf_origins.split(",") if o.strip()]:
-        if is_cloudflare_access_wildcard(origin):
-            logger.warning(
-                "[Security] Ignoring registerable Cloudflare Access wildcard in DJANGO_CSRF_TRUSTED_ORIGINS."
-            )
+        if is_shared_service_wildcard(origin):
+            logger.warning("[Security] Ignoring shared-service wildcard in DJANGO_CSRF_TRUSTED_ORIGINS.")
             continue
         CSRF_TRUSTED_ORIGINS.append(origin)
 
@@ -471,16 +498,25 @@ if _app_url and _app_url not in CSRF_TRUSTED_ORIGINS:
 # 3. Derive trusted origins automatically from ALLOWED_HOSTS (Enforce HTTPS)
 for host in ALLOWED_HOSTS:
     host_clean = host.strip()
-    if host_clean and host_clean != "*":
-        if host_clean.startswith("*.") or not host_clean.startswith("."):
-            CSRF_TRUSTED_ORIGINS.append(f"https://{host_clean}")
-        elif host_clean == ".run.app":
-            # *.run.app is shared across every GCP project's Cloud Run services;
-            # trusting the wildcard would let any tenant's origin pass CSRF.
-            # The exact service origin is already trusted via APP_URL (step 2).
-            continue
-        else:
-            CSRF_TRUSTED_ORIGINS.append(f"https://*{host_clean}")
+    if not host_clean or host_clean == "*":
+        continue
+    if host_clean.startswith("*.") or not host_clean.startswith("."):
+        candidate_origin = f"https://{host_clean}"
+    elif host_clean == ".run.app":
+        # *.run.app is shared across every GCP project's Cloud Run services;
+        # trusting the wildcard would let any tenant's origin pass CSRF.
+        # The exact service origin is already trusted via APP_URL (step 2).
+        continue
+    else:
+        candidate_origin = f"https://*{host_clean}"
+    # ALLOWED_HOSTS may carry shared-service wildcards (e.g. a legacy
+    # DJANGO_ALLOWED_HOSTS=.cloudflareaccess.com); deriving a CSRF origin
+    # from one would trust every tenant of that platform, so skip it here
+    # even though the host entry itself stays for Host-header validation.
+    if is_shared_service_wildcard(candidate_origin):
+        logger.warning("[Security] Ignoring shared-service wildcard origin derived from ALLOWED_HOSTS.")
+        continue
+    CSRF_TRUSTED_ORIGINS.append(candidate_origin)
 
 # 4. Trust localhost and loopback — always needed for gcloud Run proxy / health checks
 local_origins = [
@@ -552,12 +588,17 @@ if not DEBUG:
     # explicitly (cloudbuild.yaml / Pulumi config do so for prod).
     cf_access_origins_env = os.getenv("EXTRA_CSRF_ORIGINS", "")
     for o in [x.strip() for x in cf_access_origins_env.split(",") if x.strip()]:
+        # Same registerable-wildcard rejection as every other origin source:
+        # a legacy or mistaken wildcard must be ignored, not trusted.
+        if is_shared_service_wildcard(o):
+            logger.warning("[Security] Ignoring shared-service wildcard in EXTRA_CSRF_ORIGINS.")
+            continue
         if o not in CSRF_TRUSTED_ORIGINS:
             CSRF_TRUSTED_ORIGINS.append(o)
 
     if custom_domain:
         origin_https = f"https://{custom_domain}"
-        if origin_https not in CSRF_TRUSTED_ORIGINS:
+        if not is_shared_service_wildcard(origin_https) and origin_https not in CSRF_TRUSTED_ORIGINS:
             CSRF_TRUSTED_ORIGINS.append(origin_https)
 
     if app_url:
@@ -568,7 +609,7 @@ if not DEBUG:
         # scheme+authority or a malformed "://" string lands in trusted origins.
         if u.scheme in ("http", "https") and u.netloc:
             origin_app = f"{u.scheme}://{u.netloc}"
-            if origin_app not in CSRF_TRUSTED_ORIGINS:
+            if not is_shared_service_wildcard(origin_app) and origin_app not in CSRF_TRUSTED_ORIGINS:
                 CSRF_TRUSTED_ORIGINS.append(origin_app)
 
     logger.info("[Security] Production OWASP enforcement active.")
