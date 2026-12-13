@@ -733,7 +733,6 @@ def check_health() -> bool:
         return False
 
 
-from extractor.data_lifecycle import purge_all  # noqa: F401
 from extractor.surreal.surreal_audit import (  # noqa: F401
     MonthlyBudgetEvaluation,
     deleted_document_spend_total,
@@ -838,6 +837,7 @@ from extractor.surreal.surreal_provenance_sources import (  # noqa: F401
     upsert_source,
     upsert_source_version_state,
 )
+from extractor.surreal.surreal_purge import purge_all  # noqa: F401
 from extractor.surreal.surreal_rate_limit import (  # noqa: F401
     check_rate_limit_atomic,
     check_rate_limit_pair_atomic,

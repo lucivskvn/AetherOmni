@@ -5,8 +5,8 @@ from unittest.mock import MagicMock, patch
 import yaml
 from django.test import TestCase
 
-from extractor import deployment
-from extractor.deployment import (
+from extractor.gcp import deployment
+from extractor.gcp.deployment import (
     check_service_dependencies_health,
     get_gcp_access_token,
     get_gcp_project_details,
@@ -19,7 +19,7 @@ from extractor.tests.http_fixtures import json_response, transport_error
 
 
 class DeploymentFunctionsTestCase(TestCase):
-    """Verifies internal functions in extractor/deployment.py."""
+    """Verifies internal functions in extractor/gcp/deployment.py."""
 
     def setUp(self):
         # _detect_production_gcp_project caches metadata lookups per process;
@@ -103,8 +103,8 @@ class DeploymentFunctionsTestCase(TestCase):
         token = get_gcp_access_token()
         self.assertIsNone(token)
 
-    @patch("extractor.deployment.get_gcp_project_details")
-    @patch("extractor.deployment.get_gcp_access_token")
+    @patch("extractor.gcp.deployment.get_gcp_project_details")
+    @patch("extractor.gcp.deployment.get_gcp_access_token")
     @patch("extractor.http_utils.request")
     def test_get_service_config_api(self, mock_request, mock_get_token, mock_get_details):
         mock_get_details.return_value = {"project_id": "test-project", "region": "asia-southeast1"}
@@ -114,8 +114,8 @@ class DeploymentFunctionsTestCase(TestCase):
         config = get_service_config("test-service")
         self.assertEqual(config["metadata"]["name"], "test-service")
 
-    @patch("extractor.deployment.get_gcp_project_details")
-    @patch("extractor.deployment.get_gcp_access_token")
+    @patch("extractor.gcp.deployment.get_gcp_project_details")
+    @patch("extractor.gcp.deployment.get_gcp_access_token")
     @patch("subprocess.check_output")
     def test_get_service_config_gcloud(self, mock_check_output, mock_get_token, mock_get_details):
         mock_get_details.return_value = {"project_id": "test-project", "region": "asia-southeast1"}
@@ -129,9 +129,9 @@ class DeploymentFunctionsTestCase(TestCase):
         self.assertIn("gcloud", cmd)
         self.assertIn("describe", cmd)
 
-    @patch("extractor.deployment.get_gcp_project_details")
-    @patch("extractor.deployment.get_gcp_access_token")
-    @patch("extractor.deployment.get_service_config")
+    @patch("extractor.gcp.deployment.get_gcp_project_details")
+    @patch("extractor.gcp.deployment.get_gcp_access_token")
+    @patch("extractor.gcp.deployment.get_service_config")
     @patch("extractor.http_utils.request")
     def test_update_service_scale_api(self, mock_request, mock_get_config, mock_get_token, mock_get_details):
         mock_get_details.return_value = {"project_id": "test-project", "region": "asia-southeast1"}
@@ -157,9 +157,9 @@ class DeploymentFunctionsTestCase(TestCase):
             config_sent["spec"]["template"]["metadata"]["annotations"]["autoscaling.knative.dev/maxScale"], "5"
         )
 
-    @patch("extractor.deployment.get_gcp_project_details")
-    @patch("extractor.deployment.get_gcp_access_token")
-    @patch("extractor.deployment.get_service_config")
+    @patch("extractor.gcp.deployment.get_gcp_project_details")
+    @patch("extractor.gcp.deployment.get_gcp_access_token")
+    @patch("extractor.gcp.deployment.get_service_config")
     @patch("subprocess.check_output")
     def test_update_service_scale_gcloud(self, mock_check_output, mock_get_config, mock_get_token, mock_get_details):
         mock_get_details.return_value = {"project_id": "test-project", "region": "asia-southeast1"}
@@ -179,8 +179,8 @@ class DeploymentFunctionsTestCase(TestCase):
         self.assertIn("--max-instances", cmd)
         self.assertIn("3", cmd)
 
-    @patch("extractor.deployment.get_gcp_project_details")
-    @patch("extractor.deployment.get_gcp_access_token")
+    @patch("extractor.gcp.deployment.get_gcp_project_details")
+    @patch("extractor.gcp.deployment.get_gcp_access_token")
     @patch("extractor.http_utils.request")
     def test_get_service_logs_api(self, mock_request, mock_get_token, mock_get_details):
         mock_get_details.return_value = {"project_id": "test-project", "region": "asia-southeast1"}
@@ -193,8 +193,8 @@ class DeploymentFunctionsTestCase(TestCase):
         self.assertEqual(len(logs), 1)
         self.assertEqual(logs[0]["message"], "Hello Log")
 
-    @patch("extractor.deployment.get_gcp_project_details")
-    @patch("extractor.deployment.get_gcp_access_token")
+    @patch("extractor.gcp.deployment.get_gcp_project_details")
+    @patch("extractor.gcp.deployment.get_gcp_access_token")
     @patch("extractor.http_utils.request")
     def test_get_service_logs_orders_the_latest_entry_at_the_bottom(
         self, mock_request, mock_get_token, mock_get_details
@@ -214,9 +214,9 @@ class DeploymentFunctionsTestCase(TestCase):
 
         self.assertEqual([entry["message"] for entry in logs], ["earlier", "latest"])
 
-    @patch("extractor.deployment._get_service_logs_local")
-    @patch("extractor.deployment.get_gcp_project_details")
-    @patch("extractor.deployment.get_gcp_access_token")
+    @patch("extractor.gcp.deployment._get_service_logs_local")
+    @patch("extractor.gcp.deployment.get_gcp_project_details")
+    @patch("extractor.gcp.deployment.get_gcp_access_token")
     @patch("extractor.http_utils.request")
     def test_get_service_logs_gcp_failure_uses_configured_region(
         self, mock_request, mock_get_token, mock_get_details, mock_local_logs
@@ -230,9 +230,9 @@ class DeploymentFunctionsTestCase(TestCase):
 
         mock_local_logs.assert_called_once_with("worker", "test-project", "europe-west1", 50)
 
-    @patch("extractor.deployment.get_gcp_project_details")
-    @patch("extractor.deployment.get_gcp_access_token")
-    @patch("extractor.deployment._get_service_logs_local")
+    @patch("extractor.gcp.deployment.get_gcp_project_details")
+    @patch("extractor.gcp.deployment.get_gcp_access_token")
+    @patch("extractor.gcp.deployment._get_service_logs_local")
     @patch("extractor.http_utils.request", side_effect=transport_error("logging api down"))
     def test_get_service_logs_gcp_fallback_uses_configured_region(
         self, _request, mock_local, mock_get_token, mock_get_details
@@ -245,8 +245,8 @@ class DeploymentFunctionsTestCase(TestCase):
 
         mock_local.assert_called_once_with("worker", "test-project", "europe-west1", 50)
 
-    @patch("extractor.deployment.get_gcp_project_details")
-    @patch("extractor.deployment.get_gcp_access_token")
+    @patch("extractor.gcp.deployment.get_gcp_project_details")
+    @patch("extractor.gcp.deployment.get_gcp_access_token")
     @patch("subprocess.check_output")
     def test_get_service_logs_gcloud(self, mock_check_output, mock_get_token, mock_get_details):
         mock_get_details.return_value = {"project_id": "test-project", "region": "asia-southeast1"}

@@ -59,7 +59,7 @@ def _cached_gcp_console_call(name: str, fn, *args, **kwargs):
 
 def _fetch_service_logs_or_error(service_name: str):
     """Fetch the last 50 log rows for a Cloud Run service, or an error entry."""
-    from extractor.deployment import get_service_logs
+    from extractor.gcp.deployment import get_service_logs
 
     try:
         return _cached_gcp_console_call(f"svc_logs:{service_name}", get_service_logs, service_name, limit=50)
@@ -70,7 +70,7 @@ def _fetch_service_logs_or_error(service_name: str):
 def _resolve_worker_config(worker_config_default):
     """Try to load live GCP service configs; fall back to local defaults."""
 
-    from extractor.deployment import get_service_config
+    from extractor.gcp.deployment import get_service_config
 
     worker_config = worker_config_default
     gcp_active = False
@@ -110,7 +110,7 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
 
     def get(self, request: HttpRequest) -> HttpResponse:
 
-        from extractor.deployment import (
+        from extractor.gcp.deployment import (
             extract_knative_scaling,
             get_gcp_project_details,
             get_service_config,
@@ -182,7 +182,7 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
             web_logs = _fetch_service_logs_or_error(settings.WEB_SERVICE_NAME)
 
         # Check SurrealDB & downstream dependencies health status
-        from extractor.deployment import check_service_dependencies_health
+        from extractor.gcp.deployment import check_service_dependencies_health
 
         health_probes = _cached_gcp_console_call("dep_health", check_service_dependencies_health)
 
@@ -205,7 +205,7 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
 
     def post(self, request: HttpRequest) -> HttpResponse:
 
-        from extractor.deployment import (
+        from extractor.gcp.deployment import (
             check_service_dependencies_health,
             get_service_config,
             update_service_scale,
@@ -238,7 +238,7 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
         # to empty: sanitize_gcp_token would otherwise fall back to the web
         # service default and scale the wrong Cloud Run service.
         target_service = settings.WORKER_SERVICE_NAME
-        from extractor.deployment import GCP_TOKEN_RE, sanitize_gcp_token
+        from extractor.gcp.deployment import GCP_TOKEN_RE, sanitize_gcp_token
 
         if not target_service or not GCP_TOKEN_RE.match(sanitize_gcp_token(target_service, "")):
             messages.error(

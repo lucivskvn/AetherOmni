@@ -337,7 +337,7 @@ def _get_working_path_offline(doc_or_id: Any, download: bool) -> str:
 def _get_working_path_surreal(doc_or_id: Any, download: bool) -> str:
     import urllib.parse
 
-    from extractor.gcs import get_gcs_bucket
+    from extractor.gcp.gcs import get_gcs_bucket
 
     doc: DocumentRecord | dict[Any, Any] | None
     if isinstance(doc_or_id, dict):

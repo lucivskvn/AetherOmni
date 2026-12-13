@@ -9,7 +9,7 @@ from extractor.surreal import surreal_offline_store
 
 class QuizStudioTests(SimpleTestCase):
     def test_evidence_signed_url_is_generation_pinned(self):
-        with patch("extractor.gcs.generate_v4_signed_url", return_value="https://signed") as mock_sign:
+        with patch("extractor.gcp.gcs.generate_v4_signed_url", return_value="https://signed") as mock_sign:
             card = quiz_studio._build_evidence_card(
                 {"anchor_id": "a1", "gcs_uri": "gs://bucket/doc.pdf", "gcs_generation": 123, "quote": "q"}
             )
@@ -17,7 +17,7 @@ class QuizStudioTests(SimpleTestCase):
         mock_sign.assert_called_once_with("gs://bucket/doc.pdf", generation=123)
 
     def test_superseded_anchor_evidence_does_not_sign_current_generation(self):
-        with patch("extractor.gcs.generate_v4_signed_url", return_value="https://signed") as mock_sign:
+        with patch("extractor.gcp.gcs.generate_v4_signed_url", return_value="https://signed") as mock_sign:
             card = quiz_studio._build_evidence_card(
                 {
                     "anchor_id": "a2",

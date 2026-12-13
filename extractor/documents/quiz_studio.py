@@ -447,7 +447,7 @@ def _answers_match(expected: Any, submitted: Any, item_format: str) -> bool:
 
 def _generate_v4_signed_url(gcs_uri: str, generation: Any = None) -> str | None:
     """Generate a short-lived unsigned-reader URL for live Cited Review jumps."""
-    from extractor import gcs as gcs_helpers
+    from extractor.gcp import gcs as gcs_helpers
 
     return gcs_helpers.generate_v4_signed_url(gcs_uri, generation=generation)
 

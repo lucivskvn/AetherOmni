@@ -22,7 +22,7 @@ Semantic RAG cache entries and the shared expired-row purge plumbing.
 KV cache lives in ``surreal_kv``, atomic rate limiting in
 ``surreal_rate_limit``, chunk-embedding reuse lookups in
 ``surreal_documents``, and the cross-domain ``purge_all`` orchestrator in
-``data_lifecycle``. Infrastructure resolves through
+``surreal_purge``. Infrastructure resolves through
 ``extractor.surreal_db`` at call time to preserve mock.patch semantics.
 """
 

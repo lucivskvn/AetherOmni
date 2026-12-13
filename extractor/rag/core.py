@@ -574,7 +574,7 @@ def _offline_document_id_filter(document_ids):
 
 def _get_offline_uuids(user, document_ids) -> list[str] | None:
     from extractor.models import SourceDocument
-    from extractor.tenant_scope import offline_document_visibility_q
+    from extractor.surreal.tenant_scope import offline_document_visibility_q
 
     visibility_q = offline_document_visibility_q(user)
     qs = SourceDocument.objects.all() if visibility_q is None else SourceDocument.objects.filter(visibility_q)

@@ -22,7 +22,7 @@ for ``raw/`` objects: OIDC-verified webhook intake, payload unwrapping,
 source/anchor persistence via the SurrealDB facade, and budget-deferred
 re-enqueue through Cloud Tasks. Cloud Tasks *dispatch* (registry, OIDC/IP
 verification helpers) stays in ``task_handlers``; OIDC token verification
-lives in the dependency-free ``extractor.oidc`` leaf so neither module
+lives in the dependency-free ``extractor.gcp.oidc`` leaf so neither module
 imports the other.
 
 Error contract: permanent ``ValueError`` outcomes are acknowledged and
@@ -44,8 +44,8 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
+from extractor.gcp.oidc import verify_oidc_token
 from extractor.json_security import json_nesting_within_budget, loads_json_within_budget
-from extractor.oidc import verify_oidc_token
 from extractor.task_state import DIGITALIZE_GCS_OBJECT_TASK, ENV_CLOUD_TASKS_SA
 
 logger = logging.getLogger(__name__)
@@ -233,7 +233,7 @@ def _digitalize_gcs_object(payload: dict, bucket_name: str, object_name: str) ->
     # event as deferred (2xx) instead of retrying a permanently-failing delivery.
     llm_gateway.enforce_monthly_budget()
 
-    from extractor import gcs as gcs_helpers
+    from extractor.gcp import gcs as gcs_helpers
 
     access_uri = gcs_helpers.generate_v4_signed_url(meta["gcs_uri"], generation=meta["gcs_generation"])
     if not access_uri:

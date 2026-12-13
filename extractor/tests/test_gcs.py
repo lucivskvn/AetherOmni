@@ -1,11 +1,11 @@
-"""Direct unit tests for extractor.gcs bucket resolution."""
+"""Direct unit tests for extractor.gcp.gcs bucket resolution."""
 
 from unittest.mock import MagicMock, patch
 
 from django.core.exceptions import ImproperlyConfigured
 from django.test import SimpleTestCase, override_settings
 
-from extractor import gcs
+from extractor.gcp import gcs
 
 
 class GenerateSignedUrlTests(SimpleTestCase):

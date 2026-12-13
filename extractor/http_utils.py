@@ -26,7 +26,7 @@ raise ``httpx.RequestError``; callers keep their own error policy.
 
 TLS certificate verification is always enabled (the httpx default); the
 signature deliberately exposes no ``verify`` escape hatch. The Google
-metadata-server probes in ``extractor/deployment.py`` are the documented
+metadata-server probes in ``extractor/gcp/deployment.py`` are the documented
 exception and intentionally remain on ``urllib.request``.
 """
 

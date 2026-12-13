@@ -3,8 +3,8 @@ from unittest.mock import MagicMock, patch
 
 from django.test import RequestFactory, TestCase, override_settings
 
-from extractor import eventarc_gcs
 from extractor.documents import compiler
+from extractor.gcp import eventarc_gcs
 from extractor.llm import llm_stages
 from extractor.rag import core as rag
 from extractor.surreal import surreal_offline_store
@@ -213,7 +213,7 @@ class ProvenanceIngestTests(TestCase):
         with (
             patch.object(eventarc_gcs, "verify_oidc_token", return_value=True) as mock_oidc,
             patch(
-                "extractor.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"
+                "extractor.gcp.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"
             ) as mock_sign,
             patch("extractor.surreal_db.upsert_source") as mock_upsert,
             patch(
@@ -293,7 +293,7 @@ class ProvenanceIngestTests(TestCase):
 
         with (
             override_settings(DEBUG=True, GS_BUCKET_NAME="test-bucket"),
-            patch("extractor.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"),
+            patch("extractor.gcp.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"),
             patch("extractor.llm.llm_stages.extract_anchors_from_gcs_uri", return_value={"anchors": []}),
             patch("extractor.surreal_db.upsert_source", return_value={"source_id": "user1:slug1"}),
         ):
@@ -455,8 +455,8 @@ class ProvenanceIngestTests(TestCase):
         with (
             override_settings(SURREALDB_OFFLINE=True),
             patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
-            patch("extractor.eventarc_gcs._record_korda_spend") as mock_spend,
-            patch("extractor.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"),
+            patch("extractor.gcp.eventarc_gcs._record_korda_spend") as mock_spend,
+            patch("extractor.gcp.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"),
             patch(
                 "extractor.llm.llm_stages.extract_anchors_from_gcs_uri",
                 return_value={
@@ -506,9 +506,9 @@ class ProvenanceIngestTests(TestCase):
             )
             with (
                 patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
-                patch("extractor.eventarc_gcs._record_korda_spend"),
+                patch("extractor.gcp.eventarc_gcs._record_korda_spend"),
                 patch(
-                    "extractor.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"
+                    "extractor.gcp.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"
                 ) as mock_sign,
                 patch(
                     "extractor.llm.llm_stages.extract_anchors_from_gcs_uri",
@@ -529,7 +529,7 @@ class ProvenanceIngestTests(TestCase):
         """Budget exhaustion is permanent for the delivery; return 202, not a retryable 5xx."""
         import json
 
-        from extractor import eventarc_gcs
+        from extractor.gcp import eventarc_gcs
         from extractor.llm.llm_gateway import BudgetExceededException
 
         payload = json.dumps(
@@ -552,7 +552,7 @@ class ProvenanceIngestTests(TestCase):
     @override_settings(DEBUG=False)
     def test_deferred_digitalization_reenqueues_on_budget_exceeded(self):
         """A deferred digitalization task must re-arm itself while the budget is still exhausted."""
-        from extractor import eventarc_gcs
+        from extractor.gcp import eventarc_gcs
         from extractor.llm.llm_gateway import BudgetExceededException
 
         task_payload = {

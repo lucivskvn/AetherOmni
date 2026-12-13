@@ -21,11 +21,11 @@ class DeploymentControllerViewTestCase(TestCase):
         # Class-wide mocks for deployment helpers
         self.patchers = [
             patch("extractor.views.DeploymentControllerView.test_func", return_value=True),
-            patch("extractor.deployment.get_gcp_project_details"),
-            patch("extractor.deployment.get_service_config"),
-            patch("extractor.deployment.get_service_logs"),
-            patch("extractor.deployment.run_qa_checks"),
-            patch("extractor.deployment.update_service_scale"),
+            patch("extractor.gcp.deployment.get_gcp_project_details"),
+            patch("extractor.gcp.deployment.get_service_config"),
+            patch("extractor.gcp.deployment.get_service_logs"),
+            patch("extractor.gcp.deployment.run_qa_checks"),
+            patch("extractor.gcp.deployment.update_service_scale"),
         ]
         self.mocks = [p.start() for p in self.patchers]
 

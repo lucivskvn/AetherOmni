@@ -49,8 +49,8 @@ from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
 from extractor.documents.document_record import DocumentRecord
+from extractor.gcp.oidc import verify_oidc_token
 from extractor.json_security import loads_json_within_budget
-from extractor.oidc import verify_oidc_token
 from extractor.request_utils import is_ip_in_networks, parse_forwarded_for
 from extractor.task_state import (
     CANCEL_REQUESTED,
@@ -100,7 +100,7 @@ def _register():
                 # Lazy import: registry is populated after apps are ready and
                 # keeps task modules out of this module's import graph.
                 from extractor import tasks
-                from extractor.eventarc_gcs import digitalize_gcs_object_task
+                from extractor.gcp.eventarc_gcs import digitalize_gcs_object_task
                 from extractor.tasks import tasks_maintenance
 
                 _TASK_REGISTRY.update(

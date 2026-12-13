@@ -20,8 +20,9 @@ from __future__ import annotations
 from django.contrib.auth import views as auth_views
 from django.urls import path, reverse_lazy
 
-from extractor import eventarc_gcs, views
+from extractor import views
 from extractor.forms import TurnstileAuthenticationForm
+from extractor.gcp import eventarc_gcs
 from extractor.tasks import task_handlers
 from extractor.utils import ROUTE_PW_CHANGE_DONE
 

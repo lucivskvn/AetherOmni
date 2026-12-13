@@ -41,8 +41,8 @@ from typing import TYPE_CHECKING, Any, cast
 from django.conf import settings
 from google.cloud import tasks_v2
 
-from extractor.deployment import get_gcp_project_details
 from extractor.documents.document_record import DocumentRecord
+from extractor.gcp.deployment import get_gcp_project_details
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import (
     CANCEL_REQUESTED,

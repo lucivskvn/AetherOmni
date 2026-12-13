@@ -252,7 +252,7 @@ def _load_contract_sources() -> dict[str, str]:
         "surreal_schema": _read("schema.surql"),
         "sonar_autoscan": _read(".sonarcloud.properties"),
         "json_security": _read("extractor/json_security.py"),
-        "eventarc": _read("extractor/eventarc_gcs.py"),
+        "eventarc": _read("extractor/gcp/eventarc_gcs.py"),
         "tasks_source": "\n".join(_read(path) for path in task_paths),
     }
 

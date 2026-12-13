@@ -38,13 +38,13 @@ from typing import Any, TypeVar, cast
 from extractor.documents.document_record import DocumentAggregatesRecord, DocumentRecord
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline
-from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, PENDING_OPERATION
-from extractor.tenant_scope import (
+from extractor.surreal.tenant_scope import (
     anonymous_document_visibility_q,
     document_visibility_q,
     surreal_document_visibility_clause,
     surreal_public_clause,
 )
+from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, PENDING_OPERATION
 
 logger = logging.getLogger(__name__)
 

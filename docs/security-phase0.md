@@ -34,7 +34,7 @@ Cloud Tasks/Scheduler OIDC dispatch identity (both created in
 | Application queue | runtime SA | custom `kordaTasksReader` role (`cloudtasks.tasks.get` only — stale-task reaper) |
 
 The deployment controller may scale only `WORKER_SERVICE_NAME`; superuser-only,
-never substitutes the web service (enforced in `extractor/deployment.py` and
+never substitutes the web service (enforced in `extractor/gcp/deployment.py` and
 contract-checked).
 
 ## 2. GCS bucket posture

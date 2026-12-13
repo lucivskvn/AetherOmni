@@ -624,7 +624,7 @@ class DashboardReliabilityTests(TestCase):
         self.assertEqual(response.status_code, 503)
         self.assertNotIn("Queue endpoint unavailable", response.json()["error"])
 
-    @patch("extractor.deployment.update_service_scale")
+    @patch("extractor.gcp.deployment.update_service_scale")
     def test_staff_cannot_change_scaling(self, scale):
         self.user.is_superuser = False
         self.user.save(update_fields=["is_superuser"])
@@ -633,8 +633,8 @@ class DashboardReliabilityTests(TestCase):
         scale.assert_not_called()
 
     @override_settings(WORKER_SERVICE_NAME="configured-worker")
-    @patch("extractor.deployment.update_service_scale")
-    @patch("extractor.deployment.get_service_config", side_effect=RuntimeError("Worker unavailable"))
+    @patch("extractor.gcp.deployment.update_service_scale")
+    @patch("extractor.gcp.deployment.get_service_config", side_effect=RuntimeError("Worker unavailable"))
     def test_worker_lookup_failure_never_scales_web(self, config, scale):
         response = self.client.post(reverse("deployment_controller"), {"mode": "hibernate"})
         self.assertEqual(response.status_code, 302)
@@ -643,10 +643,11 @@ class DashboardReliabilityTests(TestCase):
 
     @override_settings(SURREALDB_OFFLINE=False)
     @patch(
-        "extractor.deployment.check_service_dependencies_health", return_value={"surrealdb": False, "supabase": True}
+        "extractor.gcp.deployment.check_service_dependencies_health",
+        return_value={"surrealdb": False, "supabase": True},
     )
-    @patch("extractor.deployment.get_service_config", return_value={"spec": {}})
-    @patch("extractor.deployment.update_service_scale")
+    @patch("extractor.gcp.deployment.get_service_config", return_value={"spec": {}})
+    @patch("extractor.gcp.deployment.update_service_scale")
     @patch("extractor.surreal_db.get_system_settings", return_value={})
     def test_deployment_controller_preflight_warns_when_surreal_offline(self, _settings, scale, _config, probe):
         session = self.client.session
