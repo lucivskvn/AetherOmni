@@ -15,12 +15,13 @@ class PurgeAllOfflineTests(TestCase):
     def test_offline_clears_orm_and_store(self, mock_clear, _mock_offline):
         from extractor.models import SourceDocument
 
-        doc = SourceDocument.objects.create(
-            original_filename="purge_me.pdf",
-            file_hash="purgehash001",
-            title="Purge Me",
-            status="COMPLETED",
-        )
+        for filename, file_hash in (("purge_me.pdf", "purgehash001"), ("purge_me_too.pdf", "purgehash002")):
+            SourceDocument.objects.create(
+                original_filename=filename,
+                file_hash=file_hash,
+                title="Purge Me",
+                status="COMPLETED",
+            )
         surreal_purge.purge_all()
         self.assertEqual(SourceDocument.objects.count(), 0)
         mock_clear.assert_called_once_with()
