@@ -26,18 +26,16 @@ from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 from django.db.models import Q
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect
-from django.utils import timezone
 from django.views import View
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
+from extractor.documents.document_lifecycle import requeue_document_for_reprocessing
 from extractor.models import AuditAction, DocumentStatus
 from extractor.request_utils import get_client_ip, is_staff_or_admin, is_superuser_only
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import (
-    CANCEL_REQUESTED,
     IN_FLIGHT_STATUSES,
-    PENDING_OPERATION,
     PROCESS_DOCUMENT_TASK,
     REEMBED_DOCUMENT_TASK,
 )
@@ -162,37 +160,16 @@ def _restart_single_document(doc, request, cloud_tasks):
     if status not in [DocumentStatus.PENDING, DocumentStatus.FAILED, DocumentStatus.COMPLETED]:
         return False
 
-    # A doc marked pending_operation="reembed" carries unsaved user edits in
-    # refined_markdown; routing it through full re-extraction would silently
-    # destroy them (AUD-355). Keep the marker and re-enqueue only the re-embed.
-    pending_reembed = (doc.get(PENDING_OPERATION) or "") == "reembed"
-
-    # Spend fields are intentionally not reset: cost_usd/tokens record
-    # already-incurred spend and zeroing them would erase it from budget
-    # accounting (AUD-311). The worker accumulates the new run's cost on top.
-    # CAS on the non-active statuses admitted above so a doc that entered
-    # processing between the read and this write is not clobbered (AUD-433).
-    doc_ref = surreal_db.update_document_cas(
-        doc_uuid,
-        {
-            "status": DocumentStatus.PENDING,
-            PENDING_OPERATION: "reembed" if pending_reembed else "",
-            "retry_count": retry_cnt + 1 if status == DocumentStatus.FAILED else retry_cnt,
-            "error_message": "",
-            CANCEL_REQUESTED: False,
-            "updated_at": view_common.format_datetime(timezone.now()),
-        },
-        allowed_statuses=[DocumentStatus.PENDING, DocumentStatus.FAILED, DocumentStatus.COMPLETED],
-        # A save that lands between the read and this write flips the doc to
-        # PENDING with pending_operation="reembed"; matching only on status
-        # would clobber that marker and queue full re-extraction over the
-        # user's edits. Require the marker to be unchanged too.
-        allowed_pending_operations=[doc.get(PENDING_OPERATION) or ""],
-    )
-    if doc_ref is None:
+    # The CAS write, pending-reembed preservation, and retry-count policy
+    # live in document_lifecycle so this path cannot diverge from the single
+    # retry view (AUD-355/AUD-433). Spend fields are not reset (AUD-311);
+    # retry_count resets on a manual restart and increments on FAILED retry.
+    is_restart = status in (DocumentStatus.COMPLETED, DocumentStatus.PENDING)
+    outcome = requeue_document_for_reprocessing(doc_uuid, doc, retry_count=retry_cnt, is_restart=is_restart)
+    if outcome is None:
         return False
 
-    _enqueue_restarted_document(doc, doc_uuid, cloud_tasks, reembed_only=pending_reembed)
+    _enqueue_restarted_document(doc, doc_uuid, cloud_tasks, reembed_only=outcome.reembed_only)
     # Reprocessing may change refined content; drop cached answers derived
     # from the previous pipeline output for this document's owner.
     view_common.invalidate_doc_rag_caches(

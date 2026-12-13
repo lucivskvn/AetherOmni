@@ -26,11 +26,10 @@ from django.shortcuts import redirect
 from django.views import View
 
 import extractor.views.view_common as view_common
-from extractor import surreal_db
+from extractor.documents.document_lifecycle import requeue_document_for_reprocessing
 from extractor.models import AuditAction, DocumentStatus
 from extractor.task_state import (
     CANCEL_REQUESTED,
-    PENDING_OPERATION,
     PROCESS_DOCUMENT_TASK,
     REEMBED_DOCUMENT_TASK,
 )
@@ -127,33 +126,20 @@ class DocumentRetryView(LoginRequiredMixin, View):
         )
 
     def _apply_retry_requeue(self, request, doc_uuid, raw_doc, doc, users_map, is_ajax, is_restart, retry_cnt):
-        # Preserve a pending re-embed marker: clearing it and running full
-        # re-extraction would overwrite the user's refined_markdown edits
-        # (AUD-355). Re-enqueue only the re-embed in that case.
-        pending_reembed = (raw_doc.get(PENDING_OPERATION) or "") == "reembed"
-
-        # Spend fields are not reset — see _restart_single_document (AUD-311).
-        # CAS on non-active statuses so a concurrent transition between the
-        # permission/status read and this write cannot be clobbered (AUD-433).
-        doc_ref = surreal_db.update_document_cas(
-            doc_uuid,
-            {
-                "status": DocumentStatus.PENDING,
-                PENDING_OPERATION: "reembed" if pending_reembed else "",
-                "error_message": "",
-                "retry_count": 0 if is_restart else retry_cnt + 1,
-                CANCEL_REQUESTED: False,
-            },
-            allowed_statuses=[DocumentStatus.PENDING, DocumentStatus.FAILED, DocumentStatus.COMPLETED],
-            allowed_pending_operations=[(raw_doc.get(PENDING_OPERATION) or "")],
+        # The CAS write, pending-reembed preservation, and retry-count policy
+        # live in document_lifecycle so the bulk restart path cannot diverge
+        # (AUD-355/AUD-433). Spend fields are not reset (AUD-311).
+        outcome = requeue_document_for_reprocessing(
+            doc_uuid, raw_doc, retry_count=retry_cnt, is_restart=bool(is_restart)
         )
-        if doc_ref is None:
+        if outcome is None:
             return view_common.error_redirect_response(
                 request, "Document changed state while retrying. Refresh and try again.", status=409, is_ajax=is_ajax
             )
+        doc_ref = outcome.doc_ref
         doc_wrapped = view_common.wrap_surreal_doc(doc_ref, users_map)
 
-        self._requeue_document_task(doc_wrapped, doc_uuid, request, reembed_only=pending_reembed)
+        self._requeue_document_task(doc_wrapped, doc_uuid, request, reembed_only=outcome.reembed_only)
         broadcast_status_change(str(doc_uuid), DocumentStatus.PENDING, owner_id=view_common.doc_owner_id(doc_ref))
 
         if is_ajax:
