@@ -285,7 +285,6 @@ from extractor.llm.llm_transport import (  # noqa: F401
     _RegionStreamFailed,
     _stream_gemini_direct,
     _stream_vertex_region,
-    _StreamTruncatedError,
     _try_ai_studio_fallback,
     _try_direct_gemini_models,
     _try_stream_ai_studio,

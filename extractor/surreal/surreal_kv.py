@@ -53,7 +53,10 @@ def kv_cache_get(key: str) -> Any | None:
                     return json.loads(val_data)
                 return val_data
             except ValueError:
-                return val_data
+                # A corrupt or legacy non-JSON entry must read as a clean
+                # miss: returning the raw string leaks a wrong-typed value
+                # that truthiness checks treat as a hit (e.g. exchange rates).
+                logger.debug("[KV Cache] Discarding unparseable cache_value for key %s", key)
     return None
 
 
