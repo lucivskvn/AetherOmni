@@ -196,21 +196,25 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
         self.assertEqual(retry["version"], 2)
         self.assertEqual(
             surreal_db.create_anchors_with_provenance(
-                source_id="u1:b",
-                doc_slug="shared",
-                owner_id="u1",
-                version=2,
-                anchors=[{"quote": "stale slug version"}],
+                surreal_db.AnchorBatchWrite(
+                    source_id="u1:b",
+                    doc_slug="shared",
+                    owner_id="u1",
+                    version=2,
+                    anchors=[{"quote": "stale slug version"}],
+                )
             ),
             0,
         )
         self.assertEqual(
             surreal_db.create_anchors_with_provenance(
-                source_id="u1:a",
-                doc_slug="shared",
-                owner_id="u1",
-                version=3,
-                anchors=[{"quote": "current slug version"}],
+                surreal_db.AnchorBatchWrite(
+                    source_id="u1:a",
+                    doc_slug="shared",
+                    owner_id="u1",
+                    version=3,
+                    anchors=[{"quote": "current slug version"}],
+                )
             ),
             1,
         )
@@ -230,11 +234,13 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
             )
         )
         first = surreal_db.create_anchors_with_provenance(
-            source_id="u1:doc",
-            doc_slug="doc",
-            owner_id="u1",
-            version=1,
-            anchors=[{"quote": "old quote"}],
+            surreal_db.AnchorBatchWrite(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                version=1,
+                anchors=[{"quote": "old quote"}],
+            )
         )
         surreal_db.upsert_source(
             surreal_db.SourceUpsert(
@@ -249,22 +255,26 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
             )
         )
         second = surreal_db.create_anchors_with_provenance(
-            source_id="u1:doc",
-            doc_slug="doc",
-            owner_id="u1",
-            version=2,
-            anchors=[{"quote": "new quote"}],
+            surreal_db.AnchorBatchWrite(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                version=2,
+                anchors=[{"quote": "new quote"}],
+            )
         )
         self.assertEqual((first, second), (1, 1))
         self.assertEqual(surreal_offline_store.offline_korda_anchors["u1:doc:v1:0"]["status"], "superseded")
         self.assertEqual(surreal_offline_store.offline_korda_anchors["u1:doc:v2:0"]["status"], "active")
 
         stale = surreal_db.create_anchors_with_provenance(
-            source_id="u1:doc",
-            doc_slug="doc",
-            owner_id="u1",
-            version=1,
-            anchors=[{"quote": "stale retry"}],
+            surreal_db.AnchorBatchWrite(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                version=1,
+                anchors=[{"quote": "stale retry"}],
+            )
         )
         self.assertEqual(stale, 0)
         self.assertEqual(surreal_offline_store.offline_korda_anchors["u1:doc:v1:0"]["status"], "superseded")
@@ -305,11 +315,13 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
             )
         )
         surreal_db.create_anchors_with_provenance(
-            source_id="u1:doc",
-            doc_slug="doc",
-            owner_id="u1",
-            version=1,
-            anchors=[{"anchor_id": "anc-1", "quote": "verbatim", "page_num": 1}],
+            surreal_db.AnchorBatchWrite(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                version=1,
+                anchors=[{"anchor_id": "anc-1", "quote": "verbatim", "page_num": 1}],
+            )
         )
         # Foreign owner's anchor must not ground a verified crystal.
         foreign = surreal_db.CrystalGrounding(
@@ -478,11 +490,13 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
             )
         )
         surreal_db.create_anchors_with_provenance(
-            source_id="u1:doc",
-            doc_slug="doc",
-            owner_id="u1",
-            version=1,
-            anchors=[{"anchor_id": "anc-1", "quote": "q", "page_num": 2}],
+            surreal_db.AnchorBatchWrite(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                version=1,
+                anchors=[{"anchor_id": "anc-1", "quote": "q", "page_num": 2}],
+            )
         )
         anchors = surreal_db.get_anchors_by_ids(["u1:doc:anc-1"], "u1")
         self.assertIn("u1:doc:anc-1", anchors)

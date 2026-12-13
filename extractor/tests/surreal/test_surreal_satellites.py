@@ -361,11 +361,13 @@ class UncheckedWriteResultTests(SimpleTestCase):
 
         with patch("extractor.surreal_db.execute_write_transaction", side_effect=fake_txn):
             count = surreal_provenance_anchors.create_anchors_with_provenance(
-                source_id="src-1",
-                doc_slug="slug",
-                owner_id="owner",
-                version=1,
-                anchors=[{"quote": "q"}],
+                surreal_provenance_anchors.AnchorBatchWrite(
+                    source_id="src-1",
+                    doc_slug="slug",
+                    owner_id="owner",
+                    version=1,
+                    anchors=[{"quote": "q"}],
+                )
             )
         self.assertEqual(count, 1)
         self.assertIn("IF $source_current", captured["sql"])

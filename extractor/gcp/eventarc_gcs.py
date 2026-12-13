@@ -273,11 +273,13 @@ def _digitalize_gcs_object(payload: dict, bucket_name: str, object_name: str) ->
     anchors_created = 0
     if anchors:
         anchors_created = surreal_db.create_anchors_with_provenance(
-            source_id=meta["source_id"],
-            doc_slug=meta["doc_slug"],
-            owner_id=meta["owner_id"],
-            version=persisted_version,
-            anchors=anchors,
+            surreal_db.AnchorBatchWrite(
+                source_id=meta["source_id"],
+                doc_slug=meta["doc_slug"],
+                owner_id=meta["owner_id"],
+                version=persisted_version,
+                anchors=anchors,
+            )
         )
 
     logger.info(

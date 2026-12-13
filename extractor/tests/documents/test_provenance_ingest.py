@@ -350,10 +350,12 @@ class ProvenanceIngestTests(TestCase):
                 )
             )
             surreal_db.create_anchors_with_provenance(
-                source_id="42:guide",
-                doc_slug="guide",
-                owner_id="42",
-                anchors=[{"anchor_id": "a1", "quote": "Zero-copy GCS URI extraction", "page_num": 2}],
+                surreal_db.AnchorBatchWrite(
+                    source_id="42:guide",
+                    doc_slug="guide",
+                    owner_id="42",
+                    anchors=[{"anchor_id": "a1", "quote": "Zero-copy GCS URI extraction", "page_num": 2}],
+                )
             )
             with patch.object(view_common, "enforce_distributed_rate_limit", return_value=True):
                 req_lib = rf.post(

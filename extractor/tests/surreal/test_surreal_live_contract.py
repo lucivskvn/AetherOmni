@@ -268,21 +268,25 @@ class SurrealLiveContractTests(SimpleTestCase):
         self.assertEqual(retry["version"], 2)
         self.assertEqual(
             sdb.create_anchors_with_provenance(
-                source_id=f"{self.owner_a}:b",
-                doc_slug=slug,
-                owner_id=self.owner_a,
-                version=2,
-                anchors=[{"quote": "stale slug version"}],
+                sdb.AnchorBatchWrite(
+                    source_id=f"{self.owner_a}:b",
+                    doc_slug=slug,
+                    owner_id=self.owner_a,
+                    version=2,
+                    anchors=[{"quote": "stale slug version"}],
+                )
             ),
             0,
         )
         self.assertEqual(
             sdb.create_anchors_with_provenance(
-                source_id=f"{self.owner_a}:a",
-                doc_slug=slug,
-                owner_id=self.owner_a,
-                version=3,
-                anchors=[{"quote": "current slug version"}],
+                sdb.AnchorBatchWrite(
+                    source_id=f"{self.owner_a}:a",
+                    doc_slug=slug,
+                    owner_id=self.owner_a,
+                    version=3,
+                    anchors=[{"quote": "current slug version"}],
+                )
             ),
             1,
         )
@@ -345,11 +349,13 @@ class SurrealLiveContractTests(SimpleTestCase):
 
         def write_batch(_index: int) -> int:
             return sdb.create_anchors_with_provenance(
-                source_id=source_id,
-                doc_slug=doc_slug,
-                owner_id=self.owner_a,
-                version=1,
-                anchors=anchors,
+                sdb.AnchorBatchWrite(
+                    source_id=source_id,
+                    doc_slug=doc_slug,
+                    owner_id=self.owner_a,
+                    version=1,
+                    anchors=anchors,
+                )
             )
 
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -377,11 +383,13 @@ class SurrealLiveContractTests(SimpleTestCase):
         sdb.upsert_source(sdb.SourceUpsert(**base, sha256="sha-v1", version=1))
         self.assertEqual(
             sdb.create_anchors_with_provenance(
-                source_id=source_id,
-                doc_slug=doc_slug,
-                owner_id=self.owner_a,
-                version=1,
-                anchors=[{"anchor_id": "initial", "quote": "initial quote"}],
+                sdb.AnchorBatchWrite(
+                    source_id=source_id,
+                    doc_slug=doc_slug,
+                    owner_id=self.owner_a,
+                    version=1,
+                    anchors=[{"anchor_id": "initial", "quote": "initial quote"}],
+                )
             ),
             1,
         )
@@ -390,11 +398,13 @@ class SurrealLiveContractTests(SimpleTestCase):
         def write_batch(item: tuple[int, int]) -> int:
             version, index = item
             return sdb.create_anchors_with_provenance(
-                source_id=source_id,
-                doc_slug=doc_slug,
-                owner_id=self.owner_a,
-                version=version,
-                anchors=[{"anchor_id": f"mixed-{version}-{index}", "quote": f"quote {version}-{index}"}],
+                sdb.AnchorBatchWrite(
+                    source_id=source_id,
+                    doc_slug=doc_slug,
+                    owner_id=self.owner_a,
+                    version=version,
+                    anchors=[{"anchor_id": f"mixed-{version}-{index}", "quote": f"quote {version}-{index}"}],
+                )
             )
 
         tasks = [(1, 0), (2, 0), (1, 1), (2, 1), (2, 2), (1, 2)]
@@ -430,11 +440,13 @@ class SurrealLiveContractTests(SimpleTestCase):
         )
         self.assertEqual(
             sdb.create_anchors_with_provenance(
-                source_id=source_id,
-                doc_slug=doc_slug,
-                owner_id=self.owner_a,
-                version=1,
-                anchors=[{"quote": "old quote"}],
+                sdb.AnchorBatchWrite(
+                    source_id=source_id,
+                    doc_slug=doc_slug,
+                    owner_id=self.owner_a,
+                    version=1,
+                    anchors=[{"quote": "old quote"}],
+                )
             ),
             1,
         )
@@ -449,11 +461,13 @@ class SurrealLiveContractTests(SimpleTestCase):
         )
         self.assertEqual(
             sdb.create_anchors_with_provenance(
-                source_id=source_id,
-                doc_slug=doc_slug,
-                owner_id=self.owner_a,
-                version=1,
-                anchors=[{"quote": "old quote"}],
+                sdb.AnchorBatchWrite(
+                    source_id=source_id,
+                    doc_slug=doc_slug,
+                    owner_id=self.owner_a,
+                    version=1,
+                    anchors=[{"quote": "old quote"}],
+                )
             ),
             1,
         )
@@ -482,21 +496,25 @@ class SurrealLiveContractTests(SimpleTestCase):
         self.assertEqual(updated_source_rows, initial_source_rows)
         self.assertEqual(
             sdb.create_anchors_with_provenance(
-                source_id=source_id,
-                doc_slug=doc_slug,
-                owner_id=self.owner_a,
-                version=2,
-                anchors=[{"quote": "new quote"}],
+                sdb.AnchorBatchWrite(
+                    source_id=source_id,
+                    doc_slug=doc_slug,
+                    owner_id=self.owner_a,
+                    version=2,
+                    anchors=[{"quote": "new quote"}],
+                )
             ),
             1,
         )
         self.assertEqual(
             sdb.create_anchors_with_provenance(
-                source_id=source_id,
-                doc_slug=doc_slug,
-                owner_id=self.owner_a,
-                version=1,
-                anchors=[{"quote": "stale retry"}],
+                sdb.AnchorBatchWrite(
+                    source_id=source_id,
+                    doc_slug=doc_slug,
+                    owner_id=self.owner_a,
+                    version=1,
+                    anchors=[{"quote": "stale retry"}],
+                )
             ),
             0,
         )

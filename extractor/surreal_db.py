@@ -841,6 +841,7 @@ from extractor.surreal.surreal_memory import (  # noqa: F401
     search_user_memories,
 )
 from extractor.surreal.surreal_provenance_anchors import (  # noqa: F401
+    AnchorBatchWrite,
     create_anchors_with_provenance,
     search_anchors_hybrid,
 )

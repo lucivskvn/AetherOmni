@@ -28,6 +28,7 @@ preserve mock.patch semantics.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any, cast
 
 from extractor.documents.document_record import AnchorRecord
@@ -35,6 +36,21 @@ from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline
 
 _ANCHOR_ID_SAFE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,200}$")
+
+
+@dataclass(frozen=True)
+class AnchorBatchWrite:
+    """Payload for create_anchors_with_provenance: one anchor batch plus its provenance scope.
+
+    Groups the same owner/doc_slug/version identity fields SourceUpsert carries
+    so the provenance persistence family is uniformly object-in.
+    """
+
+    source_id: str
+    doc_slug: str
+    owner_id: str
+    anchors: list[dict[str, Any]]
+    version: int = 1
 
 
 def _resolve_anchor_id(source_id: str, ver: int, idx: int, raw: Any, seen_ids: set[str]) -> str:
@@ -131,25 +147,18 @@ def _persist_offline_anchors(
     return len(payload_anchors)
 
 
-def create_anchors_with_provenance(
-    *,
-    source_id: str,
-    doc_slug: str,
-    owner_id: str,
-    version: int = 1,
-    anchors: list[dict[str, Any]],
-) -> int:
+def create_anchors_with_provenance(batch: AnchorBatchWrite) -> int:
     """Persist verbatim anchors and RELATE anchored_in edges inside a batched SurrealDB transaction."""
     from extractor import surreal_db
 
-    if not anchors:
+    if not batch.anchors:
         return 0
 
-    ver = max(1, int(version))
-    payload_anchors = _build_anchor_payloads(source_id, ver, anchors)
+    ver = max(1, int(batch.version))
+    payload_anchors = _build_anchor_payloads(batch.source_id, ver, batch.anchors)
 
     if is_offline():
-        return _persist_offline_anchors(source_id, doc_slug, owner_id, ver, payload_anchors)
+        return _persist_offline_anchors(batch.source_id, batch.doc_slug, batch.owner_id, ver, payload_anchors)
 
     sql = """
     BEGIN TRANSACTION;
@@ -210,9 +219,9 @@ def create_anchors_with_provenance(
     res = surreal_db.execute_write_transaction(
         sql,
         {
-            "source_id": source_id,
-            "doc_slug": doc_slug,
-            "owner_id": str(owner_id),
+            "source_id": batch.source_id,
+            "doc_slug": batch.doc_slug,
+            "owner_id": str(batch.owner_id),
             "version": ver,
             "anchors": payload_anchors,
         },
