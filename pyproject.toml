@@ -42,7 +42,7 @@ dev = [
 # `pip install 'korda[parsers]'`.
 parsers = [
     "openpyxl>=3.1.5",
-    "pymupdf>=1.24.0",
+    "pymupdf>=1.24.0,<2",
     "pypdf>=5.0.0",
 ]
 
@@ -140,6 +140,7 @@ include = [
     "core/*",
     "extractor/*.py",
     "extractor/*/*.py",
+    "extractor/*/*/*.py",
 ]
 omit = [
     "*/tests/*",
