@@ -21,7 +21,6 @@ from extractor.surreal import surreal_documents
 from extractor.tasks import cloud_tasks, task_handlers
 from extractor.tasks.stage_results import Stage1Result
 from extractor.views import (
-    DocumentDeleteView,
     DocumentRAGSearchView,
     SFTDatasetPreviewView,
 )
@@ -634,7 +633,7 @@ class DashboardReliabilityTests(TestCase):
         )
         self.assertIsNone(_find_existing_doc_by_hash("same-private-hash", str(self.user.id)))
 
-    @patch("extractor.views.DocumentDeleteView._purge_physical_file", side_effect=RuntimeError("Storage unavailable"))
+    @patch("extractor.documents.document_teardown.purge_document_blob", side_effect=RuntimeError("Storage unavailable"))
     def test_failed_file_delete_retains_document(self, _purge):
         doc = SourceDocument.objects.create(original_filename="keep.txt", status="COMPLETED", uploaded_by=self.user)
         response = self.client.post(reverse("delete_document", args=[doc.uuid]), HTTP_X_REQUESTED_WITH="XMLHttpRequest")
@@ -835,8 +834,9 @@ class DurableDeliveryTests(SimpleTestCase):
 
     @patch("django.core.files.storage.default_storage.exists", side_effect=OSError("Storage down"))
     def test_storage_errors_propagate_to_delete_view(self, _exists):
-        with self.assertRaisesRegex(RuntimeError, "retained"):
-            DocumentDeleteView._purge_physical_file("stored.txt", "hash", 0)
+        from extractor.documents import document_teardown
+
+        self.assertFalse(document_teardown.purge_document_blob("stored.txt", file_hash="hash", shared_references=0))
 
     @override_settings(DEBUG=True)
     def test_task_payload_must_be_an_object(self):

@@ -293,7 +293,7 @@ def _persist_document_task(task_name: str, payload: TaskPayload) -> None:
         raise RuntimeError("Could not persist the task identity; dispatch was not attempted.")
 
 
-def cancel_document_task(doc_uuid: str, document: Mapping[str, Any]) -> DocumentRecord:
+def cancel_document_task(doc_uuid: str, document: Mapping[str, Any] | None = None) -> DocumentRecord:
     """Persist cancellation before deleting queued work; retain identity on failure.
 
     Returns the effective post-cancel document. The status write is guarded,
@@ -304,6 +304,8 @@ def cancel_document_task(doc_uuid: str, document: Mapping[str, Any]) -> Document
 
     from extractor import surreal_db
     from extractor.models import DocumentStatus
+
+    document = document or {}
 
     # Status-guarded write: if a worker reached a terminal state between the
     # caller's snapshot and this write, do not flap a COMPLETED document back

@@ -30,12 +30,12 @@ from django.views import View
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
+from extractor.documents import document_teardown
 from extractor.documents.document_lifecycle import requeue_document_for_reprocessing
 from extractor.models import AuditAction, DocumentStatus
 from extractor.request_utils import get_client_ip, is_staff_or_admin, is_superuser_only
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import (
-    IN_FLIGHT_STATUSES,
     PROCESS_DOCUMENT_TASK,
     REEMBED_DOCUMENT_TASK,
 )
@@ -216,17 +216,6 @@ def _handle_bulk_restart(request, document_ids):
         messages.warning(request, f"{failed_count} documents could not be re-enqueued.")
 
 
-def _cleanup_file_storage(file_rel_path, shared_references: int, default_storage) -> None:
-    if shared_references == 0:
-        try:
-            path_str = str(file_rel_path or "").strip()
-            if path_str and default_storage.exists(path_str):
-                default_storage.delete(path_str)
-        except Exception as e:
-            logger.warning("[Bulk Delete] Failed to physically delete file: %s", e)
-            raise RuntimeError("Stored file could not be deleted. The document was retained; retry deletion.") from e
-
-
 def _abort_inflight_processing(doc, doc_uuid, *, document=None) -> None:
     """Cancel queued work and broadcast FAILED for an in-flight document.
 
@@ -237,23 +226,14 @@ def _abort_inflight_processing(doc, doc_uuid, *, document=None) -> None:
     record is being destroyed either way and late worker writes are fenced on
     document existence, so one bad abort must not fail a batch or a RESET.
     """
-    if view_common.doc_field(doc, "status") not in IN_FLIGHT_STATUSES:
-        return
-    try:
-        from extractor.tasks.cloud_tasks import abort_inflight_document
-
-        abort_inflight_document(
-            doc_uuid,
-            document,
-            owner_id=view_common.doc_owner_id(doc),
-            db=surreal_db,
-        )
-    except Exception as abort_err:
-        logger.warning("Could not cancel in-flight document %s before deletion: %s", doc_uuid, abort_err)
-
-
-def _delete_db_record(doc, doc_uuid) -> None:
-    surreal_db.delete_document_with_mirror(doc, doc_uuid)
+    document_teardown.abort_inflight_for_delete(
+        doc_uuid,
+        view_common.doc_field(doc, "status"),
+        owner_id=view_common.doc_owner_id(doc),
+        document=document,
+        db=surreal_db,
+        log_prefix="[Bulk Delete]",
+    )
 
 
 def _doc_storage_path(doc) -> str | None:
@@ -262,32 +242,27 @@ def _doc_storage_path(doc) -> str | None:
     return path or None
 
 
-def _sweep_bulk_orphaned_path(file_path, default_storage) -> None:
-    """Re-count path references after the record delete; a concurrent same-path
-    delete may have left the blob with zero referrers. Best-effort: the
-    document record is already gone, so failures are logged, not raised."""
-    try:
-        if surreal_db.count_documents_by_file_path([file_path]).get(file_path, 0) == 0:
-            _cleanup_file_storage(file_path, 0, default_storage)
-    except Exception:
-        logger.warning("[Bulk Delete] Post-delete orphan sweep failed for path %s.", file_path, exc_info=True)
-
-
 def _delete_single_document(doc, path_ref_counts, request, default_storage, skipped_paths):
     file_path = _doc_storage_path(doc)
     orig_name = getattr(doc, "original_filename", "Unknown")
     doc_uuid = view_common.extract_clean_doc_uuid(doc)
 
     total_refs = path_ref_counts.get(file_path, 0)
-    shared_references = max(0, total_refs - 1)
+    shared_references = document_teardown.shared_references(total_refs)
 
     _abort_inflight_processing(doc, doc_uuid)
-    _cleanup_file_storage(file_path, shared_references, default_storage)
+    if not document_teardown.purge_document_blob(
+        file_path or "",
+        shared_references=shared_references,
+        storage=default_storage,
+        log_prefix="[Bulk Delete]",
+    ):
+        raise RuntimeError("Stored file could not be deleted. The document was retained; retry deletion.")
 
     if file_path in path_ref_counts:
         path_ref_counts[file_path] = shared_references
 
-    _delete_db_record(doc, doc_uuid)
+    document_teardown.delete_document_record(doc_uuid, doc=doc)
 
     # Physical delete was skipped while siblings still referenced the path;
     # record the candidate so _handle_bulk_delete can re-count once per path
@@ -303,7 +278,7 @@ def _delete_single_document(doc, path_ref_counts, request, default_storage, skip
     )
 
     if doc_uuid:
-        broadcast_status_change(str(doc_uuid), "DELETED", owner_id=view_common.doc_owner_id(doc))
+        document_teardown.broadcast_document_deleted(doc_uuid, owner_id=view_common.doc_owner_id(doc))
 
 
 def _get_offline_docs_for_delete(request, document_ids):
@@ -387,7 +362,7 @@ def _handle_bulk_delete(request, document_ids):
             )
 
     for file_path in skipped_paths:
-        _sweep_bulk_orphaned_path(file_path, default_storage)
+        document_teardown.sweep_orphaned_blob(file_path, storage=default_storage, log_prefix="[Bulk Delete]")
 
     if failed_count:
         messages.warning(request, f"Deleted {deleted_count} documents; {failed_count} could not be removed.")

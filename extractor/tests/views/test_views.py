@@ -151,34 +151,38 @@ class ViewsTestCase(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(SourceDocument.objects.filter(id=doc_to_delete.pk).count(), 0)
 
-    @patch("extractor.views.view_documents.DocumentDeleteView._purge_physical_file")
+    @patch("extractor.documents.document_teardown.purge_document_blob")
     @patch("extractor.surreal_db.count_documents_by_file_path")
     def test_delete_orphan_sweep_removes_blob_when_last_ref_gone(self, mock_count, mock_purge):
         """A concurrent same-path delete can leave the blob with zero referrers
         after our record is gone; the post-delete recount must purge it."""
-        from extractor.views.view_documents import DocumentDeleteView
+        from extractor.documents import document_teardown
 
         mock_count.return_value = {"uploads/x.pdf": 0}
-        DocumentDeleteView._purge_orphaned_file_if_unreferenced("uploads/x.pdf", "hash-orphan")
-        mock_purge.assert_called_once_with("uploads/x.pdf", "hash-orphan", 0)
+        document_teardown.sweep_orphaned_blob("uploads/x.pdf", file_hash="hash-orphan")
+        mock_purge.assert_called_once()
+        args, kwargs = mock_purge.call_args
+        self.assertEqual(args[0], "uploads/x.pdf")
+        self.assertEqual(kwargs["file_hash"], "hash-orphan")
+        self.assertEqual(kwargs["shared_references"], 0)
 
-    @patch("extractor.views.view_documents.DocumentDeleteView._purge_physical_file")
+    @patch("extractor.documents.document_teardown.purge_document_blob")
     @patch("extractor.surreal_db.count_documents_by_file_path")
     def test_delete_orphan_sweep_keeps_blob_while_referenced(self, mock_count, mock_purge):
-        from extractor.views.view_documents import DocumentDeleteView
+        from extractor.documents import document_teardown
 
         mock_count.return_value = {"uploads/x.pdf": 2}
-        DocumentDeleteView._purge_orphaned_file_if_unreferenced("uploads/x.pdf", "hash-kept")
+        document_teardown.sweep_orphaned_blob("uploads/x.pdf", file_hash="hash-kept")
         mock_purge.assert_not_called()
 
-    @patch("extractor.views.view_documents.DocumentDeleteView._purge_physical_file")
+    @patch("extractor.documents.document_teardown.purge_document_blob")
     @patch("extractor.surreal_db.count_documents_by_file_path")
     def test_delete_orphan_sweep_swallows_errors(self, mock_count, mock_purge):
         """The record delete already succeeded; sweep failures must not surface."""
-        from extractor.views.view_documents import DocumentDeleteView
+        from extractor.documents import document_teardown
 
         mock_count.side_effect = RuntimeError("surreal down")
-        DocumentDeleteView._purge_orphaned_file_if_unreferenced("uploads/x.pdf", "hash-x")
+        document_teardown.sweep_orphaned_blob("uploads/x.pdf", file_hash="hash-x")
         mock_purge.assert_not_called()
 
     @override_settings(SURREALDB_OFFLINE=True)

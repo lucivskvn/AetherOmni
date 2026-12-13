@@ -270,6 +270,28 @@ def _extract_meta_dict(meta, default_title, default_author, default_lang, defaul
     }
 
 
+def parse_yaml_mapping(raw: str) -> dict[str, Any] | None:
+    """Parse a YAML block into a lowercase-keyed mapping.
+
+    Tries ``yaml.safe_load`` on the raw block first, then once through
+    ``sanitize_yaml_block``. Returns the normalized dict, or None when
+    neither attempt produces a mapping.
+    """
+    import yaml
+
+    for attempt, block in enumerate((raw, sanitize_yaml_block(raw))):
+        try:
+            meta_raw = yaml.safe_load(block)
+        except Exception as exc:
+            if attempt == 0:
+                logger.debug("[YAML] raw block failed to parse, retrying sanitized: %s", exc)
+            continue
+        if isinstance(meta_raw, dict):
+            return {str(k).strip().lower(): v for k, v in meta_raw.items()}
+        return None
+    return None
+
+
 def parse_yaml_metadata(
     yaml_metadata_block: str,
     default_title: str | None,
@@ -278,8 +300,6 @@ def parse_yaml_metadata(
     default_doc_type: str | None,
 ) -> dict[str, Any]:
     """Parse YAML metadata block, fallback to defaults on error."""
-    import yaml
-
     parsed = {
         "title": default_title,
         "author": default_author,
@@ -298,21 +318,11 @@ def parse_yaml_metadata(
     if not yaml_metadata_block:
         return parsed
 
-    for attempt, block in enumerate([yaml_metadata_block, sanitize_yaml_block(yaml_metadata_block)]):
-        try:
-            meta_raw = yaml.safe_load(block)
-            if not isinstance(meta_raw, dict):
-                raise ValueError("YAML metadata block is not a dictionary")
-            meta = {str(k).strip().lower(): v for k, v in meta_raw.items()}
-            parsed = _extract_meta_dict(meta, default_title, default_author, default_lang, default_doc_type)
-            break
-        except Exception as yaml_err:
-            if attempt == 0:
-                logger.debug("[Worker] YAML parse failed on raw block, retrying with sanitizer: %s", yaml_err)
-            else:
-                logger.warning("[Worker] Metadata YAML parsing failed (using defaults): %s", yaml_err)
-
-    return parsed
+    meta = parse_yaml_mapping(yaml_metadata_block)
+    if meta is None:
+        logger.warning("[Worker] Metadata YAML parsing failed (using defaults)")
+        return parsed
+    return _extract_meta_dict(meta, default_title, default_author, default_lang, default_doc_type)
 
 
 # Maximum characters to send to Stage 2 in a single LLM call.

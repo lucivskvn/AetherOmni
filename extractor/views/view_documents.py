@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, NamedTuple
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
@@ -30,6 +30,7 @@ from django.views.decorators.cache import never_cache
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
+from extractor.documents import document_teardown
 from extractor.models import AuditAction, DocumentStatus
 from extractor.request_utils import get_client_ip
 from extractor.task_state import (
@@ -40,31 +41,36 @@ from extractor.task_state import (
 )
 from extractor.utils import broadcast_status_change
 from extractor.views.currency import format_localized_cost, get_locale_currency_details
+from extractor.views.view_authz import AuthorizedDocument
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
 DOCUMENT_DELETE_FAILURE_MSG = "Document deletion could not be completed. Please try again later."
 
 
+class DeleteCleanupContext(NamedTuple):
+    """Derived values the post-delete cleanup needs beyond the authorized doc."""
+
+    file_hash: str
+    file_path: str
+    shared_references: int
+    is_ajax: bool
+    orig_name: str
+
+
 def _parse_yaml_metadata(yaml_metadata: str | None) -> dict[str, Any]:
     if not yaml_metadata:
         return {}
-    parsed_yaml: dict[str, Any] = {}
     try:
-        import yaml
+        from extractor.tasks.tasks_parsing import parse_yaml_mapping
 
-        from extractor.tasks.tasks_parsing import sanitize_yaml_block
-
-        try:
-            meta_raw = yaml.safe_load(yaml_metadata)
-        except yaml.YAMLError:
-            meta_raw = yaml.safe_load(sanitize_yaml_block(yaml_metadata))
-        if isinstance(meta_raw, dict):
-            parsed_yaml = {str(k).strip().lower(): v for k, v in meta_raw.items()}
+        parsed_yaml = parse_yaml_mapping(yaml_metadata)
+        if parsed_yaml is not None:
             parsed_yaml["source_link"] = view_common.safe_metadata_source_link(parsed_yaml.get("source_link"))
+            return parsed_yaml
     except Exception as e:
         logger.debug("[Detail View] Failed to parse document YAML metadata: %s", e)
-    return parsed_yaml
+    return {}
 
 
 @method_decorator(never_cache, name="dispatch")
@@ -252,60 +258,15 @@ class DocumentDeleteView(LoginRequiredMixin, View):
     the GCS file is preserved. Otherwise, it is deleted cleanly.
     """
 
-    def _count_shared_references(self, doc_uuid, file_path):
-        # Refcount is keyed on the storage path, not the content hash:
-        # identical uploads by different tenants occupy distinct blobs, so a
-        # hash-wide count would pin files no surviving document references.
-        if not file_path:
-            return 0
-        return surreal_db.count_documents_with_path_excluding(file_path, str(doc_uuid))
-
-    @staticmethod
-    def _purge_physical_file(file_rel_path: str, file_hash: str, shared_references: int) -> None:
-        if shared_references != 0:
-            logger.info(
-                "[De-duplication Delete] Preserved file hash %s (Shared with %s entries).", file_hash, shared_references
-            )
-            return
-        try:
-            from django.core.files.storage import default_storage
-
-            path_str = str(file_rel_path or "").strip()
-            if path_str and default_storage.exists(path_str):
-                default_storage.delete(path_str)
-            logger.info("[De-duplication Delete] Purged file hash %s physically.", file_hash)
-        except Exception as e:
-            logger.warning("[De-duplication Delete] Failed to physically delete file for hash %s: %s", file_hash, e)
-            raise RuntimeError("Stored file could not be deleted. The document was retained; retry deletion.") from e
-
-    @staticmethod
-    def _purge_orphaned_file_if_unreferenced(file_rel_path: str, file_hash: str) -> None:
-        """Best-effort sweep for the shared-path delete race.
-
-        The reference count is taken before the record delete, so a concurrent
-        delete of another document sharing this storage path can leave the
-        blob with zero referrers after both rows are gone. Re-count now that
-        our row is deleted and remove the file only when nothing references
-        it. Runs after the record delete, so failures are logged rather than
-        failing the already-completed delete.
-        """
-        try:
-            remaining = surreal_db.count_documents_by_file_path([file_rel_path]).get(file_rel_path, 0)
-            if remaining == 0:
-                DocumentDeleteView._purge_physical_file(file_rel_path, file_hash, 0)
-        except Exception:
-            logger.warning(
-                "[De-duplication Delete] Post-delete orphan sweep failed for hash %s.", file_hash, exc_info=True
-            )
-
     @staticmethod
     def _abort_active_processing(doc, doc_uuid) -> None:
-        if getattr(doc, "status", None) not in IN_FLIGHT_STATUSES:
-            return
-        from extractor.tasks.cloud_tasks import cancel_document_task
-
-        cancel_document_task(doc_uuid, surreal_db.get_document(doc_uuid) or {})
-        broadcast_status_change(str(doc_uuid), DocumentStatus.FAILED, owner_id=view_common.doc_owner_id(doc))
+        document_teardown.abort_inflight_for_delete(
+            doc_uuid,
+            getattr(doc, "status", None),
+            owner_id=view_common.doc_owner_id(doc),
+            swallow_errors=False,
+            log_prefix="[De-duplication Delete]",
+        )
 
     def post(self, request: HttpRequest, doc_uuid: str) -> HttpResponse:
         is_ajax = view_common.is_ajax_request(request)
@@ -324,18 +285,26 @@ class DocumentDeleteView(LoginRequiredMixin, View):
         file_hash = doc.file_hash
         orig_name = doc.original_filename
         file_path = str(raw_doc.get("file") or "").strip()
-        shared_references = self._count_shared_references(doc_uuid, file_path)
+        shared_references = (
+            document_teardown.count_path_references(file_path, excluding_doc_uuid=doc_uuid) if file_path else 0
+        )
 
         try:
             self._abort_active_processing(doc, doc_uuid)
-            self._purge_physical_file(file_path, file_hash, shared_references)
+            if not document_teardown.purge_document_blob(
+                file_path,
+                file_hash=file_hash,
+                shared_references=shared_references,
+                log_prefix="[De-duplication Delete]",
+            ):
+                raise RuntimeError("Stored file could not be deleted. The document was retained; retry deletion.")
         except RuntimeError:
             logger.exception("Document deletion failed for %s", doc_uuid)
             return view_common.error_redirect_response(
                 request, DOCUMENT_DELETE_FAILURE_MSG, status=503, is_ajax=is_ajax
             )
         try:
-            surreal_db.delete_document(doc_uuid)
+            document_teardown.delete_document_record(doc_uuid, doc=raw_doc)
         except Exception:
             logger.exception("SurrealDB record deletion failed for %s", doc_uuid)
             return view_common.error_redirect_response(
@@ -345,50 +314,40 @@ class DocumentDeleteView(LoginRequiredMixin, View):
         response = self._post_delete_cleanup(
             request,
             doc_uuid,
-            doc,
-            raw_doc,
-            file_hash=file_hash,
-            file_path=file_path,
-            shared_references=shared_references,
-            is_ajax=is_ajax,
-            orig_name=orig_name,
+            authorized,
+            DeleteCleanupContext(
+                file_hash=file_hash,
+                file_path=file_path,
+                shared_references=shared_references,
+                is_ajax=is_ajax,
+                orig_name=orig_name,
+            ),
         )
         return response or redirect("dashboard")
 
-    def _post_delete_cleanup(
-        self,
-        request,
-        doc_uuid,
-        doc,
-        raw_doc,
-        *,
-        file_hash,
-        file_path,
-        shared_references,
-        is_ajax,
-        orig_name,
-    ):
+    def _post_delete_cleanup(self, request, doc_uuid, authorized: AuthorizedDocument, context: DeleteCleanupContext):
         """Audit, mirror cleanup, orphan sweep, and broadcast after the record delete."""
+        doc = authorized.doc
+        raw_doc = authorized.raw_doc
+        if doc is None or raw_doc is None:
+            return None
         view_common.record_view_audit(
             request,
             AuditAction.DELETE,
-            f"Deleted document '{orig_name}' (Title: {doc.title}). Shared references remaining: {shared_references}.",
+            f"Deleted document '{context.orig_name}' (Title: {doc.title}). Shared references remaining: {context.shared_references}.",
             ip=get_client_ip(request),
         )
 
-        try:
-            from extractor.models import SourceDocument
+        if context.shared_references != 0:
+            document_teardown.sweep_orphaned_blob(
+                context.file_path, file_hash=context.file_hash, log_prefix="[De-duplication Delete]"
+            )
 
-            SourceDocument.objects.filter(uuid=doc_uuid).delete()
-        except Exception as sqlite_cleanup_err:
-            logger.warning("[Delete] SQLite cleanup for doc_uuid=%s skipped: %s", doc_uuid, sqlite_cleanup_err)
+        document_teardown.broadcast_document_deleted(doc_uuid, owner_id=raw_doc.get("uploaded_by_id"))
 
-        if shared_references != 0:
-            self._purge_orphaned_file_if_unreferenced(file_path, file_hash)
+        if context.is_ajax:
+            return JsonResponse(
+                {"status": "success", "message": f"Document '{context.orig_name}' deleted successfully."}
+            )
 
-        broadcast_status_change(str(doc_uuid), "DELETED", owner_id=raw_doc.get("uploaded_by_id"))
-
-        if is_ajax:
-            return JsonResponse({"status": "success", "message": f"Document '{orig_name}' deleted successfully."})
-
-        messages.success(request, f"Document '{orig_name}' deleted successfully.")
+        messages.success(request, f"Document '{context.orig_name}' deleted successfully.")

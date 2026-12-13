@@ -37,6 +37,7 @@ from django.core.files.storage import default_storage
 from django.utils import timezone
 
 from extractor import surreal_db
+from extractor.documents import document_teardown
 from extractor.documents.document_projection import resolve_user_by_id
 from extractor.documents.document_record import DocumentRecord
 from extractor.models import AuditAction, DocumentStatus
@@ -73,30 +74,6 @@ def _resolve_local_doc_obj(doc_uuid):
     return None
 
 
-def _delete_physical_file(doc_obj, file_rel_path, file_hash):
-    try:
-        if doc_obj:
-            doc_obj.file.delete(save=False)
-        else:
-            path_str = str(file_rel_path or "").strip()
-            if path_str and default_storage.exists(path_str):
-                default_storage.delete(path_str)
-        return True
-    except Exception as exc:
-        logger.warning("[Cron] Failed to delete physical file for hash %s: %s", file_hash, exc)
-        return False
-
-
-def _abort_inflight_expired_doc(doc: DocumentRecord, doc_uuid: str, surreal_db) -> None:
-    if doc.get("status") in IN_FLIGHT_STATUSES:
-        try:
-            from extractor.tasks.cloud_tasks import abort_inflight_document
-
-            abort_inflight_document(doc_uuid, doc, owner_id=doc.get("uploaded_by_id"), db=surreal_db)
-        except Exception as abort_err:
-            logger.debug("[Cron] Could not cancel in-flight expired doc %s: %s", doc_uuid, abort_err)
-
-
 def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict, surreal_db) -> bool:
     """Purge one expired document and retain its record if storage deletion fails."""
     file_hash = doc.get("file_hash")
@@ -107,20 +84,29 @@ def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict, surreal_
     file_path = file_rel_path or None
 
     total_refs = path_counts.get(file_path, 0) if file_path else 0
-    shared_references = max(0, total_refs - 1)
+    shared_references = document_teardown.shared_references(total_refs)
 
-    _abort_inflight_expired_doc(doc, str(doc_uuid), surreal_db)
+    document_teardown.abort_inflight_for_delete(
+        str(doc_uuid),
+        doc.get("status"),
+        owner_id=doc.get("uploaded_by_id"),
+        document=doc,
+        db=surreal_db,
+        log_level=logging.DEBUG,
+        log_prefix="[Cron]",
+    )
 
     doc_obj = _resolve_local_doc_obj(doc_uuid)
 
-    if shared_references == 0:
-        logger.info("[Cron] Purging file hash %s from storage.", file_hash)
-        if not _delete_physical_file(doc_obj, file_rel_path, file_hash):
-            return False
-    else:
-        logger.info(
-            "[Cron] Skipping physical delete for hash %s (referenced by %s records).", file_hash, shared_references
-        )
+    if not document_teardown.purge_document_blob(
+        file_rel_path,
+        file_hash=str(file_hash or ""),
+        shared_references=shared_references,
+        file_obj=doc_obj.file if doc_obj is not None else None,
+        storage=default_storage,
+        log_prefix="[Cron]",
+    ):
+        return False
 
     if file_path in path_counts:
         path_counts[file_path] = max(0, path_counts[file_path] - 1)
@@ -131,7 +117,7 @@ def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict, surreal_
     except Exception as exc:
         logger.warning("[Cron] Failed to delete SurrealDB chunks for %s: %s", doc_uuid, exc)
 
-    surreal_db.delete_document(doc_uuid)
+    document_teardown.delete_document_record(str(doc_uuid), store=surreal_db)
 
     # Write audit log only after the delete succeeds; auditing first would
     # record a DELETE event for a document that survived a failed delete and
@@ -156,24 +142,12 @@ def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict, surreal_
         logger.debug("[Cron] SQLite cleanup for doc_uuid=%s skipped: %s", doc_uuid, sqlite_cleanup_err)
 
     if shared_references != 0 and file_path:
-        _sweep_orphaned_expired_file(file_path, file_rel_path, surreal_db)
+        document_teardown.sweep_orphaned_blob(
+            file_path, file_hash=str(file_hash or ""), store=surreal_db, log_prefix="[Cron]"
+        )
 
-    try:
-        broadcast_status_change(str(doc_uuid), "DELETED", owner_id=doc.get("uploaded_by_id"))
-    except Exception as bcast_err:
-        logger.debug("[Cron] Failed to broadcast status DELETED for %s: %s", doc_uuid, bcast_err)
+    document_teardown.broadcast_document_deleted(str(doc_uuid), owner_id=doc.get("uploaded_by_id"), swallow_errors=True)
     return True
-
-
-def _sweep_orphaned_expired_file(file_path, file_rel_path, surreal_db) -> None:
-    """Re-count path references after the record delete and remove a blob left
-    with zero referrers by a concurrent delete of a same-path document."""
-    try:
-        remaining = surreal_db.count_documents_by_file_path([file_path]).get(file_path, 0)
-        if remaining == 0:
-            _delete_physical_file(None, file_rel_path, file_path)
-    except Exception as exc:
-        logger.warning("[Cron] Post-delete orphan sweep failed for path %s: %s", file_path, exc)
 
 
 def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:

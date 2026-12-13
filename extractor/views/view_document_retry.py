@@ -34,6 +34,7 @@ from extractor.task_state import (
     REEMBED_DOCUMENT_TASK,
 )
 from extractor.utils import broadcast_status_change
+from extractor.views.view_authz import AuthorizedDocument
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
@@ -122,22 +123,27 @@ class DocumentRetryView(LoginRequiredMixin, View):
             return gate_response
 
         return self._apply_retry_requeue(
-            request, doc_uuid, authorized.raw_doc, authorized.doc, authorized.users_map, is_ajax, is_restart, retry_cnt
+            request, doc_uuid, authorized, is_ajax=is_ajax, is_restart=is_restart, retry_cnt=retry_cnt
         )
 
-    def _apply_retry_requeue(self, request, doc_uuid, raw_doc, doc, users_map, is_ajax, is_restart, retry_cnt):
+    def _apply_retry_requeue(
+        self, request, doc_uuid, authorized: AuthorizedDocument, *, is_ajax, is_restart, retry_cnt
+    ):
         # The CAS write, pending-reembed preservation, and retry-count policy
         # live in document_lifecycle so the bulk restart path cannot diverge
         # (AUD-355/AUD-433). Spend fields are not reset (AUD-311).
-        outcome = requeue_document_for_reprocessing(
-            doc_uuid, raw_doc, retry_count=retry_cnt, is_restart=bool(is_restart)
+        raw_doc = authorized.raw_doc
+        outcome = (
+            requeue_document_for_reprocessing(doc_uuid, raw_doc, retry_count=retry_cnt, is_restart=bool(is_restart))
+            if raw_doc is not None
+            else None
         )
         if outcome is None:
             return view_common.error_redirect_response(
                 request, "Document changed state while retrying. Refresh and try again.", status=409, is_ajax=is_ajax
             )
         doc_ref = outcome.doc_ref
-        doc_wrapped = view_common.wrap_surreal_doc(doc_ref, users_map)
+        doc_wrapped = view_common.wrap_surreal_doc(doc_ref, authorized.users_map)
 
         self._requeue_document_task(doc_wrapped, doc_uuid, request, reembed_only=outcome.reembed_only)
         broadcast_status_change(str(doc_uuid), DocumentStatus.PENDING, owner_id=view_common.doc_owner_id(doc_ref))
@@ -145,7 +151,9 @@ class DocumentRetryView(LoginRequiredMixin, View):
         if is_ajax:
             return JsonResponse({"status": "success", "message": "Curation pipeline re-enqueued."})
 
-        messages.success(request, f"Re-enqueued curation pipeline for document: {doc.title or doc.original_filename}")
+        doc = authorized.doc
+        doc_label = (doc.title or doc.original_filename) if doc is not None else str(doc_uuid)
+        messages.success(request, f"Re-enqueued curation pipeline for document: {doc_label}")
         return redirect("dashboard")
 
 

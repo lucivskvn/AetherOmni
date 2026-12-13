@@ -646,7 +646,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         mock_enqueue.assert_called_once()
 
     @patch("extractor.tasks.tasks_maintenance.log_audit_event")
-    @patch("extractor.tasks.tasks_maintenance._delete_physical_file", return_value=True)
+    @patch("extractor.documents.document_teardown.purge_document_blob", return_value=True)
     @patch("extractor.surreal_db.delete_chunks")
     @patch("extractor.surreal_db.delete_document")
     def test_cleanup_single_expired_doc_passes_actor_id(
@@ -671,58 +671,61 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         self.assertEqual(audit_event.actor_id, "supabase-user-uuid-999")
         self.assertEqual(audit_event.action, "DELETE")
 
-    @patch("extractor.tasks.tasks_maintenance._delete_physical_file", return_value=True)
-    def test_sweep_orphaned_expired_file_deletes_when_unreferenced(self, mock_del_file):
+    @patch("extractor.documents.document_teardown.purge_document_blob", return_value=True)
+    def test_sweep_orphaned_expired_file_deletes_when_unreferenced(self, mock_purge):
         """Post-delete recount of zero means a concurrent same-path delete left
         the blob orphaned; the sweep must remove it."""
-        from extractor.tasks.tasks_maintenance import _sweep_orphaned_expired_file
+        from extractor.documents import document_teardown
 
         mock_db = MagicMock()
         mock_db.count_documents_by_file_path.return_value = {"uploads/x.pdf": 0}
-        _sweep_orphaned_expired_file("uploads/x.pdf", "uploads/x.pdf", mock_db)
-        mock_del_file.assert_called_once_with(None, "uploads/x.pdf", "uploads/x.pdf")
+        document_teardown.sweep_orphaned_blob("uploads/x.pdf", file_hash="uploads/x.pdf", store=mock_db)
+        mock_purge.assert_called_once()
+        args, kwargs = mock_purge.call_args
+        self.assertEqual(args[0], "uploads/x.pdf")
+        self.assertEqual(kwargs["file_hash"], "uploads/x.pdf")
+        self.assertEqual(kwargs["shared_references"], 0)
 
-    @patch("extractor.tasks.tasks_maintenance._delete_physical_file", return_value=True)
-    def test_sweep_orphaned_expired_file_keeps_blob_while_referenced(self, mock_del_file):
-        from extractor.tasks.tasks_maintenance import _sweep_orphaned_expired_file
+    @patch("extractor.documents.document_teardown.purge_document_blob", return_value=True)
+    def test_sweep_orphaned_expired_file_keeps_blob_while_referenced(self, mock_purge):
+        from extractor.documents import document_teardown
 
         mock_db = MagicMock()
         mock_db.count_documents_by_file_path.return_value = {"uploads/x.pdf": 2}
-        _sweep_orphaned_expired_file("uploads/x.pdf", "uploads/x.pdf", mock_db)
-        mock_del_file.assert_not_called()
+        document_teardown.sweep_orphaned_blob("uploads/x.pdf", file_hash="uploads/x.pdf", store=mock_db)
+        mock_purge.assert_not_called()
 
-    @patch("extractor.tasks.tasks_maintenance._delete_physical_file", return_value=True)
-    def test_sweep_orphaned_expired_file_swallows_errors(self, mock_del_file):
+    @patch("extractor.documents.document_teardown.purge_document_blob", return_value=True)
+    def test_sweep_orphaned_expired_file_swallows_errors(self, mock_purge):
         """The record is already deleted; a recount/storage failure must not
         propagate into the sweep loop."""
-        from extractor.tasks.tasks_maintenance import _sweep_orphaned_expired_file
+        from extractor.documents import document_teardown
 
         mock_db = MagicMock()
         mock_db.count_documents_by_file_path.side_effect = RuntimeError("surreal down")
-        _sweep_orphaned_expired_file("uploads/x.pdf", "uploads/x.pdf", mock_db)
-        mock_del_file.assert_not_called()
+        document_teardown.sweep_orphaned_blob("uploads/x.pdf", file_hash="uploads/x.pdf", store=mock_db)
+        mock_purge.assert_not_called()
 
     @patch("django.core.files.storage.default_storage.delete")
     @patch("django.core.files.storage.default_storage.exists", return_value=True)
     def test_delete_physical_file_sanitizes_paths(self, mock_exists, mock_delete):
-        from extractor.tasks.tasks_maintenance import _delete_physical_file
+        from extractor.documents import document_teardown
 
         # Case 1: Empty or whitespace path without doc_obj should return True and not call storage.exists
-        self.assertTrue(_delete_physical_file(None, "", "hash1"))
-        self.assertTrue(_delete_physical_file(None, "   ", "hash2"))
+        self.assertTrue(document_teardown.purge_document_blob("", file_hash="hash1"))
+        self.assertTrue(document_teardown.purge_document_blob("   ", file_hash="hash2"))
         mock_exists.assert_not_called()
         mock_delete.assert_not_called()
 
         # Case 2: Valid path should call exists and delete
-        self.assertTrue(_delete_physical_file(None, " uploads/test.pdf ", "hash3"))
+        self.assertTrue(document_teardown.purge_document_blob(" uploads/test.pdf ", file_hash="hash3"))
         mock_exists.assert_called_once_with("uploads/test.pdf")
         mock_delete.assert_called_once_with("uploads/test.pdf")
 
     @patch("extractor.utils.broadcast_status_change")
-    @patch("extractor.tasks.tasks_maintenance.broadcast_status_change")
     @patch("extractor.tasks.cloud_tasks.cancel_document_task")
     @patch("extractor.tasks.tasks_maintenance.log_audit_event")
-    @patch("extractor.tasks.tasks_maintenance._delete_physical_file", return_value=True)
+    @patch("extractor.documents.document_teardown.purge_document_blob", return_value=True)
     @patch("extractor.surreal_db.delete_chunks")
     @patch("extractor.surreal_db.delete_document")
     def test_cleanup_single_expired_doc_cancels_inflight_task(
@@ -732,7 +735,6 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         mock_del_file,
         mock_log_audit,
         mock_cancel_task,
-        mock_bcast_maint,
         mock_bcast_utils,
     ):
         from extractor.tasks.tasks_maintenance import _cleanup_single_expired_doc
@@ -754,7 +756,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         self.assertTrue(cleaned)
         mock_cancel_task.assert_called_once_with("doc-inflight-789", {"cloud_task_name": "task-abc"})
         mock_bcast_utils.assert_any_call("doc-inflight-789", "FAILED", owner_id="supabase-user-uuid-111")
-        mock_bcast_maint.assert_any_call("doc-inflight-789", "DELETED", owner_id="supabase-user-uuid-111")
+        mock_bcast_utils.assert_any_call("doc-inflight-789", "DELETED", owner_id="supabase-user-uuid-111")
 
     @patch("extractor.surreal_db.run")
     @patch("extractor.surreal_db.first_result", return_value=None)
