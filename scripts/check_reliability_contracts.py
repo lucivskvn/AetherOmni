@@ -23,6 +23,51 @@ def _require(errors: list[str], source: str, required: tuple[str, ...], message:
         errors.append(message)
 
 
+def _check_proxy_trust_contracts(errors: list[str], deployment_text: str, turnstile_surfaces: tuple[str, ...]) -> None:
+    """Proxy/CSRF trust boundaries and Turnstile secret placement."""
+    if "https://*.run.app" in deployment_text:
+        errors.append("Deployment configuration must not trust the shared run.app wildcard for CSRF.")
+    broad_proxy_tokens = (
+        "10.0.0.0/8",  # NOSONAR python:S1313 -- private CIDR denylist needle, not a trusted endpoint
+        "172.16.0.0/12",  # NOSONAR python:S1313 -- private CIDR denylist needle, not a trusted endpoint
+        "192.168.0.0/16",  # NOSONAR python:S1313 -- private CIDR denylist needle, not a trusted endpoint
+        "fc00::/7",
+    )
+    if any(token in deployment_text for token in broad_proxy_tokens):
+        errors.append("Cloud Run trusted proxy configuration must not re-encode broad private-network trust.")
+    if "*.cloudflareaccess.com" in deployment_text or ",.cloudflareaccess.com" in deployment_text:
+        errors.append("Production trust configuration must not include registerable Cloudflare Access wildcards.")
+    if any("CF_TURNSTILE_SECRET_KEY" in surface for surface in turnstile_surfaces):
+        errors.append(
+            "The Turnstile secret must remain in Supabase GoTrue configuration, not Django deployment surfaces, because tokens are single-use."
+        )
+
+
+def _check_sonar_autoscan_contract(errors: list[str], sonar_autoscan: str) -> None:
+    """SonarCloud Automatic Analysis scope stays in project settings, not property wildcards."""
+    _require(
+        errors,
+        sonar_autoscan,
+        (
+            "sonar.sources=.",
+            "sonar.tests=extractor/tests,core/tests,static/js/tests",
+            "sonar.python.version=3.14",
+        ),
+        "SonarCloud Automatic Analysis must use the supported Python version and complete Python/JavaScript test scope.",
+    )
+    active_sonar_lines = [
+        line.strip() for line in sonar_autoscan.splitlines() if line.strip() and not line.strip().startswith("#")
+    ]
+    if any(
+        line.startswith(("sonar.exclusions=", "sonar.test.inclusions=", "sonar.cpd.exclusions="))
+        for line in active_sonar_lines
+    ):
+        errors.append(
+            "Automatic Analysis wildcard scope must be synchronized to SonarCloud project settings, "
+            "not encoded in .sonarcloud.properties."
+        )
+
+
 def _check_infra_contracts(
     errors: list[str],
     service_manifest: str,
@@ -59,25 +104,9 @@ def _check_infra_contracts(
     deployment_text = "\n".join((service_manifest, worker_manifest, cloudbuild, pulumi))
     if ":latest" in service_manifest or ":latest" in worker_manifest:
         errors.append("Cloud Run service manifests must not deploy :latest container images.")
-    if "https://*.run.app" in deployment_text:
-        errors.append("Deployment configuration must not trust the shared run.app wildcard for CSRF.")
     if "TRUSTED_PROXY_CIDRS" not in service_manifest or "TRUSTED_PROXY_CIDRS" not in worker_manifest:
         errors.append("Cloud Run service manifests must configure explicit trusted proxy CIDRs.")
-    broad_proxy_tokens = (
-        "10.0.0.0/8",  # NOSONAR python:S1313 -- private CIDR denylist needle, not a trusted endpoint
-        "172.16.0.0/12",  # NOSONAR python:S1313 -- private CIDR denylist needle, not a trusted endpoint
-        "192.168.0.0/16",  # NOSONAR python:S1313 -- private CIDR denylist needle, not a trusted endpoint
-        "fc00::/7",
-    )
-    if any(token in deployment_text for token in broad_proxy_tokens):
-        errors.append("Cloud Run trusted proxy configuration must not re-encode broad private-network trust.")
-    if "*.cloudflareaccess.com" in deployment_text or ",.cloudflareaccess.com" in deployment_text:
-        errors.append("Production trust configuration must not include registerable Cloudflare Access wildcards.")
-    turnstile_surfaces = (service_manifest, worker_manifest, cloudbuild, pulumi)
-    if any("CF_TURNSTILE_SECRET_KEY" in surface for surface in turnstile_surfaces):
-        errors.append(
-            "The Turnstile secret must remain in Supabase GoTrue configuration, not Django deployment surfaces, because tokens are single-use."
-        )
+    _check_proxy_trust_contracts(errors, deployment_text, (service_manifest, worker_manifest, cloudbuild, pulumi))
     _require(
         errors,
         service_manifest,
@@ -102,27 +131,7 @@ def _check_infra_contracts(
         ),
         "Cloud Build must retain memory floors, a private worker, explicit trusted proxy CIDRs, and a required Supabase database secret.",
     )
-    _require(
-        errors,
-        sonar_autoscan,
-        (
-            "sonar.sources=.",
-            "sonar.tests=extractor/tests,core/tests,static/js/tests",
-            "sonar.python.version=3.14",
-        ),
-        "SonarCloud Automatic Analysis must use the supported Python version and complete Python/JavaScript test scope.",
-    )
-    active_sonar_lines = [
-        line.strip() for line in sonar_autoscan.splitlines() if line.strip() and not line.strip().startswith("#")
-    ]
-    if any(
-        line.startswith(("sonar.exclusions=", "sonar.test.inclusions=", "sonar.cpd.exclusions="))
-        for line in active_sonar_lines
-    ):
-        errors.append(
-            "Automatic Analysis wildcard scope must be synchronized to SonarCloud project settings, "
-            "not encoded in .sonarcloud.properties."
-        )
+    _check_sonar_autoscan_contract(errors, sonar_autoscan)
 
 
 def _check_deployment_identity(errors: list[str], manifests: tuple[str, ...], cloudbuild: str) -> None:

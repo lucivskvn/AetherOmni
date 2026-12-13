@@ -9,8 +9,10 @@ Request guards live in ``view_guards`` and actor/authorization helpers in
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from extractor import surreal_db
+from extractor.currency import format_localized_cost
 from extractor.documents.document_projection import (  # noqa: F401
     build_synthetic_surreal_doc,
     build_users_map,
@@ -74,6 +76,18 @@ def invalidate_doc_rag_caches(doc_uuid: str, actor_id: str | None = None) -> Non
             surreal_db.kv_cache_delete_pattern(f"{surreal_db.RAG_SEARCH_CACHE_PREFIX}{actor_id}:")
         except Exception as exc:
             logger.warning("[RAGCache] Actor cache purge failed for %s: %s", actor_id, exc)
+
+
+def document_row_display_fields(document: Any, currency_details: dict[str, Any]) -> dict[str, Any]:
+    """Shared display fields for document list/status rows.
+
+    Keeps ``formatted_cost`` and ``created_at_local`` computation in one
+    place so template and JSON row shaping cannot diverge.
+    """
+    return {
+        "formatted_cost": format_localized_cost(document.cost_usd, currency_details),
+        "created_at_local": document.created_at.strftime("%Y-%m-%d %H:%M"),
+    }
 
 
 def record_view_audit(request, action, details: str, document=None, ip: str | None = None) -> None:

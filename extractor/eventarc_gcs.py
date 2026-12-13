@@ -7,6 +7,10 @@ re-enqueue through Cloud Tasks. Cloud Tasks *dispatch* (registry, OIDC/IP
 verification helpers) stays in ``task_handlers``; OIDC token verification
 lives in the dependency-free ``extractor.oidc`` leaf so neither module
 imports the other.
+
+Error contract: permanent ``ValueError`` outcomes are acknowledged and
+dropped at the webhook boundary; budget exhaustion is durably re-enqueued
+through Cloud Tasks; transient failures propagate so Eventarc retries.
 """
 
 from __future__ import annotations
@@ -30,24 +34,29 @@ from extractor.task_state import DIGITALIZE_GCS_OBJECT_TASK, ENV_CLOUD_TASKS_SA
 logger = logging.getLogger(__name__)
 
 
-def _unwrap_eventarc_envelope(request, payload: dict) -> tuple[dict | None, str]:
-    """Unwrap direct GCS object, Structured CloudEvent (`data`), or Pub/Sub (`message.data`) envelopes."""
+def _decode_pubsub_message_data(raw_data: str) -> dict:
+    """Decode a base64 Pub/Sub ``message.data`` payload under size/depth budgets."""
     import base64
 
+    raw_bytes = base64.b64decode(raw_data, validate=True)
+    if len(raw_bytes) > 1024 * 1024:
+        raise ValueError("Decoded Pub/Sub Eventarc payload exceeds 1MB limit")
+    if not json_nesting_within_budget(raw_bytes):
+        raise ValueError("Decoded Pub/Sub Eventarc payload exceeds JSON nesting depth limit")
+    unwrapped = json.loads(raw_bytes.decode("utf-8"))
+    if not isinstance(unwrapped, dict):
+        raise ValueError("Decoded Pub/Sub Eventarc payload must be a JSON object")
+    return unwrapped
+
+
+def _unwrap_eventarc_envelope(request, payload: dict) -> tuple[dict | None, str]:
+    """Unwrap direct GCS object, Structured CloudEvent (`data`), or Pub/Sub (`message.data`) envelopes."""
     event_type = str(request.headers.get("ce-type") or payload.get("type") or "")
     if isinstance(payload.get("data"), dict):
         return payload["data"], event_type
     message = payload.get("message")
     if isinstance(message, dict) and isinstance(message.get("data"), str):
-        raw_bytes = base64.b64decode(message["data"], validate=True)
-        if len(raw_bytes) > 1024 * 1024:
-            raise ValueError("Decoded Pub/Sub Eventarc payload exceeds 1MB limit")
-        if not json_nesting_within_budget(raw_bytes):
-            raise ValueError("Decoded Pub/Sub Eventarc payload exceeds JSON nesting depth limit")
-        unwrapped = json.loads(raw_bytes.decode("utf-8"))
-        if not isinstance(unwrapped, dict):
-            raise ValueError("Decoded Pub/Sub Eventarc payload must be a JSON object")
-        return unwrapped, event_type
+        return _decode_pubsub_message_data(message["data"]), event_type
     return payload, event_type
 
 
@@ -364,6 +373,20 @@ def _digitalize_or_error_response(payload, bucket_name, object_name):
         return None, JsonResponse({"error": "Eventarc digitalization failed; retryable."}, status=503)
 
 
+def _accepts_eventarc_event_type(event_type: str) -> bool:
+    """Accept finalized storage events; empty type is allowed because Pub/Sub push deliveries carry the CloudEvent type in message attributes, not the body (AUD-284)."""
+    return not event_type or event_type == "google.cloud.storage.object.v1.finalized"
+
+
+def _raw_upload_ignore_reason(object_name: str, bucket_name: str, configured_bucket: str) -> str | None:
+    """Return the ignore reason for non-raw-path or foreign-bucket deliveries, else None."""
+    if not object_name.startswith("raw/") or ".." in object_name.split("/") or not bucket_name:
+        return "non-raw-prefix"
+    if configured_bucket and bucket_name != configured_bucket:
+        return "unrecognized-bucket"
+    return None
+
+
 @method_decorator(csrf_exempt, name="dispatch")
 class EventarcGCSRawView(View):
     """OIDC-verified Eventarc receiver scoped strictly to raw/ GCS uploads."""
@@ -382,20 +405,15 @@ class EventarcGCSRawView(View):
         if error_response is not None or payload is None:
             return error_response
 
-        # Empty event_type is allowed: Pub/Sub push deliveries carry the
-        # CloudEvent type in message attributes, not the body, so finalized
-        # objects arrive without it. Non-empty non-finalized types are ignored
-        # (AUD-284 — empty type is an accepted, OIDC-gated allowance).
-        if event_type and event_type != "google.cloud.storage.object.v1.finalized":
+        if not _accepts_eventarc_event_type(event_type):
             return JsonResponse({"status": "ignored", "reason": "non-finalized-event"})
 
         object_name = str(payload.get("name") or "")
         bucket_name = str(payload.get("bucket") or "")
         configured_bucket = (getattr(settings, "GS_BUCKET_NAME", "") or "").strip()
-        if not object_name.startswith("raw/") or ".." in object_name.split("/") or not bucket_name:
-            return JsonResponse({"status": "ignored", "reason": "non-raw-prefix"})
-        if configured_bucket and bucket_name != configured_bucket:
-            return JsonResponse({"status": "ignored", "reason": "unrecognized-bucket"})
+        ignore_reason = _raw_upload_ignore_reason(object_name, bucket_name, configured_bucket)
+        if ignore_reason:
+            return JsonResponse({"status": "ignored", "reason": ignore_reason})
 
         result, error_response = _digitalize_or_error_response(payload, bucket_name, object_name)
         if error_response is not None:

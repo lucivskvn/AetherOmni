@@ -4,6 +4,10 @@ Leaf module owning document→object projection (build_users_map,
 build_synthetic_surreal_doc, wrap_surreal_doc) and identity/uuid helpers so
 export, task, and view layers share one boundary instead of reaching into
 view_* modules. ``view_common`` re-exports these names for the view layer.
+
+Error contract: raises ``ValueError`` on contract violations (e.g. a
+missing required collection); returns ``None`` only for absent optional
+enrichment fields.
 """
 
 from __future__ import annotations
