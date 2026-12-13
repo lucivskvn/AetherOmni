@@ -13,7 +13,16 @@ class PurgeAllOfflineTests(TestCase):
     @patch("extractor.surreal.surreal_purge.is_offline", return_value=True)
     @patch("extractor.surreal.surreal_purge.surreal_offline_store.clear_all")
     def test_offline_clears_orm_and_store(self, mock_clear, _mock_offline):
+        from extractor.models import SourceDocument
+
+        doc = SourceDocument.objects.create(
+            original_filename="purge_me.pdf",
+            file_hash="purgehash001",
+            title="Purge Me",
+            status="COMPLETED",
+        )
         surreal_purge.purge_all()
+        self.assertFalse(SourceDocument.objects.filter(pk=doc.pk).exists())
         mock_clear.assert_called_once_with()
 
 
@@ -25,6 +34,9 @@ class PurgeAllOnlineTests(SimpleTestCase):
     def test_online_deletes_all_derived_tables(self, _mock_list, _mock_flush, mock_run, _mock_offline):
         surreal_purge.purge_all()
         sql = mock_run.call_args[0][0]
+        self.assertIn("BEGIN TRANSACTION", sql)
+        self.assertIn("COMMIT TRANSACTION", sql)
+        mock_run.assert_called_once()
         for table in (
             "documents",
             "chunks",
@@ -47,14 +59,17 @@ class PurgeAllOnlineTests(SimpleTestCase):
     @patch("extractor.surreal_db.run")
     @patch("extractor.surreal.surreal_audit.flush_document_cost", return_value=False)
     @patch("extractor.surreal_db.list_documents", return_value=[{"id": "documents:1"}])
-    def test_flush_failure_aborts_purge(self, _mock_list, _mock_flush, mock_run, _mock_offline):
+    def test_flush_failure_aborts_purge(self, _mock_list, mock_flush, mock_run, _mock_offline):
         with self.assertRaises(RuntimeError):
             surreal_purge.purge_all()
+        mock_flush.assert_called_once()
         mock_run.assert_not_called()
 
     @patch("extractor.surreal.surreal_purge.is_offline", return_value=False)
     @patch("extractor.surreal_db.run")
+    @patch("extractor.surreal.surreal_audit.flush_document_cost")
     @patch("extractor.surreal_db.list_documents", return_value=[])
-    def test_empty_corpus_skips_flush_and_deletes(self, _mock_list, mock_run, _mock_offline):
+    def test_empty_corpus_skips_flush_and_deletes(self, _mock_list, mock_flush, mock_run, _mock_offline):
         surreal_purge.purge_all()
+        mock_flush.assert_not_called()
         mock_run.assert_called_once()
