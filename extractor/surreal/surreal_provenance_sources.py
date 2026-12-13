@@ -32,6 +32,11 @@ from dataclasses import dataclass
 from typing import cast
 
 from extractor.documents.document_record import SourceRecord
+from extractor.provenance_state import (
+    GCS_STATUS_ACTIVE,
+    GCS_STATUS_PURGED,
+    SOURCE_STATUS_ACTIVE,
+)
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline
 
@@ -174,13 +179,13 @@ def _upsert_source_offline(source: SourceUpsert) -> SourceRecord:
         "title": source.title,
         "mime_type": source.mime_type,
         "gcs_uri": source.gcs_uri,
-        "gcs_status": "active",
+        "gcs_status": GCS_STATUS_ACTIVE,
         "sha256": source.sha256,
         "gcs_generation": (
             source.gcs_generation if source.gcs_generation is not None else (existing or {}).get("gcs_generation")
         ),
         "version": rec_version,
-        "status": "active",
+        "status": SOURCE_STATUS_ACTIVE,
         "custom_time": source.custom_time,
     }
     surreal_offline_store.offline_korda_sources[source.source_id] = rec
@@ -247,11 +252,11 @@ def upsert_source(source: SourceUpsert) -> SourceRecord:
         title: $title,
         mime_type: $mime_type,
         gcs_uri: $gcs_uri,
-        gcs_status: "active",
+        gcs_status: $gcs_status_active,
         sha256: $sha256,
         gcs_generation: IF $incoming_generation > 0 THEN $incoming_generation ELSE $existing.gcs_generation END,
         version: $next_ver,
-        status: "active",
+        status: $source_status_active,
         custom_time: IF $custom_time != NONE AND $custom_time != NULL THEN type::datetime($custom_time) ELSE NONE END,
         updated_at: time::now()
     }) END;
@@ -273,6 +278,8 @@ def upsert_source(source: SourceUpsert) -> SourceRecord:
                 "version": int(version),
                 "custom_time": custom_time,
                 "version_key": version_key,
+                "gcs_status_active": GCS_STATUS_ACTIVE,
+                "source_status_active": SOURCE_STATUS_ACTIVE,
             },
         )
     row = surreal_db.last_non_null_result(res)
@@ -298,15 +305,22 @@ def tombstone_source(owner_id: str, source_id: str) -> SourceRecord | None:
     if is_offline():
         src = surreal_offline_store.offline_korda_sources.get(source_id)
         if src and src.get("owner_id") == str(owner_id):
-            src["gcs_status"] = "purged"
+            src["gcs_status"] = GCS_STATUS_PURGED
             src["gcs_uri"] = ""
             return src
         return None
     sql = """
-    UPDATE source SET gcs_status = "purged", gcs_uri = "", updated_at = time::now()
+    UPDATE source SET gcs_status = $gcs_status_purged, gcs_uri = "", updated_at = time::now()
     WHERE source_id = $source_id AND owner_id = $owner_id RETURN AFTER;
     """
-    res = surreal_db.run(sql, {"source_id": source_id, "owner_id": str(owner_id)})
+    res = surreal_db.run(
+        sql,
+        {
+            "source_id": source_id,
+            "owner_id": str(owner_id),
+            "gcs_status_purged": GCS_STATUS_PURGED,
+        },
+    )
     surreal_db.check_surreal_error(res)
     rows = surreal_db.first_result(res)
     return cast(SourceRecord, rows[0]) if rows else None
@@ -328,13 +342,13 @@ def list_active_gcs_sources(limit: int = 100) -> list[SourceRecord]:
                     "gcs_uri": src.get("gcs_uri", ""),
                 }
                 for src in surreal_offline_store.offline_korda_sources.values()
-                if src.get("gcs_status", "active") == "active" and src.get("gcs_uri")
+                if src.get("gcs_status", GCS_STATUS_ACTIVE) == GCS_STATUS_ACTIVE and src.get("gcs_uri")
             ][:k_limit],
         )
     sql = (
         "SELECT source_id, owner_id, doc_slug, gcs_uri FROM source "
-        "WHERE gcs_status = 'active' AND gcs_uri != '' "
+        "WHERE gcs_status = $gcs_status_active AND gcs_uri != '' "
         "ORDER BY updated_at ASC LIMIT $limit;"
     )
-    rows = surreal_db.first_result(surreal_db.run(sql, {"limit": k_limit}))
+    rows = surreal_db.first_result(surreal_db.run(sql, {"limit": k_limit, "gcs_status_active": GCS_STATUS_ACTIVE}))
     return cast(list[SourceRecord], [r for r in rows if isinstance(r, dict) and r.get("source_id")])

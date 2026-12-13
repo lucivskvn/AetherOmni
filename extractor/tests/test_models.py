@@ -24,13 +24,13 @@ class SystemSettingsBackendFailureTestCase(TestCase):
     """Production settings reads must not silently fall back to local defaults."""
 
     @override_settings(SURREALDB_OFFLINE=False)
-    @patch("extractor.surreal_db.get_system_settings", side_effect=ConnectionError("backend down"))
+    @patch("extractor.surreal_db.get_or_create_system_settings", side_effect=ConnectionError("backend down"))
     def test_backend_failure_fails_closed(self, _mock_get):
         with self.assertRaisesRegex(RuntimeError, "refusing to fall back"):
             SystemSettings.get_or_create_settings()
 
     @override_settings(SURREALDB_OFFLINE=False)
-    @patch("extractor.surreal_db.get_system_settings", return_value={"monthly_budget_usd": "not-a-decimal"})
+    @patch("extractor.surreal_db.get_or_create_system_settings", return_value={"monthly_budget_usd": "not-a-decimal"})
     def test_malformed_payload_fails_closed(self, _mock_get):
         with (
             patch("extractor.models.logger.exception") as mock_exception,

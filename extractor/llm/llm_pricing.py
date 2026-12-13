@@ -35,6 +35,8 @@ from typing import Any
 
 import httpx
 
+from extractor import http_utils
+
 logger = logging.getLogger(__name__)
 
 OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
@@ -133,41 +135,37 @@ def fetch_realtime_model_pricing() -> dict[str, dict[str, Decimal]] | None:
     if time.time() - _pricing_fetch_failed_at < _PRICING_FETCH_RETRY_AFTER:
         return None
 
-    # SEC-05 fix: Fetch live pricing using httpx with explicit SSL verification
+    # SEC-05 fix: TLS verification is enforced inside the shared http_utils
+    # boundary; non-2xx raises httpx.HTTPStatusError into the handler below.
     try:
         headers = {
             "User-Agent": "KORDA-Platform/1.5",
             "HTTP-Referer": OPENROUTER_REFERER,
         }
-        response = httpx.get(OPENROUTER_MODELS_URL, headers=headers, timeout=5.0, verify=True)
-        if response.status_code == 200:
-            pricing_map = _parse_openrouter_pricing_response(response.json())
-            if pricing_map:
-                try:
-                    from extractor import surreal_db
+        response = http_utils.request("GET", OPENROUTER_MODELS_URL, headers=headers, timeout=5.0)
+        pricing_map = _parse_openrouter_pricing_response(response.json())
+        if pricing_map:
+            try:
+                from extractor import surreal_db
 
-                    surreal_db.kv_cache_set("realtime_model_pricing", pricing_map, ttl_seconds=86400)
-                except (RuntimeError, ValueError, KeyError, AttributeError) as exc:
-                    logger.debug("[Pricing API] Failed to write cache: %s", exc)
+                surreal_db.kv_cache_set("realtime_model_pricing", pricing_map, ttl_seconds=86400)
+            except (RuntimeError, ValueError, KeyError, AttributeError) as exc:
+                logger.debug("[Pricing API] Failed to write cache: %s", exc)
 
-                cache.set("realtime_model_pricing", pricing_map, 86400)
-                return {
-                    k: {
-                        "prompt": Decimal(v["prompt"]),
-                        "completion": Decimal(v["completion"]),
-                    }
-                    for k, v in pricing_map.items()
+            cache.set("realtime_model_pricing", pricing_map, 86400)
+            return {
+                k: {
+                    "prompt": Decimal(v["prompt"]),
+                    "completion": Decimal(v["completion"]),
                 }
-            # An empty-but-200 payload is as unusable as an error: {} is falsy
-            # so it would never hit the cache reads below, and without arming
-            # the negative cache every cost calculation would block on a fresh
-            # 5s request while the endpoint stays degraded.
-            logger.warning("[Pricing API] OpenRouter pricing endpoint returned no usable model rates.")
-        else:
-            # Non-200 responses (429/5xx) are as unavailable as transport errors:
-            # without arming the negative cache every cost calculation would block
-            # on a fresh 5s request while the endpoint stays degraded.
-            logger.warning("[Pricing API] OpenRouter pricing endpoint returned HTTP %s.", response.status_code)
+                for k, v in pricing_map.items()
+            }
+        # An empty-but-200 payload is as unusable as an error: {} is falsy
+        # so it would never hit the cache reads below, and without arming
+        # the negative cache every cost calculation would block on a fresh
+        # 5s request while the endpoint stays degraded. Non-2xx responses
+        # (429/5xx) take the same path via httpx.HTTPStatusError below.
+        logger.warning("[Pricing API] OpenRouter pricing endpoint returned no usable model rates.")
         _pricing_fetch_failed_at = time.time()
     except (httpx.HTTPError, httpx.InvalidURL, ArithmeticError, ValueError, TypeError, KeyError, OSError) as exc:
         logger.exception("[Pricing API] Failed to fetch real-time model pricing: %s. Falling back.", exc)

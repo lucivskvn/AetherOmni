@@ -253,6 +253,7 @@ def _load_contract_sources() -> dict[str, str]:
         "sonar_autoscan": _read(".sonarcloud.properties"),
         "json_security": _read("extractor/json_security.py"),
         "eventarc": _read("extractor/gcp/eventarc_gcs.py"),
+        "task_handlers": _read("extractor/tasks/task_handlers.py"),
         "tasks_source": "\n".join(_read(path) for path in task_paths),
     }
 
@@ -533,6 +534,46 @@ def _check_view_authz_contracts(errors: list[str], sources: dict[str, str]) -> N
             errors.append(violation)
 
 
+def _check_service_receiver_contracts(errors: list[str], sources: dict[str, str]) -> None:
+    """Routed machine receivers outside extractor/views must verify OIDC tokens.
+
+    ``CloudTaskHandlerView`` and ``EventarcGCSRawView`` are session-auth
+    exempt by design (Cloud Tasks / Eventarc callers carry no Django session);
+    their contract is ``verify_oidc_token`` inside the view class, which the
+    LoginRequiredMixin sweep cannot see because it only scans view sources.
+    """
+    for key, label in (
+        ("task_handlers", "extractor/tasks/task_handlers.py"),
+        ("eventarc", "extractor/gcp/eventarc_gcs.py"),
+    ):
+        src = sources.get(key, "")
+        try:
+            tree = ast.parse(src)
+        except SyntaxError:
+            errors.append(f"{label} must remain parseable Python for receiver contract checks.")
+            continue
+        for node in ast.walk(tree):
+            if not (
+                isinstance(node, ast.ClassDef)
+                and any(
+                    (isinstance(base, ast.Name) and base.id == "View")
+                    or (isinstance(base, ast.Attribute) and base.attr == "View")
+                    for base in node.bases
+                )
+            ):
+                continue
+            verifies_oidc = any(
+                isinstance(sub, ast.Call)
+                and (
+                    (isinstance(sub.func, ast.Name) and sub.func.id == "verify_oidc_token")
+                    or (isinstance(sub.func, ast.Attribute) and sub.func.attr == "verify_oidc_token")
+                )
+                for sub in ast.walk(node)
+            )
+            if not verifies_oidc:
+                errors.append(f"Service receiver {node.name} in {label} must call verify_oidc_token before dispatch.")
+
+
 def _check_settings_write_contracts(errors: list[str], sources: dict[str, str]) -> None:
     """Deletion spend accounting, settings-write authority, and normalizer dry-run contracts."""
     models = sources["models"]
@@ -572,6 +613,7 @@ def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> 
     _check_rate_limit_contracts(errors, sources)
     _check_auth_credential_contracts(errors, sources)
     _check_view_authz_contracts(errors, sources)
+    _check_service_receiver_contracts(errors, sources)
     _check_settings_write_contracts(errors, sources)
 
 

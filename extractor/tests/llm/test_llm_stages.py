@@ -11,16 +11,16 @@ from extractor.llm import llm_stages
 
 class GetMimeTypeTests(SimpleTestCase):
     def test_video_extensions_take_priority(self):
-        self.assertEqual(llm_stages._get_mime_type("clip.MP4"), "video/mp4")
+        self.assertEqual(llm_stages.get_mime_type("clip.MP4"), "video/mp4")
 
     def test_pdf_fallback(self):
-        self.assertEqual(llm_stages._get_mime_type("paper.pdf"), "application/pdf")
+        self.assertEqual(llm_stages.get_mime_type("paper.pdf"), "application/pdf")
 
     def test_image_fallback_normalizes_jpg(self):
-        self.assertEqual(llm_stages._get_mime_type("photo.jpg"), "image/jpeg")
+        self.assertEqual(llm_stages.get_mime_type("photo.jpg"), "image/jpeg")
 
     def test_unknown_extension_is_octet_stream(self):
-        self.assertEqual(llm_stages._get_mime_type("blob.xyz123"), "application/octet-stream")
+        self.assertEqual(llm_stages.get_mime_type("blob.xyz123"), "application/octet-stream")
 
 
 class IsFileRefTests(SimpleTestCase):

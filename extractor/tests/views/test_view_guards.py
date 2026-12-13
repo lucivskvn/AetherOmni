@@ -88,21 +88,21 @@ class EnforceDistributedRateLimitTests(SimpleTestCase):
     @patch("extractor.views.view_guards.is_offline", return_value=False)
     @patch("extractor.surreal_db.check_rate_limit_atomic", return_value=True)
     def test_production_uses_surreal(self, mock_atomic, _mock_offline):
-        self.assertTrue(view_guards.check_distributed_rate_limit("sk", "ck", 5))
+        self.assertTrue(view_guards.check_distributed_rate_limit(surreal_key="sk", cache_key="ck", max_requests=5))
         mock_atomic.assert_called_once_with("sk", max_requests=5, window_seconds=60)
 
     @override_settings(DEBUG=False)
     @patch("extractor.views.view_guards.is_offline", return_value=False)
     @patch("extractor.surreal_db.check_rate_limit_atomic", side_effect=RuntimeError("down"))
     def test_production_surreal_error_denies(self, _mock_atomic, _mock_offline):
-        self.assertFalse(view_guards.check_distributed_rate_limit("sk", "ck", 5))
+        self.assertFalse(view_guards.check_distributed_rate_limit(surreal_key="sk", cache_key="ck", max_requests=5))
 
     @override_settings(DEBUG=True)
     @patch("django.core.cache.cache")
     def test_debug_uses_localaire_cache(self, mock_cache):
         mock_cache.add.return_value = True
         mock_cache.incr.return_value = 1
-        self.assertTrue(view_guards.check_distributed_rate_limit("sk", "ck", 5))
+        self.assertTrue(view_guards.check_distributed_rate_limit(surreal_key="sk", cache_key="ck", max_requests=5))
         mock_cache.add.assert_called_once_with("ck", 1, 60)
 
     @override_settings(DEBUG=True)
@@ -110,14 +110,14 @@ class EnforceDistributedRateLimitTests(SimpleTestCase):
     def test_cache_incr_over_limit_denies(self, mock_cache):
         mock_cache.add.return_value = False
         mock_cache.incr.return_value = 99
-        self.assertFalse(view_guards.check_distributed_rate_limit("sk", "ck", 5))
+        self.assertFalse(view_guards.check_distributed_rate_limit(surreal_key="sk", cache_key="ck", max_requests=5))
 
     @override_settings(DEBUG=True)
     @patch("django.core.cache.cache")
     @patch("extractor.surreal_db.check_rate_limit_atomic", return_value=True)
     def test_cache_error_falls_back_to_surreal(self, mock_atomic, mock_cache):
         mock_cache.add.side_effect = RuntimeError("cache down")
-        self.assertTrue(view_guards.check_distributed_rate_limit("sk", "ck", 5))
+        self.assertTrue(view_guards.check_distributed_rate_limit(surreal_key="sk", cache_key="ck", max_requests=5))
         mock_atomic.assert_called_once()
 
 

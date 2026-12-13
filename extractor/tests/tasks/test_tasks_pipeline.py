@@ -172,7 +172,7 @@ class RefinementCacheKeyTests(SimpleTestCase):
         stage2_result = tp.Stage2Result("", "", [], Decimal("0.0"), 0, 0)
         with (
             patch.object(surreal_db, "get_document", return_value=doc),
-            patch.object(surreal_db, "get_system_settings", return_value={"selected_model": "auto"}),
+            patch.object(surreal_db, "get_or_create_system_settings", return_value={"selected_model": "auto"}),
             patch.object(surreal_db, "kv_cache_get", side_effect=fake_kv_get),
             patch.object(tp, "_execute_stage2_chunks_refinement", return_value=stage2_result) as mock_exec,
             patch.object(tp, "_persist_stage2_results", return_value=doc),

@@ -31,6 +31,12 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from extractor.documents.document_record import CrystalRecord
+from extractor.provenance_state import (
+    ANCHOR_STATUS_ACTIVE,
+    CRYSTAL_STATUS_ARCHIVED,
+    CRYSTAL_STATUS_DRAFT,
+    CRYSTAL_STATUS_VERIFIED,
+)
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline
 
@@ -45,7 +51,7 @@ class CrystalGrounding:
     title: str
     summary: str
     anchor_ids: list[str]
-    status: str = "verified"
+    status: str = CRYSTAL_STATUS_VERIFIED
     tags: list[str] | None = None
 
 
@@ -61,9 +67,10 @@ def _create_crystal_offline(crystal: CrystalGrounding, dedup_aids: list[str], sa
         aid
         for aid in dedup_aids
         if surreal_offline_store.offline_korda_anchors.get(aid, {}).get("owner_id") == str(owner_id)
-        and surreal_offline_store.offline_korda_anchors.get(aid, {}).get("status", "active") == "active"
+        and surreal_offline_store.offline_korda_anchors.get(aid, {}).get("status", ANCHOR_STATUS_ACTIVE)
+        == ANCHOR_STATUS_ACTIVE
     ]
-    effective_status = safe_status if (safe_status != "verified" or owned_aids) else "draft"
+    effective_status = safe_status if (safe_status != CRYSTAL_STATUS_VERIFIED or owned_aids) else CRYSTAL_STATUS_DRAFT
     rec: CrystalRecord = {
         "crystal_id": crystal_id,
         "owner_id": str(owner_id),
@@ -102,15 +109,19 @@ def create_crystal_with_provenance(crystal: CrystalGrounding) -> CrystalRecord:
     status = crystal.status
     tags = crystal.tags
     dedup_aids = list(dict.fromkeys(str(a) for a in (anchor_ids or []) if a))
-    safe_status = status if status in {"draft", "verified", "archived"} else "draft"
+    safe_status = (
+        status
+        if status in {CRYSTAL_STATUS_DRAFT, CRYSTAL_STATUS_VERIFIED, CRYSTAL_STATUS_ARCHIVED}
+        else CRYSTAL_STATUS_DRAFT
+    )
     if is_offline():
         return _create_crystal_offline(crystal, dedup_aids, safe_status)
     sql = """
     BEGIN TRANSACTION;
     // Only active anchors may ground a crystal — superseded-version anchors
-    // must not validate new "verified" crystals (AUD-327).
-    LET $owned_anchors = (SELECT VALUE anchor_id FROM anchor WHERE owner_id = $owner_id AND status = "active" AND anchor_id INSIDE $anchor_ids);
-    LET $effective_status = IF $status == "verified" AND array::len($owned_anchors) == 0 THEN "draft" ELSE $status END;
+    // must not validate new verified crystals (AUD-327).
+    LET $owned_anchors = (SELECT VALUE anchor_id FROM anchor WHERE owner_id = $owner_id AND status = $anchor_status_active AND anchor_id INSIDE $anchor_ids);
+    LET $effective_status = IF $status == $crystal_status_verified AND array::len($owned_anchors) == 0 THEN $crystal_status_draft ELSE $status END;
     LET $c = type::record("crystal", $crystal_id);
     LET $existing_crystal = (SELECT * FROM $c)[0];
     IF $existing_crystal != NONE AND $existing_crystal.owner_id != $owner_id {
@@ -149,6 +160,9 @@ def create_crystal_with_provenance(crystal: CrystalGrounding) -> CrystalRecord:
                 "status": safe_status,
                 "tags": list(tags or []),
                 "anchor_ids": dedup_aids,
+                "anchor_status_active": ANCHOR_STATUS_ACTIVE,
+                "crystal_status_verified": CRYSTAL_STATUS_VERIFIED,
+                "crystal_status_draft": CRYSTAL_STATUS_DRAFT,
             },
         )
         surreal_db.check_surreal_error(res)
@@ -159,7 +173,7 @@ def list_crystals_for_user(
     owner_id: str,
     *,
     doc_slug: str | None = None,
-    status: str = "verified",
+    status: str = CRYSTAL_STATUS_VERIFIED,
     limit: int = 100,
 ) -> list[CrystalRecord]:
     """Fetch user-owned crystals along with their grounded anchor_ids."""
@@ -196,7 +210,7 @@ def list_crystals_with_anchors(
     owner_id: str,
     *,
     doc_slug: str | None = None,
-    status: str = "verified",
+    status: str = CRYSTAL_STATUS_VERIFIED,
     limit: int = 100,
 ) -> list[CrystalRecord]:
     """Fetch user crystals with grounded ``anchors`` records attached in one read.

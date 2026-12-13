@@ -46,6 +46,14 @@ class SecurityGatewayAndAuthTestCase(TestCase):
             reverse("save_settings"),
             reverse("document_status_api"),
             reverse("retry_document", args=[self.doc.uuid]),
+            reverse("quiz_studio"),
+            reverse("quiz_export_markdown"),
+            reverse("quiz_generate"),
+            reverse("quiz_submit"),
+            reverse("quiz_rate"),
+            reverse("strict_librarian_search"),
+            reverse("crystal_synthesize"),
+            reverse("compile_markdown"),
         ]
 
         for url in gated_urls:
@@ -353,39 +361,3 @@ class SecurityGatewayAndAuthTestCase(TestCase):
             HTTP_ACCEPT="application/json",
         )
         self.assertEqual(response.status_code, 403)
-
-    def test_clone_deduplicated_doc_legal_metadata_preservation(self):
-        """Verify _clone_deduplicated_doc preserves publisher, publication_year, license_type, doi."""
-        from extractor.views.view_upload import _clone_deduplicated_doc
-
-        user = User.objects.create_user(username="dedup_tester", password="Password123!")
-        existing_doc = SourceDocument.objects.create(
-            original_filename="legal_paper.pdf",
-            file_hash="unique-legal-hash-12345",
-            title="Scholarly Legal Corpus",
-            author="Dr. Legal Scholar",
-            publisher="Oxford Academic Press",
-            publication_year="2026",
-            license_type="CC-BY-4.0",
-            doi="10.1093/oxford/2026.01",
-            status="COMPLETED",
-            uploaded_by=user,
-        )
-
-        request = MagicMock()
-        request.user = user
-        request.META = {"REMOTE_ADDR": "127.0.0.1"}
-
-        with (
-            patch("extractor.surreal_db.create_document") as mock_create,
-            patch("extractor.surreal_db.clone_chunks"),
-        ):
-            mock_create.return_value = {"id": "doc:new-clone-uuid"}
-            _clone_deduplicated_doc(request, existing_doc, "new_upload.pdf", "unique-legal-hash-12345")
-
-            self.assertTrue(mock_create.called)
-            created_data = mock_create.call_args[0][0]
-            self.assertEqual(created_data["publisher"], "Oxford Academic Press")
-            self.assertEqual(created_data["publication_year"], "2026")
-            self.assertEqual(created_data["license_type"], "CC-BY-4.0")
-            self.assertEqual(created_data["doi"], "10.1093/oxford/2026.01")

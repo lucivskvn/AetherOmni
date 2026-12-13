@@ -20,9 +20,10 @@
 Owns editorial refinement (Stage 2), semantic chunking and embedding
 (Stage 3), document metadata normalization, and pipeline liveness checks
 (cancellation fence + heartbeat) — everything after Stage-1 acquisition,
-which lives in ``tasks_core.py``. The package ``__init__`` facade
-re-exports the public stage entry points so ``extractor.tasks.run_stageN``
-patch targets keep resolving.
+which lives in ``tasks_core.py``. ``tasks_core`` imports the stage entry
+points from this module directly; the package ``__init__`` barrel exports
+only the four ``tasks_core.__all__`` names, so patch targets are
+``extractor.tasks.tasks_pipeline.<name>`` or the defining module.
 """
 
 from __future__ import annotations
@@ -234,7 +235,7 @@ def run_refinement_stage(raw_markdown: str, doc_uuid: str) -> DocumentRecord:
         return doc
 
     try:
-        settings_obj = surreal_db.get_system_settings()
+        settings_obj = surreal_db.get_or_create_system_settings()
         selected_model = settings_obj.get("selected_model", "auto")
     except Exception as settings_err:
         logger.warning("[Stage2] Could not fetch system settings: %s", settings_err)

@@ -21,7 +21,7 @@ import logging
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from django.contrib.auth.models import User
 from django.contrib.auth.signals import user_logged_in, user_logged_out
@@ -32,7 +32,9 @@ from django.dispatch import receiver
 from django.http import HttpRequest
 
 from extractor.surreal.surreal_offline_store import is_offline
-from extractor.surreal.surreal_settings import SurrealSettings
+
+if TYPE_CHECKING:
+    from extractor.surreal.surreal_settings import SurrealSettings
 from extractor.task_state import (
     STATUS_COMPLETED,
     STATUS_EMBEDDING,
@@ -172,9 +174,10 @@ class SystemSettings(models.Model):
     def get_or_create_settings(cls) -> SystemSettings | SurrealSettings:
         if not is_offline():
             from extractor import surreal_db
+            from extractor.surreal.surreal_settings import SurrealSettings
 
             try:
-                raw = surreal_db.get_system_settings()
+                raw = surreal_db.get_or_create_system_settings()
             except Exception as e:
                 logger.exception("[SystemSettings] Failed to fetch settings from SurrealDB.")
                 raise RuntimeError(

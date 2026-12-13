@@ -225,7 +225,7 @@ def list_audit_logs(*, user_id: str | None = None, limit: int = 500) -> list[Aud
     """Newest-first ``audit_logs`` rows, optionally scoped to a single actor.
 
     SurrealDB leg only — offline audit reads go through the Django ORM view
-    path, matching ``log_audit``'s offline early-return.
+    path, matching ``insert_audit_log_row``'s offline early-return.
     """
     from extractor import surreal_db
 
@@ -239,7 +239,7 @@ def list_audit_logs(*, user_id: str | None = None, limit: int = 500) -> list[Aud
     return cast(list[AuditLogRecord], surreal_db.first_result(surreal_db.run(sql, params)))
 
 
-def log_audit(
+def insert_audit_log_row(
     action: str, user_id: str, *, doc_uuid: str | None = None, metadata: dict | None = None, ip_address: str = ""
 ) -> None:
     """Write an audit log entry to SurrealDB."""

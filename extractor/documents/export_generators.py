@@ -297,8 +297,9 @@ def _enforce_export_doc_budget(docs_list: list) -> None:
 def generate_curated_zip_bundle(
     document_ids: list[int] | list[str],
     user: Any = None,
-    include_taxonomic_views: bool = True,
     actor_id: str | None = None,
+    *,
+    include_taxonomic_views: bool = True,
 ) -> bytes:
     """
     Aggregates selected documents into an organized directory structure.

@@ -6,13 +6,15 @@ import yaml
 from django.test import TestCase
 
 from extractor.gcp import deployment
-from extractor.gcp.deployment import (
+from extractor.gcp.controller_checks import (
     check_service_dependencies_health,
+    run_qa_checks,
+)
+from extractor.gcp.deployment import (
     get_gcp_access_token,
     get_gcp_project_details,
     get_service_config,
     get_service_logs,
-    run_qa_checks,
     update_service_scale,
 )
 from extractor.tests.http_fixtures import json_response, transport_error

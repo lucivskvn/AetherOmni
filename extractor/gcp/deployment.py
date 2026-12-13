@@ -30,7 +30,6 @@ import logging
 import os
 import re
 import subprocess  # nosec B404
-import sys
 import urllib.request
 from typing import Any, NamedTuple, TypedDict, cast
 
@@ -38,7 +37,7 @@ import httpx
 
 from extractor import http_utils
 from extractor.request_utils import APPLICATION_JSON
-from extractor.utils import KNATIVE_MIN_SCALE, validate_url_scheme
+from extractor.utils import KNATIVE_MIN_SCALE
 
 logger = logging.getLogger(__name__)
 
@@ -640,70 +639,3 @@ def get_service_logs(service_name: str, limit: int = 50) -> list[dict]:
         return _get_service_logs_gcp(service_name, project_id, region, limit, token)
     else:
         return _get_service_logs_local(service_name, project_id, region, limit)
-
-
-def run_qa_checks() -> str:
-    """
-    Executes Ruff linting, formatting checks, and Django systems check
-    within the workspace environment.
-    """
-    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-    # (label, command, missing-tool name or None when the interpreter is
-    # guaranteed present, success detail, failure detail)
-    checks = (
-        ("Ruff Linter", ["ruff", "check", "."], "Ruff", "Passed. No issues found.", "Found Issues:"),
-        (
-            "Ruff Formatter",
-            ["ruff", "format", "--check", "."],
-            "Ruff",
-            "Passed. Code formatting is consistent.",
-            "Code has formatting inconsistencies:",
-        ),
-        ("Django System Check", [sys.executable, "manage.py", "check"], None, "Passed successfully.", "Failed:"),
-    )
-
-    results = []
-    for label, cmd, missing_tool, ok_detail, fail_detail in checks:
-        try:
-            # Legitimate QA subprocess invocation (untrusted input is not accepted)
-            subprocess.check_output(cmd, cwd=base_dir, stderr=subprocess.STDOUT, timeout=30)  # nosec B603 B607
-            results.append(f"✓ [{label}] {ok_detail}\n")
-        except subprocess.CalledProcessError as e:
-            results.append(f"✗ [{label}] {fail_detail}\n{e.output.decode('utf-8')}\n")
-        except subprocess.TimeoutExpired:
-            results.append(f"⚠️ [{label}] Timed out after 30s; result inconclusive.\n")
-        except FileNotFoundError:
-            if missing_tool is None:
-                raise
-            results.append(f"⚠️ [{label}] {missing_tool} not installed in host/container.\n")
-
-    return "".join(results)
-
-
-def check_service_dependencies_health() -> dict[str, bool]:
-    """Fast pre-flight connectivity probe checking SurrealDB and Supabase reachability."""
-    from extractor.surreal_db import check_health
-
-    surreal_ok = check_health()
-
-    supabase_url = os.getenv("SUPABASE_URL", "")
-    supabase_key = os.getenv("SUPABASE_PUBLIC_KEY", "")
-    supabase_ok = bool(supabase_url and supabase_key)
-    if not supabase_ok:
-        logger.warning("[Deployment] Supabase health probe skipped: SUPABASE_URL/SUPABASE_PUBLIC_KEY not configured.")
-
-    if supabase_ok:
-        try:
-            health_url = f"{supabase_url.rstrip('/')}/auth/v1/health"
-            validate_url_scheme(health_url)
-            resp = http_utils.request("GET", health_url, headers={"apikey": supabase_key}, timeout=3)
-            supabase_ok = resp.status_code in (200, 204)
-        except Exception as exc:
-            logger.warning("[Deployment] Supabase health probe failed: %s", exc)
-            supabase_ok = False
-
-    return {
-        "surrealdb": surreal_ok,
-        "supabase": supabase_ok,
-    }

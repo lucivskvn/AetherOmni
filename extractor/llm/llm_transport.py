@@ -36,11 +36,11 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, TypeVar, cast
 
-import httpx
 from django.conf import settings
 from google import genai
 from google.genai import types
 
+from extractor import http_utils
 from extractor.llm.llm_pricing import (
     _record_embedding_spend,
     calculate_gemini_cost,
@@ -120,10 +120,10 @@ def _call_openrouter(prompt: str, system_instruction: str | None, model_name: st
 
     payload = {"model": model_name, "messages": messages, "temperature": 0.2}
 
-    # SEC-05 fix: Execute POST request using httpx with explicit SSL verification
+    # SEC-05 fix: TLS verification is enforced inside the shared http_utils
+    # boundary; non-2xx raises httpx.HTTPStatusError into the handler below.
     try:
-        response = httpx.post(url, json=payload, headers=headers, timeout=60.0, verify=True)
-        response.raise_for_status()
+        response = http_utils.request("POST", url, headers=headers, json_body=payload, timeout=60.0)
         result = response.json()
         choice_list = result.get("choices") or []
         if not choice_list:
@@ -144,7 +144,7 @@ def _call_openrouter(prompt: str, system_instruction: str | None, model_name: st
         raise GeminiProcessingError(f"OpenRouter routing error: {e!s}") from e
 
 
-def _vertex_region_fallback_chain() -> list[str]:
+def vertex_region_fallback_chain() -> list[str]:
     """Return the configured Vertex fallback chain, read at call time so
     settings/env overrides take effect without re-importing this module."""
     chain = getattr(settings, "VERTEX_REGION_FALLBACK_CHAIN", None)
@@ -184,7 +184,7 @@ def get_vertex_client() -> Any | None:
     primary_location = (
         getattr(settings, "GCP_REGION", None)
         or os.getenv("GCP_REGION")
-        or ((_vertex_region_fallback_chain() or ["asia-southeast1"])[0])
+        or ((vertex_region_fallback_chain() or ["asia-southeast1"])[0])
     )
     client = get_vertex_client_for_location(primary_location)
     if client:
@@ -193,7 +193,7 @@ def get_vertex_client() -> Any | None:
 
 
 def _try_vertex_fallback_chain(model_name, contents, config) -> UnifiedResponse | None:
-    for region in _vertex_region_fallback_chain():
+    for region in vertex_region_fallback_chain():
         vertex_client = get_vertex_client_for_location(region)
         if vertex_client:
             try:
@@ -214,7 +214,7 @@ def _try_vertex_fallback_chain(model_name, contents, config) -> UnifiedResponse 
                     # further regions cannot succeed. Return None so the caller
                     # can still try the independent AI Studio quota pool.
                     return None
-                if not _is_cascadable_error(e):
+                if not is_cascadable_error(e):
                     # Auth/validation failures (400/401/403/413/422) fail
                     # identically in every region; skip the rest of the chain
                     # but still allow the independent AI Studio quota pool.
@@ -306,7 +306,7 @@ _CASCADE_MESSAGE_TERMS = (
 )
 
 
-def _is_cascadable_error(err: Exception) -> bool:
+def is_cascadable_error(err: Exception) -> bool:
     status = getattr(err, "status_code", None) or getattr(err, "code", None)
     if status is not None:
         try:
@@ -333,7 +333,7 @@ def _try_direct_gemini_models(
             return _call_direct_gemini(prompt, system_instruction, attempt_model, files), None
         except Exception as e:
             last_error = e
-            if _is_cascadable_error(e):
+            if is_cascadable_error(e):
                 logger.warning(
                     "[Gateway WARNING] Model '%s' failed or rate-limited: %s. Cascading to next available stable model...",
                     attempt_model,
@@ -429,7 +429,7 @@ def _try_stream_vertex_fallback_chain(
     usage_sink: dict | None = None,
 ):
     """Attempt streaming content across regional Vertex AI endpoints."""
-    for region in _vertex_region_fallback_chain():
+    for region in vertex_region_fallback_chain():
         vertex_client = get_vertex_client_for_location(region)
         if not vertex_client:
             continue
@@ -580,7 +580,7 @@ def execute_embed_content_with_fallback(
 ) -> Any:
     """Execute embedding content generation across fallback chains."""
     # 1. Prioritise Vertex AI via ADC across regions fallback chain
-    for region in _vertex_region_fallback_chain():
+    for region in vertex_region_fallback_chain():
         vertex_client = get_vertex_client_for_location(region)
         if vertex_client:
             try:

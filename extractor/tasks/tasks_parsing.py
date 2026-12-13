@@ -32,6 +32,7 @@ from typing import Any
 
 from extractor.documents.document_projection import doc_field, doc_owner_id
 from extractor.documents.file_ingest import VIDEO_FILE_EXTENSIONS
+from extractor.documents.file_markup import parse_yaml_mapping
 from extractor.tasks.stage_results import Stage1Result
 
 logger = logging.getLogger(__name__)
@@ -190,54 +191,6 @@ def extract_cached_ocr(file_hash: str, working_path: str, lower_name: str, doc: 
     return None
 
 
-def sanitize_yaml_block(raw: str) -> str:
-    """
-    Pre-process LLM-generated YAML before parsing.
-
-    Common failure modes from Arabic / Islamic text authors:
-      author: 'Abdul-'Azīz ibn 'Abdullah ibn Bāz
-      title:  The Manner of Performing: A Guide
-
-    Strategy — for each scalar line (key: value) that is NOT already quoted
-    with double-quotes, wrap the value in double-quotes and escape any
-    embedded double-quotes.  This is safe because we only touch lines that
-    look like plain YAML scalars and always preserve the key.
-    """
-    fixed_lines = []
-    # Matches: optional leading whitespace, key, colon+space, then the value
-    line_re = re.compile(r"^(\s*\w+\s*:\s)(.+)$")
-    for line in raw.splitlines():
-        m = line_re.match(line)
-        fixed_lines.append(_sanitize_yaml_line(m, line) if m else line)
-    return "\n".join(fixed_lines)
-
-
-def _sanitize_yaml_line(m, line: str) -> str:
-    """Quote one ``key: value`` line's scalar, or return it untouched."""
-    prefix, value = m.group(1), m.group(2).strip()
-    # Leave values already properly double-quoted as-is
-    if value.startswith('"') and value.endswith('"'):
-        return line
-    # Strip single-quote wrapping that the LLM sometimes adds. Inside
-    # quotes '#' is literal, so comment-stripping must be skipped for
-    # these values (e.g. title 'Book #1' must keep the '#1').
-    if value.startswith("'") and value.endswith("'") and len(value) > 1:
-        value = value[1:-1]
-    else:
-        # Drop trailing " # comment" before quoting: in YAML plain
-        # scalars a space+hash starts a comment, so keeping it would
-        # bake the comment text into the stored value. Linear scan —
-        # the previous \s+#.*$ regex backtracked super-linearly.
-        match = re.search(r"\s#", value)
-        if match:
-            value = value[: match.start()]
-        value = value.rstrip()
-    # In double-quoted YAML scalars, backslashes are escape characters.
-    # Escape existing backslashes first, then escape double-quotes.
-    value = value.replace("\\", "\\\\").replace('"', '\\"')
-    return f'{prefix}"{value}"'
-
-
 def _clean_val(val):
     if val is None:
         return None
@@ -262,28 +215,6 @@ def _extract_meta_dict(meta, default_title, default_author, default_lang, defaul
         "license_type": _clean_val(meta.get("license_type")),
         "doi": _clean_val(meta.get("doi")),
     }
-
-
-def parse_yaml_mapping(raw: str) -> dict[str, Any] | None:
-    """Parse a YAML block into a lowercase-keyed mapping.
-
-    Tries ``yaml.safe_load`` on the raw block first, then once through
-    ``sanitize_yaml_block``. Returns the normalized dict, or None when
-    neither attempt produces a mapping.
-    """
-    import yaml
-
-    for attempt, block in enumerate((raw, sanitize_yaml_block(raw))):
-        try:
-            meta_raw = yaml.safe_load(block)
-        except Exception as exc:
-            if attempt == 0:
-                logger.debug("[YAML] raw block failed to parse, retrying sanitized: %s", exc)
-            continue
-        if isinstance(meta_raw, dict):
-            return {str(k).strip().lower(): v for k, v in meta_raw.items()}
-        return None
-    return None
 
 
 def parse_yaml_metadata(

@@ -249,7 +249,6 @@ from extractor.llm.llm_transport import (  # noqa: F401
     _call_openrouter,
     _capture_stream_usage,
     _get_openrouter_api_key,
-    _is_cascadable_error,
     _PartialStreamYielded,
     _RegionStreamFailed,
     _stream_gemini_direct,
@@ -259,14 +258,15 @@ from extractor.llm.llm_transport import (  # noqa: F401
     _try_stream_ai_studio,
     _try_stream_vertex_fallback_chain,
     _try_vertex_fallback_chain,
-    _vertex_region_fallback_chain,
     execute_embed_content_with_fallback,
     execute_with_backoff,
     extract_retry_delay,
     get_vertex_client,
     get_vertex_client_for_location,
+    is_cascadable_error,
     is_quota_cap_error,
     is_rate_limit_error,
+    vertex_region_fallback_chain,
 )
 
 # Supported public surface. Underscore-private re-exports above exist only as

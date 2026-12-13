@@ -182,7 +182,7 @@ def log_audit_event(event: AuditEvent) -> None:
         user_id = _resolve_audit_user_id(event)
         doc_uuid = _resolve_audit_doc_uuid(event.document)
 
-        surreal_db.log_audit(
+        surreal_db.insert_audit_log_row(
             action=event.action,
             user_id=user_id,
             doc_uuid=doc_uuid,

@@ -15,14 +15,17 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Stage wrappers and provider-facing helpers split out of ``llm_gateway``.
+"""Provider-facing generation helpers and the stage re-export surface.
 
-Holds the multimodal OCR / editorial-refinement entry points, Vertex content
-preparation and fallback execution, anchor extraction, and query embeddings.
-Shared gateway primitives are reached through ``_llm`` module-attribute access
-so ``mock.patch("extractor.llm.llm_gateway.<name>")`` targets keep intercepting
-calls at runtime. Callers import stage functions from this module directly;
-``llm_gateway`` no longer re-exports them.
+Owns Vertex content preparation, model fallback execution, and
+``execute_generate_content_with_fallback``. The stage pipelines
+(``run_stage1_multimodal_ocr``, ``run_stage2_editorial_refinement``) and
+anchor/embedding helpers are re-exported from ``llm_stages_pipeline`` and
+``llm_stages_anchors`` so this module remains the single import/patch
+surface for callers and tests; ``llm_gateway`` no longer re-exports them.
+Shared gateway primitives are reached through ``_llm`` module-attribute
+access so ``mock.patch("extractor.llm.llm_gateway.<name>")`` targets keep
+intercepting calls at runtime.
 """
 
 from __future__ import annotations
@@ -39,7 +42,7 @@ from extractor.llm import llm_gateway as _llm
 logger = logging.getLogger(__name__)
 
 
-def _get_mime_type(file_path: str) -> str:
+def get_mime_type(file_path: str) -> str:
     """Resolve MIME type from file extension, falling back if mimetypes fails."""
     import mimetypes
 
@@ -66,7 +69,7 @@ def _prepare_vertex_contents(contents: list[Any], file_path_for_vertex: str | No
     if not file_path_for_vertex or not os.path.exists(file_path_for_vertex):
         return contents
 
-    mime_type = _get_mime_type(file_path_for_vertex)
+    mime_type = get_mime_type(file_path_for_vertex)
 
     try:
         with open(file_path_for_vertex, "rb") as f:
@@ -134,7 +137,7 @@ def _execute_vertex_fallback(fallback_list: list[str], config: Any, vertex_conte
     """
     last_error: Exception | None = None
 
-    for region in _llm._vertex_region_fallback_chain():
+    for region in _llm.vertex_region_fallback_chain():
         region_client = _llm.get_vertex_client_for_location(region)
         if region_client is None:
             logger.warning("[Gateway/Vertex] Could not initialize client for region %s, skipping.", region)
@@ -182,7 +185,7 @@ def _attempt_generate_content(client: Any, attempt_model: str, contents: list[An
             logger.warning(f"[Gateway] AI Studio model '{attempt_model}' rate-limited or exhausted: {e}.")
             raise _AiStudioRateLimited(str(e)) from e
 
-        if _llm._is_cascadable_error(e):
+        if _llm.is_cascadable_error(e):
             logger.warning(
                 f"[Gateway WARNING] Model '{attempt_model}' failed: {e}. Cascading to next available stable model..."
             )

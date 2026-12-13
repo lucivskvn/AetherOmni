@@ -60,7 +60,10 @@ def get_request_actor_id(request: HttpRequest) -> str:
     return str(supabase_id)
 
 
-def is_doc_owner_or_staff(request: HttpRequest, doc) -> bool:
+def is_doc_owner_or_staff(
+    request: HttpRequest,
+    doc: DocumentRecord | SourceDocument | DocumentView | dict[str, Any] | None,
+) -> bool:
     """Canonical document-ownership predicate shared by all view paths.
 
     Accepts a raw SurrealDB dict or a wrapped document. Staff/superuser

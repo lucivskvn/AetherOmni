@@ -66,7 +66,7 @@ def _parse_yaml_metadata(yaml_metadata: str | None) -> dict[str, Any]:
     if not yaml_metadata:
         return {}
     try:
-        from extractor.tasks.tasks_parsing import parse_yaml_mapping
+        from extractor.documents.file_markup import parse_yaml_mapping
 
         parsed_yaml = parse_yaml_mapping(yaml_metadata)
         if parsed_yaml is not None:
@@ -194,7 +194,9 @@ class DocumentSaveView(LoginRequiredMixin, View):
         # Every save enqueues a re-embed Cloud Task; bound save frequency so
         # repeated edits cannot flood the queue with embedding spend.
         save_rl_key = f"doc_save:{view_common.get_request_actor_id(request)}"
-        if not view_common.check_distributed_rate_limit(save_rl_key, save_rl_key, max_requests=30, window_seconds=60):
+        if not view_common.check_distributed_rate_limit(
+            surreal_key=save_rl_key, cache_key=save_rl_key, max_requests=30, window_seconds=60
+        ):
             messages.error(request, view_common.ERR_RATE_LIMIT)
             return redirect(view_common.ROUTE_DOCUMENT_DETAIL, doc_uuid=doc_uuid)
 

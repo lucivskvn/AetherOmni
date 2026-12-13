@@ -202,7 +202,9 @@ def _register_supabase_user(
 def _auth_post_rate_limited(request, scope: str, max_requests: int = 5) -> bool:
     """Throttle anonymous credential endpoints by source IP (fails closed in production)."""
     key = f"{scope}:{get_client_ip(request)}"
-    return not view_common.check_distributed_rate_limit(key, key, max_requests=max_requests, window_seconds=60)
+    return not view_common.check_distributed_rate_limit(
+        surreal_key=key, cache_key=key, max_requests=max_requests, window_seconds=60
+    )
 
 
 @require_http_methods(["GET", "POST"])
@@ -368,7 +370,9 @@ class SupabaseSessionExchangeView(View):
     def _rate_limited(self, request) -> bool:
         """Throttle anonymous token exchanges by source IP, failing closed in production."""
         key = f"supabase_session_exchange:{get_client_ip(request)}"
-        return not view_common.check_distributed_rate_limit(key, key, max_requests=10, window_seconds=60)
+        return not view_common.check_distributed_rate_limit(
+            surreal_key=key, cache_key=key, max_requests=10, window_seconds=60
+        )
 
     def post(self, request: HttpRequest) -> JsonResponse:
         from django.contrib.auth import login

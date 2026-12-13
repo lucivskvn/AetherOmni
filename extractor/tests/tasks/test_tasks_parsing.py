@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
+from extractor.documents import file_markup as fm
 from extractor.tasks import tasks_parsing as tp
 
 
@@ -56,40 +57,40 @@ class OcrCacheKeyTests(SimpleTestCase):
 
 class SanitizeYamlBlockTests(SimpleTestCase):
     def test_plain_scalar_gets_quoted(self):
-        out = tp.sanitize_yaml_block("title: My Book")
+        out = fm.sanitize_yaml_block("title: My Book")
         self.assertEqual(out, 'title: "My Book"')
 
     def test_double_quoted_value_untouched(self):
-        out = tp.sanitize_yaml_block('title: "Already Quoted"')
+        out = fm.sanitize_yaml_block('title: "Already Quoted"')
         self.assertEqual(out, 'title: "Already Quoted"')
 
     def test_single_quoted_value_unwrapped_then_quoted(self):
-        out = tp.sanitize_yaml_block("author: 'Ibn Baz'")
+        out = fm.sanitize_yaml_block("author: 'Ibn Baz'")
         self.assertEqual(out, 'author: "Ibn Baz"')
 
     def test_single_quoted_hash_preserved(self):
         # '#' inside single quotes is literal — must not be stripped.
-        out = tp.sanitize_yaml_block("title: 'Book #1'")
+        out = fm.sanitize_yaml_block("title: 'Book #1'")
         self.assertEqual(out, 'title: "Book #1"')
 
     def test_trailing_comment_stripped_from_plain_scalar(self):
-        out = tp.sanitize_yaml_block("title: Real Title # a comment")
+        out = fm.sanitize_yaml_block("title: Real Title # a comment")
         self.assertEqual(out, 'title: "Real Title"')
 
     def test_embedded_quotes_and_backslashes_escaped(self):
-        out = tp.sanitize_yaml_block('title: Say "hi" \\ path')
+        out = fm.sanitize_yaml_block('title: Say "hi" \\ path')
         self.assertIn('\\"hi\\"', out)
         self.assertIn("\\\\", out)
 
     def test_non_scalar_lines_untouched(self):
         raw = "- list item\n  nested: value\n# comment"
-        out = tp.sanitize_yaml_block(raw)
+        out = fm.sanitize_yaml_block(raw)
         self.assertIn("- list item", out)
         self.assertIn("# comment", out)
 
     def test_multiline_block(self):
         raw = "title: T\nauthor: A\nlanguage: en"
-        lines = tp.sanitize_yaml_block(raw).splitlines()
+        lines = fm.sanitize_yaml_block(raw).splitlines()
         self.assertEqual(len(lines), 3)
         self.assertTrue(all('"' in line for line in lines))
 

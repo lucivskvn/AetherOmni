@@ -69,7 +69,7 @@ _SYSTEM_SETTINGS_CACHE_KEY = "surreal:system_settings"
 _SYSTEM_SETTINGS_CACHE_TTL = 30
 
 
-def get_system_settings() -> SystemSettingsRecord:
+def get_or_create_system_settings() -> SystemSettingsRecord:
     """Get the global system settings record. Creates default if missing."""
 
     from extractor import surreal_db
@@ -151,4 +151,4 @@ def save_system_settings(data: Mapping[str, Any]) -> SystemSettingsRecord:
     if rows:
         return cast(SystemSettingsRecord, rows[0])
     logger.warning("[Settings] UPSERT returned no row; re-reading system_settings:1.")
-    return get_system_settings()
+    return get_or_create_system_settings()

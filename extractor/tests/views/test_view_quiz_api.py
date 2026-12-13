@@ -1,0 +1,327 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
+"""Client-level smoke tests for quiz/provenance JSON APIs through real URLconf."""
+
+import json
+from contextlib import ExitStack
+from unittest.mock import patch
+
+from django.contrib.auth.models import User
+from django.test import TestCase
+from django.urls import reverse
+
+
+def _json_post(client, url_name, payload, *, rate_limited=False, budget_exceeded=False, patches=()):
+    """POST JSON through the real URLconf/middleware stack with guards patched open."""
+    with ExitStack() as stack:
+        stack.enter_context(
+            patch(
+                "extractor.views.view_common.check_distributed_rate_limit",
+                return_value=not rate_limited,
+            )
+        )
+        stack.enter_context(patch("extractor.views.view_common.is_budget_exceeded", return_value=budget_exceeded))
+        for extra in patches:
+            stack.enter_context(extra)
+        return client.post(reverse(url_name), data=json.dumps(payload), content_type="application/json")
+
+
+def _get(client, url_name, params=None, *, rate_limited=False, patches=()):
+    """GET through the real URLconf/middleware stack with rate limiting patched open."""
+    with ExitStack() as stack:
+        stack.enter_context(
+            patch(
+                "extractor.views.view_common.check_distributed_rate_limit",
+                return_value=not rate_limited,
+            )
+        )
+        for extra in patches:
+            stack.enter_context(extra)
+        return client.get(reverse(url_name), params or {})
+
+
+class QuizApiClientTests(TestCase):
+    """Happy-path/4xx/rate-limit coverage via self.client + reverse()."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="quiz_api_user", password="Password123!")
+        self.client.force_login(self.user)
+
+    # quiz_generate
+
+    def test_quiz_generate_happy_path(self):
+        response = _json_post(
+            self.client,
+            "quiz_generate",
+            {"count": 1},
+            patches=[
+                patch(
+                    "extractor.views.view_quiz._load_quiz_crystals",
+                    return_value=[{"crystal_id": "c1"}],
+                ),
+                patch(
+                    "extractor.documents.quiz_studio.generate_and_persist_quiz",
+                    return_value=[{"item_id": "i1"}],
+                ),
+                patch(
+                    "extractor.documents.quiz_studio.build_mock_exam_session",
+                    return_value={"session_id": "s1", "questions": []},
+                ),
+            ],
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "ok")
+        self.assertEqual(response.json()["count"], 1)
+
+    def test_quiz_generate_invalid_count_returns_400(self):
+        response = _json_post(self.client, "quiz_generate", {"count": "abc"})
+        self.assertEqual(response.status_code, 400)
+
+    def test_quiz_generate_rate_limited_returns_429(self):
+        response = _json_post(self.client, "quiz_generate", {"count": 1}, rate_limited=True)
+        self.assertEqual(response.status_code, 429)
+
+    def test_quiz_generate_budget_exceeded_returns_402(self):
+        response = _json_post(self.client, "quiz_generate", {"count": 1}, budget_exceeded=True)
+        self.assertEqual(response.status_code, 402)
+
+    # quiz_submit
+
+    def test_quiz_submit_happy_path(self):
+        response = _json_post(
+            self.client,
+            "quiz_submit",
+            {"answers": {"i1": "A"}},
+            patches=[
+                patch(
+                    "extractor.surreal_db.get_exam_items_with_anchor_map",
+                    return_value=([{"item_id": "i1"}], {"i1": {}}),
+                ),
+                patch(
+                    "extractor.documents.quiz_studio.grade_mock_exam_submission",
+                    return_value={"status": "ok", "graded": 1},
+                ),
+            ],
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "ok")
+
+    def test_quiz_submit_non_dict_answers_returns_400(self):
+        response = _json_post(self.client, "quiz_submit", {"answers": "not-a-dict"})
+        self.assertEqual(response.status_code, 400)
+
+    def test_quiz_submit_no_matching_items_returns_404(self):
+        response = _json_post(
+            self.client,
+            "quiz_submit",
+            {"answers": {"i1": "A"}},
+            patches=[
+                patch(
+                    "extractor.surreal_db.get_exam_items_with_anchor_map",
+                    return_value=([], {}),
+                )
+            ],
+        )
+        self.assertEqual(response.status_code, 404)
+
+    def test_quiz_submit_rate_limited_returns_429(self):
+        response = _json_post(
+            self.client,
+            "quiz_submit",
+            {"answers": {"i1": "A"}},
+            rate_limited=True,
+        )
+        self.assertEqual(response.status_code, 429)
+
+    # quiz_rate
+
+    def test_quiz_rate_happy_path(self):
+        response = _json_post(
+            self.client,
+            "quiz_rate",
+            {"session_id": "s1", "item_id": "i1", "rating": 3},
+            patches=[
+                patch(
+                    "extractor.surreal_db.update_attempt_rating",
+                    return_value={"item_id": "i1"},
+                )
+            ],
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["rating"], 3)
+
+    def test_quiz_rate_invalid_rating_returns_400(self):
+        response = _json_post(
+            self.client,
+            "quiz_rate",
+            {"session_id": "s1", "item_id": "i1", "rating": 9},
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_quiz_rate_missing_attempt_returns_404(self):
+        response = _json_post(
+            self.client,
+            "quiz_rate",
+            {"session_id": "s1", "item_id": "i1", "rating": 3},
+            patches=[
+                patch("extractor.surreal_db.update_attempt_rating", return_value=None),
+                patch("extractor.surreal_db.attempt_session_exists", return_value=False),
+            ],
+        )
+        self.assertEqual(response.status_code, 404)
+
+    def test_quiz_rate_rate_limited_returns_429(self):
+        response = _json_post(
+            self.client,
+            "quiz_rate",
+            {"session_id": "s1", "item_id": "i1", "rating": 3},
+            rate_limited=True,
+        )
+        self.assertEqual(response.status_code, 429)
+
+    # quiz_export_markdown (GET)
+
+    def test_quiz_export_markdown_happy_path(self):
+        response = _get(
+            self.client,
+            "quiz_export_markdown",
+            patches=[patch("extractor.surreal_db.list_exam_items", return_value=[])],
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("text/markdown", response["Content-Type"])
+        self.assertIn("attachment", response["Content-Disposition"])
+
+    def test_quiz_export_markdown_rate_limited_returns_429(self):
+        response = _get(self.client, "quiz_export_markdown", rate_limited=True)
+        self.assertEqual(response.status_code, 429)
+
+    # quiz_studio (GET page)
+
+    def test_quiz_studio_page_renders(self):
+        response = _get(
+            self.client,
+            "quiz_studio",
+            patches=[
+                patch("extractor.surreal_db.list_exam_items", return_value=[]),
+                patch("extractor.surreal_db.list_crystals_for_user", return_value=[]),
+            ],
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "extractor/quiz_runner.html")
+
+    # strict_librarian_search
+
+    def test_strict_librarian_happy_path(self):
+        response = _json_post(
+            self.client,
+            "strict_librarian_search",
+            {"query": "where is X defined?"},
+            patches=[
+                patch(
+                    "extractor.rag.core.strict_librarian_search",
+                    return_value={"results": [{"anchor_id": "a1"}]},
+                )
+            ],
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["results"][0]["anchor_id"], "a1")
+
+    def test_strict_librarian_empty_query_returns_400(self):
+        response = _json_post(self.client, "strict_librarian_search", {"query": "  "})
+        self.assertEqual(response.status_code, 400)
+
+    def test_strict_librarian_rate_limited_returns_429(self):
+        response = _json_post(
+            self.client,
+            "strict_librarian_search",
+            {"query": "where is X defined?"},
+            rate_limited=True,
+        )
+        self.assertEqual(response.status_code, 429)
+
+    # crystal_synthesize
+
+    def test_crystal_synthesize_happy_path(self):
+        response = _json_post(
+            self.client,
+            "crystal_synthesize",
+            {"title": "Concept", "summary": "A verified summary."},
+            patches=[
+                patch(
+                    "extractor.surreal_db.create_crystal_with_provenance",
+                    return_value={"crystal_id": "cx1", "status": "verified"},
+                )
+            ],
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "ok")
+
+    def test_crystal_synthesize_missing_fields_returns_400(self):
+        response = _json_post(self.client, "crystal_synthesize", {"title": ""})
+        self.assertEqual(response.status_code, 400)
+
+    def test_crystal_synthesize_rate_limited_returns_429(self):
+        response = _json_post(
+            self.client,
+            "crystal_synthesize",
+            {"title": "Concept", "summary": "A verified summary."},
+            rate_limited=True,
+        )
+        self.assertEqual(response.status_code, 429)
+
+    # compile_markdown (GET)
+
+    def _compile_patches(self):
+        return [
+            patch("extractor.surreal_db.list_crystals_with_anchors", return_value=[]),
+            patch(
+                "extractor.documents.compiler.compile_markdown_bundles",
+                return_value=["# KORDA Knowledge Bundle\ncontent"],
+            ),
+        ]
+
+    def test_compile_markdown_metadata_happy_path(self):
+        response = _get(self.client, "compile_markdown", patches=self._compile_patches())
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["bundle_count"], 1)
+        self.assertEqual(body["bundles"][0]["part"], 1)
+
+    def test_compile_markdown_download_returns_markdown(self):
+        response = _get(
+            self.client,
+            "compile_markdown",
+            {"download": "1"},
+            patches=self._compile_patches(),
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("text/markdown", response["Content-Type"])
+        self.assertIn("attachment", response["Content-Disposition"])
+
+    def test_compile_markdown_part_out_of_range_returns_404(self):
+        response = _get(
+            self.client,
+            "compile_markdown",
+            {"download": "1", "part": "2"},
+            patches=self._compile_patches(),
+        )
+        self.assertEqual(response.status_code, 404)
+
+    def test_compile_markdown_rate_limited_returns_429(self):
+        response = _get(self.client, "compile_markdown", rate_limited=True)
+        self.assertEqual(response.status_code, 429)

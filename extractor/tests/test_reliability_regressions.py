@@ -694,12 +694,12 @@ class DashboardReliabilityTests(TestCase):
 
     @override_settings(SURREALDB_OFFLINE=False)
     @patch(
-        "extractor.gcp.deployment.check_service_dependencies_health",
+        "extractor.gcp.controller_checks.check_service_dependencies_health",
         return_value={"surrealdb": False, "supabase": True},
     )
     @patch("extractor.gcp.deployment.get_service_config", return_value={"spec": {}})
     @patch("extractor.gcp.deployment.update_service_scale")
-    @patch("extractor.surreal_db.get_system_settings", return_value={})
+    @patch("extractor.surreal_db.get_or_create_system_settings", return_value={})
     def test_deployment_controller_preflight_warns_when_surreal_offline(self, _settings, scale, _config, probe):
         session = self.client.session
         session["supabase_user_id"] = "reliability-admin-subject"

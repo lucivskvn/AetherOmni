@@ -181,7 +181,7 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
             worker_logs = _fetch_service_logs_or_error(worker_service_name)
             web_logs = _fetch_service_logs_or_error(settings.WEB_SERVICE_NAME)
 
-        from extractor.gcp.deployment import check_service_dependencies_health
+        from extractor.gcp.controller_checks import check_service_dependencies_health
 
         health_probes = _cached_gcp_console_call("dep_health", check_service_dependencies_health)
 
@@ -204,8 +204,8 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
 
     def post(self, request: HttpRequest) -> HttpResponse:
 
+        from extractor.gcp.controller_checks import check_service_dependencies_health
         from extractor.gcp.deployment import (
-            check_service_dependencies_health,
             get_service_config,
             update_service_scale,
         )

@@ -16,12 +16,13 @@
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
 """
-KORDA SurrealDB Document & Chunk Store Adapter
+KORDA SurrealDB Document Store Adapter
 
-Document metadata CRUD, status-guarded and CAS updates, chunk
-persistence/search, and system-settings helpers split out of
-``surreal_db.py``. Connection/RPC infrastructure, shared offline stores,
-and the ``document_task_name`` context are resolved through
+Document metadata CRUD, status-guarded and CAS updates, and document
+deletion with chunk/cache cascade, split out of ``surreal_db.py``.
+Chunk persistence/search lives in ``surreal_chunks`` and system settings
+in ``surreal_settings``. Connection/RPC infrastructure, shared offline
+stores, and the ``document_task_name`` context are resolved through
 ``extractor.surreal_db`` at call time to preserve mock.patch semantics.
 """
 
@@ -560,8 +561,12 @@ def update_document_lifecycle_if_status(
     be overwritten by a stale-snapshot write. Restricted to the lifecycle
     field set; callers needing a full-payload CAS must use
     ``surreal_db.update_document_cas`` instead.
-    Returns the updated row, or None when the guard rejected the write —
-    the shared ``None`` rejection sentinel used across the update family.
+    Returns the updated row, or None for any no-write outcome: the CAS guard
+    rejected the write, the payload contained no lifecycle fields after
+    ``_CONDITIONAL_UPDATE_FIELDS`` filtering, or the document no longer
+    exists — the shared ``None`` rejection sentinel used across the update
+    family. Callers that must distinguish "guard rejected" from "nothing to
+    write" should pre-filter the payload against the lifecycle field set.
     """
     doc_uuid = str(doc_uuid)
 

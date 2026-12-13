@@ -44,9 +44,9 @@ class HybridRAGTestCase(TestCase):
 
     @patch("extractor.models.SystemSettings.get_or_create_settings", side_effect=RuntimeError("database unavailable"))
     def test_selected_rag_model_falls_back_when_settings_lookup_fails(self, _get_or_create_settings):
-        from extractor.rag.core import _get_selected_rag_model
+        from extractor.rag.core import get_selected_rag_model
 
-        self.assertEqual(_get_selected_rag_model(), "auto")
+        self.assertEqual(get_selected_rag_model(), "auto")
 
     @patch("extractor.rag.core.generate_llm_content_unified")
     def test_generate_rag_answer(self, mock_generate):
@@ -216,38 +216,38 @@ class HybridRAGTestCase(TestCase):
         from types import SimpleNamespace
 
         from extractor.llm.llm_gateway import GeminiProcessingError
-        from extractor.rag.core import _get_query_embedding
+        from extractor.rag.core import get_query_embedding
 
         mock_embed.return_value = SimpleNamespace(embeddings=[SimpleNamespace(values=[])])
         # Provider failure must not surface as ValueError: the RAG view maps
         # ValueError to HTTP 400 "invalid parameters" for a valid query.
         with self.assertRaises(GeminiProcessingError):
-            _get_query_embedding("query")
+            get_query_embedding("query")
 
     @patch("extractor.rag.core._get_allowed_doc_uuids")
     def test_rag_cache_lookups_forward_actor_id(self, mock_allowed_uuids):
-        from extractor.rag.core import _lookup_kv_cache, _lookup_semantic_cache
+        from extractor.rag.core import lookup_kv_cache, lookup_semantic_cache
 
         mock_allowed_uuids.return_value = ["allowed-uuid-1"]
         mock_db = MagicMock()
         mock_db.kv_cache_get.return_value = {"sources": [{"uuid": "allowed-uuid-1"}]}
         mock_db.search_rag_cache_hnsw.return_value = [{"sources": ["allowed-uuid-1"], "answer_text": "Answer"}]
 
-        # 1. Test _lookup_kv_cache forwards actor_id
+        # 1. Test lookup_kv_cache forwards actor_id
         with patch("extractor.surreal_db.kv_cache_get", mock_db.kv_cache_get):
-            res_kv = _lookup_kv_cache("cache_key", None, ["doc-1"], actor_id="actor-123")
+            res_kv = lookup_kv_cache("cache_key", None, ["doc-1"], actor_id="actor-123")
         self.assertIsNotNone(res_kv)
         mock_allowed_uuids.assert_called_with(None, ["doc-1"], actor_id="actor-123")
 
         mock_allowed_uuids.reset_mock()
 
-        # 2. Test _lookup_semantic_cache forwards actor_id
+        # 2. Test lookup_semantic_cache forwards actor_id
         with (
             patch("extractor.surreal_db.search_rag_cache_hnsw", mock_db.search_rag_cache_hnsw),
             patch("extractor.surreal_db.kv_cache_set"),
             patch("extractor.rag.core._hydrate_source_from_uuid", return_value={}),
         ):
-            res_sem = _lookup_semantic_cache(
+            res_sem = lookup_semantic_cache(
                 "user_part", "cache_key", [0.1] * 768, None, ["doc-1"], actor_id="actor-123"
             )
             self.assertIsNotNone(res_sem)

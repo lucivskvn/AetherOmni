@@ -72,7 +72,7 @@ def _init_ocr_client() -> tuple[Any, bool]:
 def _run_ocr_vertex(client: Any, file_path: str, model_name: str, ocr_prompt: str) -> tuple[Any, str]:
     from extractor.llm import llm_stages
 
-    mime_type = llm_stages._get_mime_type(file_path)
+    mime_type = llm_stages.get_mime_type(file_path)
 
     with open(file_path, "rb") as f:
         file_bytes = f.read()
@@ -111,7 +111,7 @@ def _run_ocr_with_upload(client: Any, file_path: str, model_name: str, ocr_promp
     file_ref = None
     try:
         logger.info("[OCR Stage 1] Uploading %s to Gemini Files API...", os.path.basename(file_path))
-        file_ref = client.files.upload(file=file_path, config={"mime_type": llm_stages._get_mime_type(file_path)})
+        file_ref = client.files.upload(file=file_path, config={"mime_type": llm_stages.get_mime_type(file_path)})
 
         # Poll file processing status
         logger.info("[OCR Stage 1] Polling processing state for %s...", file_ref.name)

@@ -78,6 +78,7 @@ def is_budget_exceeded(user) -> bool:
 
 
 def check_distributed_rate_limit(
+    *,
     surreal_key: str,
     cache_key: str,
     max_requests: int,

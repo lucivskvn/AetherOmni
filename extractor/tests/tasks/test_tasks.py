@@ -433,7 +433,7 @@ class ResilienceAndSafetyTestCase(TestCase):
     def test_sanitize_yaml_block_escapes_backslashes(self):
         import yaml
 
-        from extractor.tasks.tasks_parsing import sanitize_yaml_block
+        from extractor.documents.file_markup import sanitize_yaml_block
 
         raw_yaml = "title: Introduction to \\theta calculus\nauthor: Dr. O'Connor\npath: C:\\data\\documents\n"
         sanitized = sanitize_yaml_block(raw_yaml)
@@ -790,9 +790,9 @@ class VideoIngestionRoutingTestCase(TestCase):
             self.assertIn(ext, ALLOWED_UPLOAD_EXTENSIONS)
 
     def test_video_mime_types_resolve_for_gemini(self):
-        from extractor.llm.llm_stages import _get_mime_type
+        from extractor.llm.llm_stages import get_mime_type
 
-        self.assertEqual(_get_mime_type("/tmp/clip.mp4"), "video/mp4")
-        self.assertEqual(_get_mime_type("/tmp/clip.mov"), "video/quicktime")
-        self.assertEqual(_get_mime_type("/tmp/clip.m4v"), "video/mp4")
-        self.assertEqual(_get_mime_type("/tmp/clip.webm"), "video/webm")
+        self.assertEqual(get_mime_type("/tmp/clip.mp4"), "video/mp4")
+        self.assertEqual(get_mime_type("/tmp/clip.mov"), "video/quicktime")
+        self.assertEqual(get_mime_type("/tmp/clip.m4v"), "video/mp4")
+        self.assertEqual(get_mime_type("/tmp/clip.webm"), "video/webm")

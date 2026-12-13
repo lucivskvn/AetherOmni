@@ -127,7 +127,7 @@ class InitSurrealTestCase(TestCase):
 
         self.assertNotIn(admin_email, "\n".join(logs.output))
 
-    @patch("extractor.surreal_db.get_system_settings")
+    @patch("extractor.surreal_db.get_or_create_system_settings")
     @patch("extractor.surreal_db.save_system_settings")
     def test_migrate_system_settings(self, mock_save, mock_get):
         from extractor.models import SystemSettings
@@ -142,7 +142,7 @@ class InitSurrealTestCase(TestCase):
         stg.refresh_from_db()
         self.assertEqual(stg.selected_model, "gemini-2.5-flash")
 
-    @patch("extractor.surreal_db.get_system_settings", side_effect=RuntimeError("SurrealDB down"))
+    @patch("extractor.surreal_db.get_or_create_system_settings", side_effect=RuntimeError("SurrealDB down"))
     def test_migrate_system_settings_error_graceful(self, mock_get):
         # Should not raise exception
         init_surreal._migrate_system_settings()

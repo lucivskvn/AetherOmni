@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from extractor.documents.document_record import AnchorRecord
+from extractor.provenance_state import ANCHOR_STATUS_ACTIVE, ANCHOR_STATUS_SUPERSEDED
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline
 
@@ -114,9 +115,9 @@ def _offline_supersede_prior_anchors(owner_id: str, doc_slug: str, ver: int) -> 
             existing_anc.get("owner_id") == str(owner_id)
             and existing_anc.get("doc_slug") == doc_slug
             and int(existing_anc.get("version") or 1) < ver
-            and existing_anc.get("status") == "active"
+            and existing_anc.get("status") == ANCHOR_STATUS_ACTIVE
         ):
-            existing_anc["status"] = "superseded"
+            existing_anc["status"] = ANCHOR_STATUS_SUPERSEDED
 
 
 def _persist_offline_anchors(
@@ -141,7 +142,7 @@ def _persist_offline_anchors(
                 "doc_slug": doc_slug,
                 "owner_id": str(owner_id),
                 "version": ver,
-                "status": "active",
+                "status": ANCHOR_STATUS_ACTIVE,
             },
         )
     return len(payload_anchors)
@@ -186,9 +187,9 @@ def create_anchors_with_provenance(batch: AnchorBatchWrite) -> int:
         // only surfaces quotes from the current version (AUD-367). Same-version
         // re-ingest is unaffected (version < $version is false). Stale batches
         // must not reactivate anchors after a newer version has committed.
-        UPDATE anchor SET status = "superseded"
+        UPDATE anchor SET status = $anchor_status_superseded
         WHERE owner_id = $owner_id AND doc_slug = $doc_slug
-              AND version < $version AND status = "active";
+              AND version < $version AND status = $anchor_status_active;
         FOR $anc IN $anchors {
             LET $a = type::record("anchor", $anc.anchor_id);
             // UPSERT + edge cleanup keeps re-ingest idempotent: a retried Eventarc
@@ -201,7 +202,7 @@ def create_anchors_with_provenance(batch: AnchorBatchWrite) -> int:
                 doc_slug: $doc_slug,
                 owner_id: $owner_id,
                 version: $version,
-                status: "active",
+                status: $anchor_status_active,
                 quote: $anc.quote,
                 page_num: IF $anc.page_num != NONE AND $anc.page_num != NULL THEN $anc.page_num ELSE NONE END,
                 section_heading: IF $anc.section_heading != NONE AND $anc.section_heading != NULL THEN $anc.section_heading ELSE NONE END,
@@ -224,6 +225,8 @@ def create_anchors_with_provenance(batch: AnchorBatchWrite) -> int:
             "owner_id": str(batch.owner_id),
             "version": ver,
             "anchors": payload_anchors,
+            "anchor_status_active": ANCHOR_STATUS_ACTIVE,
+            "anchor_status_superseded": ANCHOR_STATUS_SUPERSEDED,
         },
     )
     accepted = bool(surreal_db.last_non_null_result(res))
@@ -235,7 +238,7 @@ def _offline_search_anchors(query_text: str, owner_id: str, limit: int) -> list[
     terms = [t for t in query_text.lower().split() if t]
     matches: list[AnchorRecord] = []
     for anc in surreal_offline_store.offline_korda_anchors.values():
-        if anc.get("owner_id") != str(owner_id) or anc.get("status") != "active":
+        if anc.get("owner_id") != str(owner_id) or anc.get("status") != ANCHOR_STATUS_ACTIVE:
             continue
         quote_lower = str(anc.get("quote") or "").lower()
         score = sum(1 for t in terms if t in quote_lower) if terms else 1
@@ -274,7 +277,7 @@ def search_anchors_hybrid(
         SELECT anchor_id, source_id, doc_slug, quote, page_num, section_heading, start_sec, end_sec, figure_id,
                search::score(1) AS bm25_score, search::highlight('**', '**', 1) AS highlighted_quote
         FROM anchor
-        WHERE owner_id = $owner_id AND status = "active"{doc_filter} AND quote @1@ $query_text
+        WHERE owner_id = $owner_id AND status = "{ANCHOR_STATUS_ACTIVE}"{doc_filter} AND quote @1@ $query_text
         ORDER BY bm25_score DESC
         LIMIT $limit;
         """  # nosec B608 # noqa: S608 -- static doc_filter clause
@@ -289,7 +292,7 @@ def search_anchors_hybrid(
         SELECT anchor_id, source_id, doc_slug, quote, page_num, section_heading, start_sec, end_sec, figure_id,
                vector::distance::knn() AS dist
         FROM anchor
-        WHERE owner_id = $owner_id AND status = "active"{doc_filter} AND embedding != NONE
+        WHERE owner_id = $owner_id AND status = "{ANCHOR_STATUS_ACTIVE}"{doc_filter} AND embedding != NONE
               AND embedding <|{hnsw_k},40|> $query_embedding
         ORDER BY dist ASC
         LIMIT $limit;

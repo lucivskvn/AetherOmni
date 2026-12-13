@@ -259,9 +259,9 @@ def _migrate_system_settings():
 
     # Migrate stale model name in SurrealDB system_settings
     try:
-        from extractor.surreal_db import get_system_settings, save_system_settings
+        from extractor.surreal_db import get_or_create_system_settings, save_system_settings
 
-        db_settings = get_system_settings()
+        db_settings = get_or_create_system_settings()
         if db_settings.get("selected_model") in (
             "gemini-1.5-flash",
             "gemini-3.1-flash-lite",

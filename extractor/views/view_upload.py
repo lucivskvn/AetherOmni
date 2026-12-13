@@ -22,9 +22,7 @@ from __future__ import annotations
 import logging
 import os
 import uuid
-from datetime import timedelta
 
-from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.http import HttpRequest, HttpResponse
@@ -90,78 +88,6 @@ def _find_existing_doc_by_hash(file_hash: str, user_id: str | None = None) -> Do
     if not user_id:
         return None
     return surreal_db.get_document_by_hash(file_hash, str(user_id))
-
-
-def _clone_deduplicated_doc(request, existing_doc, orig_name: str, file_hash: str) -> dict[str, str]:
-
-    ip = get_client_ip(request)
-    new_uuid = str(uuid.uuid4())
-    file_path = view_common.doc_field(existing_doc, "file")
-
-    data: DocumentWritePayload = {
-        "doc_uuid": new_uuid,
-        "file": file_path,
-        "original_filename": orig_name,
-        "file_hash": file_hash,
-        "status": DocumentStatus.COMPLETED,
-        "uploaded_by_id": view_common.get_request_actor_id(request),
-        "language": view_common.doc_field(existing_doc, "language"),
-        "author": view_common.doc_field(existing_doc, "author"),
-        "title": view_common.doc_field(existing_doc, "title"),
-        "publisher": view_common.doc_field(existing_doc, "publisher"),
-        "publication_year": view_common.doc_field(existing_doc, "publication_year"),
-        "license_type": view_common.doc_field(existing_doc, "license_type"),
-        "doi": view_common.doc_field(existing_doc, "doi"),
-        "document_type": view_common.doc_field(existing_doc, "document_type"),
-        "page_count": view_common.doc_field(existing_doc, "page_count", 0),
-        "raw_markdown": view_common.doc_field(existing_doc, "raw_markdown"),
-        "refined_markdown": view_common.doc_field(existing_doc, "refined_markdown"),
-        "yaml_metadata": view_common.doc_field(existing_doc, "yaml_metadata"),
-        "qa_dataset": view_common.doc_field(existing_doc, "qa_dataset"),
-        "cost_usd": 0.0,
-        "input_tokens": 0,
-        "output_tokens": 0,
-        "semantic_signature": view_common.doc_field(existing_doc, "semantic_signature"),
-        "retry_count": 0,
-        "created_at": view_common.format_datetime(timezone.now()),
-        "updated_at": view_common.format_datetime(timezone.now()),
-        "expires_at": view_common.format_datetime(
-            timezone.now() + timedelta(days=int(getattr(settings, "DATA_RETENTION_DAYS", 30)))
-        ),
-    }
-    doc = surreal_db.create_document(data)
-
-    try:
-        source_doc_uuid = view_common.extract_clean_doc_uuid(existing_doc)
-        if source_doc_uuid:
-            surreal_db.clone_chunks(source_doc_uuid, new_uuid)
-    except Exception as clone_err:
-        # The clone is marked COMPLETED but has no searchable chunks; enqueue a
-        # re-embed so the copied markdown is re-chunked and embedded instead of
-        # leaving a silently RAG-invisible document.
-        logger.warning("[Upload] SurrealDB chunk clone failed for %s: %s", new_uuid, clone_err)
-        try:
-            from extractor.task_state import REEMBED_DOCUMENT_TASK
-            from extractor.tasks import cloud_tasks
-
-            # claim_document_for_reembedding only claims documents carrying
-            # the pending_operation="reembed" marker, which is also what
-            # fences duplicate at-least-once deliveries after completion.
-            surreal_db.update_document(new_uuid, {PENDING_OPERATION: PENDING_OP_REEMBED})
-            cloud_tasks.enqueue_document_task(REEMBED_DOCUMENT_TASK, offline_doc=doc, surreal_uuid=new_uuid)
-        except Exception as enqueue_err:
-            logger.warning("[Upload] Failed to enqueue chunk-repair re-embed for %s: %s", new_uuid, enqueue_err)
-
-    view_common.record_view_audit(
-        request,
-        AuditAction.UPLOAD_CACHED,
-        f"File '{orig_name}' uploaded and instantly cached via de-duplication.",
-        document=doc,
-        ip=ip,
-    )
-    # The clone belongs to the acting user, not the source document's owner.
-    broadcast_status_change(new_uuid, DocumentStatus.COMPLETED, owner_id=view_common.get_request_actor_id(request))
-    return {"status": "cached", "name": orig_name}
 
 
 def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
@@ -305,7 +231,8 @@ def _handle_existing_doc_match(
             )
             return {"status": "cached", "name": orig_name}
 
-        return _clone_deduplicated_doc(request, existing_doc, orig_name, file_hash)
+        # Unreachable via the tenant-scoped hash lookup; never clone or
+        # reuse another owner's document — fall through to a fresh upload.
     elif status in IN_FLIGHT_STATUSES:
         return {
             "status": "error",
@@ -383,7 +310,9 @@ class UploadView(LoginRequiredMixin, View):
         # files, so unbounded upload POSTs could flood storage and the task queue.
         actor_id = view_common.get_request_actor_id(request)
         rl_key = f"upload:{actor_id}"
-        if not view_common.check_distributed_rate_limit(rl_key, rl_key, max_requests=10, window_seconds=60):
+        if not view_common.check_distributed_rate_limit(
+            surreal_key=rl_key, cache_key=rl_key, max_requests=10, window_seconds=60
+        ):
             messages.error(request, view_common.ERR_RATE_LIMIT)
             return redirect("dashboard")
 

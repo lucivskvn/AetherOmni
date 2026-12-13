@@ -34,6 +34,7 @@ from django.conf import settings
 from extractor import surreal_db
 from extractor.documents import compiler
 from extractor.llm import llm_gateway, llm_stages
+from extractor.provenance_state import ANCHOR_STATUS_ACTIVE, GCS_STATUS_PURGED
 from extractor.surreal.surreal_exam import (
     FIELD_DISTRACTOR_RATIONALES,
     SUPPORTED_DIFFICULTIES,
@@ -449,13 +450,13 @@ def _generate_v4_signed_url(gcs_uri: str, generation: Any = None) -> str | None:
 
 def _build_evidence_card(anchor: Mapping[str, Any]) -> ExamEvidenceCard:
     gcs_uri = str(anchor.get("gcs_uri") or "")
-    anchor_status = str(anchor.get("status") or "active")
-    is_purged = anchor.get("gcs_status") == "purged" or not gcs_uri
+    anchor_status = str(anchor.get("status") or ANCHOR_STATUS_ACTIVE)
+    is_purged = anchor.get("gcs_status") == GCS_STATUS_PURGED or not gcs_uri
     generation = anchor.get("gcs_generation")
     signed_url = None
     if is_purged:
         card_type = "tombstone"
-    elif anchor_status != "active":
+    elif anchor_status != ANCHOR_STATUS_ACTIVE:
         card_type = "superseded"
     else:
         card_type = "live_gcs"

@@ -41,7 +41,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
@@ -225,7 +225,14 @@ def _get_surreal_url() -> str:
     return _detected_url
 
 
-def _get_surreal_auth() -> dict[str, Any]:
+class SurrealAuthCredentials(TypedDict):
+    """SurrealDB basic-auth credential pair; values may be unset pre-validation."""
+
+    username: str | None
+    password: str | None
+
+
+def _get_surreal_auth() -> SurrealAuthCredentials:
     user = getattr(settings, "SURREAL_USER", None) or os.getenv("SURREAL_USER")
     password = getattr(settings, "SURREAL_PASS", None) or os.getenv("SURREAL_PASS")
 
@@ -561,7 +568,7 @@ def _extract_statement_results(response: Any) -> list[dict]:
 
 async def _async_run(sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     url = _get_surreal_url()
-    auth = _get_surreal_auth()
+    auth = dict(_get_surreal_auth())
     db_name = getattr(settings, "SURREAL_DB", os.getenv("SURREAL_DB", "extractor"))
 
     global _detected_ns
@@ -767,8 +774,8 @@ from extractor.surreal.surreal_audit import (  # noqa: F401
     MonthlyBudgetEvaluation,
     MonthlySpendSnapshot,
     deleted_document_spend_total,
+    insert_audit_log_row,
     list_audit_logs,
-    log_audit,
     monthly_budget_evaluation,
     monthly_spend_ledger_add,
     monthly_spend_ledger_total,
@@ -877,6 +884,6 @@ from extractor.surreal.surreal_rate_limit import (  # noqa: F401
     purge_expired_rate_limits,
 )
 from extractor.surreal.surreal_settings import (  # noqa: F401
-    get_system_settings,
+    get_or_create_system_settings,
     save_system_settings,
 )

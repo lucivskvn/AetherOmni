@@ -77,7 +77,7 @@ class DocumentRAGSearchView(LoginRequiredMixin, View):
         # Local (offline) key mirrors the Surreal key so dev/prod rate-limit
         # semantics match: search and stream get independent 10/min buckets (AUD-344).
         if not view_common.check_distributed_rate_limit(
-            f"rag:{rl_key}", f"rag:{rl_key}", max_requests=10, window_seconds=60
+            surreal_key=f"rag:{rl_key}", cache_key=f"rag:{rl_key}", max_requests=10, window_seconds=60
         ):
             logger.warning("[RAGRateLimit] SurrealDB rate limit fallback error or limit exceeded for %s", rl_key)
             return JsonResponse(
@@ -143,7 +143,7 @@ class StreamQueryRAGView(LoginRequiredMixin, View):
 
         rl_key = f"rag_ratelimit_{actor_id}"
         if not view_common.check_distributed_rate_limit(
-            f"stream:{rl_key}", f"stream:{rl_key}", max_requests=10, window_seconds=60
+            surreal_key=f"stream:{rl_key}", cache_key=f"stream:{rl_key}", max_requests=10, window_seconds=60
         ):
             logger.warning("[RAGStreamRateLimit] SurrealDB rate limit fallback error or limit exceeded for %s", rl_key)
             return JsonResponse(

@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 from typing import Any, Final, TypedDict, cast
 
 from extractor.documents.document_record import AnchorRecord, AttemptRecord, ExamItemRecord
+from extractor.provenance_state import GCS_STATUS_ACTIVE
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline
 
@@ -453,7 +454,7 @@ def _offline_get_anchors_by_ids(owner_id: str, anchor_ids: list[str]) -> dict[st
         src = surreal_offline_store.offline_korda_sources.get(str(anc.get("source_id") or ""))
         if src:
             enriched.setdefault("gcs_uri", src.get("gcs_uri", ""))
-            enriched.setdefault("gcs_status", src.get("gcs_status", "active"))
+            enriched.setdefault("gcs_status", src.get("gcs_status", GCS_STATUS_ACTIVE))
             enriched.setdefault("sha256", src.get("sha256", ""))
             enriched.setdefault("gcs_generation", src.get("gcs_generation"))
             enriched.setdefault("source_title", src.get("title", ""))
@@ -487,7 +488,7 @@ def get_anchors_by_ids(owner_id: str, anchor_ids: list[str]) -> dict[str, Anchor
         src = src_map.get(str(anc.get("source_id") or ""))
         if src:
             anc.setdefault("gcs_uri", src.get("gcs_uri", ""))
-            anc.setdefault("gcs_status", src.get("gcs_status", "active"))
+            anc.setdefault("gcs_status", src.get("gcs_status", GCS_STATUS_ACTIVE))
             anc.setdefault("sha256", src.get("sha256", ""))
             anc.setdefault("gcs_generation", src.get("gcs_generation"))
             anc.setdefault("source_title", src.get("source_title", ""))

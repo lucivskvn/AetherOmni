@@ -86,12 +86,12 @@ def prepare_rag_plan(
     core = _core()
     plan = RagPlan()
 
-    plan.query_cleaned, plan.scope_part, plan.cache_key, plan.allowed_uuids = core._rag_request_context(
+    plan.query_cleaned, plan.scope_part, plan.cache_key, plan.allowed_uuids = core.rag_request_context(
         query, document_ids, user, actor_id
     )
 
     # 1. Exact-match KV cache lookup (SurrealDB)
-    kv_hit = core._lookup_kv_cache(
+    kv_hit = core.lookup_kv_cache(
         plan.cache_key, user, document_ids, actor_id=actor_id, allowed_uuids=plan.allowed_uuids
     )
     if kv_hit:
@@ -102,7 +102,7 @@ def prepare_rag_plan(
     # 2. Fetch query embedding — failures are surfaced to the caller so the
     #    sync path can propagate and the stream path can emit its error event.
     try:
-        plan.query_embedding = core._get_query_embedding(plan.query_cleaned)
+        plan.query_embedding = core.get_query_embedding(plan.query_cleaned)
     except Exception as exc:
         plan.status = "embedding_failed"
         plan.error = exc
@@ -113,7 +113,7 @@ def prepare_rag_plan(
     rag_memory.enqueue_user_preference_memory(user, actor_id, plan.query_cleaned)
 
     # 4. Semantic cache lookup (SurrealDB HNSW)
-    semantic_hit = core._lookup_semantic_cache(
+    semantic_hit = core.lookup_semantic_cache(
         plan.scope_part,
         plan.cache_key,
         plan.query_embedding,
@@ -131,7 +131,7 @@ def prepare_rag_plan(
     plan.user_memories_block = rag_memory.fetch_user_memories_block(user, plan.query_embedding, actor_id=actor_id)
 
     # 6-7. Hybrid Dense-Sparse chunk search + grounded context assembly
-    matching_chunks, plan.context_str, plan.sources = core._retrieve_grounded_context(
+    matching_chunks, plan.context_str, plan.sources = core.retrieve_grounded_context(
         plan.query_embedding, plan.query_cleaned, plan.allowed_uuids, top_k
     )
     if matching_chunks is None:
@@ -141,5 +141,5 @@ def prepare_rag_plan(
         plan.status = "no_context"
         return plan
 
-    plan.selected_model = core._get_selected_rag_model()
+    plan.selected_model = core.get_selected_rag_model()
     return plan

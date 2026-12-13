@@ -43,13 +43,13 @@ class StableSupabaseIdentityTestCase(TestCase):
         with self.settings(SURREALDB_OFFLINE=True):
             self.assertEqual(get_request_actor_id(request), str(user.id))
 
-    @patch("extractor.surreal_db.log_audit")
-    def test_audit_event_writes_the_stable_actor_id(self, mock_log_audit):
+    @patch("extractor.surreal_db.insert_audit_log_row")
+    def test_audit_event_writes_the_stable_actor_id(self, mock_insert_audit):
         user = User.objects.create_user(username="audit-owner", password="password123")
 
         log_audit_event(AuditEvent(action=AuditAction.LOGIN, user=user, actor_id="stable-supabase-subject"))
 
-        self.assertEqual(mock_log_audit.call_args.kwargs["user_id"], "stable-supabase-subject")
+        self.assertEqual(mock_insert_audit.call_args.kwargs["user_id"], "stable-supabase-subject")
 
     def test_surreal_audit_metadata_is_rendered_as_details(self):
         audit_log = _parse_surreal_audit_log(

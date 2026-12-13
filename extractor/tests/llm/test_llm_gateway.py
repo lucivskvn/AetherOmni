@@ -206,10 +206,9 @@ class LLMGatewayTestCase(TestCase):
         self.assertIn("doc_uuid NOTINSIDE $live_doc_uuids", sql)
 
     @patch("extractor.llm.llm_pricing._get_cached_realtime_pricing", return_value=None)
-    @patch("extractor.llm.llm_gateway.httpx.get")
-    def test_fetch_realtime_model_pricing_success(self, mock_httpx_get, mock_get_cached):
+    @patch("extractor.http_utils.request")
+    def test_fetch_realtime_model_pricing_success(self, mock_request, mock_get_cached):
         mock_response = MagicMock()
-        mock_response.status_code = 200
         mock_response.json.return_value = {
             "data": [
                 {
@@ -218,15 +217,15 @@ class LLMGatewayTestCase(TestCase):
                 }
             ]
         }
-        mock_httpx_get.return_value = mock_response
+        mock_request.return_value = mock_response
 
         pricing = fetch_realtime_model_pricing()
 
-        mock_httpx_get.assert_called_once_with(
+        mock_request.assert_called_once_with(
+            "GET",
             "https://openrouter.ai/api/v1/models",
             headers={"User-Agent": "KORDA-Platform/1.5", "HTTP-Referer": "https://korda.app"},
             timeout=5.0,
-            verify=True,
         )
         self.assertIsNotNone(pricing)
         self.assertIn("google/gemini-2.5-flash", pricing)
@@ -234,58 +233,56 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(pricing["google/gemini-2.5-flash"]["completion"], Decimal("0.00000060"))
 
     @patch("extractor.llm.llm_pricing._get_cached_realtime_pricing")
-    @patch("extractor.llm.llm_gateway.httpx.get")
-    def test_fetch_realtime_model_pricing_cached(self, mock_httpx_get, mock_get_cached):
+    @patch("extractor.http_utils.request")
+    def test_fetch_realtime_model_pricing_cached(self, mock_request, mock_get_cached):
         cached_data = {"test-model": {"prompt": Decimal("0.001"), "completion": Decimal("0.002")}}
         mock_get_cached.return_value = cached_data
 
         pricing = fetch_realtime_model_pricing()
 
         mock_get_cached.assert_called_once()
-        mock_httpx_get.assert_not_called()
+        mock_request.assert_not_called()
         self.assertEqual(pricing, cached_data)
 
     @patch("extractor.llm.llm_pricing._get_cached_realtime_pricing", return_value=None)
-    @patch("extractor.llm.llm_gateway.httpx.get", side_effect=httpx.HTTPError("Request failed"))
-    def test_fetch_realtime_model_pricing_http_error(self, mock_httpx_get, mock_get_cached):
+    @patch("extractor.http_utils.request", side_effect=httpx.HTTPError("Request failed"))
+    def test_fetch_realtime_model_pricing_http_error(self, mock_request, mock_get_cached):
         pricing = fetch_realtime_model_pricing()
 
-        mock_httpx_get.assert_called_once_with(
+        mock_request.assert_called_once_with(
+            "GET",
             "https://openrouter.ai/api/v1/models",
             headers={"User-Agent": "KORDA-Platform/1.5", "HTTP-Referer": "https://korda.app"},
             timeout=5.0,
-            verify=True,
         )
         self.assertIsNone(pricing)
 
     @patch("extractor.llm.llm_pricing._get_cached_realtime_pricing", return_value=None)
-    @patch("extractor.llm.llm_gateway.httpx.get")
-    def test_fetch_realtime_model_pricing_non200_arms_negative_cache(self, mock_httpx_get, mock_get_cached):
+    @patch("extractor.http_utils.request")
+    def test_fetch_realtime_model_pricing_non200_arms_negative_cache(self, mock_request, mock_get_cached):
         """HTTP error statuses must arm the same negative cache as transport
         errors, otherwise every cost calculation blocks on a fresh 5s request
         while the pricing endpoint stays degraded."""
-        mock_response = MagicMock()
-        mock_response.status_code = 503
-        mock_httpx_get.return_value = mock_response
+        req = httpx.Request("GET", "https://openrouter.ai/api/v1/models")
+        mock_request.side_effect = httpx.HTTPStatusError("503", request=req, response=httpx.Response(503, request=req))
 
         self.assertIsNone(fetch_realtime_model_pricing())
         self.assertIsNone(fetch_realtime_model_pricing())
-        mock_httpx_get.assert_called_once()
+        mock_request.assert_called_once()
 
     @patch("extractor.llm.llm_pricing._get_cached_realtime_pricing", return_value=None)
-    @patch("extractor.llm.llm_gateway.httpx.get")
-    def test_fetch_realtime_model_pricing_empty_map_arms_negative_cache(self, mock_httpx_get, mock_get_cached):
+    @patch("extractor.http_utils.request")
+    def test_fetch_realtime_model_pricing_empty_map_arms_negative_cache(self, mock_request, mock_get_cached):
         """A 200 payload with zero usable rates must arm the negative cache:
         an empty map is falsy so it never hits the cache reads, and caching it
         would leave every cost calculation blocking on a fresh 5s fetch."""
         mock_response = MagicMock()
-        mock_response.status_code = 200
         mock_response.json.return_value = {"data": []}
-        mock_httpx_get.return_value = mock_response
+        mock_request.return_value = mock_response
 
         self.assertIsNone(fetch_realtime_model_pricing())
         self.assertIsNone(fetch_realtime_model_pricing())
-        mock_httpx_get.assert_called_once()
+        mock_request.assert_called_once()
 
     def test_get_cached_realtime_pricing_clears_malformed_entry(self):
         """A cached payload that fails Decimal coercion must be evicted from
@@ -303,29 +300,33 @@ class LLMGatewayTestCase(TestCase):
         fake_cache.delete.assert_called_once_with("realtime_model_pricing")
         mock_kv_delete.assert_called_once_with("realtime_model_pricing")
 
-    @patch("extractor.llm.llm_gateway.httpx.post")
+    @patch("extractor.http_utils.request")
     @patch("extractor.llm.llm_transport._get_openrouter_api_key", return_value="test-key-123")
-    def test_call_openrouter_enforces_ssl_verification(self, mock_key, mock_post):
+    def test_call_openrouter_uses_shared_http_boundary(self, mock_key, mock_request):
+        """OpenRouter calls route through the shared http_utils boundary, which
+        enforces TLS verification and raises on non-2xx responses."""
         mock_response = MagicMock()
         mock_response.json.return_value = {
             "choices": [{"message": {"content": "Response from OpenRouter"}}],
             "usage": {"prompt_tokens": 10, "completion_tokens": 20},
         }
-        mock_post.return_value = mock_response
+        mock_request.return_value = mock_response
 
         res = _call_openrouter("Hello prompt", "System instruction", "openrouter/free")
 
-        mock_post.assert_called_once()
-        _, kwargs = mock_post.call_args
-        self.assertTrue(kwargs.get("verify"))
+        mock_request.assert_called_once()
+        args, kwargs = mock_request.call_args
+        self.assertEqual(args[0], "POST")
+        self.assertIn("openrouter.ai", args[1])
         self.assertEqual(kwargs.get("timeout"), 60.0)
+        self.assertIn("json_body", kwargs)
         self.assertEqual(res.text, "Response from OpenRouter")
         self.assertEqual(res.input_tokens, 10)
         self.assertEqual(res.output_tokens, 20)
 
-    @patch("extractor.llm.llm_gateway.httpx.post", side_effect=Exception("Connection reset"))
+    @patch("extractor.http_utils.request", side_effect=Exception("Connection reset"))
     @patch("extractor.llm.llm_transport._get_openrouter_api_key", return_value="test-key-123")
-    def test_call_openrouter_handles_exception(self, mock_key, mock_post):
+    def test_call_openrouter_handles_exception(self, mock_key, mock_request):
         with self.assertRaises(GeminiProcessingError):
             _call_openrouter("Hello prompt", None, "openrouter/free")
 
@@ -387,7 +388,7 @@ class LLMGatewayTestCase(TestCase):
         self.assertGreater(calculate_openrouter_cost("vendor/freedom-70b", 1000, 500), Decimal("0"))
 
     @patch("extractor.llm.llm_transport.get_vertex_client_for_location")
-    @patch("extractor.llm.llm_transport._vertex_region_fallback_chain", lambda: ["r1", "r2"])
+    @patch("extractor.llm.llm_transport.vertex_region_fallback_chain", lambda: ["r1", "r2"])
     def test_stream_vertex_chain_aborts_after_partial_yield(self, mock_client_for):
         """A mid-stream region failure after yielding chunks must NOT fail over to
         the next region — that would restart generation and duplicate content."""

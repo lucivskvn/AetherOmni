@@ -383,7 +383,9 @@ google-cloud-core==2.6.1 \
 google-cloud-storage==3.13.1 \
     --hash=sha256:98208de6c21e85cecd3eb44551894efff33d98365500e178867d4305854a770a \
     --hash=sha256:a80bf8cac2794808aa61c50c5f769ecbbe2d10331bacd0d69d30e59b14b346b2
-    # via django-storages
+    # via
+    #   django-storages
+    #   korda
 google-cloud-tasks==2.24.0 \
     --hash=sha256:1c82007a252d47efb4006eae5a5a0d9f6d375f917ab1c5cd80ce4a6f0ea4690d \
     --hash=sha256:aa4f8764e5b157cbab81af619cc4fd9f14ebece8b69e5394a657c328a8366228

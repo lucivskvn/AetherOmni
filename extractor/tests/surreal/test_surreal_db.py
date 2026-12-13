@@ -3,7 +3,7 @@ from decimal import Decimal
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 
 from extractor import surreal_db
 from extractor.documents.document_record import DocumentWritePayload
@@ -667,3 +667,23 @@ class SurrealDBClientTestCase(TestCase):
                     anchor_ids=[],
                 )
             )
+
+
+class RecordFieldMirrorDriftTests(SimpleTestCase):
+    """TypedDict wire records must not drift from the runtime field allowlists."""
+
+    def test_write_payload_keys_match_valid_document_fields(self):
+        from extractor.documents.document_record import DocumentWritePayload
+
+        self.assertEqual(
+            set(DocumentWritePayload.__annotations__),
+            set(surreal_documents.VALID_DOCUMENT_FIELDS),
+        )
+
+    def test_status_record_keys_match_status_doc_fields(self):
+        from extractor.documents.document_record import DocumentStatusRecord
+
+        self.assertEqual(
+            set(DocumentStatusRecord.__annotations__),
+            set(surreal_documents._STATUS_DOC_FIELDS),
+        )

@@ -84,7 +84,7 @@ def _rag_scope_key(allowed_uuids: list[str] | None) -> str:
     return digest[:16]
 
 
-def _lookup_semantic_cache(
+def lookup_semantic_cache(
     user_part: str,
     cache_key: str,
     query_embedding: list[float],
@@ -147,7 +147,7 @@ def _save_caches(
         logger.debug("[Semantic Cache] Failed to KV-cache result: %s", exc)
 
 
-def _lookup_kv_cache(
+def lookup_kv_cache(
     cache_key, user, document_ids, actor_id: str | None = None, allowed_uuids=None
 ) -> RagAnswerRecord | None:
     from extractor import surreal_db
@@ -227,7 +227,7 @@ def _retrieve_matching_chunks(
         return None
 
 
-def _get_query_embedding(query_cleaned: str) -> list[float]:
+def get_query_embedding(query_cleaned: str) -> list[float]:
 
     from extractor.llm.llm_gateway import GeminiProcessingError, execute_embed_content_with_fallback
 
@@ -250,7 +250,7 @@ def _get_query_embedding(query_cleaned: str) -> list[float]:
         raise
 
 
-def _get_selected_rag_model() -> str:
+def get_selected_rag_model() -> str:
     from extractor.models import SystemSettings
 
     try:
@@ -261,7 +261,7 @@ def _get_selected_rag_model() -> str:
         return "auto"
 
 
-def _rag_request_context(
+def rag_request_context(
     query: str,
     document_ids: list[str] | list[int] | None,
     user: Any,
@@ -283,7 +283,7 @@ def _rag_request_context(
     return query_cleaned, scope_part, cache_key, allowed_uuids
 
 
-def _retrieve_grounded_context(
+def retrieve_grounded_context(
     query_embedding: list[float],
     query_cleaned: str,
     allowed_uuids: list[str] | None,

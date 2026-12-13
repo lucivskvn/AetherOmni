@@ -174,7 +174,7 @@ class RunOcrVertexTests(SimpleTestCase):
         self.tmp_path = _temp_media_file(self)
 
     @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
-    @patch("extractor.llm.llm_stages._get_mime_type", return_value="application/pdf")
+    @patch("extractor.llm.llm_stages.get_mime_type", return_value="application/pdf")
     def test_inline_bytes_path(self, _mock_mime, mock_fallback):
         response = _response("ocr text")
         mock_fallback.return_value = (response, "gemini-2.5-flash-lite")
@@ -203,7 +203,7 @@ class RunOcrWithUploadTests(SimpleTestCase):
         return client, ready
 
     @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
-    @patch("extractor.llm.llm_stages._get_mime_type", return_value="application/pdf")
+    @patch("extractor.llm.llm_stages.get_mime_type", return_value="application/pdf")
     def test_upload_poll_generate_and_cleanup(self, _mock_mime, mock_fallback):
         client, ready = self._client_with_ready_file()
         response = _response("ocr")

@@ -13,23 +13,23 @@ from extractor.rag.pipeline import prepare_rag_plan
 
 
 def _context(return_value=("clean query", "scope:", "cache-key", ["uuid-1"])):
-    return patch("extractor.rag.core._rag_request_context", return_value=return_value)
+    return patch("extractor.rag.core.rag_request_context", return_value=return_value)
 
 
 class PrepareRagPlanTests(SimpleTestCase):
     def setUp(self):
         patches = {
             "context": _context(),
-            "kv": patch("extractor.rag.core._lookup_kv_cache", return_value=None),
-            "embedding": patch("extractor.rag.core._get_query_embedding", return_value=[0.1, 0.2]),
+            "kv": patch("extractor.rag.core.lookup_kv_cache", return_value=None),
+            "embedding": patch("extractor.rag.core.get_query_embedding", return_value=[0.1, 0.2]),
             "enqueue": patch("extractor.rag.rag_memory.enqueue_user_preference_memory"),
-            "semantic": patch("extractor.rag.core._lookup_semantic_cache", return_value=None),
+            "semantic": patch("extractor.rag.core.lookup_semantic_cache", return_value=None),
             "memories": patch("extractor.rag.rag_memory.fetch_user_memories_block", return_value="memories"),
             "retrieve": patch(
-                "extractor.rag.core._retrieve_grounded_context",
+                "extractor.rag.core.retrieve_grounded_context",
                 return_value=([{"id": "c1"}], "context", [{"title": "doc"}]),
             ),
-            "model": patch("extractor.rag.core._get_selected_rag_model", return_value="gemini-test"),
+            "model": patch("extractor.rag.core.get_selected_rag_model", return_value="gemini-test"),
         }
         self.mocks = {name: p.start() for name, p in patches.items()}
         self.addCleanup(lambda: [p.stop() for p in patches.values()])
