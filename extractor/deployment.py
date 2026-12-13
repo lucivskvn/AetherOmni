@@ -210,7 +210,6 @@ def get_gcp_project_details() -> GcpProjectDetails:
     region = os.getenv("GCP_REGION", "asia-southeast1")
     project_number = None
 
-    # Fallback to local gcloud config if not set in environment
     if not project_id:
         project_id = _detect_gcloud_project_id() or ""
 
@@ -398,7 +397,6 @@ def update_service_scale(service_name: str, min_scale: int, max_scale: int) -> d
     """
     ctx = _resolved_gcp_context(service_name)
 
-    # 1. Fetch current service config first (required for Knative PUT updates)
     service_json = get_service_config(ctx.service)
     if not service_json:
         raise RuntimeError("service configuration unavailable")

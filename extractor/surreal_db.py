@@ -16,17 +16,16 @@
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
 """
-KORDA SurrealDB Knowledge Engine Adapter
+KORDA SurrealDB adapter.
 
-Implements an asynchronous SurrealDB client adapter powered by AsyncSurreal
-and async-to-sync boundaries for thread safety and high-throughput execution.
+Async SurrealDB client (AsyncSurreal) behind async-to-sync boundaries for
+thread-safe, high-throughput access.
 
-Capabilities:
-  - Document metadata storage & transactional CRUD
-  - Vector embeddings & chunk storage with HNSW 768 cosine similarity index
-  - Distributed atomic sliding-window rate limiting (`rate_limits`)
-  - Semantic user memories (`user_memories`)
-  - Offline fallback integration for unit testing and local development
+- Document metadata storage & transactional CRUD
+- Vector embeddings & chunk storage with HNSW 768 cosine similarity index
+- Distributed atomic sliding-window rate limiting (`rate_limits`)
+- Semantic user memories (`user_memories`)
+- Offline fallback for unit tests and local development
 """
 
 from __future__ import annotations

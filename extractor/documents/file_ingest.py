@@ -233,8 +233,7 @@ def _emit_csv_table(reader: Any, headers: list[str], markdown_lines: list[str], 
 
 def convert_csv_local_to_markdown(file_path: str) -> str:
     """
-    Converts tabular CSV files cleanly to an aligned Markdown table locally ($0 cost!).
-    Supports heavy columns and escapes standard symbols.
+    Convert a tabular CSV file to an aligned Markdown table using local parsing.
     Streams rows and enforces a rendered-output budget so pathological
     files cannot exhaust worker memory.
     """
@@ -261,8 +260,8 @@ def convert_csv_local_to_markdown(file_path: str) -> str:
 
 def convert_txt_local_to_markdown(file_path: str) -> str:
     """
-    Reads local TXT and Markdown files (including Quran Arabic text with Harakat and translations),
-    preserving UTF-8 encoding and layout structure cleanly ($0 API cost).
+    Read a local TXT or Markdown file, preferring UTF-8 and falling back to
+    latin-1 when UTF-8 decoding fails.
     """
     try:
         with open(file_path, encoding="utf-8") as f:
@@ -354,8 +353,9 @@ def _decode_json_document(file_path: str) -> Any:
 
 def convert_json_local_to_markdown(file_path: str) -> str:
     """
-    Parses local JSON documents (including Quran verse datasets, Hadith collections,
-    and structured JSON payloads) into structured Markdown sections and tables ($0 API cost).
+    Parse a local JSON document into structured Markdown sections and tables.
+    Rejects inputs over 25 MiB before parsing so a max-size upload cannot
+    exhaust worker memory.
     """
     # json.load amplifies input size several-fold in memory; cap the input so a
     # max-size upload cannot exhaust worker memory before formatting budgets apply.
@@ -541,8 +541,8 @@ def _parse_excel_zipxml(file_path: str) -> str | None:
 
 def convert_excel_local_to_markdown(file_path: str) -> str:
     """
-    Converts Excel spreadsheets (.xlsx, .xls) cleanly to Markdown tables locally ($0 API cost).
-    Supports multi-sheet workbooks using openpyxl or pure standard library XML parsing.
+    Convert an Excel workbook (.xlsx, .xls) to Markdown tables via openpyxl,
+    falling back to a pure-XML parser.
     """
     result = _parse_excel_openpyxl(file_path)
     if result:
@@ -604,9 +604,9 @@ def _extract_pdf_pypdf(file_path: str) -> tuple[str, int]:
 
 def convert_pdf_local_to_markdown(file_path: str) -> tuple[str, int]:
     """
-    Extracts native digital text and page structure from PDF pages locally ($0 API cost).
-    Returns a tuple of (extracted_markdown, page_count).
-    If no text or PyMuPDF/pypdf is uninstalled, returns ("", page_count).
+    Extract native digital text and page structure from PDF pages locally.
+    Returns (extracted_markdown, page_count); returns ("", 0) when neither
+    the PyMuPDF nor pypdf extractor succeeds.
     """
     for extractor in (_extract_pdf_pymupdf, _extract_pdf_pypdf):
         try:

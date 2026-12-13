@@ -158,8 +158,10 @@ def _write_sqlite_audit(event: AuditEvent, audit_log_model) -> None:
 
 def log_audit_event(event: AuditEvent) -> None:
     """
-    Dual-write audit log to both SQLite (Django ORM) and SurrealDB.
-    Failures in either leg are logged but do not raise to avoid disrupting the main flow.
+    Write an audit event to SurrealDB, plus SQLite (Django ORM) only when
+    offline or DEBUG — the SQLite leg is offline/debug-only and SurrealDB is
+    the sole production audit authority. Failures in either leg are logged
+    but do not raise to avoid disrupting the main flow.
     """
     from django.conf import settings
 

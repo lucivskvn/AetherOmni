@@ -181,7 +181,6 @@ def _fail_document(doc_uuid: str, error_message: str, details: str, log_audit: b
             )
         )
 
-    # Broadcast failure outside transaction
     try:
         broadcast_status_change(doc_uuid, DocumentStatus.FAILED, owner_id=doc.get("uploaded_by_id"))
     except Exception as exc:

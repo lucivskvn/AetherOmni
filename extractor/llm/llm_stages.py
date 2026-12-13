@@ -100,7 +100,7 @@ def _attempt_vertex_model(
         contents=vertex_contents,
         config=config,
     )
-    logger.info("[Gateway/Vertex] Success: model '%s' in region '%s'!", attempt_model, region)
+    logger.info("[Gateway/Vertex] Success: model '%s' in region '%s'", attempt_model, region)
     return response
 
 

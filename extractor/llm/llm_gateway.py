@@ -112,13 +112,15 @@ def generate_llm_content_unified(
     files: list[Any] | None = None,
 ) -> Any:
     """
-    Unified LLM API gateway supporting direct Google Gemini and OpenRouter (via HTTP).
-    Features:
-      1. Intelligent Auto-Routing (routes vision/heavy files to Gemini and standard text tasks to OpenRouter free if key exists).
-      2. Progressive Deprecation Fallback Chain (catches retired/deleted Gemini models and cascades to stable alternatives).
-      3. Accurate token usage and USD cost tracking.
-      4. NFC Unicode normalisation applied to prompt before dispatch.
-      5. Structured JSON query result generation.
+    Dispatch a prompt to OpenRouter or Vertex Gemini and return the response.
+
+    ``auto`` routes vision/file payloads to the cheapest regional Gemini
+    model and text requests to OpenRouter when a key is configured; explicit
+    ``google/``-prefixed or slash-free model names select Gemini directly.
+    Prompts are NFC-normalised before dispatch. Missing OpenRouter credentials
+    or provider failures fall back to Gemini, whose transport cascades retired
+    model names to stable alternatives. Token usage and USD spend are recorded
+    by the transport layer.
     """
     import unicodedata
 
@@ -132,7 +134,6 @@ def generate_llm_content_unified(
 
     final_model, use_openrouter = _routing._determine_api_routing(model_name, bool(files), openrouter_api_key)
 
-    # Execution based on API Provider
     if use_openrouter:
         if not openrouter_api_key:
             # Try to run via direct Gemini fallback if key is missing

@@ -129,7 +129,6 @@ def _resolve_model_name(model_name: str | None) -> str:
     else:
         model_name = str(model_name)
 
-    # Strip the google/ prefix for direct Vertex calls
     if model_name.startswith(PREFIX_GOOGLE):
         model_name = model_name.replace(PREFIX_GOOGLE, "")
 
@@ -163,7 +162,6 @@ def _determine_api_routing(model_name: str, is_vision: bool, openrouter_api_key:
                 # Dynamically query and select the cheapest Gemini model in the current region
                 final_model = get_cheapest_regional_gemini_model(is_vision=False)
     else:
-        # Check if the requested model is an OpenRouter model (has '/' but is not google/)
         if "/" in model_name and not model_name.startswith(PREFIX_GOOGLE):
             use_openrouter = True
 
