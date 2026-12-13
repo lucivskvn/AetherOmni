@@ -15,6 +15,13 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Document export bundle generators (JSONL, SQLite, ZIP, CSV).
+
+Error contract: raises ``ValueError`` for export contract violations
+(oversized payloads, empty selections, limit breaches); returns ``None``
+only for absent optional per-document fields.
+"""
+
 from __future__ import annotations
 
 import csv

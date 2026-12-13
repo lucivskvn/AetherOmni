@@ -7,6 +7,10 @@ re-enqueue through Cloud Tasks. Cloud Tasks *dispatch* (registry, OIDC/IP
 verification helpers) stays in ``task_handlers``; OIDC token verification
 lives in the dependency-free ``extractor.oidc`` leaf so neither module
 imports the other.
+
+Error contract: permanent ``ValueError`` outcomes are acknowledged and
+dropped at the webhook boundary; budget exhaustion is durably re-enqueued
+through Cloud Tasks; transient failures propagate so Eventarc retries.
 """
 
 from __future__ import annotations

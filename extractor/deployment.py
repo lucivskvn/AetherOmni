@@ -1,3 +1,11 @@
+"""Cloud Run / GCP deployment control-plane helpers.
+
+Error contract: functions return ``None`` when a target service or optional
+configuration is absent; ``ValueError`` signals invalid required
+configuration; upstream HTTP/subprocess failures propagate so callers can
+surface them.
+"""
+
 from __future__ import annotations
 
 import json
