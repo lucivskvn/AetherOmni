@@ -81,10 +81,10 @@ def _acquire_export_lock(request) -> tuple[str, str | None]:
         # LocMemCache is per-process: with multiple Gunicorn workers each has
         # its own lock table, so cache.add cannot exclude concurrent exports.
         # The SurrealDB kv_cache unique index gives a shared atomic check-and-set.
-        from extractor import surreal_db as _sdb
+        from extractor import surreal_db
 
         try:
-            if _sdb.kv_cache_add(key, token, ttl_seconds=900):
+            if surreal_db.kv_cache_add(key, token, ttl_seconds=900):
                 return _EXPORT_LOCK_ACQUIRED, token
             return _EXPORT_LOCK_BUSY, None
         except Exception as exc:
@@ -109,9 +109,9 @@ def _release_export_lock(request, token: str | None) -> None:
     key = f"export_inflight_{view_common.get_request_actor_id(request)}"
     try:
         if not is_offline():
-            from extractor import surreal_db as _sdb
+            from extractor import surreal_db
 
-            _sdb.kv_cache_delete_if_value(key, token)
+            surreal_db.kv_cache_delete_if_value(key, token)
             return
         from django.core.cache import cache
 
