@@ -143,6 +143,18 @@ def _fetch_gcp_region():
 _PRODUCTION_GCP_CACHE: dict | None = None
 
 
+def _resolve_production_gcp_ids(project_id, region):
+    """Fill project/region from the GCP metadata server when env config is absent."""
+    if not project_id:
+        project_id = _query_metadata_server("project/project-id") or ""
+        if not project_id:
+            logger.debug("[Deployment] Metadata server unreachable (not on GCP)")
+
+    if not os.getenv("GCP_REGION"):
+        region = _fetch_gcp_region() or region
+    return project_id, region
+
+
 def _detect_production_gcp_project(project_id, region):
     global _PRODUCTION_GCP_CACHE
     if _PRODUCTION_GCP_CACHE is not None:
@@ -152,14 +164,7 @@ def _detect_production_gcp_project(project_id, region):
             _PRODUCTION_GCP_CACHE["project_number"],
         )
 
-    if not project_id:
-        project_id = _query_metadata_server("project/project-id") or ""
-        if not project_id:
-            logger.debug("[Deployment] Metadata server unreachable (not on GCP)")
-
-    if not os.getenv("GCP_REGION"):
-        region = _fetch_gcp_region() or region
-
+    project_id, region = _resolve_production_gcp_ids(project_id, region)
     project_number = _query_metadata_server("project/numeric-project-id")
     if not project_number:
         # Do not cache a failed numeric-project-id lookup: one transient
