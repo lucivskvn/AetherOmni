@@ -54,7 +54,9 @@ def _create_crystal_offline(crystal: CrystalGrounding, dedup_aids: list[str], sa
     owner_id = crystal.owner_id
     existing_crystal = surreal_offline_store.offline_korda_crystals.get(crystal_id)
     if existing_crystal is not None and existing_crystal.get("owner_id") != str(owner_id):
-        raise PermissionError("Crystal record belongs to a different owner.")
+        # ValueError is the permanent-failure vocabulary shared with the
+        # online THROW path (see permanent_owner_mismatch).
+        raise ValueError("Crystal record belongs to a different owner.")
     owned_aids = [
         aid
         for aid in dedup_aids
@@ -135,20 +137,21 @@ def create_crystal_with_provenance(crystal: CrystalGrounding) -> CrystalRecord:
     RETURN { crystal: $created[0], anchor_ids: $owned_anchors };
     COMMIT TRANSACTION;
     """
-    res = surreal_db.run(
-        sql,
-        {
-            "crystal_id": crystal_id,
-            "owner_id": str(owner_id),
-            "doc_slug": doc_slug,
-            "title": title,
-            "summary": summary,
-            "status": safe_status,
-            "tags": list(tags or []),
-            "anchor_ids": dedup_aids,
-        },
-    )
-    surreal_db.check_surreal_error(res)
+    with surreal_db.permanent_owner_mismatch("Crystal record belongs to a different owner."):
+        res = surreal_db.run(
+            sql,
+            {
+                "crystal_id": crystal_id,
+                "owner_id": str(owner_id),
+                "doc_slug": doc_slug,
+                "title": title,
+                "summary": summary,
+                "status": safe_status,
+                "tags": list(tags or []),
+                "anchor_ids": dedup_aids,
+            },
+        )
+        surreal_db.check_surreal_error(res)
     return _crystal_record_from_live_result(surreal_db.last_non_null_result(res), dedup_aids, crystal_id)
 
 

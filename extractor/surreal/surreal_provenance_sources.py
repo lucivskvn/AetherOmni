@@ -159,7 +159,9 @@ def _offline_source_version(existing: SourceRecord | None, source: SourceUpsert)
 def _upsert_source_offline(source: SourceUpsert) -> SourceRecord:
     existing = surreal_offline_store.offline_korda_sources.get(source.source_id)
     if existing and existing.get("owner_id") != str(source.owner_id):
-        raise PermissionError("Source record belongs to a different owner.")
+        # ValueError is the permanent-failure vocabulary shared with the
+        # online THROW path (see permanent_owner_mismatch).
+        raise ValueError("Source record belongs to a different owner.")
     existing_generation = int(existing.get("gcs_generation") or 0) if existing else 0
     incoming_generation = int(source.gcs_generation or 0)
     if existing is not None and 0 < incoming_generation < existing_generation:
@@ -256,22 +258,23 @@ def upsert_source(source: SourceUpsert) -> SourceRecord:
     RETURN $saved[0];
     COMMIT TRANSACTION;
     """
-    res = surreal_db.execute_write_transaction(
-        sql,
-        {
-            "source_id": source_id,
-            "doc_slug": doc_slug,
-            "owner_id": str(owner_id),
-            "title": title,
-            "mime_type": mime_type,
-            "gcs_uri": gcs_uri,
-            "sha256": sha256,
-            "gcs_generation": gcs_generation,
-            "version": int(version),
-            "custom_time": custom_time,
-            "version_key": version_key,
-        },
-    )
+    with surreal_db.permanent_owner_mismatch("Source record belongs to a different owner."):
+        res = surreal_db.execute_write_transaction(
+            sql,
+            {
+                "source_id": source_id,
+                "doc_slug": doc_slug,
+                "owner_id": str(owner_id),
+                "title": title,
+                "mime_type": mime_type,
+                "gcs_uri": gcs_uri,
+                "sha256": sha256,
+                "gcs_generation": gcs_generation,
+                "version": int(version),
+                "custom_time": custom_time,
+                "version_key": version_key,
+            },
+        )
     row = surreal_db.last_non_null_result(res)
     if not isinstance(row, dict) or row.get("source_id") != source_id:
         # Fail closed: the committed transaction must return the upserted

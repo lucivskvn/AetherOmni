@@ -38,6 +38,7 @@ import os
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -629,6 +630,27 @@ def check_surreal_error(obj: Any) -> None:
     if isinstance(obj, dict) and obj.get("status") == "ERR":
         detail = obj.get("detail") or obj.get("information") or obj.get("result") or repr(obj)
         raise RuntimeError(f"SurrealDB query failed: {detail}")
+
+
+_PROVENANCE_OWNER_MISMATCH_MARKER = "belongs to a different owner"
+
+
+@contextmanager
+def permanent_owner_mismatch(message: str):
+    """Translate a SurrealQL THROW owner-guard into the permanent ValueError vocabulary.
+
+    Provenance owner-mismatch ``THROW``s surface as ``RuntimeError`` via
+    ``check_surreal_error``. The Eventarc receiver classifies only
+    ``ValueError`` as permanent (ack-and-drop); a foreign-owner record can
+    never succeed on retry, so the mismatch must be re-raised in that
+    vocabulary or poisoned deliveries burn the Cloud Tasks retry budget.
+    """
+    try:
+        yield
+    except RuntimeError as exc:
+        if _PROVENANCE_OWNER_MISMATCH_MARKER in str(exc):
+            raise ValueError(message) from exc
+        raise
 
 
 def execute_write_transaction(sql: str, variables: dict[str, Any], attempts: int = 5) -> list[dict[str, Any]]:

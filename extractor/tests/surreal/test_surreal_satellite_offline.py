@@ -60,7 +60,7 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
         self.assertEqual(retry["version"], 1)
 
         # A different owner cannot hijack the record.
-        with self.assertRaises(PermissionError):
+        with self.assertRaises(ValueError):
             surreal_db.upsert_source(
                 surreal_db.SourceUpsert(
                     source_id="u1:doc",
@@ -338,7 +338,7 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
         )
         self.assertEqual(unanchored["status"], "draft")
 
-        with self.assertRaises(PermissionError):
+        with self.assertRaises(ValueError):
             surreal_db.create_crystal_with_provenance(
                 surreal_db.CrystalGrounding(
                     crystal_id="c1",

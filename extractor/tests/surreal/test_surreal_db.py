@@ -615,3 +615,39 @@ class SurrealDBClientTestCase(TestCase):
         sql, params = mock_run.call_args.args
         self.assertIn("uploaded_by_id = $user_id", sql)
         self.assertEqual(params["user_id"], "")
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    @patch("extractor.surreal_db.run")
+    def test_upsert_source_owner_mismatch_is_permanent_value_error(self, mock_run):
+        # The online THROW owner-guard surfaces as RuntimeError via
+        # check_surreal_error; the Eventarc contract treats ValueError as
+        # permanent (ack-and-drop), so the provenance layer must translate.
+        mock_run.return_value = [{"status": "ERR", "detail": "Source record belongs to a different owner."}]
+        with self.assertRaises(ValueError):
+            surreal_db.upsert_source(
+                surreal_db.SourceUpsert(
+                    source_id="u1:doc",
+                    doc_slug="doc",
+                    owner_id="u1",
+                    title="T",
+                    mime_type="application/pdf",
+                    gcs_uri="gs://b/raw/x",
+                    sha256="abc",
+                )
+            )
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    @patch("extractor.surreal_db.run")
+    def test_create_crystal_owner_mismatch_is_permanent_value_error(self, mock_run):
+        mock_run.return_value = [{"status": "ERR", "detail": "Crystal record belongs to a different owner."}]
+        with self.assertRaises(ValueError):
+            surreal_db.create_crystal_with_provenance(
+                surreal_db.CrystalGrounding(
+                    crystal_id="c1",
+                    owner_id="u1",
+                    doc_slug="doc",
+                    title="T",
+                    summary="S",
+                    anchor_ids=[],
+                )
+            )
