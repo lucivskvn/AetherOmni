@@ -356,16 +356,15 @@ class ViewsExceptionPathsTestCase(TestCase):
         from unittest.mock import patch
 
         from extractor.tests.http_fixtures import status_error
-        from extractor.views.view_auth import _register_supabase_user
+        from extractor.views.view_auth import _register_supabase_user, _SupabaseAuthContext
 
+        ctx = _SupabaseAuthContext(url="https://sub.supabase.co", key="key", app_url="http://app", captcha_token="")
         # Test HTTPError with JSON error body
         with patch(
             "extractor.http_utils.request",
             side_effect=status_error(400, body='{"msg": "User already registered"}'),
         ):
-            success, msg = _register_supabase_user(
-                "https://sub.supabase.co", "key", "test@example.com", "pass", "http://app", ""
-            )
+            success, msg = _register_supabase_user("test@example.com", "pass", ctx)
             self.assertFalse(success)
             self.assertIn("User already registered", msg)
 
@@ -375,18 +374,14 @@ class ViewsExceptionPathsTestCase(TestCase):
             "extractor.http_utils.request",
             side_effect=status_error(503, body='{"message":"upstream down"}'),
         ):
-            success, msg = _register_supabase_user(
-                "https://sub.supabase.co", "key", "test@example.com", "pass", "http://app", ""
-            )
+            success, msg = _register_supabase_user("test@example.com", "pass", ctx)
             self.assertFalse(success)
             self.assertIn("temporarily unavailable", msg)
             self.assertNotIn("upstream down", msg)
 
         # Test generic Exception (Finding 11: network error sanitized to prevent leaking internals)
         with patch("extractor.http_utils.request", side_effect=ConnectionResetError("Connection lost")):
-            success, msg = _register_supabase_user(
-                "https://sub.supabase.co", "key", "test@example.com", "pass", "http://app", ""
-            )
+            success, msg = _register_supabase_user("test@example.com", "pass", ctx)
             self.assertFalse(success)
             self.assertIn("A network error occurred", msg)
 
@@ -394,25 +389,22 @@ class ViewsExceptionPathsTestCase(TestCase):
         from unittest.mock import patch
 
         from extractor.tests.http_fixtures import status_error
-        from extractor.views.view_auth import _send_supabase_recovery
+        from extractor.views.view_auth import _send_supabase_recovery, _SupabaseAuthContext
 
+        ctx = _SupabaseAuthContext(url="https://sub.supabase.co", key="key", app_url="http://app", captcha_token="")
         # Test HTTPError with JSON error body
         with patch(
             "extractor.http_utils.request",
             side_effect=status_error(429, body='{"error_description": "Rate limit exceeded"}'),
         ):
-            success, msg = _send_supabase_recovery(
-                "test@example.com", "https://sub.supabase.co", "key", "http://app", ""
-            )
+            success, msg = _send_supabase_recovery("test@example.com", ctx)
             self.assertFalse(success)
             self.assertIn("temporarily unavailable", msg)
             self.assertNotIn("Rate limit exceeded", msg)
 
         # Test generic Exception (Finding 11: network error sanitized to prevent leaking internals)
         with patch("extractor.http_utils.request", side_effect=TimeoutError("Request timed out")):
-            success, msg = _send_supabase_recovery(
-                "test@example.com", "https://sub.supabase.co", "key", "http://app", ""
-            )
+            success, msg = _send_supabase_recovery("test@example.com", ctx)
             self.assertFalse(success)
             self.assertIn("A network error occurred", msg)
 

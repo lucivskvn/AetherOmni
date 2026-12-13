@@ -141,18 +141,17 @@ class SecurityAuthTestCase(TestCase):
 
     @patch("extractor.http_utils.request")
     def test_registration_sends_captcha_in_gotrue_security_metadata(self, mock_request):
-        from extractor.views.view_auth import _register_supabase_user
+        from extractor.views.view_auth import _register_supabase_user, _SupabaseAuthContext
 
         mock_request.return_value = ok_response()
-
-        success, error_message = _register_supabase_user(
-            "https://project.supabase.co",
-            "mock-public-key",
-            "test@example.com",
-            "password123",
-            "https://app.example.com",
-            "valid-captcha-token",
+        ctx = _SupabaseAuthContext(
+            url="https://project.supabase.co",
+            key="mock-public-key",
+            app_url="https://app.example.com",
+            captcha_token="valid-captcha-token",
         )
+
+        success, error_message = _register_supabase_user("test@example.com", "password123", ctx)
 
         self.assertTrue(success)
         self.assertIsNone(error_message)
@@ -160,17 +159,17 @@ class SecurityAuthTestCase(TestCase):
 
     @patch("extractor.http_utils.request")
     def test_recovery_sends_captcha_in_gotrue_security_metadata(self, mock_request):
-        from extractor.views.view_auth import _send_supabase_recovery
+        from extractor.views.view_auth import _send_supabase_recovery, _SupabaseAuthContext
 
         mock_request.return_value = ok_response()
-
-        success, error_message = _send_supabase_recovery(
-            "test@example.com",
-            "https://project.supabase.co",
-            "mock-public-key",
-            "https://app.example.com",
-            "valid-captcha-token",
+        ctx = _SupabaseAuthContext(
+            url="https://project.supabase.co",
+            key="mock-public-key",
+            app_url="https://app.example.com",
+            captcha_token="valid-captcha-token",
         )
+
+        success, error_message = _send_supabase_recovery("test@example.com", ctx)
 
         self.assertTrue(success)
         self.assertIsNone(error_message)

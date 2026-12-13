@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import dataclass
 from typing import Any
 
 from django.conf import settings
@@ -47,6 +48,29 @@ AUTH_NETWORK_ERROR_DETAIL = "A network error occurred. Please try again later."
 ACCOUNT_RECOVERY_NEUTRAL_MESSAGE = (
     "If an account exists for that address, a recovery link has been sent. Please check your email inbox."
 )
+
+
+@dataclass(frozen=True)
+class _SupabaseAuthContext:
+    """Supabase Auth transport settings shared by register/recover calls.
+
+    Resolved once per request so the four values cannot drift between the
+    settings reads and the API call.
+    """
+
+    url: str
+    key: str
+    app_url: str
+    captcha_token: str | None = None
+
+
+def _supabase_auth_context(request: HttpRequest) -> _SupabaseAuthContext:
+    return _SupabaseAuthContext(
+        url=getattr(settings, "SUPABASE_URL", ""),
+        key=getattr(settings, "SUPABASE_PUBLIC_KEY", ""),
+        app_url=getattr(settings, "APP_URL", "http://localhost:8000"),
+        captcha_token=request.POST.get("cf-turnstile-response", ""),
+    )
 
 
 def _turnstile_token_error(request) -> str | None:
@@ -108,10 +132,7 @@ def _call_supabase_auth_endpoint(
     endpoint: str,
     redirect_path: str,
     request_body: dict[str, Any],
-    supabase_url: str,
-    supabase_key: str,
-    app_url: str,
-    captcha_token: str | None,
+    ctx: _SupabaseAuthContext,
     failure_prefix: str,
 ) -> tuple[bool, str | None]:
     """POST a CAPTCHA-protected Supabase Auth request and normalize its errors."""
@@ -122,17 +143,17 @@ def _call_supabase_auth_endpoint(
     from extractor import http_utils
     from extractor.utils import validate_url_scheme
 
-    redirect_url = urllib.parse.quote(app_url.rstrip("/") + redirect_path)
-    url = f"{supabase_url.rstrip('/')}/auth/v1/{endpoint}?redirect_to={redirect_url}"
+    redirect_url = urllib.parse.quote(ctx.app_url.rstrip("/") + redirect_path)
+    url = f"{ctx.url.rstrip('/')}/auth/v1/{endpoint}?redirect_to={redirect_url}"
     try:
         validate_url_scheme(url)
         headers = {
-            "apikey": supabase_key,
+            "apikey": ctx.key,
             "Content-Type": "application/json",
             "User-Agent": f"AetherOmni-AuthClient/{getattr(settings, 'APP_VERSION', 'unknown')}",
         }
-        if captcha_token:
-            request_body["gotrue_meta_security"] = {"captcha_token": captcha_token}
+        if ctx.captcha_token:
+            request_body["gotrue_meta_security"] = {"captcha_token": ctx.captcha_token}
         http_utils.request("POST", url, headers=headers, json_body=request_body, timeout=5)
         return True, None
     except httpx.HTTPStatusError as e:
@@ -162,22 +183,16 @@ def _call_supabase_auth_endpoint(
 
 
 def _register_supabase_user(
-    supabase_url: str,
-    supabase_key: str,
     email: str,
     password: str,
-    app_url: str,
-    captcha_token: str | None = None,
+    ctx: _SupabaseAuthContext,
 ) -> tuple[bool, str | None]:
     """Make the Supabase signup API call. Returns (success: bool, error_msg: str | None)."""
     return _call_supabase_auth_endpoint(
         "signup",
         "/login",
         {"email": email, "password": password},
-        supabase_url,
-        supabase_key,
-        app_url,
-        captcha_token,
+        ctx,
         "Supabase Signup Failed",
     )
 
@@ -201,10 +216,8 @@ def register_view(request: HttpRequest) -> HttpResponse:
         password = request.POST.get("password", "")
         confirm_password = request.POST.get("confirm_password", "")
 
-        supabase_url = getattr(settings, "SUPABASE_URL", "")
-        supabase_key = getattr(settings, "SUPABASE_PUBLIC_KEY", "")
-
-        error_msg = _validate_registration_inputs(email, password, confirm_password, supabase_url, supabase_key)
+        ctx = _supabase_auth_context(request)
+        error_msg = _validate_registration_inputs(email, password, confirm_password, ctx.url, ctx.key)
         if error_msg:
             messages.error(request, error_msg)
             return render(request, TEMPLATE_REGISTER)
@@ -214,11 +227,7 @@ def register_view(request: HttpRequest) -> HttpResponse:
             messages.error(request, turnstile_error)
             return render(request, TEMPLATE_REGISTER)
 
-        app_url = getattr(settings, "APP_URL", "http://localhost:8000")
-        captcha_token = request.POST.get("cf-turnstile-response", "")
-        success, error_msg = _register_supabase_user(
-            supabase_url, supabase_key, email, password, app_url, captcha_token
-        )
+        success, error_msg = _register_supabase_user(email, password, ctx)
         if success:
             messages.success(request, "Registration successful! Please check your email for the activation link.")
             return redirect("login")
@@ -230,19 +239,13 @@ def register_view(request: HttpRequest) -> HttpResponse:
 
 def _send_supabase_recovery(
     email: str,
-    supabase_url: str,
-    supabase_key: str,
-    app_url: str,
-    captcha_token: str | None = None,
+    ctx: _SupabaseAuthContext,
 ) -> tuple[bool, str | None]:
     return _call_supabase_auth_endpoint(
         "recover",
         "/reset-password-confirm",
         {"email": email},
-        supabase_url,
-        supabase_key,
-        app_url,
-        captcha_token,
+        ctx,
         "Supabase Recovery Failed",
     )
 
@@ -282,10 +285,8 @@ def forgot_password_view(request: HttpRequest) -> HttpResponse:
             messages.error(request, "Invalid email format.")
             return render(request, TEMPLATE_FORGOT_PASSWORD)
 
-        supabase_url = getattr(settings, "SUPABASE_URL", "")
-        supabase_key = getattr(settings, "SUPABASE_PUBLIC_KEY", "")
-
-        if not supabase_url or not supabase_key:
+        ctx = _supabase_auth_context(request)
+        if not ctx.url or not ctx.key:
             messages.error(request, "Supabase integration is not configured.")
             return render(request, TEMPLATE_FORGOT_PASSWORD)
 
@@ -294,9 +295,7 @@ def forgot_password_view(request: HttpRequest) -> HttpResponse:
             messages.error(request, turnstile_error)
             return render(request, TEMPLATE_FORGOT_PASSWORD)
 
-        app_url = getattr(settings, "APP_URL", "http://localhost:8000")
-        captcha_token = request.POST.get("cf-turnstile-response", "")
-        success, error_msg = _send_supabase_recovery(email, supabase_url, supabase_key, app_url, captcha_token)
+        success, error_msg = _send_supabase_recovery(email, ctx)
         if success:
             messages.success(request, ACCOUNT_RECOVERY_NEUTRAL_MESSAGE)
             return redirect("login")
