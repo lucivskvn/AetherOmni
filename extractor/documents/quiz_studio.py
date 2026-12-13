@@ -212,7 +212,6 @@ class QuizGenerationRequest:
 def _normalize_generated_item(
     raw: GeneratedExamItemRaw,
     *,
-    owner_id: str,
     diff: str,
     default_format: str,
     fallback_anchor_ids: list[str],
@@ -237,7 +236,6 @@ def _normalize_generated_item(
     )
     item: ExamItemRecord = {
         "item_id": uuid.uuid4().hex[:16],
-        "owner_id": str(owner_id),
         "topic": str(raw.get("topic") or "General"),
         "difficulty": difficulty,
         "item_format": item_format,
@@ -254,7 +252,6 @@ def _normalize_generated_item(
 def _normalize_generated_items(
     raw_items: list[GeneratedExamItemRaw],
     *,
-    owner_id: str,
     diff: str,
     fmt_list: list[str],
     fallback_anchor_ids: list[str],
@@ -265,7 +262,6 @@ def _normalize_generated_items(
     persisted = [
         _normalize_generated_item(
             raw,
-            owner_id=owner_id,
             diff=diff,
             default_format=fmt_list[0],
             fallback_anchor_ids=fallback_anchor_ids,
@@ -381,7 +377,6 @@ def generate_and_persist_quiz(request: QuizGenerationRequest) -> list[ExamItemRe
     valid_anchor_ids = set(fallback_anchor_ids)
     persisted = _normalize_generated_items(
         raw_items,
-        owner_id=owner_id,
         diff=diff,
         fmt_list=fmt_list,
         fallback_anchor_ids=fallback_anchor_ids,
