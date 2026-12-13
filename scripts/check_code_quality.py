@@ -34,6 +34,7 @@ ALLOWED_LITERALS = {
     "candidates_tokens",
     "total_tokens_spent",
     "budget_exceeded",
+    "embedding_failed",
     "formatted_monthly_spent",
     "formatted_total_spent",
     "formatted_budget_cap",
