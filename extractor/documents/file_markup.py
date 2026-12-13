@@ -20,14 +20,14 @@ from __future__ import annotations
 import logging
 import re
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any
 
-import bleach
 import markdown as md_lib
+import nh3
 
 logger = logging.getLogger(__name__)
 
-_BLEACH_ALLOWED_TAGS = [
+_ALLOWED_TAGS = {
     "h1",
     "h2",
     "h3",
@@ -57,45 +57,31 @@ _BLEACH_ALLOWED_TAGS = [
     "a",
     "span",
     "div",  # required for <div dir="rtl"> Arabic script wrappers
-]
-_BLEACH_ALLOWED_ATTRS = {
-    "a": ["href", "title", "target"],
-    "*": ["id", "class", "dir"],
+}
+_ALLOWED_ATTRS = {
+    "a": {"href", "title", "target"},
+    "*": {"id", "class", "dir"},
 }
 
 
-def _add_noopener_rel(source):
-    """Bleach token filter: add rel="noopener noreferrer" to <a> tags with target.
-
-    bleach permits target= but strips rel: without noopener a target="_blank"
-    link keeps window.opener access to this origin (reverse tabnabbing). Runs
-    on parsed tokens, so attribute values containing '>', quotes, or the text
-    'rel='/'target=' cannot confuse it.
-    """
-    for token in source:
-        if token.get("type") == "StartTag" and token.get("name") == "a":
-            data = token.get("data")
-            if isinstance(data, dict) and any(attr == "target" for _, attr in data):
-                data[(None, "rel")] = "noopener noreferrer"
-        yield token
-
-
-_BLEACH_CLEANER = bleach.Cleaner(
-    tags=_BLEACH_ALLOWED_TAGS,
-    attributes=_BLEACH_ALLOWED_ATTRS,
-    protocols=["http", "https", "mailto"],
-    strip=True,
-    filters=[_add_noopener_rel],
+# nh3 (Rust ammonia bindings) is the maintained successor to the archived
+# bleach package. link_rel adds rel="noopener noreferrer" to links so
+# target="_blank" cannot keep window.opener access (reverse tabnabbing).
+_HTML_CLEANER = nh3.Cleaner(
+    tags=_ALLOWED_TAGS,
+    attributes=_ALLOWED_ATTRS,
+    url_schemes={"http", "https", "mailto"},
+    link_rel="noopener noreferrer",
 )
 
 
 def clean_html_content(raw_html: str) -> str:
     """
-    Sanitizes HTML content using bleach to shield against XSS.
+    Sanitizes HTML content using nh3 to shield against XSS.
     This is ONLY called on already-compiled HTML, NOT on raw Markdown text.
     Preserves RTL wrappers (div, dir attribute) required for Arabic script rendering.
     """
-    return cast(str, _BLEACH_CLEANER.clean(raw_html))
+    return _HTML_CLEANER.clean(raw_html)
 
 
 def _detect_first_strong(text_content, latin_chars, arabic_chars):
