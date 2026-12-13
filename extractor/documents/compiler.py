@@ -20,12 +20,13 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
 import yaml
 
+from extractor.documents.document_record import AnchorRecord, CrystalRecord
 from extractor.utils import format_datetime
 
 DEFAULT_MAX_WORDS_PER_BUNDLE = 450_000
@@ -45,13 +46,14 @@ def _coerce_seconds(value: Any) -> float | None:
     return seconds if math.isfinite(seconds) else None
 
 
-def format_anchor_coord(anchor: Mapping[str, Any]) -> str:
+def format_anchor_coord(anchor: AnchorRecord) -> str:
     """Format deterministic anchor coordinates into a concise citation string."""
     parts: list[str] = []
     if anchor.get("page_num") is not None:
         parts.append(f"p.{anchor['page_num']}")
-    if anchor.get(FIELD_SECTION_HEADING):
-        parts.append(" ".join(str(anchor[FIELD_SECTION_HEADING]).split()))
+    section_heading = anchor.get(FIELD_SECTION_HEADING)
+    if section_heading:
+        parts.append(" ".join(str(section_heading).split()))
     start_sec = _coerce_seconds(anchor.get("start_sec"))
     if start_sec is not None:
         end_sec = _coerce_seconds(anchor.get("end_sec"))
@@ -64,7 +66,7 @@ def format_anchor_coord(anchor: Mapping[str, Any]) -> str:
     return " | ".join(parts) if parts else "loc:unindexed"
 
 
-def _render_crystal_section(crystal: Mapping[str, Any]) -> str:
+def _render_crystal_section(crystal: CrystalRecord) -> str:
     # Collapse whitespace so a title containing newlines cannot break out of
     # the "## " heading or inject additional Markdown structure.
     title = " ".join(str(crystal.get("title") or "Untitled Concept").split()) or "Untitled Concept"
@@ -175,7 +177,7 @@ def _append_oversized_crystal(
 
 
 def compile_markdown_bundles(
-    crystals: Sequence[Mapping[str, Any]],
+    crystals: Sequence[CrystalRecord],
     *,
     bundle_title: str = "KORDA Knowledge Bundle",
     max_words_per_bundle: int = DEFAULT_MAX_WORDS_PER_BUNDLE,

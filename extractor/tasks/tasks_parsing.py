@@ -28,9 +28,8 @@ from __future__ import annotations
 import logging
 import re
 from decimal import Decimal
-from typing import Any
 
-from extractor.documents.document_projection import doc_field, doc_owner_id
+from extractor.documents.document_projection import DocumentLike, doc_field, doc_owner_id
 from extractor.documents.file_ingest import VIDEO_FILE_EXTENSIONS
 from extractor.documents.file_markup import parse_yaml_mapping
 from extractor.tasks.stage_results import Stage1Result
@@ -147,7 +146,7 @@ def fallback_doc_type(lower_name: str) -> str:
     return "IMAGE"
 
 
-def _ocr_cache_owner(doc: Any) -> str:
+def ocr_cache_owner(doc: DocumentLike) -> str:
     """Tenant scope for the content-addressed OCR/refine caches.
 
     Dedup is tenant-only per policy: identical file bytes uploaded by
@@ -165,11 +164,13 @@ def _ocr_cache_owner(doc: Any) -> str:
     return f"unowned:{doc_id}"
 
 
-def ocr_cache_key(file_hash: str, doc: Any) -> str:
-    return f"ocr:{_ocr_cache_owner(doc)}:{file_hash}"
+def ocr_cache_key(file_hash: str, doc: DocumentLike) -> str:
+    return f"ocr:{ocr_cache_owner(doc)}:{file_hash}"
 
 
-def extract_cached_ocr(file_hash: str, working_path: str, lower_name: str, doc: Any = None) -> Stage1Result | None:
+def extract_cached_ocr(
+    file_hash: str, working_path: str, lower_name: str, doc: DocumentLike = None
+) -> Stage1Result | None:
 
     from extractor import surreal_db
 

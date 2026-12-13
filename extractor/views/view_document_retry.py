@@ -99,7 +99,7 @@ class DocumentRetryView(LoginRequiredMixin, View):
                 request, view_common.ERR_BUDGET_EXCEEDED, status=402, is_ajax=is_ajax
             )
         rl_key = f"doc_retry:{actor_id}"
-        if not view_common.check_distributed_rate_limit(
+        if not view_common.consume_distributed_rate_limit_slot(
             surreal_key=rl_key, cache_key=rl_key, max_requests=10, window_seconds=300
         ):
             return view_common.error_redirect_response(request, view_common.ERR_RATE_LIMIT, status=429, is_ajax=is_ajax)

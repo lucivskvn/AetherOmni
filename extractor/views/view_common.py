@@ -26,13 +26,14 @@ Request guards live in ``view_guards`` and actor/authorization helpers in
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING
 
 from django.contrib import messages
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import redirect
 
 from extractor.documents.document_projection import (  # noqa: F401
+    DocumentLike,
     DocumentView,
     build_synthetic_surreal_doc,
     build_users_map,
@@ -46,6 +47,9 @@ from extractor.documents.document_projection import (  # noqa: F401
     wrap_surreal_doc,
 )
 from extractor.request_utils import APPLICATION_JSON, get_client_ip
+
+if TYPE_CHECKING:
+    from extractor.models import SourceDocument
 from extractor.utils import (
     HEADER_X_REQUESTED_WITH,
     ISO_8601_FORMAT as ISO_8601_FORMAT,
@@ -60,7 +64,7 @@ from extractor.views.view_authz import (  # noqa: F401
 )
 from extractor.views.view_currency import CurrencyDetails, format_localized_cost
 from extractor.views.view_guards import (  # noqa: F401
-    check_distributed_rate_limit,
+    consume_distributed_rate_limit_slot,
     is_budget_exceeded,
     safe_metadata_source_link,
 )
@@ -120,7 +124,9 @@ def document_not_found_response(request: HttpRequest, *, is_ajax: bool) -> HttpR
     return error_redirect_response(request, DOCUMENT_NOT_FOUND_MSG, status=404, is_ajax=is_ajax)
 
 
-def document_row_display_fields(document: Any, currency_details: CurrencyDetails) -> dict[str, str]:
+def document_row_display_fields(
+    document: SourceDocument | DocumentView, currency_details: CurrencyDetails
+) -> dict[str, str]:
     """Shared display fields for document list/status rows.
 
     Keeps ``formatted_cost`` and ``created_at_local`` computation in one
@@ -133,7 +139,7 @@ def document_row_display_fields(document: Any, currency_details: CurrencyDetails
 
 
 def record_view_audit(
-    request: HttpRequest, action: str, details: str, document: Any = None, ip: str | None = None
+    request: HttpRequest, action: str, details: str, document: DocumentLike = None, ip: str | None = None
 ) -> None:
     """Helper to record standardized view-level audit trail events without repetitive boilerplate."""
     from extractor.utils import AuditEvent, log_audit_event

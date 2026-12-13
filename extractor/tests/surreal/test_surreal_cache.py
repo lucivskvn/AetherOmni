@@ -34,7 +34,7 @@ class PurgeExpiredTableTests(SimpleTestCase):
     @patch("extractor.surreal_db.run")
     def test_deletes_expired_and_returns_count(self, mock_run, _mock_check):
         mock_run.return_value = self._run_result(4)
-        count = surreal_cache._purge_expired_table("rag_cache")
+        count = surreal_cache.purge_expired_table("rag_cache")
         self.assertEqual(count, 4)
         sql = mock_run.call_args[0][0]
         self.assertIn("DELETE FROM rag_cache", sql)
@@ -46,7 +46,7 @@ class PurgeExpiredTableTests(SimpleTestCase):
     @patch("extractor.surreal_db.run")
     def test_reap_null_adds_is_none_predicate(self, mock_run, _mock_check):
         mock_run.return_value = self._run_result(2)
-        surreal_cache._purge_expired_table("rag_cache", reap_null_expires_at=True)
+        surreal_cache.purge_expired_table("rag_cache", reap_null_expires_at=True)
         sql = mock_run.call_args[0][0]
         self.assertIn("expires_at IS NONE", sql)
 
@@ -54,7 +54,7 @@ class PurgeExpiredTableTests(SimpleTestCase):
     @patch("extractor.surreal_db.run")
     def test_missing_count_returns_zero(self, mock_run, _mock_check):
         mock_run.return_value = [{"result": []}]
-        self.assertEqual(surreal_cache._purge_expired_table("rag_cache"), 0)
+        self.assertEqual(surreal_cache.purge_expired_table("rag_cache"), 0)
 
     @patch("extractor.surreal_db.check_surreal_error")
     @patch("extractor.surreal_db.run")

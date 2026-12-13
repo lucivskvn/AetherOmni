@@ -146,7 +146,7 @@ def _reserve_export_rate_limit(request) -> bool:
             # Single transaction reserves both keys or neither, so an
             # exhausted IP/actor key cannot burn the other key's quota.
             return bool(
-                surreal_db.check_rate_limit_pair_atomic(
+                surreal_db.consume_rate_limit_slot_pair_atomic(
                     key1=f"export:{user_key}",
                     max_requests1=1,
                     key2=f"export:{ip_key}",
@@ -184,7 +184,7 @@ def _reserve_export_rate_limit(request) -> bool:
             # unthrottled during a cache outage. One transaction keeps the
             # reservation all-or-nothing instead of burning the actor slot
             # when the IP key is already exhausted.
-            return surreal_db.check_rate_limit_pair_atomic(
+            return surreal_db.consume_rate_limit_slot_pair_atomic(
                 key1=f"export:{user_key}",
                 max_requests1=1,
                 key2=f"export:{ip_key}",
@@ -308,7 +308,7 @@ class ExportZipView(LoginRequiredMixin, View):
 def _check_sft_preview_rate_limit(actor_id: str) -> JsonResponse | None:
     """Check SurrealDB (prod) or cache atomic sliding window for SFT preview endpoint."""
     rl_key = f"sft_preview_ratelimit_{actor_id}"
-    if not view_common.check_distributed_rate_limit(
+    if not view_common.consume_distributed_rate_limit_slot(
         surreal_key=f"sft:{rl_key}", cache_key=rl_key, max_requests=10, window_seconds=60
     ):
         logger.warning("[SFTPreviewRateLimit] SurrealDB rate limit fallback error or limit exceeded for %s", rl_key)

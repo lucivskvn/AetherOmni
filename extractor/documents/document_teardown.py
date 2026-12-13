@@ -31,23 +31,29 @@ record for the GDPR sweep).
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from extractor.documents.document_projection import DocumentLike
+    from extractor.documents.document_record import DocumentRecord
 
 logger = logging.getLogger(__name__)
 
 
-def count_path_references(file_path: str, *, excluding_doc_uuid: str | None = None, store: Any = None) -> int:
+def count_path_references(file_path: str, *, excluding_doc_uuid: str | None = None, surreal_db: Any = None) -> int:
     """Count documents referencing a storage path, optionally excluding one.
 
     Refcounts key on the storage path, not the content hash: identical
     uploads by different tenants occupy distinct blobs, so a hash-wide
     count would pin files no surviving document references.
     """
-    if store is None:
-        from extractor import surreal_db as store
+    if surreal_db is None:
+        from extractor import surreal_db as _surreal_db
+
+        surreal_db = _surreal_db
     if excluding_doc_uuid is not None:
-        return int(store.count_documents_with_path_excluding(file_path, str(excluding_doc_uuid)))
-    return int(store.count_documents_by_file_path([file_path]).get(file_path, 0))
+        return int(surreal_db.count_documents_with_path_excluding(file_path, str(excluding_doc_uuid)))
+    return int(surreal_db.count_documents_by_file_path([file_path]).get(file_path, 0))
 
 
 def shared_references(total_including_self: int) -> int:
@@ -84,10 +90,10 @@ def purge_document_blob(
         else:
             from django.core.files.storage import default_storage
 
-            store = storage if storage is not None else default_storage
+            file_store = storage if storage is not None else default_storage
             path_str = str(file_path or "").strip()
-            if path_str and store.exists(path_str):
-                store.delete(path_str)
+            if path_str and file_store.exists(path_str):
+                file_store.delete(path_str)
         logger.info("%s Purged file %s physically.", log_prefix, file_hash or file_path)
         return True
     except Exception as exc:
@@ -100,7 +106,7 @@ def sweep_orphaned_blob(
     *,
     file_hash: str = "",
     storage: Any = None,
-    store: Any = None,
+    surreal_db: Any = None,
     log_prefix: str = "[Delete]",
 ) -> None:
     """Re-count references for ``file_path`` and purge the blob if orphaned.
@@ -110,9 +116,11 @@ def sweep_orphaned_blob(
     deletes of sibling documents can leave a blob with zero referrers.
     """
     try:
-        if store is None:
-            from extractor import surreal_db as store
-        remaining = store.count_documents_by_file_path([file_path]).get(file_path, 0)
+        if surreal_db is None:
+            from extractor import surreal_db as _surreal_db
+
+            surreal_db = _surreal_db
+        remaining = surreal_db.count_documents_by_file_path([file_path]).get(file_path, 0)
         if remaining == 0:
             purge_document_blob(
                 file_path, file_hash=file_hash, shared_references=0, storage=storage, log_prefix=log_prefix
@@ -126,8 +134,8 @@ def abort_inflight_for_delete(
     doc_status: Any,
     owner_id: Any = None,
     *,
-    document: Any = None,
-    store: Any = None,
+    document: DocumentRecord | None = None,
+    surreal_db: Any = None,
     swallow_errors: bool = True,
     log_level: int = logging.WARNING,
     log_prefix: str = "[Delete]",
@@ -147,7 +155,7 @@ def abort_inflight_for_delete(
     try:
         from extractor.tasks.cloud_tasks import abort_inflight_document
 
-        abort_inflight_document(doc_uuid, document, owner_id=owner_id, store=store)
+        abort_inflight_document(doc_uuid, document, owner_id=owner_id, surreal_db=surreal_db)
     except Exception as exc:
         if not swallow_errors:
             raise
@@ -160,7 +168,7 @@ def abort_inflight_for_delete(
         )
 
 
-def delete_document_record(doc_uuid: str, *, doc: Any = None, store: Any = None) -> None:
+def delete_document_record(doc_uuid: str, *, doc: DocumentLike = None, surreal_db: Any = None) -> None:
     """Delete the Surreal document record, mirror-aware when ``doc`` is supplied.
 
     ``doc`` may be a SurrealDB-shaped mapping or ORM row; passing it selects
@@ -168,12 +176,14 @@ def delete_document_record(doc_uuid: str, *, doc: Any = None, store: Any = None)
     the same best-effort leg. Omit it for record-only deletion when the
     caller performs mirror cleanup itself.
     """
-    if store is None:
-        from extractor import surreal_db as store
+    if surreal_db is None:
+        from extractor import surreal_db as _surreal_db
+
+        surreal_db = _surreal_db
     if doc is not None:
-        store.delete_document_with_mirror(doc, doc_uuid)
+        surreal_db.delete_document_with_mirror(doc, doc_uuid)
     else:
-        store.delete_document(doc_uuid)
+        surreal_db.delete_document(doc_uuid)
 
 
 def broadcast_document_deleted(doc_uuid: str, owner_id: Any = None, *, swallow_errors: bool = False) -> None:

@@ -171,6 +171,12 @@ class DocumentView:
         return str(choices.get(self.status, str(self.status or "").title()))
 
 
+# Document-shaped input accepted by projection helpers and view authz:
+# raw SurrealDB record dict, Django ``SourceDocument`` mirror row,
+# ``DocumentView`` read projection, plain mapping, or ``None``.
+type DocumentLike = DocumentRecord | SourceDocument | DocumentView | dict[str, Any] | None
+
+
 def build_users_map(user_ids: Iterable[Any], fallback_user: Any = None) -> dict[str, Any]:
     """
     Build a mapping of {str(user_id): user_obj} targeting only requested user_ids
@@ -288,14 +294,14 @@ def resolve_user_by_id(uploaded_by_id: Any) -> Any | None:
     return None
 
 
-def doc_field(doc: Any, attr: str, default: Any = None) -> Any:
+def doc_field(doc: DocumentLike, attr: str, default: Any = None) -> Any:
     """Read a field from a raw dict or an attribute-bearing document/ORM row."""
     if isinstance(doc, dict):
         return doc.get(attr, default)
     return getattr(doc, attr, default)
 
 
-def doc_owner_id(doc: Any) -> str | None:
+def doc_owner_id(doc: DocumentLike) -> str | None:
     """Return the uploaded_by_id owner key from a raw dict or wrapped document."""
     return cast("str | None", doc_field(doc, "uploaded_by_id"))
 

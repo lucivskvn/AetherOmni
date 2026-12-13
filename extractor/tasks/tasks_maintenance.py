@@ -61,12 +61,12 @@ def _resolve_local_doc_obj(doc_uuid):
 
     if is_offline():
         from extractor.models import SourceDocument
-        from extractor.surreal.surreal_documents import offline_document_lookup
+        from extractor.surreal.surreal_documents import offline_document_lookup_kwargs
 
         if not doc_uuid:
             return None
         try:
-            return SourceDocument.objects.get(**offline_document_lookup(doc_uuid))
+            return SourceDocument.objects.get(**offline_document_lookup_kwargs(doc_uuid))
         except (ValueError, TypeError, SourceDocument.DoesNotExist) as lookup_err:
             logger.debug("[Cron] Could not resolve doc_uuid %s: %s", doc_uuid, lookup_err)
     return None
@@ -89,7 +89,7 @@ def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict, surreal_
         doc.get("status"),
         owner_id=doc.get("uploaded_by_id"),
         document=doc,
-        store=surreal_db,
+        surreal_db=surreal_db,
         log_level=logging.DEBUG,
         log_prefix="[Cron]",
     )
@@ -115,7 +115,7 @@ def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict, surreal_
     except Exception as exc:
         logger.warning("[Cron] Failed to delete SurrealDB chunks for %s: %s", doc_uuid, exc)
 
-    document_teardown.delete_document_record(str(doc_uuid), store=surreal_db)
+    document_teardown.delete_document_record(str(doc_uuid), surreal_db=surreal_db)
 
     # Write audit log only after the delete succeeds; auditing first would
     # record a DELETE event for a document that survived a failed delete and
@@ -141,7 +141,7 @@ def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict, surreal_
 
     if shared_references != 0 and file_path:
         document_teardown.sweep_orphaned_blob(
-            file_path, file_hash=str(file_hash or ""), store=surreal_db, log_prefix="[Cron]"
+            file_path, file_hash=str(file_hash or ""), surreal_db=surreal_db, log_prefix="[Cron]"
         )
 
     document_teardown.broadcast_document_deleted(str(doc_uuid), owner_id=doc.get("uploaded_by_id"), swallow_errors=True)

@@ -33,7 +33,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from extractor.rag import rag_memory
+from extractor.rag import core, rag_memory
 from extractor.rag.rag_record import RagAnswerRecord, RagSourceRecord
 
 logger = logging.getLogger(__name__)
@@ -69,12 +69,6 @@ class RagPlan:
     selected_model: str = ""
 
 
-def _core() -> Any:
-    from extractor.rag import core
-
-    return core
-
-
 def prepare_rag_plan(
     query: str,
     document_ids: list[str] | list[int] | None = None,
@@ -83,7 +77,6 @@ def prepare_rag_plan(
     actor_id: str | None = None,
 ) -> RagPlan:
     """Run the shared RAG preparation sequence and return a renderable plan."""
-    core = _core()
     plan = RagPlan()
 
     plan.query_cleaned, plan.scope_part, plan.cache_key, plan.allowed_uuids = core.rag_request_context(

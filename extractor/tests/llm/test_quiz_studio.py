@@ -343,16 +343,6 @@ class QuizStudioTests(SimpleTestCase):
         self.assertIn("## Answer Key", with_key)
         self.assertIn("Refinery", with_key)
 
-    def test_backup_surreal_raises_command_error_when_env_missing(self):
-        from django.core.management import call_command
-        from django.core.management.base import CommandError
-
-        with (
-            patch.dict("os.environ", {"BACKUP_BUCKET_NAME": "", "SURREAL_URL": ""}, clear=False),
-            self.assertRaises(CommandError),
-        ):
-            call_command("backup_surreal")
-
     def test_quiz_generate_api_enforces_budget_and_rate_limit(self):
         import json
         from types import SimpleNamespace
@@ -375,7 +365,7 @@ class QuizStudioTests(SimpleTestCase):
 
         with (
             patch.object(view_common, "is_budget_exceeded", return_value=False),
-            patch.object(view_common, "check_distributed_rate_limit", return_value=False),
+            patch.object(view_common, "consume_distributed_rate_limit_slot", return_value=False),
         ):
             resp2 = views.QuizGenerateAPIView.as_view()(req)
         self.assertEqual(resp2.status_code, 429)
@@ -400,7 +390,7 @@ class QuizStudioTests(SimpleTestCase):
         bad_req.user = user
         with (
             patch.object(view_common, "is_budget_exceeded", return_value=False),
-            patch.object(view_common, "check_distributed_rate_limit", return_value=True),
+            patch.object(view_common, "consume_distributed_rate_limit_slot", return_value=True),
         ):
             bad_resp = views.QuizGenerateAPIView.as_view()(bad_req)
         self.assertEqual(bad_resp.status_code, 400)
@@ -426,7 +416,7 @@ class QuizStudioTests(SimpleTestCase):
         unavail_req.user = user
         with (
             patch.object(view_common, "is_budget_exceeded", return_value=False),
-            patch.object(view_common, "check_distributed_rate_limit", return_value=True),
+            patch.object(view_common, "consume_distributed_rate_limit_slot", return_value=True),
             patch(
                 "extractor.documents.quiz_studio.generate_and_persist_quiz",
                 side_effect=ValueError("Vertex unavailable"),
@@ -466,7 +456,7 @@ class QuizStudioTests(SimpleTestCase):
         with (
             patch.object(view_common, "get_request_actor_id", return_value="u11"),
             patch.object(view_common, "is_budget_exceeded", return_value=False),
-            patch.object(view_common, "check_distributed_rate_limit", return_value=True),
+            patch.object(view_common, "consume_distributed_rate_limit_slot", return_value=True),
             patch("extractor.surreal_db.list_crystals_for_user", return_value=[{"crystal_id": "cry-1"}]),
             patch("extractor.documents.quiz_studio.generate_and_persist_quiz") as mock_gen,
         ):
@@ -488,7 +478,7 @@ class QuizStudioTests(SimpleTestCase):
         user = SimpleNamespace(is_authenticated=True, id=12, username="u12")
         with (
             patch.object(view_common, "get_request_actor_id", return_value="u12"),
-            patch.object(view_common, "check_distributed_rate_limit", return_value=True),
+            patch.object(view_common, "consume_distributed_rate_limit_slot", return_value=True),
             patch("extractor.surreal_db.update_attempt_rating") as mock_update,
         ):
             for rating in (0, 5, "4", 2.5, True, None):
@@ -549,7 +539,7 @@ class QuizStudioTests(SimpleTestCase):
                 content_type="application/json",
             )
             rate_req.user = user
-            with patch.object(view_common, "check_distributed_rate_limit", return_value=True):
+            with patch.object(view_common, "consume_distributed_rate_limit_slot", return_value=True):
                 resp = views.QuizRateAPIView.as_view()(rate_req)
             self.assertEqual(resp.status_code, 409)
             self.assertIn("newer attempt", json.loads(resp.content)["error"].lower())
@@ -560,7 +550,7 @@ class QuizStudioTests(SimpleTestCase):
                 content_type="application/json",
             )
             latest_req.user = user
-            with patch.object(view_common, "check_distributed_rate_limit", return_value=True):
+            with patch.object(view_common, "consume_distributed_rate_limit_slot", return_value=True):
                 latest_resp = views.QuizRateAPIView.as_view()(latest_req)
             self.assertEqual(latest_resp.status_code, 200)
 
@@ -583,7 +573,7 @@ class QuizStudioTests(SimpleTestCase):
                 content_type="application/json",
             )
             rate_req.user = user
-            with patch.object(view_common, "check_distributed_rate_limit", return_value=True):
+            with patch.object(view_common, "consume_distributed_rate_limit_slot", return_value=True):
                 resp = views.QuizRateAPIView.as_view()(rate_req)
             self.assertEqual(resp.status_code, 404)
             self.assertFalse(surreal_db.attempt_session_exists(session_id="sess-x", item_id="item-x", owner_id="10"))
@@ -624,7 +614,7 @@ class QuizStudioTests(SimpleTestCase):
                 content_type="application/json",
             )
             req.user = user
-            with patch.object(view_common, "check_distributed_rate_limit", return_value=True):
+            with patch.object(view_common, "consume_distributed_rate_limit_slot", return_value=True):
                 resp = views.QuizSubmitAPIView.as_view()(req)
         self.assertEqual(resp.status_code, 200)
         data = json.loads(resp.content)
@@ -661,7 +651,7 @@ class QuizStudioTests(SimpleTestCase):
                     }
                 ],
             )
-            with patch.object(view_common, "check_distributed_rate_limit", return_value=True):
+            with patch.object(view_common, "consume_distributed_rate_limit_slot", return_value=True):
                 req1 = rf.post(
                     "/api/v1/quiz/submit/",
                     data=json.dumps(

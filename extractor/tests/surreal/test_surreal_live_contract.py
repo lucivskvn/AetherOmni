@@ -151,9 +151,9 @@ class SurrealLiveContractTests(SimpleTestCase):
 
     def test_rate_limit_atomic_denies_after_quota(self) -> None:
         key = f"rl-{uuid.uuid4().hex}"
-        self.assertTrue(sdb.check_rate_limit_atomic(key, max_requests=2, window_seconds=60))
-        self.assertTrue(sdb.check_rate_limit_atomic(key, max_requests=2, window_seconds=60))
-        self.assertFalse(sdb.check_rate_limit_atomic(key, max_requests=2, window_seconds=60))
+        self.assertTrue(sdb.consume_rate_limit_slot_atomic(key, max_requests=2, window_seconds=60))
+        self.assertTrue(sdb.consume_rate_limit_slot_atomic(key, max_requests=2, window_seconds=60))
+        self.assertFalse(sdb.consume_rate_limit_slot_atomic(key, max_requests=2, window_seconds=60))
 
     def test_upsert_source_rejects_cross_owner_write(self) -> None:
         source_id = f"src-{uuid.uuid4().hex[:8]}"

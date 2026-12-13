@@ -4,8 +4,8 @@ from unittest.mock import MagicMock, patch
 
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
-from extractor import surreal_db, views
-from extractor.views import view_exports
+from extractor import surreal_db
+from extractor.views import view_common, view_exports, view_rag
 
 
 class DistributedRateLimitAndSpendTestCase(SimpleTestCase):
@@ -17,10 +17,9 @@ class DistributedRateLimitAndSpendTestCase(SimpleTestCase):
         request = self.factory.post("/rag-search/")
         request.user = MagicMock(id=42, is_authenticated=True, email="u@example.com")
         request.session = {}
-        view = views.DocumentRAGSearchView()
 
-        with patch("extractor.surreal_db.check_rate_limit_atomic", return_value=False) as mock_rl:
-            resp = view._check_rag_limits(request)
+        with patch("extractor.surreal_db.consume_rate_limit_slot_atomic", return_value=False) as mock_rl:
+            resp = view_rag._check_rag_query_limits(request, view_common.get_request_actor_id(request), "rag")
         mock_rl.assert_called_once()
         self.assertIsNotNone(resp)
         self.assertEqual(resp.status_code, 429)
@@ -31,7 +30,7 @@ class DistributedRateLimitAndSpendTestCase(SimpleTestCase):
         request.user = MagicMock(id=42, is_authenticated=True, email="u@example.com")
         request.session = {}
 
-        with patch("extractor.surreal_db.check_rate_limit_pair_atomic", side_effect=RuntimeError("db down")):
+        with patch("extractor.surreal_db.consume_rate_limit_slot_pair_atomic", side_effect=RuntimeError("db down")):
             allowed = view_exports._reserve_export_rate_limit(request)
         self.assertFalse(allowed)
 
@@ -41,7 +40,7 @@ class DistributedRateLimitAndSpendTestCase(SimpleTestCase):
         request.user = MagicMock(id=43, is_authenticated=True, email="v@example.com")
         request.session = {}
 
-        with patch("extractor.surreal_db.check_rate_limit_pair_atomic", return_value=True) as mock_rl:
+        with patch("extractor.surreal_db.consume_rate_limit_slot_pair_atomic", return_value=True) as mock_rl:
             allowed = view_exports._reserve_export_rate_limit(request)
         self.assertTrue(allowed)
         mock_rl.assert_called_once()

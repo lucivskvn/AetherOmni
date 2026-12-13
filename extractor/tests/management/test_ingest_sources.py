@@ -10,8 +10,9 @@ from django.test import TestCase
 from extractor.models import SourceDocument
 
 
-class IngestSourcesTestCase(TestCase):
-    """Direct unit tests for ingest_sources management command."""
+class IngestSourcesCommandTestCase(TestCase):
+    """Covers every ingest_sources branch: missing dir, empty dir, fresh
+    async/sync ingestion, duplicate clone, and force-mode dedup cleanup."""
 
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -24,23 +25,27 @@ class IngestSourcesTestCase(TestCase):
         with self.assertRaises(CommandError):
             call_command("ingest_sources", sources_dir="/non-existent-dir-path")
 
+    def test_no_files_found(self):
+        empty_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(empty_dir.cleanup)
+        call_command("ingest_sources", sources_dir=empty_dir.name)
+
+    @patch("django.db.transaction.on_commit", lambda f: f())
     @patch("extractor.management.commands.ingest_sources.calculate_file_sha256")
     @patch("extractor.management.commands.ingest_sources.enforce_monthly_budget")
     @patch("extractor.management.commands.ingest_sources.cloud_tasks.enqueue")
     def test_ingest_fresh_file_async(self, mock_enqueue, mock_check_budget, mock_hash):
         mock_hash.return_value = "dummyhash123"
-        # Create a temp booklet file
         file_path = os.path.join(self.sources_dir, "booklet.pdf")
         with open(file_path, "wb") as f:
             f.write(b"Dummy PDF Content")
 
         call_command("ingest_sources", sources_dir=self.sources_dir, sync=False)
 
-        # A document record should be created with PENDING status
-        doc = SourceDocument.objects.filter(file_hash="dummyhash123").first()
-        self.assertIsNotNone(doc)
+        doc = SourceDocument.objects.get(file_hash="dummyhash123")
         self.assertEqual(doc.status, "PENDING")
         self.assertEqual(doc.original_filename, "booklet.pdf")
+        mock_enqueue.assert_called_once_with("process_document", {"document_id": doc.id})
 
     @patch("extractor.management.commands.ingest_sources.calculate_file_sha256")
     @patch("extractor.management.commands.ingest_sources.enforce_monthly_budget")
@@ -53,8 +58,9 @@ class IngestSourcesTestCase(TestCase):
 
         call_command("ingest_sources", sources_dir=self.sources_dir, sync=True)
 
-        doc = SourceDocument.objects.filter(file_hash="dummyhash456").first()
-        self.assertIsNotNone(doc)
+        doc = SourceDocument.objects.get(file_hash="dummyhash456")
+        self.assertEqual(doc.status, "PENDING")
+        self.assertEqual(doc.original_filename, "booklet.txt")
         mock_process_task.assert_called_once_with({"document_id": doc.id})
 
     @patch("extractor.management.commands.ingest_sources.calculate_file_sha256")
@@ -62,7 +68,6 @@ class IngestSourcesTestCase(TestCase):
     def test_ingest_duplicate_file(self, mock_clone_chunks, mock_hash):
         mock_hash.return_value = "duplicatehash"
 
-        # Pre-create completed document in DB
         existing_doc = SourceDocument.objects.create(
             original_filename="first.pdf",
             file_hash="duplicatehash",
@@ -81,11 +86,10 @@ class IngestSourcesTestCase(TestCase):
 
         call_command("ingest_sources", sources_dir=self.sources_dir, sync=False)
 
-        # A new completed document record should be cloned
-        new_doc = SourceDocument.objects.filter(original_filename="second.pdf").first()
-        self.assertIsNotNone(new_doc)
+        new_doc = SourceDocument.objects.get(original_filename="second.pdf")
         self.assertEqual(new_doc.status, "COMPLETED")
         self.assertEqual(new_doc.cost_usd, Decimal("0.00"))
+        self.assertEqual(new_doc.title, "Book Title (Duplicate Source)")
         mock_clone_chunks.assert_called_once_with(str(existing_doc.uuid), str(new_doc.uuid))
 
     @patch("extractor.management.commands.ingest_sources.calculate_file_sha256")
@@ -94,7 +98,6 @@ class IngestSourcesTestCase(TestCase):
     def test_ingest_force_mode_cleans_up_duplicates(self, mock_enqueue, mock_check_budget, mock_hash):
         mock_hash.return_value = "forcehash123"
 
-        # Pre-create 3 existing documents with the same file_hash
         for i in range(3):
             SourceDocument.objects.create(
                 original_filename=f"old_{i}.pdf",
@@ -110,7 +113,6 @@ class IngestSourcesTestCase(TestCase):
 
         call_command("ingest_sources", sources_dir=self.sources_dir, sync=False, force=True)
 
-        # The old 3 documents should be removed and 1 new pending document created
         docs = SourceDocument.objects.filter(file_hash="forcehash123")
         self.assertEqual(docs.count(), 1)
         self.assertEqual(docs.first().original_filename, "new_doc.pdf")

@@ -84,7 +84,7 @@ def _resolve_worker_config(worker_config_default):
             worker_config = worker_real
             gcp_active = True
     except Exception as e:
-        logger.warning(f"Could not load worker config from GCP (local fallback): {e}")
+        logger.warning("Could not load worker config from GCP (local fallback): %s", e)
 
     return worker_config, gcp_active, worker_service_name
 
@@ -159,7 +159,7 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
             if web_real:
                 web_config = web_real
         except Exception as e:
-            logger.warning(f"Could not load web config from GCP (local fallback): {e}")
+            logger.warning("Could not load web config from GCP (local fallback): %s", e)
 
         # Extract scaling values (default worker fallback: min=0, max=5 for on-demand)
         worker_min, worker_max = extract_knative_scaling(worker_config, 0, 5)

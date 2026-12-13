@@ -149,4 +149,4 @@ def purge_expired_user_memories() -> int:
     """
     from extractor.surreal import surreal_cache
 
-    return surreal_cache._purge_expired_table("user_memories", reap_null_expires_at=True)
+    return surreal_cache.purge_expired_table("user_memories", reap_null_expires_at=True)

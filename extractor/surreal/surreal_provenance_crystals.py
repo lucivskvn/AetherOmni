@@ -36,6 +36,7 @@ from extractor.provenance_state import (
     CRYSTAL_STATUS_ARCHIVED,
     CRYSTAL_STATUS_DRAFT,
     CRYSTAL_STATUS_VERIFIED,
+    CrystalStatus,
 )
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline
@@ -51,11 +52,13 @@ class CrystalGrounding:
     title: str
     summary: str
     anchor_ids: list[str]
-    status: str = CRYSTAL_STATUS_VERIFIED
+    status: CrystalStatus = CRYSTAL_STATUS_VERIFIED
     tags: list[str] | None = None
 
 
-def _create_crystal_offline(crystal: CrystalGrounding, dedup_aids: list[str], safe_status: str) -> CrystalRecord:
+def _create_crystal_offline(
+    crystal: CrystalGrounding, dedup_aids: list[str], safe_status: CrystalStatus
+) -> CrystalRecord:
     crystal_id = crystal.crystal_id
     owner_id = crystal.owner_id
     existing_crystal = surreal_offline_store.offline_korda_crystals.get(crystal_id)
@@ -173,7 +176,7 @@ def list_crystals_for_user(
     owner_id: str,
     *,
     doc_slug: str | None = None,
-    status: str = CRYSTAL_STATUS_VERIFIED,
+    status: CrystalStatus = CRYSTAL_STATUS_VERIFIED,
     limit: int = 100,
 ) -> list[CrystalRecord]:
     """Fetch user-owned crystals along with their grounded anchor_ids."""
@@ -210,7 +213,7 @@ def list_crystals_with_anchors(
     owner_id: str,
     *,
     doc_slug: str | None = None,
-    status: str = CRYSTAL_STATUS_VERIFIED,
+    status: CrystalStatus = CRYSTAL_STATUS_VERIFIED,
     limit: int = 100,
 ) -> list[CrystalRecord]:
     """Fetch user crystals with grounded ``anchors`` records attached in one read.

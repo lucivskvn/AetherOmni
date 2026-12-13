@@ -18,8 +18,8 @@
 """User long-term memory for RAG personalization.
 
 Owns memory retrieval/formatting, the offline PostgreSQL→SurrealDB sync,
-and preference-signal detection that enqueues memory capture tasks. Split
-out of ``rag.py``; the query/retrieval path stays there.
+and preference-signal detection that enqueues memory capture tasks. The
+query/retrieval path lives in ``core.py``.
 """
 
 from __future__ import annotations
@@ -75,7 +75,13 @@ def _format_memories_block(memories: list[UserMemorySearchRecord]) -> str:
 
 
 def fetch_user_memories_block(user: Any, query_embedding: list[float], actor_id: str | None = None) -> str:
-    """Fetch user long-term memories from SurrealDB (replaces Mem0)."""
+    """Fetch user long-term memories from SurrealDB (replaces Mem0).
+
+    Side effect: in offline mode, when SurrealDB holds no memories for the
+    owner but the Django mirror does, the mirror rows are synced into
+    SurrealDB once (``_sync_postgres_memories_to_surreal``) before the
+    fetch proceeds.
+    """
     user_auth = bool(user and getattr(user, "is_authenticated", False))
     if actor_id:
         effective_id = actor_id

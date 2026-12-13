@@ -310,7 +310,7 @@ class UploadView(LoginRequiredMixin, View):
         # files, so unbounded upload POSTs could flood storage and the task queue.
         actor_id = view_common.get_request_actor_id(request)
         rl_key = f"upload:{actor_id}"
-        if not view_common.check_distributed_rate_limit(
+        if not view_common.consume_distributed_rate_limit_slot(
             surreal_key=rl_key, cache_key=rl_key, max_requests=10, window_seconds=60
         ):
             messages.error(request, view_common.ERR_RATE_LIMIT)

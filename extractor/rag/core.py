@@ -90,6 +90,7 @@ def lookup_semantic_cache(
     query_embedding: list[float],
     user: Any,
     document_ids: list[str] | list[int] | None,
+    *,
     actor_id: str | None = None,
     allowed_uuids: list[str] | None = None,
 ) -> RagAnswerRecord | None:
@@ -148,7 +149,12 @@ def _save_caches(
 
 
 def lookup_kv_cache(
-    cache_key, user, document_ids, actor_id: str | None = None, allowed_uuids=None
+    cache_key: str,
+    user: Any,
+    document_ids: list[str] | list[int] | None,
+    *,
+    actor_id: str | None = None,
+    allowed_uuids: list[str] | None = None,
 ) -> RagAnswerRecord | None:
     from extractor import surreal_db
 

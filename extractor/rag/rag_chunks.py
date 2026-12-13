@@ -18,8 +18,7 @@
 """Chunk lifecycle guard for RAG retrieval.
 
 Owns on-demand chunk regeneration for COMPLETED documents whose chunks are
-missing at query time. Split out of ``rag.py``; the query/retrieval path
-stays there.
+missing at query time. The query/retrieval path lives in ``core.py``.
 """
 
 from __future__ import annotations
@@ -48,7 +47,7 @@ def _regenerate_chunks_for_doc(doc: dict, doc_uuid_str: str, surreal_db) -> None
     from extractor.models import DocumentStatus
 
     if doc.get("status") != DocumentStatus.COMPLETED or not (doc.get("refined_markdown") or "").strip():
-        logger.warning(f"[Surreal Sync] Document {doc_uuid_str} is status {doc.get('status')}, skipping sync.")
+        logger.warning("[Surreal Sync] Document %s is status %s, skipping sync.", doc_uuid_str, doc.get("status"))
         return
     if doc.get(PENDING_OPERATION) == PENDING_OP_REEMBED:
         return  # A re-embed is already queued or in flight for this document.
@@ -57,7 +56,7 @@ def _regenerate_chunks_for_doc(doc: dict, doc_uuid_str: str, surreal_db) -> None
             return  # Recently enqueued; avoid a task per concurrent query.
     except Exception as exc:
         logger.debug("[Surreal Sync] Regen marker lookup failed for %s: %s", doc_uuid_str, exc)
-    logger.info(f"[Surreal Sync] JSON missing for COMPLETED document {doc_uuid_str}. Enqueueing re-embed...")
+    logger.info("[Surreal Sync] JSON missing for COMPLETED document %s. Enqueueing re-embed...", doc_uuid_str)
     try:
         from extractor.tasks import cloud_tasks
 
@@ -87,7 +86,7 @@ def _regenerate_chunks_for_doc(doc: dict, doc_uuid_str: str, surreal_db) -> None
         except Exception as exc:
             logger.debug("[Surreal Sync] Regen marker set failed for %s: %s", doc_uuid_str, exc)
     except Exception as exc:
-        logger.warning(f"[Surreal Sync] Failed to enqueue chunk regeneration for {doc_uuid_str}: {exc}")
+        logger.warning("[Surreal Sync] Failed to enqueue chunk regeneration for %s: %s", doc_uuid_str, exc)
 
 
 def _normalize_doc_uuid_list(doc_uuids: Any) -> list[str]:

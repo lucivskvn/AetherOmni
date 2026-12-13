@@ -28,6 +28,8 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any, TypedDict
 
+from extractor.provenance_state import AnchorStatus, CrystalStatus, GcsStatus, SourceStatus
+
 
 class DocumentRecord(TypedDict, total=False):
     """A ``documents`` table row as returned by the document-store facade."""
@@ -263,11 +265,11 @@ class SourceRecord(TypedDict, total=False):
     title: str
     mime_type: str
     gcs_uri: str
-    gcs_status: str
+    gcs_status: GcsStatus
     sha256: str
     gcs_generation: int | None
     version: int
-    status: str
+    status: SourceStatus
     custom_time: Any
     created_at: Any
     updated_at: Any
@@ -282,7 +284,7 @@ class AnchorRecord(TypedDict, total=False):
     doc_slug: str
     owner_id: str
     version: int
-    status: str
+    status: AnchorStatus
     quote: str
     page_num: int | None
     section_heading: str | None
@@ -293,7 +295,7 @@ class AnchorRecord(TypedDict, total=False):
     created_at: Any
     # Enrichment fields merged in by get_anchors_by_ids from the parent source.
     gcs_uri: str
-    gcs_status: str
+    gcs_status: GcsStatus
     sha256: str
     gcs_generation: int | None
     source_title: str
@@ -302,6 +304,8 @@ class AnchorRecord(TypedDict, total=False):
     bm25_score: float
     highlighted_quote: str
     dist: float
+    # Short-lived GCS signed URL minted per request for quiz evidence cards.
+    signed_url: str | None
 
 
 class CrystalRecord(TypedDict, total=False):
@@ -313,7 +317,7 @@ class CrystalRecord(TypedDict, total=False):
     doc_slug: str
     title: str
     summary: str
-    status: str
+    status: CrystalStatus
     tags: list[str]
     embedding: list[float] | None
     created_at: Any

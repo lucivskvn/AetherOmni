@@ -61,7 +61,7 @@ def _execute_rate_limit_txn(sql: str, params: dict[str, Any], heuristic_max: int
     return decision
 
 
-def check_rate_limit_atomic(key: str, max_requests: int, *, window_seconds: int) -> bool:
+def consume_rate_limit_slot_atomic(key: str, max_requests: int, *, window_seconds: int) -> bool:
     """
     Atomic fixed-window rate limit checker in SurrealDB (window anchored at
     first request, not sliding). Every call records/consumes one request slot
@@ -112,7 +112,7 @@ def check_rate_limit_atomic(key: str, max_requests: int, *, window_seconds: int)
         return False
 
 
-def check_rate_limit_pair_atomic(
+def consume_rate_limit_slot_pair_atomic(
     *,
     key1: str,
     max_requests1: int,
@@ -127,16 +127,16 @@ def check_rate_limit_pair_atomic(
     all: callers that gate on two independent keys (e.g. export's per-actor
     and per-IP limits) must not leave a partial reservation burning the
     first key's quota when the second key is already exhausted. Identical
-    keys delegate to ``check_rate_limit_atomic`` with the stricter cap.
+    keys delegate to ``consume_rate_limit_slot_atomic`` with the stricter cap.
 
     Returns True only when both windows have quota remaining; backend
     errors or indeterminate results return False (fail-closed), matching
-    ``check_rate_limit_atomic``.
+    ``consume_rate_limit_slot_atomic``.
     """
     if is_offline():
         return True
     if key1 == key2:
-        return check_rate_limit_atomic(key1, min(max_requests1, max_requests2), window_seconds=window_seconds)
+        return consume_rate_limit_slot_atomic(key1, min(max_requests1, max_requests2), window_seconds=window_seconds)
 
     try:
         from datetime import timedelta
@@ -241,4 +241,4 @@ def purge_expired_rate_limits() -> int:
     """Delete expired rate_limits windows for keys that are never reused."""
     from extractor.surreal import surreal_cache
 
-    return surreal_cache._purge_expired_table("rate_limits")
+    return surreal_cache.purge_expired_table("rate_limits")

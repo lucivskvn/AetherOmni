@@ -37,7 +37,7 @@ from extractor.surreal.surreal_offline_store import is_offline
 from extractor.views.view_logging import VIEWS_LOGGER_NAME
 
 if TYPE_CHECKING:
-    from extractor.documents.document_projection import DocumentView
+    from extractor.documents.document_projection import DocumentLike, DocumentView
     from extractor.documents.document_record import DocumentRecord
     from extractor.models import SourceDocument
 
@@ -62,7 +62,7 @@ def get_request_actor_id(request: HttpRequest) -> str:
 
 def is_doc_owner_or_staff(
     request: HttpRequest,
-    doc: DocumentRecord | SourceDocument | DocumentView | dict[str, Any] | None,
+    doc: DocumentLike,
 ) -> bool:
     """Canonical document-ownership predicate shared by all view paths.
 

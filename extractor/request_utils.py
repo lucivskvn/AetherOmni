@@ -17,7 +17,7 @@
 
 """Client-IP resolution behind trusted reverse proxies.
 
-Split out of ``file_utils.py``: walks ``X-Forwarded-For`` only when the
+Walks ``X-Forwarded-For`` only when the
 direct peer is a trusted internal proxy, so spoofed forwarded headers
 from untrusted clients cannot forge the recorded client address.
 """
@@ -30,6 +30,7 @@ import re
 from typing import Any
 
 from django.conf import settings
+from django.http import HttpRequest
 
 APPLICATION_JSON = "application/json"
 
@@ -85,7 +86,7 @@ def is_ip_in_networks(ip_str: str, networks: tuple[ipaddress.IPv4Network | ipadd
     return addr is not None and any(addr in network for network in networks)
 
 
-def get_client_ip(request: Any) -> str:
+def get_client_ip(request: HttpRequest) -> str:
     """Extract the true client IP, ignoring spoofed X-Forwarded-For from untrusted peers."""
     remote_addr = str(request.META.get("REMOTE_ADDR", "127.0.0.1")).strip() or "127.0.0.1"
     x_forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR")

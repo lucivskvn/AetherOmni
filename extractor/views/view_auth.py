@@ -202,7 +202,7 @@ def _register_supabase_user(
 def _auth_post_rate_limited(request, scope: str, max_requests: int = 5) -> bool:
     """Throttle anonymous credential endpoints by source IP (fails closed in production)."""
     key = f"{scope}:{get_client_ip(request)}"
-    return not view_common.check_distributed_rate_limit(
+    return not view_common.consume_distributed_rate_limit_slot(
         surreal_key=key, cache_key=key, max_requests=max_requests, window_seconds=60
     )
 
@@ -370,7 +370,7 @@ class SupabaseSessionExchangeView(View):
     def _rate_limited(self, request) -> bool:
         """Throttle anonymous token exchanges by source IP, failing closed in production."""
         key = f"supabase_session_exchange:{get_client_ip(request)}"
-        return not view_common.check_distributed_rate_limit(
+        return not view_common.consume_distributed_rate_limit_slot(
             surreal_key=key, cache_key=key, max_requests=10, window_seconds=60
         )
 

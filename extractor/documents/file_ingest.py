@@ -200,13 +200,11 @@ def calculate_filepath_sha256(file_path: str) -> str:
     Computes SHA-256 checksum in chunks of 64KB for deduplication and content-addressing
     from a filesystem path.
     """
-    from pathlib import Path
-
-    target_path = Path(file_path).resolve()
-    if not target_path.is_file():
+    resolved = os.path.realpath(file_path)
+    if not os.path.isfile(resolved):
         raise ValueError(f"Path is not a valid file: {file_path}")
 
-    with target_path.open("rb") as f:
+    with open(resolved, "rb") as f:
         return calculate_file_sha256(f)
 
 

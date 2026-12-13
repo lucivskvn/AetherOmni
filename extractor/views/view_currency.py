@@ -17,7 +17,7 @@
 
 """Locale-aware currency resolution and localized cost formatting.
 
-Split out of ``file_utils.py``: exchange-rate fetching with SurrealDB KV
+Exchange-rate fetching with SurrealDB KV
 / Django cache fallback, Accept-Language currency detection, and USD→local
 price formatting. Import via ``extractor.views.view_currency``.
 """

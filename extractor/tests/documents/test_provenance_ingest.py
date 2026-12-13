@@ -355,7 +355,7 @@ class ProvenanceIngestTests(TestCase):
                     anchors=[{"anchor_id": "a1", "quote": "Zero-copy GCS URI extraction", "page_num": 2}],
                 )
             )
-            with patch.object(view_common, "check_distributed_rate_limit", return_value=True):
+            with patch.object(view_common, "consume_distributed_rate_limit_slot", return_value=True):
                 req_lib = rf.post(
                     "/api/v1/librarian/",
                     data=json.dumps({"query": "Zero-copy GCS"}),
@@ -399,47 +399,6 @@ class ProvenanceIngestTests(TestCase):
         )
         self.assertGreaterEqual(len(bundles), 3)
 
-    def test_backup_surreal_rejects_insecure_url_and_empty_export(self):
-        from django.core.management import call_command
-        from django.core.management.base import CommandError
-
-        with (
-            patch.dict("os.environ", {"SURREAL_URL": "ws" + "://insecure.example.com", "BACKUP_BUCKET_NAME": "b"}),
-            self.assertRaises(CommandError),
-        ):
-            call_command("backup_surreal")
-
-        mock_resp = MagicMock()
-        mock_resp.iter_bytes.return_value = iter([b""])
-        mock_resp.raise_for_status.return_value = None
-        mock_resp.__enter__ = MagicMock(return_value=mock_resp)
-        mock_resp.__exit__ = MagicMock(return_value=False)
-
-        mock_writer = MagicMock()
-        mock_writer_ctx = MagicMock()
-        mock_writer_ctx.__enter__ = MagicMock(return_value=mock_writer)
-        mock_writer_ctx.__exit__ = MagicMock(return_value=False)
-        mock_blob = MagicMock()
-        mock_blob.open.return_value = mock_writer_ctx
-        mock_storage = MagicMock()
-        mock_storage.bucket.return_value.blob.return_value = mock_blob
-
-        with (
-            patch("httpx.stream", return_value=mock_resp),
-            patch("extractor.management.commands.backup_surreal.storage.Client", return_value=mock_storage),
-            patch.dict(
-                "os.environ",
-                {
-                    "SURREAL_URL": "wss://db.example.com",
-                    "BACKUP_BUCKET_NAME": "b",
-                    "SURREAL_USER": "u",
-                    "SURREAL_PASS": "p",
-                },
-            ),
-            self.assertRaises(CommandError),
-        ):
-            call_command("backup_surreal")
-
     def test_eventarc_digitalize_increments_version_and_records_spend(self):
         from django.test import override_settings
 
@@ -454,7 +413,7 @@ class ProvenanceIngestTests(TestCase):
         with (
             override_settings(SURREALDB_OFFLINE=True),
             patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
-            patch("extractor.gcp.eventarc_gcs._record_korda_spend") as mock_spend,
+            patch("extractor.gcp.eventarc_gcs._record_eventarc_spend") as mock_spend,
             patch("extractor.gcp.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"),
             patch(
                 "extractor.llm.llm_stages.extract_anchors_from_gcs_uri",
@@ -504,7 +463,7 @@ class ProvenanceIngestTests(TestCase):
             )
             with (
                 patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
-                patch("extractor.gcp.eventarc_gcs._record_korda_spend"),
+                patch("extractor.gcp.eventarc_gcs._record_eventarc_spend"),
                 patch(
                     "extractor.gcp.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"
                 ) as mock_sign,

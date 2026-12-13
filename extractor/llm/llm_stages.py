@@ -79,7 +79,8 @@ def _prepare_vertex_contents(contents: list[Any], file_path_for_vertex: str | No
         for item in contents:
             if _is_file_ref(item):
                 logger.info(
-                    f"[Gateway] Replacing remote file reference '{getattr(item, 'name', '')}' with inline binary Part for Vertex AI fallback."
+                    "[Gateway] Replacing remote file reference '%s' with inline binary Part for Vertex AI fallback.",
+                    getattr(item, "name", ""),
                 )
                 new_contents.append(types.Part.from_bytes(data=file_bytes, mime_type=mime_type))
             else:
@@ -175,19 +176,19 @@ def _attempt_generate_content(client: Any, attempt_model: str, contents: list[An
     Raises CascadableModelError if model failed with a temporary/cascadable error.
     """
     try:
-        logger.info(f"[Gateway] Attempting generate_content using model: {attempt_model}")
+        logger.info("[Gateway] Attempting generate_content using model: %s", attempt_model)
         response = _llm.execute_with_backoff(
             client.models.generate_content, model=attempt_model, contents=contents, config=config
         )
         return response, attempt_model
     except Exception as e:
         if _llm.is_rate_limit_error(e):
-            logger.warning(f"[Gateway] AI Studio model '{attempt_model}' rate-limited or exhausted: {e}.")
+            logger.warning("[Gateway] AI Studio model '%s' rate-limited or exhausted: %s.", attempt_model, e)
             raise _AiStudioRateLimited(str(e)) from e
 
         if _llm.is_cascadable_error(e):
             logger.warning(
-                f"[Gateway WARNING] Model '{attempt_model}' failed: {e}. Cascading to next available stable model..."
+                "[Gateway WARNING] Model '%s' failed: %s. Cascading to next available stable model...", attempt_model, e
             )
             raise CascadableModelError(e) from e
         raise

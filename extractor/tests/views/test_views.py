@@ -316,7 +316,7 @@ class ViewsTestCase(TestCase):
             self.assertEqual(new_doc.status, "PENDING")
             mock_enqueue.assert_called_once_with("process_document", {"document_id": new_doc.id})
 
-    @patch("extractor.views.view_common.check_distributed_rate_limit")
+    @patch("extractor.views.view_common.consume_distributed_rate_limit_slot")
     @patch("extractor.views.view_common.is_budget_exceeded", return_value=True)
     def test_upload_view_budget_exceeded_skips_rate_limit(self, mock_budget, mock_rate_limit):
         from django.core.files.uploadedfile import SimpleUploadedFile

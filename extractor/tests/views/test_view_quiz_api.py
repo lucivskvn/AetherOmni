@@ -31,7 +31,7 @@ def _json_post(client, url_name, payload, *, rate_limited=False, budget_exceeded
     with ExitStack() as stack:
         stack.enter_context(
             patch(
-                "extractor.views.view_common.check_distributed_rate_limit",
+                "extractor.views.view_common.consume_distributed_rate_limit_slot",
                 return_value=not rate_limited,
             )
         )
@@ -46,7 +46,7 @@ def _get(client, url_name, params=None, *, rate_limited=False, patches=()):
     with ExitStack() as stack:
         stack.enter_context(
             patch(
-                "extractor.views.view_common.check_distributed_rate_limit",
+                "extractor.views.view_common.consume_distributed_rate_limit_slot",
                 return_value=not rate_limited,
             )
         )

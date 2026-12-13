@@ -33,8 +33,9 @@ from django.conf import settings
 
 from extractor import surreal_db
 from extractor.documents import compiler
+from extractor.documents.document_record import AnchorRecord, CrystalRecord
 from extractor.llm import llm_gateway, llm_stages
-from extractor.provenance_state import ANCHOR_STATUS_ACTIVE, GCS_STATUS_PURGED
+from extractor.provenance_state import ANCHOR_STATUS_ACTIVE, GCS_STATUS_PURGED, AnchorStatus
 from extractor.surreal.surreal_exam import (
     FIELD_DISTRACTOR_RATIONALES,
     SUPPORTED_DIFFICULTIES,
@@ -74,7 +75,7 @@ class ExamEvidenceCard(TypedDict):
 
     anchor_id: Any
     source_id: Any
-    anchor_status: str
+    anchor_status: AnchorStatus
     coord: str
     quote: Any
     card_type: str
@@ -202,7 +203,7 @@ class QuizGenerationRequest:
     """Payload for generate_and_persist_quiz: grounding crystals plus generation knobs."""
 
     owner_id: str
-    crystals: Sequence[Mapping[str, Any]]
+    crystals: Sequence[CrystalRecord]
     difficulty: str = "Medium"
     count: int = 5
     formats: list[str] | None = None
@@ -291,7 +292,7 @@ def _sanitize_blueprint_weights(blueprint_weights: dict[str, float] | None) -> d
     return clean_weights
 
 
-def _project_crystals_for_prompt(crystals: Sequence[Mapping[str, Any]]) -> str:
+def _project_crystals_for_prompt(crystals: Sequence[CrystalRecord]) -> str:
     projected = [
         {
             "crystal_id": str(c.get("crystal_id") or ""),
@@ -393,7 +394,7 @@ def generate_and_persist_quiz(request: QuizGenerationRequest) -> list[ExamItemRe
 
 
 def build_mock_exam_session(
-    items: Iterable[Mapping[str, Any]],
+    items: Iterable[ExamItemRecord],
     *,
     seed: int | None = None,
     duration_seconds: int = 900,
@@ -448,9 +449,9 @@ def _generate_v4_signed_url(gcs_uri: str, generation: Any = None) -> str | None:
     return gcs_helpers.generate_v4_signed_url(gcs_uri, generation=generation)
 
 
-def _build_evidence_card(anchor: Mapping[str, Any]) -> ExamEvidenceCard:
+def _build_evidence_card(anchor: AnchorRecord) -> ExamEvidenceCard:
     gcs_uri = str(anchor.get("gcs_uri") or "")
-    anchor_status = str(anchor.get("status") or ANCHOR_STATUS_ACTIVE)
+    anchor_status: AnchorStatus = anchor.get("status") or ANCHOR_STATUS_ACTIVE
     is_purged = anchor.get("gcs_status") == GCS_STATUS_PURGED or not gcs_uri
     generation = anchor.get("gcs_generation")
     signed_url = None
@@ -477,10 +478,10 @@ def _grade_single_item(
     *,
     owner_id: str,
     session_id: str,
-    item: Mapping[str, Any],
+    item: ExamItemRecord,
     answers: dict[str, Any],
     rating_map: dict[str, int],
-    anchor_map: Mapping[str, Mapping[str, Any]],
+    anchor_map: Mapping[str, AnchorRecord],
 ) -> tuple[bool, ExamGradeRow]:
     item_id = str(item.get("item_id") or "")
     submitted = answers.get(item_id)
@@ -519,9 +520,9 @@ def grade_mock_exam_submission(
     *,
     owner_id: str,
     session_id: str,
-    items: Sequence[Mapping[str, Any]],
+    items: Sequence[ExamItemRecord],
     answers: dict[str, Any],
-    anchors_by_id: Mapping[str, Mapping[str, Any]] | None = None,
+    anchors_by_id: Mapping[str, AnchorRecord] | None = None,
     ratings: dict[str, int] | None = None,
 ) -> ExamGradeResult:
     """Grade mock exam answers at zero LLM cost, record attempts idempotently, and attach Cited Review cards."""
@@ -552,7 +553,7 @@ def grade_mock_exam_submission(
 
 
 def export_exam_markdown(
-    items: Sequence[Mapping[str, Any]], *, include_answers: bool = True, title: str = "KORDA Mock Exam"
+    items: Sequence[ExamItemRecord], *, include_answers: bool = True, title: str = "KORDA Mock Exam"
 ) -> str:
     """Export exam items as a portable Markdown Exam Pack with toggleable Answer Key."""
     lines: list[str] = [f"# {title}", ""]

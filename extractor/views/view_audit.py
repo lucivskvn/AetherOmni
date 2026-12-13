@@ -92,7 +92,7 @@ AUDIT_ACTION_ALIASES = {
 AUDIT_LOG_DISPLAY_LIMIT = 500
 
 
-def normalize_audit_action(action):
+def normalize_audit_action(action: str | None) -> str:
     """Return the canonical audit action for current and legacy ledger entries."""
     normalized = str(action or "").strip().upper().replace("-", "_").replace(" ", "_")
     return AUDIT_ACTION_ALIASES.get(normalized, normalized)

@@ -84,7 +84,7 @@ class SurrealDBClientTestCase(TestCase):
     @override_settings(SURREALDB_OFFLINE=False)
     @patch("extractor.surreal_db.run", side_effect=RuntimeError("database unavailable"))
     def test_rate_limit_denies_when_surrealdb_is_unavailable(self, run):
-        self.assertFalse(surreal_db.check_rate_limit_atomic("user:123", max_requests=5, window_seconds=60))
+        self.assertFalse(surreal_db.consume_rate_limit_slot_atomic("user:123", max_requests=5, window_seconds=60))
 
     @override_settings(SURREALDB_OFFLINE=True)
     @patch("extractor.models.MonthlySpendLog.add_cost", return_value=True)
@@ -265,7 +265,7 @@ class SurrealDBClientTestCase(TestCase):
     def test_rate_limiting_flow(self, run):
 
         # First request allowed (initial entry created)
-        allowed = surreal_db.check_rate_limit_atomic("user:123", max_requests=5, window_seconds=60)
+        allowed = surreal_db.consume_rate_limit_slot_atomic("user:123", max_requests=5, window_seconds=60)
         self.assertTrue(allowed)
 
     @override_settings(DEBUG=True, SURREALDB_OFFLINE=False)
@@ -279,7 +279,7 @@ class SurrealDBClientTestCase(TestCase):
         ],
     )
     def test_rate_limiting_multi_statement_transaction(self, run):
-        allowed = surreal_db.check_rate_limit_atomic("user:456", max_requests=10, window_seconds=60)
+        allowed = surreal_db.consume_rate_limit_slot_atomic("user:456", max_requests=10, window_seconds=60)
         self.assertTrue(allowed)
 
     @override_settings(SURREALDB_OFFLINE=False)
@@ -296,7 +296,7 @@ class SurrealDBClientTestCase(TestCase):
             {"status": "OK", "result": True},
             {"status": "OK", "result": None},
         ]
-        allowed = surreal_db.check_rate_limit_pair_atomic(
+        allowed = surreal_db.consume_rate_limit_slot_pair_atomic(
             key1="export:actor", max_requests1=1, key2="export:ip", max_requests2=1, window_seconds=60
         )
         self.assertTrue(allowed)
@@ -314,16 +314,16 @@ class SurrealDBClientTestCase(TestCase):
     @patch("extractor.surreal_db.run")
     def test_rate_limit_pair_atomic_denies_without_partial_reserve(self, run):
         run.return_value = [{"status": "OK", "result": False}]
-        allowed = surreal_db.check_rate_limit_pair_atomic(
+        allowed = surreal_db.consume_rate_limit_slot_pair_atomic(
             key1="export:actor", max_requests1=1, key2="export:ip", max_requests2=1, window_seconds=60
         )
         self.assertFalse(allowed)
 
     @override_settings(SURREALDB_OFFLINE=False)
-    @patch("extractor.surreal.surreal_rate_limit.check_rate_limit_atomic", return_value=True)
+    @patch("extractor.surreal.surreal_rate_limit.consume_rate_limit_slot_atomic", return_value=True)
     def test_rate_limit_pair_atomic_identical_keys_delegate(self, single):
         self.assertTrue(
-            surreal_db.check_rate_limit_pair_atomic(
+            surreal_db.consume_rate_limit_slot_pair_atomic(
                 key1="same", max_requests1=5, key2="same", max_requests2=2, window_seconds=60
             )
         )
@@ -332,7 +332,7 @@ class SurrealDBClientTestCase(TestCase):
     @override_settings(SURREALDB_OFFLINE=True)
     def test_rate_limit_pair_atomic_offline_allows(self):
         self.assertTrue(
-            surreal_db.check_rate_limit_pair_atomic(
+            surreal_db.consume_rate_limit_slot_pair_atomic(
                 key1="a", max_requests1=1, key2="b", max_requests2=1, window_seconds=60
             )
         )

@@ -232,7 +232,7 @@ def _abort_inflight_processing(doc, doc_uuid, *, document=None) -> None:
         view_common.doc_field(doc, "status"),
         owner_id=view_common.doc_owner_id(doc),
         document=document,
-        store=surreal_db,
+        surreal_db=surreal_db,
         log_prefix="[Bulk Delete]",
     )
 
@@ -381,7 +381,7 @@ class BulkDocumentActionView(LoginRequiredMixin, View):
                 messages.error(request, view_common.ERR_BUDGET_EXCEEDED)
                 return redirect("dashboard")
             rl_key = f"bulk_restart:{actor_id}"
-            if not view_common.check_distributed_rate_limit(
+            if not view_common.consume_distributed_rate_limit_slot(
                 surreal_key=rl_key, cache_key=rl_key, max_requests=5, window_seconds=300
             ):
                 messages.error(request, view_common.ERR_RATE_LIMIT)
@@ -389,7 +389,7 @@ class BulkDocumentActionView(LoginRequiredMixin, View):
             _handle_bulk_restart(request, document_ids)
         elif action == "delete":
             rl_key = f"bulk_delete:{actor_id}"
-            if not view_common.check_distributed_rate_limit(
+            if not view_common.consume_distributed_rate_limit_slot(
                 surreal_key=rl_key, cache_key=rl_key, max_requests=5, window_seconds=300
             ):
                 messages.error(request, view_common.ERR_RATE_LIMIT)

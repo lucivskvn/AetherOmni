@@ -49,7 +49,7 @@ class RagSearchViewTests(TestCase):
                 return_value=budget_exceeded,
             ),
             patch(
-                "extractor.views.view_common.check_distributed_rate_limit",
+                "extractor.views.view_common.consume_distributed_rate_limit_slot",
                 return_value=not rate_limited,
             ),
         ):
@@ -115,7 +115,7 @@ class StreamQueryRagViewTests(TestCase):
     def test_empty_query_returns_400(self):
         with (
             patch("extractor.views.view_common.is_budget_exceeded", return_value=False),
-            patch("extractor.views.view_common.check_distributed_rate_limit", return_value=True),
+            patch("extractor.views.view_common.consume_distributed_rate_limit_slot", return_value=True),
         ):
             response = self.client.get(reverse("stream_query_rag"), {"q": ""})
         self.assertEqual(response.status_code, 400)
@@ -123,7 +123,7 @@ class StreamQueryRagViewTests(TestCase):
     def test_stream_returns_sse_response(self):
         with (
             patch("extractor.views.view_common.is_budget_exceeded", return_value=False),
-            patch("extractor.views.view_common.check_distributed_rate_limit", return_value=True),
+            patch("extractor.views.view_common.consume_distributed_rate_limit_slot", return_value=True),
             patch(
                 "extractor.rag.core.stream_query_rag",
                 return_value=iter(["data: token\n\n"]),

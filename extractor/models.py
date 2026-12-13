@@ -300,8 +300,6 @@ class MonthlySpendLog(models.Model):
 
     @classmethod
     def _add_cost_django(cls, year: int, month: int, cost: Decimal, input_tokens: int, output_tokens: int) -> bool:
-        from decimal import Decimal as D
-
         from django.db import IntegrityError
 
         try:
@@ -312,7 +310,7 @@ class MonthlySpendLog(models.Model):
                 logger.warning("[MonthlyLog] get_or_create raced for %s-%s", year, month)
 
             updated = cls.objects.filter(year=year, month=month).update(
-                accumulated_cost_usd=models.F("accumulated_cost_usd") + D(str(cost)),
+                accumulated_cost_usd=models.F("accumulated_cost_usd") + Decimal(str(cost)),
                 accumulated_input_tokens=models.F("accumulated_input_tokens") + input_tokens,
                 accumulated_output_tokens=models.F("accumulated_output_tokens") + output_tokens,
             )
@@ -345,16 +343,14 @@ class MonthlySpendLog(models.Model):
         ``is_budget_exceeded``) must fail closed when ``complete`` is False
         rather than treating the partial total as authoritative.
         """
-        from decimal import Decimal as D
-
         if not is_offline():
             return cls._surreal_month_total(year, month)
 
         try:
             row = cls.objects.filter(year=year, month=month).first()
-            return (row.accumulated_cost_usd if row else D("0.0")), True
+            return (row.accumulated_cost_usd if row else Decimal("0.0")), True
         except Exception:  # pragma: no cover — handles pre-migration state
-            return D("0.0"), False
+            return Decimal("0.0"), False
 
     @staticmethod
     def _surreal_month_total(year: int, month: int) -> tuple[Decimal, bool]:
@@ -366,18 +362,17 @@ class MonthlySpendLog(models.Model):
         incomplete so enforcement callers fail closed.
         """
         import json
-        from decimal import Decimal as D
 
         from extractor import surreal_db
 
-        total = D("0.0")
+        total = Decimal("0.0")
         complete = True
         key = f"monthly_spend_log:{year}:{month}"
         try:
             existing = surreal_db.kv_cache_get(key)
             if existing:
                 data = json.loads(existing) if isinstance(existing, str) else existing
-                total += D(str(data.get("accumulated_cost_usd", 0.0)))
+                total += Decimal(str(data.get("accumulated_cost_usd", 0.0)))
         except Exception as exc:
             complete = False
             logger.warning("[SurrealDB] Failed to read cost from KV cache monthly log: %s", exc)
@@ -394,7 +389,7 @@ class MonthlySpendLog(models.Model):
                 # `or 0.0` covers a present-but-null cost_usd; any other
                 # malformed payload must fail closed via complete=False
                 # rather than raise and 500 the budget check.
-                total += D(str(ledger.get("cost_usd") or 0.0))
+                total += Decimal(str(ledger.get("cost_usd") or 0.0))
             except Exception as exc:
                 complete = False
                 logger.warning("[SurrealDB] Malformed monthly spend ledger total: %s", exc)

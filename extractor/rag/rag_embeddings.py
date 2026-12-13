@@ -18,8 +18,8 @@
 """Embedding generation for RAG chunk indexing and query vectors.
 
 Owns provider embedding fetch with SurrealDB cache reuse, deterministic
-offline fallbacks, and the failed-embedding sentinel contract. Split out of
-``rag.py``; the query/retrieval path stays there.
+offline fallbacks, and the failed-embedding sentinel contract. The
+query/retrieval path lives in ``core.py``.
 """
 
 from __future__ import annotations

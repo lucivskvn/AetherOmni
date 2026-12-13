@@ -123,7 +123,7 @@ def purge_expired_rag_cache() -> int:
     otherwise never match `expires_at < time::now()` and grow the table
     forever.
     """
-    return _purge_expired_table("rag_cache", reap_null_expires_at=True)
+    return purge_expired_table("rag_cache", reap_null_expires_at=True)
 
 
 def purge_all_rag_cache() -> None:
@@ -134,7 +134,7 @@ def purge_all_rag_cache() -> None:
     surreal_db.check_surreal_error(res)
 
 
-def _purge_expired_table(table: str, *, reap_null_expires_at: bool = False) -> int:
+def purge_expired_table(table: str, *, reap_null_expires_at: bool = False) -> int:
     """Delete expired rows from a table.
 
     NULL expires_at normally means "permanent" (kv_cache_set writes it for

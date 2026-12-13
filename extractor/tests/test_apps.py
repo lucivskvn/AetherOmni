@@ -37,3 +37,9 @@ class ExtractorConfigReadyTest(TestCase):
 
         start_reaper.assert_not_called()
         start_cleanup.assert_not_called()
+
+    def test_extractor_config_shutdown_event(self):
+        from extractor.apps import ExtractorConfig
+
+        # Verify ExtractorConfig has a valid shutdown Event
+        self.assertFalse(ExtractorConfig._shutdown_event.is_set())

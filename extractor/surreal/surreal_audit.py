@@ -27,9 +27,10 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import NamedTuple, cast
+from typing import Any, NamedTuple, cast
 
 from extractor.documents.document_record import AuditLogRecord
 from extractor.surreal.surreal_offline_store import is_offline
@@ -168,7 +169,7 @@ def deleted_document_spend_total(year: int, month: int) -> float | None:
     return float(row.get("cost_usd") or 0.0)
 
 
-def flush_document_cost(doc) -> bool:
+def flush_document_cost(doc: Mapping[str, Any]) -> bool:
     """Persist a document's spend before deletion, returning whether deletion is safe."""
     cost = doc.get("cost_usd") or 0.0
     # Attribute spend to the month of last pipeline activity (updated_at),
@@ -240,7 +241,7 @@ def list_audit_logs(*, user_id: str | None = None, limit: int = 500) -> list[Aud
 
 
 def insert_audit_log_row(
-    action: str, user_id: str, *, doc_uuid: str | None = None, metadata: dict | None = None, ip_address: str = ""
+    action: str, *, user_id: str, doc_uuid: str | None = None, metadata: dict | None = None, ip_address: str = ""
 ) -> None:
     """Write an audit log entry to SurrealDB."""
     from extractor import surreal_db

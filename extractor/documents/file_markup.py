@@ -22,10 +22,13 @@ from __future__ import annotations
 import logging
 import re
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import markdown as md_lib
 import nh3
+
+if TYPE_CHECKING:
+    from extractor.documents.document_projection import DocumentLike
 
 logger = logging.getLogger(__name__)
 
@@ -158,17 +161,17 @@ def _escape_yaml_val(val: Any) -> str:
     return s.replace("\\", "\\\\").replace('"', '\\"').replace("\t", "\\t").replace("\r", "\\r").replace("\n", "\\n")
 
 
-def build_yaml_frontmatter(doc: Any) -> str:
+def build_yaml_frontmatter(doc: DocumentLike) -> str:
     """Build a YAML frontmatter header for export markdown files."""
-    publisher = _escape_yaml_val(get_doc_field_str(doc, "publisher"))
-    publication_year = _escape_yaml_val(get_doc_field_str(doc, "publication_year"))
-    doi = _escape_yaml_val(get_doc_field_str(doc, "doi"))
-    license_type = _escape_yaml_val(get_doc_field_str(doc, "license_type"))
-    title = _escape_yaml_val(getattr(doc, "title", "") or "")
-    author = _escape_yaml_val(getattr(doc, "author", "") or "")
-    language = _escape_yaml_val(getattr(doc, "language", "") or "")
-    doc_type = _escape_yaml_val(getattr(doc, "document_type", "") or "")
-    source_hash = _escape_yaml_val(getattr(doc, "file_hash", "") or "")
+    publisher = _escape_yaml_val(doc_field_str(doc, "publisher"))
+    publication_year = _escape_yaml_val(doc_field_str(doc, "publication_year"))
+    doi = _escape_yaml_val(doc_field_str(doc, "doi"))
+    license_type = _escape_yaml_val(doc_field_str(doc, "license_type"))
+    title = _escape_yaml_val(doc_field_str(doc, "title"))
+    author = _escape_yaml_val(doc_field_str(doc, "author"))
+    language = _escape_yaml_val(doc_field_str(doc, "language"))
+    doc_type = _escape_yaml_val(doc_field_str(doc, "document_type"))
+    source_hash = _escape_yaml_val(doc_field_str(doc, "file_hash"))
     return (
         "---\n"
         f'title: "{title}"\n'
@@ -185,8 +188,8 @@ def build_yaml_frontmatter(doc: Any) -> str:
     )
 
 
-def get_doc_field_str(doc: Any, attr: str, default: str = "") -> str:
-    val = getattr(doc, attr, None)
+def doc_field_str(doc: DocumentLike, attr: str, default: str = "") -> str:
+    val = doc.get(attr) if isinstance(doc, dict) else getattr(doc, attr, None)
     return str(val) if val is not None and val != "" else default
 
 

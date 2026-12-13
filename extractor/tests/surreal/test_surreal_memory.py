@@ -129,7 +129,7 @@ class UserMemoryQueryTests(SimpleTestCase):
     @patch("extractor.surreal_db.run")
     def test_purge_expired_user_memories_counts_then_deletes(self, mock_run, _mock_check):
         # AUD-375 parity: count + delete run in one transaction via the shared
-        # _purge_expired_table helper, with NULL expires_at reaped as expired.
+        # purge_expired_table helper, with NULL expires_at reaped as expired.
         mock_run.return_value = [{"result": [{"n": 3}]}]
 
         deleted = surreal_memory.purge_expired_user_memories()

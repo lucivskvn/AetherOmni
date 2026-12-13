@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+from typing import Any
 from urllib.parse import urlparse
 
 from django.conf import settings
@@ -37,7 +38,7 @@ from extractor.views.view_logging import VIEWS_LOGGER_NAME
 logger = logging.getLogger(VIEWS_LOGGER_NAME)
 
 
-def is_budget_exceeded(user) -> bool:
+def is_budget_exceeded(user: Any) -> bool:
     """
     Pre-flight budget gate mirroring the worker-side check in llm_gateway:
     live document spend + monthly spend ledger + deleted-document
@@ -77,7 +78,7 @@ def is_budget_exceeded(user) -> bool:
         return True
 
 
-def check_distributed_rate_limit(
+def consume_distributed_rate_limit_slot(
     *,
     surreal_key: str,
     cache_key: str,
@@ -90,7 +91,7 @@ def check_distributed_rate_limit(
             from extractor import surreal_db
 
             return bool(
-                surreal_db.check_rate_limit_atomic(
+                surreal_db.consume_rate_limit_slot_atomic(
                     surreal_key,
                     max_requests=max_requests,
                     window_seconds=window_seconds,
@@ -118,7 +119,7 @@ def check_distributed_rate_limit(
             from extractor import surreal_db
 
             return bool(
-                surreal_db.check_rate_limit_atomic(
+                surreal_db.consume_rate_limit_slot_atomic(
                     surreal_key,
                     max_requests=max_requests,
                     window_seconds=window_seconds,

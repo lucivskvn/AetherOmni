@@ -17,9 +17,9 @@
 
 """Shared document chunking and chunk-payload construction.
 
-Leaf module owning the semantic chunker (moved from rag.py) and the SurrealDB
-chunk payload builder (moved from tasks.py) so ingestion, RAG export, and SFT
-generation all share one boundary instead of reaching into each other.
+Leaf module owning the semantic chunker and the SurrealDB chunk payload
+builder so ingestion, RAG export, and SFT generation all share one boundary
+instead of reaching into each other.
 """
 
 from __future__ import annotations

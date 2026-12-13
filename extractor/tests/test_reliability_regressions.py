@@ -739,7 +739,7 @@ class DashboardReliabilityTests(TestCase):
         cloud_tasks.cancel_document_task(str(doc.uuid), surreal_db.get_document(str(doc.uuid)))
 
     @patch("django.core.cache.cache.add", side_effect=RuntimeError("Cache unreachable"))
-    @patch("extractor.surreal_db.check_rate_limit_atomic", return_value=False)
+    @patch("extractor.surreal_db.consume_rate_limit_slot_atomic", return_value=False)
     def test_rag_search_rate_limit_surreal_fallback_denies_on_limit(self, mock_atomic, _mock_cache):
         request = RequestFactory().get("/rag-search/?q=query")
         request.user = self.user
@@ -750,7 +750,7 @@ class DashboardReliabilityTests(TestCase):
         mock_atomic.assert_called_once()
 
     @patch("django.core.cache.cache.add", side_effect=RuntimeError("Cache unreachable"))
-    @patch("extractor.surreal_db.check_rate_limit_atomic", return_value=False)
+    @patch("extractor.surreal_db.consume_rate_limit_slot_atomic", return_value=False)
     def test_sft_preview_rate_limit_surreal_fallback_denies_on_limit(self, mock_atomic, _mock_cache):
         request = RequestFactory().get("/api/sft/preview/doc-123/")
         request.user = self.user

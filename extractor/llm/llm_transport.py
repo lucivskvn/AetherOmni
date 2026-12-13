@@ -69,7 +69,7 @@ PREFIX_GOOGLE = "google/"
 
 # Shared Constants to avoid SonarQube Duplication smell
 VAL_ERROR_UNAVAILABLE = "GEMINI_API_KEY is not configured and Vertex AI is unavailable."
-# Note: MODEL_GEMINI_FLASH is defined at module top (line ~37); not redefined here.
+# Note: MODEL_GEMINI_FLASH is defined at module top; not redefined here.
 MIME_PDF = "application/pdf"
 MIME_OCTET_STREAM = "application/octet-stream"
 
@@ -584,12 +584,12 @@ def execute_embed_content_with_fallback(
         vertex_client = get_vertex_client_for_location(region)
         if vertex_client:
             try:
-                logger.info(f"[Embed Gateway] Fetching embeddings using Vertex AI in {region}...")
+                logger.info("[Embed Gateway] Fetching embeddings using Vertex AI in %s...", region)
                 response = execute_with_backoff(vertex_client.models.embed_content, model=model_name, contents=contents)
                 _record_embedding_spend(model_name, contents)
                 return response
             except Exception as e:
-                logger.warning(f"[Embed Gateway] Vertex AI embedding in region {region} failed: {e}.")
+                logger.warning("[Embed Gateway] Vertex AI embedding in region %s failed: %s.", region, e)
 
     # 2. Fallback to AI Studio key
     api_key = getattr(settings, "GEMINI_API_KEY", "")
@@ -604,7 +604,7 @@ def execute_embed_content_with_fallback(
             _record_embedding_spend(model_name, contents)
             return response
         except Exception as e:
-            logger.warning(f"[Embed Gateway] AI Studio embedding failed: {e}.")
+            logger.warning("[Embed Gateway] AI Studio embedding failed: %s.", e)
 
     raise RuntimeError("Embeddings generation failed: both Vertex AI and AI Studio pathways are exhausted.")
 

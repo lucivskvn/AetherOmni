@@ -108,7 +108,7 @@ def _attach_anchor_embeddings(anchors: list[dict], llm_stages) -> None:
                 embedded += 1
 
 
-def _record_korda_spend(model_used: str, input_tokens: int, output_tokens: int) -> None:
+def _record_eventarc_spend(model_used: str, input_tokens: int, output_tokens: int) -> None:
     from extractor.llm.llm_gateway import record_llm_spend
 
     record_llm_spend(model_used, input_tokens, output_tokens, log_tag="[KORDA Spend]")
@@ -243,7 +243,7 @@ def _digitalize_gcs_object(payload: dict, bucket_name: str, object_name: str) ->
     extracted = llm_stages.extract_anchors_from_gcs_uri(
         gcs_uri=meta["gcs_uri"], mime_type=meta["mime_type"], doc_slug=meta["doc_slug"], access_uri=access_uri
     )
-    _record_korda_spend(
+    _record_eventarc_spend(
         str(extracted.get("model_used") or settings.GEMINI_MODEL_LITE),
         int(extracted.get("input_tokens") or 0),
         int(extracted.get("output_tokens") or 0),

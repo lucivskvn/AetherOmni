@@ -42,6 +42,7 @@ import os
 import tempfile
 import traceback
 from collections.abc import Callable
+from dataclasses import asdict
 from decimal import Decimal
 from typing import Any, cast
 
@@ -50,7 +51,7 @@ from django.utils import timezone
 
 from extractor import surreal_db
 from extractor.documents.document_chunking import build_chunk_payload, chunk_document_semantically
-from extractor.documents.document_projection import resolve_user_by_id
+from extractor.documents.document_projection import DocumentLike, DocumentView, resolve_user_by_id
 from extractor.documents.document_record import DocumentRecord, DocumentWritePayload
 from extractor.documents.file_ingest import (
     convert_csv_local_to_markdown,
@@ -230,10 +231,12 @@ def _get_working_path(doc_or_id: Any, download: bool = True) -> str:
     return _get_working_path_surreal(doc_or_id, download)
 
 
-def _as_doc_dict(doc: Any) -> DocumentRecord:
+def _as_doc_dict(doc: DocumentLike) -> DocumentRecord:
     """Normalize a pipeline stage return value (model instance or dict) to a dict."""
     if isinstance(doc, dict):
         return cast(DocumentRecord, doc)
+    if isinstance(doc, DocumentView):
+        return cast(DocumentRecord, asdict(doc))
     from extractor.surreal_db import model_to_dict
 
     return model_to_dict(doc)
@@ -251,7 +254,7 @@ def _resolve_offline_source_doc(doc_or_id: Any):
     from extractor.surreal import surreal_documents
 
     try:
-        lookup = surreal_documents.offline_document_lookup(getattr(doc_id, "id", doc_id))
+        lookup = surreal_documents.offline_document_lookup_kwargs(getattr(doc_id, "id", doc_id))
         return SourceDocument.objects.get(**lookup)
     except SourceDocument.DoesNotExist, TypeError, ValueError:
         raise ValueError(f"Document {doc_id} not found in SQLite")
@@ -359,7 +362,7 @@ def _get_doc_info_stage1(document_id):
         from extractor.surreal import surreal_documents
 
         try:
-            doc = SourceDocument.objects.get(**surreal_documents.offline_document_lookup(document_id))
+            doc = SourceDocument.objects.get(**surreal_documents.offline_document_lookup_kwargs(document_id))
         except SourceDocument.DoesNotExist, TypeError, ValueError:
             logger.exception("[Worker] Document ID/UUID %s not found in SQLite", document_id)
             raise
@@ -391,7 +394,7 @@ def _extract_existing_raw(
 
 
 def _get_existing_or_cached_markdown(
-    doc: Any, file_hash: str, doc_id_display: str, working_path: str, lower_name: str
+    doc: DocumentRecord, file_hash: str, doc_id_display: str, working_path: str, lower_name: str
 ) -> Stage1Result | None:
     existing_res = _extract_existing_raw(doc, doc_id_display, working_path, lower_name)
     if existing_res:
@@ -425,7 +428,7 @@ def _local_stage1_result(working_path: str, doc_type: str, raw_md: str) -> Stage
 
 
 def _acquire_stage1_raw_markdown(
-    working_path: str, lower_name: str, doc: Any, file_hash: str, doc_id_display: str
+    working_path: str, lower_name: str, doc: DocumentRecord, file_hash: str, doc_id_display: str
 ) -> Stage1Result:
     """Helper to route document through cached, local, or multimodal OCR extraction."""
 
@@ -502,7 +505,7 @@ def _save_stage1_offline(document_id, fallback_doc, stage1_result):
     input_tokens = stage1_result.input_tokens
     output_tokens = stage1_result.output_tokens
     try:
-        lookup = surreal_documents.offline_document_lookup(document_id)
+        lookup = surreal_documents.offline_document_lookup_kwargs(document_id)
     except ValueError:
         return fallback_doc, False
 

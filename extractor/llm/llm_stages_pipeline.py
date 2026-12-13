@@ -47,7 +47,7 @@ logger = logging.getLogger(__name__)
 def _init_llm_client(stage_label: str) -> tuple[Any, bool]:
     """Bootstrap the stage LLM client: Vertex ADC on Cloud Run, else AI Studio key, else Vertex."""
     if os.getenv("K_SERVICE"):
-        logger.info(f"[{stage_label}] Running on GCP Cloud Run. Initializing Vertex AI via ADC.")
+        logger.info("[%s] Running on GCP Cloud Run. Initializing Vertex AI via ADC.", stage_label)
         client = _llm.get_vertex_client()
         if client:
             return client, True
@@ -57,7 +57,7 @@ def _init_llm_client(stage_label: str) -> tuple[Any, bool]:
         try:
             return genai.Client(api_key=api_key), False
         except Exception as ce:
-            logger.warning(f"[{stage_label}] Failed to initialize AI Studio client: {ce}. Trying Vertex.")
+            logger.warning("[%s] Failed to initialize AI Studio client: %s. Trying Vertex.", stage_label, ce)
 
     client = _llm.get_vertex_client()
     if not client:

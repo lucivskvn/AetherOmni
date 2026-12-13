@@ -17,7 +17,7 @@
 
 """Google Cloud Storage bucket access helpers.
 
-Split out of ``file_utils.py``. ``GS_BUCKET_NAME`` must be configured
+``GS_BUCKET_NAME`` must be configured
 explicitly via environment variable or GCP Secret Manager — there is no
 hardcoded fallback bucket.
 """
@@ -49,7 +49,7 @@ _STORAGE_CLIENT_CACHE: dict[str, Any] = {}
 
 def get_storage_client() -> Any:
     if "client" not in _STORAGE_CLIENT_CACHE:
-        from google.cloud import storage  # type: ignore[attr-defined]
+        import google.cloud.storage as storage
 
         _STORAGE_CLIENT_CACHE["client"] = storage.Client()
     return _STORAGE_CLIENT_CACHE["client"]

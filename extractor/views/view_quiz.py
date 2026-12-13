@@ -95,7 +95,7 @@ class StrictLibrarianAPIView(LoginRequiredMixin, View):
 
         actor_id = view_common.get_request_actor_id(request)
         rl_key = f"librarian:{actor_id}"
-        if not view_common.check_distributed_rate_limit(
+        if not view_common.consume_distributed_rate_limit_slot(
             surreal_key=rl_key, cache_key=rl_key, max_requests=30, window_seconds=60
         ):
             return JsonResponse({"error": view_common.ERR_RATE_LIMIT}, status=429)
@@ -148,7 +148,7 @@ class QuizGenerateAPIView(LoginRequiredMixin, View):
         if view_common.is_budget_exceeded(request.user):
             return JsonResponse({"error": view_common.ERR_BUDGET_EXCEEDED}, status=402)
         rl_key = f"quiz_gen:{actor_id}"
-        if not view_common.check_distributed_rate_limit(
+        if not view_common.consume_distributed_rate_limit_slot(
             surreal_key=rl_key, cache_key=rl_key, max_requests=10, window_seconds=60
         ):
             return JsonResponse({"error": view_common.ERR_RATE_LIMIT}, status=429)
@@ -205,7 +205,7 @@ class QuizSubmitAPIView(LoginRequiredMixin, View):
 
         actor_id = view_common.get_request_actor_id(request)
         rl_key = f"quiz_submit:{actor_id}"
-        if not view_common.check_distributed_rate_limit(
+        if not view_common.consume_distributed_rate_limit_slot(
             surreal_key=rl_key, cache_key=rl_key, max_requests=30, window_seconds=60
         ):
             return JsonResponse({"error": view_common.ERR_RATE_LIMIT}, status=429)
@@ -257,7 +257,7 @@ class QuizRateAPIView(LoginRequiredMixin, View):
 
         actor_id = view_common.get_request_actor_id(request)
         rl_key = f"quiz_rate:{actor_id}"
-        if not view_common.check_distributed_rate_limit(
+        if not view_common.consume_distributed_rate_limit_slot(
             surreal_key=rl_key, cache_key=rl_key, max_requests=60, window_seconds=60
         ):
             return JsonResponse({"error": view_common.ERR_RATE_LIMIT}, status=429)
@@ -306,7 +306,7 @@ class QuizExportMarkdownView(LoginRequiredMixin, View):
 
         actor_id = view_common.get_request_actor_id(request)
         rl_key = f"quiz_export:{actor_id}"
-        if not view_common.check_distributed_rate_limit(
+        if not view_common.consume_distributed_rate_limit_slot(
             surreal_key=rl_key, cache_key=rl_key, max_requests=20, window_seconds=60
         ):
             return JsonResponse({"error": view_common.ERR_RATE_LIMIT}, status=429)
@@ -355,7 +355,7 @@ class CrystalSynthesizeAPIView(LoginRequiredMixin, View):
 
         actor_id = view_common.get_request_actor_id(request)
         rl_key = f"crystal_synth:{actor_id}"
-        if not view_common.check_distributed_rate_limit(
+        if not view_common.consume_distributed_rate_limit_slot(
             surreal_key=rl_key, cache_key=rl_key, max_requests=20, window_seconds=60
         ):
             return JsonResponse({"error": view_common.ERR_RATE_LIMIT}, status=429)
@@ -410,7 +410,7 @@ class MarkdownCompileAPIView(LoginRequiredMixin, View):
 
         actor_id = view_common.get_request_actor_id(request)
         rl_key = f"compile_md:{actor_id}"
-        if not view_common.check_distributed_rate_limit(
+        if not view_common.consume_distributed_rate_limit_slot(
             surreal_key=rl_key, cache_key=rl_key, max_requests=20, window_seconds=60
         ):
             return JsonResponse({"error": view_common.ERR_RATE_LIMIT}, status=429)

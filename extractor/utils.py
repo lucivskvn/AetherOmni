@@ -31,10 +31,13 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from extractor.request_utils import APPLICATION_JSON
 from extractor.surreal.surreal_offline_store import is_offline
+
+if TYPE_CHECKING:
+    from extractor.documents.document_projection import DocumentLike
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +104,7 @@ class AuditEvent:
 
     action: str
     user: Any = None
-    document: Any = None
+    document: DocumentLike = None
     details: str = ""
     ip_address: str | None = None
     metadata: dict | None = None
@@ -122,11 +125,12 @@ def _resolve_audit_user_id(event: AuditEvent) -> str:
     return "system"
 
 
-def _resolve_audit_doc_uuid(document: Any) -> str | None:
+def _resolve_audit_doc_uuid(document: DocumentLike) -> str | None:
     if not document:
         return None
-    if hasattr(document, "uuid"):
-        return str(document.uuid)
+    doc_uuid = getattr(document, "uuid", None)
+    if doc_uuid is not None:
+        return str(doc_uuid)
     if isinstance(document, dict):
         return document.get("doc_uuid")
     return None

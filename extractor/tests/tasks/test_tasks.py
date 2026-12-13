@@ -679,7 +679,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
 
         mock_db = MagicMock()
         mock_db.count_documents_by_file_path.return_value = {"uploads/x.pdf": 0}
-        document_teardown.sweep_orphaned_blob("uploads/x.pdf", file_hash="uploads/x.pdf", store=mock_db)
+        document_teardown.sweep_orphaned_blob("uploads/x.pdf", file_hash="uploads/x.pdf", surreal_db=mock_db)
         mock_purge.assert_called_once()
         args, kwargs = mock_purge.call_args
         self.assertEqual(args[0], "uploads/x.pdf")
@@ -692,7 +692,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
 
         mock_db = MagicMock()
         mock_db.count_documents_by_file_path.return_value = {"uploads/x.pdf": 2}
-        document_teardown.sweep_orphaned_blob("uploads/x.pdf", file_hash="uploads/x.pdf", store=mock_db)
+        document_teardown.sweep_orphaned_blob("uploads/x.pdf", file_hash="uploads/x.pdf", surreal_db=mock_db)
         mock_purge.assert_not_called()
 
     @patch("extractor.documents.document_teardown.purge_document_blob", return_value=True)
@@ -703,7 +703,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
 
         mock_db = MagicMock()
         mock_db.count_documents_by_file_path.side_effect = RuntimeError("surreal down")
-        document_teardown.sweep_orphaned_blob("uploads/x.pdf", file_hash="uploads/x.pdf", store=mock_db)
+        document_teardown.sweep_orphaned_blob("uploads/x.pdf", file_hash="uploads/x.pdf", surreal_db=mock_db)
         mock_purge.assert_not_called()
 
     @patch("django.core.files.storage.default_storage.delete")

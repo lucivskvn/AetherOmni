@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import logging
 from decimal import Decimal
-from typing import Any, Final, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Final, TypedDict, cast
 
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.http import HttpRequest, HttpResponse, JsonResponse
@@ -37,6 +37,10 @@ from extractor.documents.document_record import DocumentAggregatesRecord, Docume
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.views.view_currency import CurrencyDetails, format_localized_cost, get_locale_currency_details
+
+if TYPE_CHECKING:
+    from extractor.documents.document_projection import DocumentView
+    from extractor.models import SourceDocument
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
@@ -168,7 +172,7 @@ def _get_dashboard_stats(request: HttpRequest, document_limit: int | None = None
     }
 
 
-def _document_status_display(document: Any) -> str:
+def _document_status_display(document: SourceDocument | DocumentView) -> str:
     """Return the display label for either an ORM document or wrapped SurrealDB record."""
     status_display = getattr(document, "get_status_display", None)
     if callable(status_display):

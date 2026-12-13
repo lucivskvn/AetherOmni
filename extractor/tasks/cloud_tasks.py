@@ -35,7 +35,6 @@ import json
 import logging
 import threading
 import uuid
-from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, cast
 
 from django.conf import settings
@@ -55,8 +54,7 @@ from extractor.task_state import (
 )
 
 if TYPE_CHECKING:
-    from extractor.documents.document_projection import DocumentView
-    from extractor.models import SourceDocument
+    from extractor.documents.document_projection import DocumentLike
 
 logger = logging.getLogger(__name__)
 _LOG_FORMAT = "[CloudTasks] %s"
@@ -116,7 +114,7 @@ def enqueue(task_name: str, payload: TaskPayload, *, countdown: int = 0) -> None
 def enqueue_document_task(
     task_name: str,
     *,
-    offline_doc: DocumentRecord | SourceDocument | DocumentView,
+    offline_doc: DocumentLike,
     surreal_uuid: str,
     countdown: int = 0,
 ) -> None:
@@ -300,7 +298,7 @@ def _persist_document_task(task_name: str, payload: TaskPayload) -> None:
         raise RuntimeError("Could not persist the task identity; dispatch was not attempted.")
 
 
-def cancel_document_task(doc_uuid: str, document: Mapping[str, Any] | None = None) -> DocumentRecord:
+def cancel_document_task(doc_uuid: str, document: DocumentRecord | None = None) -> DocumentRecord:
     """Persist cancellation before deleting queued work; retain identity on failure.
 
     Returns the effective post-cancel document. The status write is guarded,
@@ -345,22 +343,24 @@ def cancel_document_task(doc_uuid: str, document: Mapping[str, Any] | None = Non
 
 def abort_inflight_document(
     doc_uuid: str,
-    document: Mapping[str, Any] | None = None,
+    document: DocumentRecord | None = None,
     *,
     owner_id: str | None = None,
-    store: Any | None = None,
+    surreal_db: Any | None = None,
 ) -> None:
     """Cancel queued work for an in-flight document and broadcast FAILED.
 
-    ``store`` is the surreal_db module (or test double) used for the fresh
+    ``surreal_db`` accepts the facade module or a test double for the fresh
     document fetch; it defaults to the real facade for production callers.
     """
-    from extractor import surreal_db
     from extractor.models import DocumentStatus
     from extractor.utils import broadcast_status_change
 
-    store = surreal_db if store is None else store
-    raw_document = store.get_document(doc_uuid) or dict(document or {})
+    if surreal_db is None:
+        from extractor import surreal_db as _surreal_db
+
+        surreal_db = _surreal_db
+    raw_document = surreal_db.get_document(doc_uuid) or cast(DocumentRecord, dict(document or {}))
     cancelled = cancel_document_task(doc_uuid, raw_document)
     cancelled_status = cancelled.get("status")
     broadcast_status_change(str(doc_uuid), cancelled_status or DocumentStatus.FAILED, owner_id=owner_id)

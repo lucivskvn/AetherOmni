@@ -50,8 +50,8 @@ from extractor.rag.rag_embeddings import generate_surreal_embeddings
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, document_task_name
 from extractor.tasks.stage_results import Stage2Result
 from extractor.tasks.tasks_parsing import (
-    _ocr_cache_owner,
     chunk_size_for_language,
+    ocr_cache_owner,
     parse_yaml_metadata,
     split_markdown_into_chunks,
 )
@@ -227,7 +227,7 @@ def run_refinement_stage(raw_markdown: str, doc_uuid: str) -> DocumentRecord:
     # Tenant-scope the content-addressed cache like the OCR cache: identical
     # bytes uploaded by different owners must not share derived refinement
     # output (yaml metadata, QA dataset) across tenants.
-    refine_key = f"refine:{_ocr_cache_owner(doc)}:{file_hash}" if file_hash else ""
+    refine_key = f"refine:{ocr_cache_owner(doc)}:{file_hash}" if file_hash else ""
     cached_refine = surreal_db.kv_cache_get(refine_key) if refine_key else None
 
     if len(existing_refined.strip()) > 20 and len(existing_yaml.strip()) > 5:

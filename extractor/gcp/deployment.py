@@ -129,8 +129,6 @@ def extract_knative_scaling(config: dict | None, default_min: int, default_max: 
 # a link-local HTTP bootstrap path that must not depend on the HTTP client
 # stack used for authenticated API calls.
 def _query_metadata_server(path):
-    import urllib.request
-
     try:
         req = urllib.request.Request(
             f"{_METADATA_BASE_URL}/{path}",

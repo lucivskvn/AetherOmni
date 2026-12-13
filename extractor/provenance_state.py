@@ -29,25 +29,25 @@ from __future__ import annotations
 from typing import Literal
 
 # anchor.status — schema.surql: DEFINE FIELD anchor.status (active | superseded)
-ANCHOR_STATUS_ACTIVE = "active"
-ANCHOR_STATUS_SUPERSEDED = "superseded"
 AnchorStatus = Literal["active", "superseded"]
+ANCHOR_STATUS_ACTIVE: AnchorStatus = "active"
+ANCHOR_STATUS_SUPERSEDED: AnchorStatus = "superseded"
 
 # source.status — schema.surql: DEFINE FIELD source.status
 # (active | superseded | erased)
-SOURCE_STATUS_ACTIVE = "active"
-SOURCE_STATUS_SUPERSEDED = "superseded"
-SOURCE_STATUS_ERASED = "erased"
 SourceStatus = Literal["active", "superseded", "erased"]
+SOURCE_STATUS_ACTIVE: SourceStatus = "active"
+SOURCE_STATUS_SUPERSEDED: SourceStatus = "superseded"
+SOURCE_STATUS_ERASED: SourceStatus = "erased"
 
 # source.gcs_status — schema.surql: DEFINE FIELD source.gcs_status (active | purged)
-GCS_STATUS_ACTIVE = "active"
-GCS_STATUS_PURGED = "purged"
 GcsStatus = Literal["active", "purged"]
+GCS_STATUS_ACTIVE: GcsStatus = "active"
+GCS_STATUS_PURGED: GcsStatus = "purged"
 
 # crystal.status — schema.surql: DEFINE FIELD crystal.status
 # ASSERT $value IN ["draft", "verified", "archived"]
-CRYSTAL_STATUS_DRAFT = "draft"
-CRYSTAL_STATUS_VERIFIED = "verified"
-CRYSTAL_STATUS_ARCHIVED = "archived"
 CrystalStatus = Literal["draft", "verified", "archived"]
+CRYSTAL_STATUS_DRAFT: CrystalStatus = "draft"
+CRYSTAL_STATUS_VERIFIED: CrystalStatus = "verified"
+CRYSTAL_STATUS_ARCHIVED: CrystalStatus = "archived"

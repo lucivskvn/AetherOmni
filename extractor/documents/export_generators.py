@@ -34,14 +34,18 @@ import zipfile
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from io import BytesIO
-from typing import Any, NamedTuple, TypedDict, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict, cast
 
 from django.utils.text import slugify
 
 from extractor.documents.document_record import ChunkRecord
-from extractor.documents.file_markup import build_yaml_frontmatter, get_doc_field_str
+from extractor.documents.file_markup import build_yaml_frontmatter, doc_field_str
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
+
+if TYPE_CHECKING:
+    from extractor.documents.document_projection import DocumentView
+    from extractor.models import SourceDocument
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +82,7 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
         return default
 
 
-def _doc_page_count(doc: Any) -> int:
+def _doc_page_count(doc: SourceDocument | DocumentView) -> int:
     """Return the stored page count; 0 is legitimate for non-paginated sources."""
     return _safe_int(getattr(doc, "page_count", None), 0)
 
@@ -119,7 +123,9 @@ def _write_taxonomic_views(
     ctx.zip_file.writestr(author_path, full_content)
 
 
-def _append_master_source_block(idx: int, doc: Any, doc_type: str, doc_markdown: str, ctx: ZipExportContext):
+def _append_master_source_block(
+    idx: int, doc: SourceDocument | DocumentView, doc_type: str, doc_markdown: str, ctx: ZipExportContext
+):
     """Helper to append structured markdown source section to master document."""
     from html import escape
 
@@ -133,7 +139,7 @@ def _append_master_source_block(idx: int, doc: Any, doc_type: str, doc_markdown:
     flat_hash = " ".join(str(doc.file_hash or "").split())
 
     def _flat_doc_field(attr: str) -> str:
-        return " ".join(get_doc_field_str(doc, attr).split())
+        return " ".join(doc_field_str(doc, attr).split())
 
     flat_publisher = _flat_doc_field("publisher")
     flat_year = _flat_doc_field("publication_year")
@@ -162,7 +168,7 @@ def _append_master_source_block(idx: int, doc: Any, doc_type: str, doc_markdown:
     ctx.master_content.append(f"\n<!-- SOURCE_END_{idx + 1} -->\n\n---\n")
 
 
-def _process_zip_doc(idx: int, doc: Any, ctx: ZipExportContext):
+def _process_zip_doc(idx: int, doc: SourceDocument | DocumentView, ctx: ZipExportContext):
     clean_lang = slugify(doc.language or "unknown", allow_unicode=True) or "unknown"
     clean_author = slugify(doc.author or "unknown", allow_unicode=True) or "unknown"
     doc_type = doc.document_type or "PDF"
@@ -192,10 +198,10 @@ def _process_zip_doc(idx: int, doc: Any, ctx: ZipExportContext):
             "author": doc.author,
             "language": doc.language,
             "type": doc_type,
-            "publisher": get_doc_field_str(doc, "publisher"),
-            "publication_year": get_doc_field_str(doc, "publication_year"),
-            "doi": get_doc_field_str(doc, "doi"),
-            "license_type": get_doc_field_str(doc, "license_type"),
+            "publisher": doc_field_str(doc, "publisher"),
+            "publication_year": doc_field_str(doc, "publication_year"),
+            "doi": doc_field_str(doc, "doi"),
+            "license_type": doc_field_str(doc, "license_type"),
             "page_count": _doc_page_count(doc),
             "cost_usd": _doc_export_cost_usd(doc),
             "hash": doc.file_hash,
@@ -269,22 +275,22 @@ def _get_export_docs(document_ids, user, actor_id: str | None = None):
     return _get_surreal_docs(document_ids, user, actor_id=actor_id)
 
 
-def _doc_export_markdown(doc: Any) -> str:
+def _doc_export_markdown(doc: SourceDocument | DocumentView) -> str:
     """Markdown used for export content: refined output preferred over raw."""
     return getattr(doc, "refined_markdown", None) or getattr(doc, "raw_markdown", None) or ""
 
 
-def _doc_export_content_bytes(doc: Any) -> int:
+def _doc_export_content_bytes(doc: SourceDocument | DocumentView) -> int:
     content = _doc_export_markdown(doc)
     return len(str(content).encode("utf-8"))
 
 
-def _doc_export_uuid(doc: Any) -> str:
+def _doc_export_uuid(doc: SourceDocument | DocumentView) -> str:
     """Document uuid across ORM/record/view shapes (``doc_uuid`` → ``uuid`` → ``id``)."""
     return str(getattr(doc, "doc_uuid", None) or getattr(doc, "uuid", None) or doc.id)
 
 
-def _doc_export_cost_usd(doc: Any) -> float:
+def _doc_export_cost_usd(doc: SourceDocument | DocumentView) -> float:
     return _safe_float(getattr(doc, "cost_usd", 0.0) or 0.0)
 
 
@@ -470,7 +476,7 @@ def _build_sft_pair(doc_info: _SftDocInfo, chunk_item: ChunkRecord) -> SftTraini
     }
 
 
-def _offline_doc_chunks(doc: Any) -> list[ChunkRecord]:
+def _offline_doc_chunks(doc: SourceDocument | DocumentView) -> list[ChunkRecord]:
     """Re-chunk an offline document's markdown into export payloads (unbounded)."""
     from extractor.documents.document_chunking import build_chunk_payload, chunk_document_semantically
 
@@ -480,7 +486,7 @@ def _offline_doc_chunks(doc: Any) -> list[ChunkRecord]:
     return [build_chunk_payload(idx, raw_text, None, lang) for idx, raw_text in enumerate(raw_chunks)]
 
 
-def _get_doc_chunks(doc: Any, doc_uuid: str, limit: int) -> list[ChunkRecord]:
+def _get_doc_chunks(doc: SourceDocument | DocumentView, doc_uuid: str, limit: int) -> list[ChunkRecord]:
     """Return bounded SFT chunks; retrieval errors propagate so exports fail loudly."""
     from extractor import surreal_db
 
@@ -490,7 +496,7 @@ def _get_doc_chunks(doc: Any, doc_uuid: str, limit: int) -> list[ChunkRecord]:
     return surreal_db.get_document_chunks(doc_uuid, limit=limit)
 
 
-def _iter_all_doc_chunks(doc: Any, doc_uuid: str):
+def _iter_all_doc_chunks(doc: SourceDocument | DocumentView, doc_uuid: str):
     """Yield every stored chunk for a document from a single consistent read.
 
     Unlike _get_doc_chunks this propagates retrieval errors and applies no
@@ -515,10 +521,10 @@ def _collect_pairs_for_document(doc, limit: int, current_count: int) -> list[Sft
         title=getattr(doc, "title", None) or "Document",
         author=getattr(doc, "author", None) or "Author",
         language=getattr(doc, "language", None) or "en",
-        publisher=get_doc_field_str(doc, "publisher"),
-        publication_year=get_doc_field_str(doc, "publication_year"),
-        doi=get_doc_field_str(doc, "doi"),
-        license_type=get_doc_field_str(doc, "license_type"),
+        publisher=doc_field_str(doc, "publisher"),
+        publication_year=doc_field_str(doc, "publication_year"),
+        doi=doc_field_str(doc, "doi"),
+        license_type=doc_field_str(doc, "license_type"),
     )
     doc_pairs: list[SftTrainingPair] = []
     chunks = _get_doc_chunks(doc, doc_uuid, limit)
@@ -631,11 +637,11 @@ def _init_sqlite_export_schema(cursor: Any) -> None:
     """)
 
 
-def _insert_sqlite_document(cursor: Any, doc: Any) -> str:
+def _insert_sqlite_document(cursor: Any, doc: SourceDocument | DocumentView) -> str:
     doc_uuid = _doc_export_uuid(doc)
-    title = get_doc_field_str(doc, "title", "Untitled")
-    author = get_doc_field_str(doc, "author", "Unknown")
-    created_at_val = get_doc_field_str(doc, "created_at", datetime.now(UTC).isoformat())
+    title = doc_field_str(doc, "title", "Untitled")
+    author = doc_field_str(doc, "author", "Unknown")
+    created_at_val = doc_field_str(doc, "created_at", datetime.now(UTC).isoformat())
 
     cursor.execute(
         """
@@ -648,14 +654,14 @@ def _insert_sqlite_document(cursor: Any, doc: Any) -> str:
         (
             doc_uuid,
             title,
-            get_doc_field_str(doc, "original_filename"),
+            doc_field_str(doc, "original_filename"),
             author,
-            get_doc_field_str(doc, "language", "en"),
-            get_doc_field_str(doc, "publisher"),
-            get_doc_field_str(doc, "publication_year"),
-            get_doc_field_str(doc, "doi"),
-            get_doc_field_str(doc, "license_type"),
-            get_doc_field_str(doc, "file_hash"),
+            doc_field_str(doc, "language", "en"),
+            doc_field_str(doc, "publisher"),
+            doc_field_str(doc, "publication_year"),
+            doc_field_str(doc, "doi"),
+            doc_field_str(doc, "license_type"),
+            doc_field_str(doc, "file_hash"),
             _doc_page_count(doc),
             _doc_export_cost_usd(doc),
             created_at_val,
@@ -682,7 +688,9 @@ def _charge_export_byte_budget(byte_budget: ExportByteBudget, content_str: str) 
         raise ValueError(EXPORT_TOO_LARGE_MSG)
 
 
-def _insert_sqlite_chunks(cursor: Any, doc: Any, doc_uuid: str, byte_budget: ExportByteBudget | None = None) -> None:
+def _insert_sqlite_chunks(
+    cursor: Any, doc: SourceDocument | DocumentView, doc_uuid: str, byte_budget: ExportByteBudget | None = None
+) -> None:
     byte_budget = byte_budget if byte_budget is not None else {"used": 0}
     title = str(getattr(doc, "title", None) or "Untitled")
     author = str(getattr(doc, "author", None) or "Unknown")
@@ -794,30 +802,30 @@ def _sanitize_csv_cell(val: Any) -> Any:
     return val
 
 
-def _extract_doc_excerpt(doc: Any) -> str:
+def _extract_doc_excerpt(doc: SourceDocument | DocumentView) -> str:
     raw_content = _doc_export_markdown(doc)
     excerpt = (raw_content[:500] + "...") if len(raw_content) > 500 else raw_content
     return " ".join(excerpt.split())
 
 
-def _build_csv_row_for_doc(doc: Any) -> list[Any]:
+def _build_csv_row_for_doc(doc: SourceDocument | DocumentView) -> list[Any]:
     doc_uuid = _doc_export_uuid(doc)
     raw_row = [
         doc_uuid,
-        get_doc_field_str(doc, "title", "Untitled"),
-        get_doc_field_str(doc, "author", "Unknown"),
-        get_doc_field_str(doc, "language", "en"),
-        get_doc_field_str(doc, "document_type", "PDF"),
-        get_doc_field_str(doc, "publisher"),
-        get_doc_field_str(doc, "publication_year"),
-        get_doc_field_str(doc, "doi"),
-        get_doc_field_str(doc, "license_type"),
-        get_doc_field_str(doc, "file_hash"),
+        doc_field_str(doc, "title", "Untitled"),
+        doc_field_str(doc, "author", "Unknown"),
+        doc_field_str(doc, "language", "en"),
+        doc_field_str(doc, "document_type", "PDF"),
+        doc_field_str(doc, "publisher"),
+        doc_field_str(doc, "publication_year"),
+        doc_field_str(doc, "doi"),
+        doc_field_str(doc, "license_type"),
+        doc_field_str(doc, "file_hash"),
         _doc_page_count(doc),
         _doc_export_cost_usd(doc),
         _safe_int(getattr(doc, "input_tokens", 0) or 0),
         _safe_int(getattr(doc, "output_tokens", 0) or 0),
-        get_doc_field_str(doc, "created_at"),
+        doc_field_str(doc, "created_at"),
         _extract_doc_excerpt(doc),
     ]
     return [_sanitize_csv_cell(c) for c in raw_row]

@@ -60,38 +60,43 @@ def _parse_rag_document_ids(document_ids_str: str | None) -> list[Any] | None:
     return ids or None
 
 
+_RAG_RATE_LIMIT_MESSAGES = {
+    "rag": "[RAGRateLimit] SurrealDB rate limit fallback error or limit exceeded",
+    "stream": "[RAGStreamRateLimit] SurrealDB rate limit fallback error or limit exceeded",
+}
+
+
+def _check_rag_query_limits(request: HttpRequest, actor_id: str, scope: str) -> JsonResponse | None:
+    """Shared budget + per-scope rate-limit gate for RAG search and stream."""
+    if view_common.is_budget_exceeded(request.user):
+        return JsonResponse(
+            {"error": "Monthly AI budget has been reached. Intelligent search is paused until the budget resets."},
+            status=402,
+        )
+
+    rl_key = f"rag_ratelimit_{actor_id}"
+    # Local (offline) key mirrors the Surreal key so dev/prod rate-limit
+    # semantics match: search and stream get independent 10/min buckets (AUD-344).
+    if not view_common.consume_distributed_rate_limit_slot(
+        surreal_key=f"{scope}:{rl_key}", cache_key=f"{scope}:{rl_key}", max_requests=10, window_seconds=60
+    ):
+        logger.warning("%s for %s", _RAG_RATE_LIMIT_MESSAGES[scope], rl_key)
+        return JsonResponse({"error": RAG_RATE_LIMIT_MSG}, status=429)
+    return None
+
+
 class DocumentRAGSearchView(LoginRequiredMixin, View):
     """
     AJAX endpoint running global semantic search.
     Embeds query, searches SurrealDB, and generates answers.
     """
 
-    def _check_rag_limits(self, request):
-        if view_common.is_budget_exceeded(request.user):
-            return JsonResponse(
-                {"error": "Monthly AI budget has been reached. Intelligent search is paused until the budget resets."},
-                status=402,
-            )
-
-        rl_key = f"rag_ratelimit_{view_common.get_request_actor_id(request)}"
-        # Local (offline) key mirrors the Surreal key so dev/prod rate-limit
-        # semantics match: search and stream get independent 10/min buckets (AUD-344).
-        if not view_common.check_distributed_rate_limit(
-            surreal_key=f"rag:{rl_key}", cache_key=f"rag:{rl_key}", max_requests=10, window_seconds=60
-        ):
-            logger.warning("[RAGRateLimit] SurrealDB rate limit fallback error or limit exceeded for %s", rl_key)
-            return JsonResponse(
-                {"error": RAG_RATE_LIMIT_MSG},
-                status=429,
-            )
-        return None
-
     def get(self, request: HttpRequest) -> JsonResponse:
         query = request.GET.get("q", "").strip()[:1000]
         if not query:
             return JsonResponse({"error": "Empty search query."}, status=400)
 
-        limit_response = self._check_rag_limits(request)
+        limit_response = _check_rag_query_limits(request, view_common.get_request_actor_id(request), "rag")
         if limit_response:
             return limit_response
 
@@ -134,24 +139,6 @@ class StreamQueryRAGView(LoginRequiredMixin, View):
     Dispatches query across hybrid HNSW+BM25 index and streams token chunks.
     """
 
-    def _check_stream_limits(self, request, actor_id: str):
-        if view_common.is_budget_exceeded(request.user):
-            return JsonResponse(
-                {"error": "Monthly AI budget has been reached. Intelligent search is paused until the budget resets."},
-                status=402,
-            )
-
-        rl_key = f"rag_ratelimit_{actor_id}"
-        if not view_common.check_distributed_rate_limit(
-            surreal_key=f"stream:{rl_key}", cache_key=f"stream:{rl_key}", max_requests=10, window_seconds=60
-        ):
-            logger.warning("[RAGStreamRateLimit] SurrealDB rate limit fallback error or limit exceeded for %s", rl_key)
-            return JsonResponse(
-                {"error": RAG_RATE_LIMIT_MSG},
-                status=429,
-            )
-        return None
-
     def get(self, request: HttpRequest) -> HttpResponse:
         from extractor.rag.core import stream_query_rag
 
@@ -160,7 +147,7 @@ class StreamQueryRAGView(LoginRequiredMixin, View):
             return JsonResponse({"error": "Empty search query."}, status=400)
 
         actor_id = view_common.get_request_actor_id(request)
-        limit_resp = self._check_stream_limits(request, actor_id)
+        limit_resp = _check_rag_query_limits(request, actor_id, "stream")
         if limit_resp:
             return limit_resp
 

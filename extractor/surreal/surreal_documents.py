@@ -36,7 +36,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, TypeVar, cast
 
-from extractor.documents.document_projection import split_document_ids
+from extractor.documents.document_projection import DocumentLike, split_document_ids
 from extractor.documents.document_record import (
     DocumentAggregatesRecord,
     DocumentRecord,
@@ -231,7 +231,9 @@ def _apply_offline_doc_update(doc, data: DocumentWritePayload, user_model):
             setattr(doc, k, v)
 
 
-def offline_document_lookup(doc_uuid):
+def offline_document_lookup_kwargs(doc_uuid: str | int | None) -> dict[str, Any]:
+    if doc_uuid is None:
+        raise ValueError("Document lookup requires a uuid or integer id.")
     try:
         uuid.UUID(str(doc_uuid))
         return {"uuid": doc_uuid}
@@ -343,7 +345,7 @@ def _update_document_offline(doc_uuid, data: DocumentWritePayload) -> DocumentRe
 
     user_model = get_user_model()
     try:
-        lookup = offline_document_lookup(doc_uuid)
+        lookup = offline_document_lookup_kwargs(doc_uuid)
     except ValueError:
         return None
 
@@ -463,7 +465,7 @@ def touch_document(doc_uuid: str, *, expected_task: str = "") -> bool:
         from extractor.models import SourceDocument
 
         try:
-            lookup = offline_document_lookup(doc_uuid)
+            lookup = offline_document_lookup_kwargs(doc_uuid)
         except TypeError, ValueError:
             return False
         qs = SourceDocument.objects.filter(**lookup)
@@ -490,7 +492,7 @@ def _conditional_update_document_offline(
     from extractor.models import SourceDocument
 
     try:
-        lookup = offline_document_lookup(doc_uuid)
+        lookup = offline_document_lookup_kwargs(doc_uuid)
     except TypeError, ValueError:
         return None
 
@@ -587,7 +589,7 @@ def _cas_update_document_offline(
     from extractor.models import SourceDocument
 
     try:
-        lookup = offline_document_lookup(doc_uuid)
+        lookup = offline_document_lookup_kwargs(doc_uuid)
     except TypeError, ValueError:
         return None
 
@@ -678,7 +680,7 @@ def claim_document_for_processing(doc_uuid: str) -> DocumentRecord | None:
         from extractor.models import DocumentStatus, SourceDocument
 
         try:
-            lookup = offline_document_lookup(doc_uuid)
+            lookup = offline_document_lookup_kwargs(doc_uuid)
         except TypeError, ValueError:
             return None
         document_id = (
@@ -760,7 +762,7 @@ def get_document(doc_uuid: str) -> DocumentRecord | None:
         from extractor.models import SourceDocument
 
         try:
-            doc = SourceDocument.objects.get(**offline_document_lookup(doc_uuid))
+            doc = SourceDocument.objects.get(**offline_document_lookup_kwargs(doc_uuid))
             return surreal_db.model_to_dict(doc)
         except SourceDocument.DoesNotExist, ValueError:
             return None
@@ -1271,7 +1273,7 @@ def _delete_offline_document(doc_uuid: str) -> None:
 
     surreal_offline_store.offline_chunks.pop(str(doc_uuid), None)
     try:
-        doc = SourceDocument.objects.get(**offline_document_lookup(doc_uuid))
+        doc = SourceDocument.objects.get(**offline_document_lookup_kwargs(doc_uuid))
         if doc and hasattr(doc, "uuid"):
             surreal_offline_store.offline_chunks.pop(str(doc.uuid), None)
         if doc and hasattr(doc, "id"):
@@ -1330,7 +1332,7 @@ def delete_document(doc_uuid: str) -> None:
     surreal_db.check_surreal_error(res)
 
 
-def delete_document_with_mirror(doc: Any, doc_uuid: str) -> None:
+def delete_document_with_mirror(doc: DocumentLike, doc_uuid: str) -> None:
     """Delete a document across the primary store and the Django mirror.
 
     ``doc`` may be a SurrealDB-shaped dict or (offline) a SourceDocument
