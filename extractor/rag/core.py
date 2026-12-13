@@ -31,7 +31,7 @@ import hashlib
 import logging
 import uuid
 from collections.abc import Iterator
-from typing import Any, cast
+from typing import Any, Literal, TypedDict, cast
 
 from extractor.documents.document_record import ChunkSearchRecord, DocumentMetadataRecord
 from extractor.llm.llm_gateway import (
@@ -685,6 +685,25 @@ def _get_doc_metadata(doc_uuid: str) -> DocumentMetadataRecord:
     }
 
 
+class StrictLibrarianEvidence(TypedDict):
+    """One verbatim evidence row returned by strict_librarian_search."""
+
+    anchor_id: str | None
+    source_id: str | None
+    doc_slug: str | None
+    quote: str
+    coord: str
+    rrf_score: float
+
+
+class StrictLibrarianResult(TypedDict):
+    """Zero-LLM librarian payload: mode tag, original query, evidence rows."""
+
+    mode: Literal["strict_librarian"]
+    query: str
+    evidence: list[StrictLibrarianEvidence]
+
+
 def strict_librarian_search(
     query_text: str,
     *,
@@ -692,7 +711,7 @@ def strict_librarian_search(
     query_embedding: list[float] | None = None,
     limit: int = 10,
     doc_slug: str | None = None,
-) -> dict[str, Any]:
+) -> StrictLibrarianResult:
     """Zero-LLM Strict Librarian Mode: returns verbatim evidence + deterministic coordinates."""
     from extractor import surreal_db
     from extractor.documents import compiler
@@ -714,7 +733,7 @@ def strict_librarian_search(
         limit=limit,
         doc_slug=doc_slug,
     )
-    evidence = [
+    evidence: list[StrictLibrarianEvidence] = [
         {
             "anchor_id": anc.get("anchor_id"),
             "source_id": anc.get("source_id"),

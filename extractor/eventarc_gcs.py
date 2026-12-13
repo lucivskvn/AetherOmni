@@ -36,7 +36,7 @@ import json
 import logging
 import os
 import re
-from typing import Any
+from typing import Any, TypedDict
 
 from django.conf import settings
 from django.http import HttpRequest, JsonResponse
@@ -152,7 +152,20 @@ def _parse_object_generation(payload: dict) -> int:
     return generation
 
 
-def _parse_gcs_event_fields(payload: dict, bucket_name: str, object_name: str) -> dict[str, Any]:
+class GcsEventMeta(TypedDict):
+    """Validated fields extracted from a finalized GCS object event."""
+
+    owner_id: str
+    doc_slug: str
+    gcs_uri: str
+    mime_type: str
+    sha256: str
+    gcs_generation: int
+    source_id: str
+    title: str
+
+
+def _parse_gcs_event_fields(payload: dict, bucket_name: str, object_name: str) -> GcsEventMeta:
     parts = [p for p in object_name.split("/") if p]
     raw_metadata = payload.get("metadata")
     metadata: dict = raw_metadata if isinstance(raw_metadata, dict) else {}
@@ -186,7 +199,7 @@ def _parse_gcs_event_fields(payload: dict, bucket_name: str, object_name: str) -
 
 
 def _stale_generation_result(
-    meta: dict[str, Any], bucket_name: str, object_name: str, persisted_version: int, persisted_generation: int
+    meta: GcsEventMeta, bucket_name: str, object_name: str, persisted_version: int, persisted_generation: int
 ) -> dict[str, Any]:
     logger.info(
         "[EventarcGCSRaw] Ignored stale generation %d for %s; persisted generation is %d",

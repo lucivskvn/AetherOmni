@@ -32,7 +32,7 @@ import re
 import subprocess  # nosec B404
 import sys
 import urllib.request
-from typing import Any, NamedTuple, cast
+from typing import Any, NamedTuple, TypedDict, cast
 
 from extractor.request_utils import APPLICATION_JSON
 from extractor.utils import KNATIVE_MIN_SCALE, validate_url_scheme
@@ -193,7 +193,7 @@ def _detect_production_gcp_project(project_id, region):
     return project_id, region, project_number
 
 
-def get_gcp_project_details() -> dict[str, str | None]:
+def get_gcp_project_details() -> GcpProjectDetails:
     """Retrieves the GCP project ID and region from environment variables
 
     or the local GCP Metadata Server.
@@ -224,9 +224,12 @@ def get_gcp_project_details() -> dict[str, str | None]:
         # Service names are configurable via environment variables so renaming
         # Cloud Run services (e.g. data-extractor-web -> korda-web) requires
         # only a YAML env var change, not a code change.
-        "web_service": os.getenv("GCP_WEB_SERVICE") or getattr(django_settings, "GCP_WEB_SERVICE", "korda-web"),
+        "web_service": os.getenv("GCP_WEB_SERVICE")
+        or getattr(django_settings, "GCP_WEB_SERVICE", "korda-web")
+        or "korda-web",
         "worker_service": os.getenv("GCP_WORKER_SERVICE")
-        or getattr(django_settings, "GCP_WORKER_SERVICE", "korda-worker"),
+        or getattr(django_settings, "GCP_WORKER_SERVICE", "korda-worker")
+        or "korda-worker",
     }
 
 
@@ -252,6 +255,20 @@ def get_gcp_access_token() -> str | None:
     except Exception as exc:
         logger.debug("[Deployment] Metadata server unreachable: %s", exc)
         return None
+
+
+class GcpProjectDetails(TypedDict):
+    """GCP project identifiers and Cloud Run service names.
+
+    ``project_id``/``project_number`` are ``None`` when no project is
+    configured; ``region`` and the service names always carry values.
+    """
+
+    project_id: str | None
+    project_number: str | None
+    region: str
+    web_service: str
+    worker_service: str
 
 
 class _GcpServiceContext(NamedTuple):

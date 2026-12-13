@@ -33,7 +33,7 @@ from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import redirect
 
 from extractor import surreal_db
-from extractor.currency import format_localized_cost
+from extractor.currency import CurrencyDetails, format_localized_cost
 from extractor.documents.document_projection import (  # noqa: F401
     build_synthetic_surreal_doc,
     build_users_map,
@@ -126,7 +126,7 @@ def document_not_found_response(request: HttpRequest, *, is_ajax: bool) -> HttpR
     return error_redirect_response(request, DOCUMENT_NOT_FOUND_MSG, status=404, is_ajax=is_ajax)
 
 
-def document_row_display_fields(document: Any, currency_details: dict[str, Any]) -> dict[str, Any]:
+def document_row_display_fields(document: Any, currency_details: CurrencyDetails) -> dict[str, Any]:
     """Shared display fields for document list/status rows.
 
     Keeps ``formatted_cost`` and ``created_at_local`` computation in one

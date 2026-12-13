@@ -29,9 +29,18 @@ import logging
 import re
 import urllib.request
 from decimal import Decimal
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 
 logger = logging.getLogger(__name__)
+
+
+class CurrencyDetails(TypedDict):
+    """Resolved display currency: code, symbol, and USD->local exchange rate."""
+
+    currency_code: str
+    symbol: str
+    rate: Decimal
+
 
 # ── Fallback exchange rates (used if the external API is offline) ─────────────
 # Approximate rates as of mid-2026 — stale but far better than a blocking 5s timeout.
@@ -182,7 +191,7 @@ def _get_exchange_rates() -> dict[str, float] | None:
     return rates
 
 
-def get_locale_currency_details(request: Any) -> dict[str, Any]:
+def get_locale_currency_details(request: Any) -> CurrencyDetails:
     """
     Resolves target currency, local currency name, and current exchange rate from USD
     by parsing browser settings (HTTP_ACCEPT_LANGUAGE) or system settings override.
@@ -219,7 +228,7 @@ def get_locale_currency_details(request: Any) -> dict[str, Any]:
     return {"currency_code": currency, "symbol": symbol, "rate": rate_dec}
 
 
-def format_localized_cost(cost_usd: Decimal, currency_details: dict[str, Any]) -> str:
+def format_localized_cost(cost_usd: Decimal, currency_details: CurrencyDetails) -> str:
     """Formats USD pricing into both localized and USD formats."""
     usd_val = Decimal(str(cost_usd))
     try:

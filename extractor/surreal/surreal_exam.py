@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, TypedDict, cast
+from typing import Any, Final, TypedDict, cast
 
 from extractor.documents.document_record import AnchorRecord, AttemptRecord, ExamItemRecord
 from extractor.surreal import surreal_offline_store
@@ -33,7 +33,7 @@ FIELD_FSRS_DIFFICULTY = "fsrs_difficulty"
 # Canonical quiz difficulty vocabulary — shared by generation (quiz_studio)
 # and persistence/query filtering in this module.
 SUPPORTED_DIFFICULTIES = ("Easy", "Medium", "Hard")
-FIELD_DISTRACTOR_RATIONALES = "distractor_rationales"
+FIELD_DISTRACTOR_RATIONALES: Final = "distractor_rationales"
 
 
 class GeneratedExamItemRaw(TypedDict, total=False):

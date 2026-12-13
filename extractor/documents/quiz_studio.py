@@ -27,7 +27,7 @@ import re
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 
 from django.conf import settings
 
@@ -44,6 +44,62 @@ from extractor.surreal.surreal_exam import (
 logger = logging.getLogger(__name__)
 
 SUPPORTED_FORMATS = ("MCQ", "Multi-Select", "Short Answer", "Fill-in-the-Blank")
+
+
+class ExamSessionQuestion(TypedDict):
+    """One answer-stripped question row inside a mock exam session payload."""
+
+    index: int
+    item_id: Any
+    topic: Any
+    difficulty: Any
+    item_format: Any
+    stem: Any
+    choices: list[Any]
+    hint: Any
+
+
+class ExamSession(TypedDict):
+    """Shuffled mock-exam payload returned to the quiz view/template."""
+
+    session_id: str
+    duration_seconds: int
+    item_ids: list[Any]
+    questions: list[ExamSessionQuestion]
+
+
+class ExamEvidenceCard(TypedDict):
+    """Cited-review evidence card attached to a graded exam result row."""
+
+    anchor_id: Any
+    source_id: Any
+    anchor_status: str
+    coord: str
+    quote: Any
+    card_type: str
+    sha256: Any
+    signed_url: str | None
+
+
+class ExamGradeRow(TypedDict):
+    """Per-item grading outcome inside grade_mock_exam_submission."""
+
+    item_id: str
+    stem: Any
+    submitted: Any
+    correct_answer: Any
+    is_correct: bool
+    distractor_rationales: Any
+    evidence: list[ExamEvidenceCard]
+
+
+class ExamGradeResult(TypedDict):
+    """Aggregate grading payload: score, total, and per-item rows."""
+
+    session_id: str
+    score: int
+    total: int
+    results: list[ExamGradeRow]
 
 
 def _str_list(value: Any) -> list[str]:
@@ -345,13 +401,13 @@ def build_mock_exam_session(
     *,
     seed: int | None = None,
     duration_seconds: int = 900,
-) -> dict[str, Any]:
+) -> ExamSession:
     """Build a shuffled Mock Exam payload with answers and rationales stripped until submission."""
     rng = random.Random(seed)  # nosec B311 # noqa: S311 -- non-cryptographic exam question shuffling
     shuffled = list(items)
     rng.shuffle(shuffled)
 
-    questions: list[dict[str, Any]] = []
+    questions: list[ExamSessionQuestion] = []
     for idx, item in enumerate(shuffled, 1):
         choices = list(item.get("choices") or [])
         if choices:
@@ -396,7 +452,7 @@ def _generate_v4_signed_url(gcs_uri: str, generation: Any = None) -> str | None:
     return gcs_helpers.generate_v4_signed_url(gcs_uri, generation=generation)
 
 
-def _build_evidence_card(anchor: Mapping[str, Any]) -> dict[str, Any]:
+def _build_evidence_card(anchor: Mapping[str, Any]) -> ExamEvidenceCard:
     gcs_uri = str(anchor.get("gcs_uri") or "")
     anchor_status = str(anchor.get("status") or "active")
     is_purged = anchor.get("gcs_status") == "purged" or not gcs_uri
@@ -429,7 +485,7 @@ def _grade_single_item(
     answers: dict[str, Any],
     rating_map: dict[str, int],
     anchor_map: Mapping[str, Mapping[str, Any]],
-) -> tuple[bool, dict[str, Any]]:
+) -> tuple[bool, ExamGradeRow]:
     item_id = str(item.get("item_id") or "")
     submitted = answers.get(item_id)
     expected = item.get("correct_answer")
@@ -471,11 +527,11 @@ def grade_mock_exam_submission(
     answers: dict[str, Any],
     anchors_by_id: Mapping[str, Mapping[str, Any]] | None = None,
     ratings: dict[str, int] | None = None,
-) -> dict[str, Any]:
+) -> ExamGradeResult:
     """Grade mock exam answers at zero LLM cost, record attempts idempotently, and attach Cited Review cards."""
     anchor_map = anchors_by_id or {}
     rating_map = ratings or {}
-    results: list[dict[str, Any]] = []
+    results: list[ExamGradeRow] = []
     score = 0
 
     for item in items:
