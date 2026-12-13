@@ -15,6 +15,8 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""RAG endpoints: scoped document search and the SSE streaming query view."""
+
 from __future__ import annotations
 
 import logging
@@ -74,7 +76,7 @@ class DocumentRAGSearchView(LoginRequiredMixin, View):
         rl_key = f"rag_ratelimit_{view_common.get_request_actor_id(request)}"
         # Local (offline) key mirrors the Surreal key so dev/prod rate-limit
         # semantics match: search and stream get independent 10/min buckets (AUD-344).
-        if not view_common.enforce_distributed_rate_limit(
+        if not view_common.check_distributed_rate_limit(
             f"rag:{rl_key}", f"rag:{rl_key}", max_requests=10, window_seconds=60
         ):
             logger.warning("[RAGRateLimit] SurrealDB rate limit fallback error or limit exceeded for %s", rl_key)
@@ -110,7 +112,7 @@ class DocumentRAGSearchView(LoginRequiredMixin, View):
                 actor_id=view_common.get_request_actor_id(request),
             )
             results["answer_html"] = render_markdown_to_html(results.get("answer") or "")
-            return JsonResponse(results, encoder=view_common.AetherJSONEncoder)
+            return JsonResponse(results, encoder=view_common.KordaJSONEncoder)
         except ValueError as e:
             logger.warning("[RAG Search] Validation error: %s", e)
             return JsonResponse({"error": "Invalid search parameters provided."}, status=400)
@@ -140,7 +142,7 @@ class StreamQueryRAGView(LoginRequiredMixin, View):
             )
 
         rl_key = f"rag_ratelimit_{actor_id}"
-        if not view_common.enforce_distributed_rate_limit(
+        if not view_common.check_distributed_rate_limit(
             f"stream:{rl_key}", f"stream:{rl_key}", max_requests=10, window_seconds=60
         ):
             logger.warning("[RAGStreamRateLimit] SurrealDB rate limit fallback error or limit exceeded for %s", rl_key)

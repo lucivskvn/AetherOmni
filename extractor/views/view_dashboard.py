@@ -15,6 +15,8 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Dashboard stats assembly, document list filtering, and the status JSON API."""
+
 from __future__ import annotations
 
 import logging
@@ -34,7 +36,7 @@ from extractor import surreal_db
 from extractor.documents.document_record import DocumentAggregatesRecord, DocumentRecord
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
-from extractor.views.currency import CurrencyDetails, format_localized_cost, get_locale_currency_details
+from extractor.views.view_currency import CurrencyDetails, format_localized_cost, get_locale_currency_details
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
@@ -105,7 +107,6 @@ def _get_dashboard_stats(request: HttpRequest, document_limit: int | None = None
     if snapshot_capped:
         raw_docs = raw_docs[:-1]
 
-    # Parse and wrap documents with scoped users_map
     user_ids = {d.get("uploaded_by_id") for d in raw_docs if d and d.get("uploaded_by_id")}
     users_map = view_common.build_users_map(user_ids, fallback_user=user)
     docs = [view_common.wrap_surreal_doc(cast(DocumentRecord, d), users_map) for d in raw_docs]
@@ -137,7 +138,6 @@ def _get_dashboard_stats(request: HttpRequest, document_limit: int | None = None
 
     total_pages = agg["total_pages"]
 
-    # Budget cap checks
     percent_spent = int((monthly_spent / budget_cap) * 100) if budget_cap > 0 else 0
     if percent_spent > 100:
         percent_spent = 100
@@ -265,7 +265,7 @@ class DashboardView(LoginRequiredMixin, View):
             "formatted_budget_cap": stats["formatted_budget_cap"],
             "budget_exceeded": stats["budget_exceeded"],
             SPEND_READ_INCOMPLETE: stats[SPEND_READ_INCOMPLETE],
-            "snapshot_capped": stats.get(SNAPSHOT_CAPPED, False),
+            "snapshot_capped": stats[SNAPSHOT_CAPPED],
             "currency_details": stats["currency_details"],
             "sort_by": sort_by,
         }

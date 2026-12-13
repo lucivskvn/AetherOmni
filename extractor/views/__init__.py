@@ -16,9 +16,11 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
+from core.public_routes import SENTRY_DEBUG_VIEW_NAME
+
 _SUBMODULES = frozenset(
     {
-        "currency",
+        "view_currency",
         "view_admin",
         "view_audit",
         "view_auth",
@@ -80,7 +82,7 @@ _EXPORTS: dict[str, str] = {
             "favicon_view",
             "healthz_view",
             "release_metadata_view",
-            "sentry_debug_view",
+            SENTRY_DEBUG_VIEW_NAME,
         ),
         "view_quiz": (
             "CrystalSynthesizeAPIView",
@@ -154,6 +156,6 @@ __all__ = [
     "register_view",
     "release_metadata_view",
     "reset_password_confirm_view",
-    "sentry_debug_view",
+    SENTRY_DEBUG_VIEW_NAME,
     "wrap_surreal_doc",
 ]

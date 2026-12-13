@@ -52,15 +52,15 @@ from extractor.utils import (
     VALUE_XML_HTTP_REQUEST,
     format_datetime as format_datetime,
 )
-from extractor.views.currency import CurrencyDetails, format_localized_cost
 from extractor.views.view_authz import (  # noqa: F401
     AuthorizedDocument,
     get_authorized_wrapped_doc,
     get_request_actor_id,
     is_doc_owner_or_staff,
 )
+from extractor.views.view_currency import CurrencyDetails, format_localized_cost
 from extractor.views.view_guards import (  # noqa: F401
-    enforce_distributed_rate_limit,
+    check_distributed_rate_limit,
     is_budget_exceeded,
     safe_metadata_source_link,
 )
@@ -70,7 +70,7 @@ from extractor.views.view_json import (  # noqa: F401
     ERR_RATE_LIMIT,
     ERR_SERVICE_UNAVAILABLE,
     MAX_JSON_BODY_BYTES,
-    AetherJSONEncoder,
+    KordaJSONEncoder,
     parse_datetime,
     parse_json_dict_body,
     parse_positive_int,

@@ -15,6 +15,8 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Document detail, save, and delete views with YAML metadata parsing."""
+
 from __future__ import annotations
 
 import logging
@@ -37,12 +39,13 @@ from extractor.request_utils import get_client_ip
 from extractor.task_state import (
     CANCEL_REQUESTED,
     IN_FLIGHT_STATUSES,
+    PENDING_OP_REEMBED,
     PENDING_OPERATION,
     REEMBED_DOCUMENT_TASK,
 )
 from extractor.utils import broadcast_status_change
-from extractor.views.currency import format_localized_cost, get_locale_currency_details
 from extractor.views.view_authz import AuthorizedDocument
+from extractor.views.view_currency import format_localized_cost, get_locale_currency_details
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
@@ -132,7 +135,7 @@ def _build_document_save_payload(request, sanitized_markdown: str) -> DocumentWr
         # Marks the pending state as awaiting re-embed (not full pipeline) so
         # the stale-task reaper re-enqueues the right task type if the
         # reembed delivery is lost (AUD-318).
-        PENDING_OPERATION: "reembed",
+        PENDING_OPERATION: PENDING_OP_REEMBED,
         CANCEL_REQUESTED: False,
     }
     field_limits = {
@@ -191,7 +194,7 @@ class DocumentSaveView(LoginRequiredMixin, View):
         # Every save enqueues a re-embed Cloud Task; bound save frequency so
         # repeated edits cannot flood the queue with embedding spend.
         save_rl_key = f"doc_save:{view_common.get_request_actor_id(request)}"
-        if not view_common.enforce_distributed_rate_limit(save_rl_key, save_rl_key, max_requests=30, window_seconds=60):
+        if not view_common.check_distributed_rate_limit(save_rl_key, save_rl_key, max_requests=30, window_seconds=60):
             messages.error(request, view_common.ERR_RATE_LIMIT)
             return redirect(view_common.ROUTE_DOCUMENT_DETAIL, doc_uuid=doc_uuid)
 
@@ -301,7 +304,7 @@ class DocumentDeleteView(LoginRequiredMixin, View):
                 log_prefix="[De-duplication Delete]",
             ):
                 raise RuntimeError("Stored file could not be deleted. The document was retained; retry deletion.")
-        except RuntimeError:
+        except Exception:
             logger.exception("Document deletion failed for %s", doc_uuid)
             return view_common.error_redirect_response(
                 request, DOCUMENT_DELETE_FAILURE_MSG, status=503, is_ajax=is_ajax

@@ -30,9 +30,13 @@ from __future__ import annotations
 
 HEALTHCHECK_PATH = "/healthz"
 
+# Canonical callable name of the Sentry debug view; shared by the public-view
+# registry below, the extractor.views export map, and the view's Sentry tag.
+SENTRY_DEBUG_VIEW_NAME = "sentry_debug_view"
+
 # Path prefixes reachable on every authentication gate: static/media
-# assets and OIDC-authenticated internal task callbacks.
-PUBLIC_PATH_PREFIXES = ("/static/", "/media/", "/internal/tasks/")
+# assets and OIDC-authenticated internal task/event callbacks.
+PUBLIC_PATH_PREFIXES = ("/static/", "/media/", "/internal/tasks/", "/internal/events/")
 
 # Exact paths reachable on every authentication gate.
 PUBLIC_EXACT_PATHS = (HEALTHCHECK_PATH, "/release/")
@@ -69,6 +73,6 @@ PUBLIC_VIEW_NAMES = frozenset(
         "register_view",
         "forgot_password_view",
         "reset_password_confirm_view",
-        "sentry_debug_view",
+        SENTRY_DEBUG_VIEW_NAME,
     }
 )

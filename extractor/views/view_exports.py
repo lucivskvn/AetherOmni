@@ -15,6 +15,8 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Document export views: ZIP download and SFT dataset preview."""
+
 from __future__ import annotations
 
 import logging
@@ -243,7 +245,7 @@ class ExportZipView(LoginRequiredMixin, View):
 def _check_sft_preview_rate_limit(actor_id: str) -> JsonResponse | None:
     """Check SurrealDB (prod) or cache atomic sliding window for SFT preview endpoint."""
     rl_key = f"sft_preview_ratelimit_{actor_id}"
-    if not view_common.enforce_distributed_rate_limit(f"sft:{rl_key}", rl_key, max_requests=10, window_seconds=60):
+    if not view_common.check_distributed_rate_limit(f"sft:{rl_key}", rl_key, max_requests=10, window_seconds=60):
         logger.warning("[SFTPreviewRateLimit] SurrealDB rate limit fallback error or limit exceeded for %s", rl_key)
         return JsonResponse({"status": "error", "message": SFT_PREVIEW_RATE_LIMIT_MSG}, status=429)
     return None

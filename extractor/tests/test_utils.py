@@ -24,7 +24,11 @@ from extractor.llm.llm_gateway import calculate_gemini_cost
 from extractor.models import SourceDocument
 from extractor.tests.http_fixtures import ok_response
 from extractor.utils import validate_url_scheme
-from extractor.views.currency import _fetch_live_rates_with_fallback, format_localized_cost, get_locale_currency_details
+from extractor.views.view_currency import (
+    _fetch_live_rates_with_fallback,
+    format_localized_cost,
+    get_locale_currency_details,
+)
 
 
 class LocalParsersTestCase(TestCase):

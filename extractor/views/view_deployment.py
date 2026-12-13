@@ -228,7 +228,6 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
             messages.error(request, "Invalid deployment scaling mode selected.")
             return redirect(view_common.ROUTE_DEPLOYMENT_CONTROLLER)
 
-        # Preflight health check
         health_status = check_service_dependencies_health()
         if not health_status.get("surrealdb") and not is_offline():
             messages.warning(request, "Preflight alert: SurrealDB is currently offline or unreachable.")

@@ -15,6 +15,8 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Document retry and cancel views with durable stop-marker guards."""
+
 from __future__ import annotations
 
 import logging
@@ -97,7 +99,7 @@ class DocumentRetryView(LoginRequiredMixin, View):
                 request, view_common.ERR_BUDGET_EXCEEDED, status=402, is_ajax=is_ajax
             )
         rl_key = f"doc_retry:{actor_id}"
-        if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=10, window_seconds=300):
+        if not view_common.check_distributed_rate_limit(rl_key, rl_key, max_requests=10, window_seconds=300):
             return view_common.error_redirect_response(request, view_common.ERR_RATE_LIMIT, status=429, is_ajax=is_ajax)
         return None
 
@@ -198,7 +200,7 @@ class DocumentCancelView(LoginRequiredMixin, View):
 
         try:
             cancelled_doc = cancel_document_task(doc_uuid, raw_doc)
-        except RuntimeError:
+        except Exception:
             logger.exception("Document task cancellation failed for %s", doc_uuid)
             return view_common.error_redirect_response(
                 request, DOCUMENT_CANCEL_FAILURE_MSG, status=503, is_ajax=is_ajax

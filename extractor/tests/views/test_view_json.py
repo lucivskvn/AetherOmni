@@ -104,9 +104,9 @@ class AetherJsonEncoderTests(SimpleTestCase):
             def __str__(self):
                 return "documents:abc-123"
 
-        encoder = view_json.AetherJSONEncoder()
+        encoder = view_json.KordaJSONEncoder()
         self.assertEqual(encoder.default(FakeRecord()), "documents:abc-123")
 
     def test_standard_types_unchanged(self):
         payload = {"s": "x", "n": 1, "b": True, "z": None}
-        self.assertEqual(json.loads(json.dumps(payload, cls=view_json.AetherJSONEncoder)), payload)
+        self.assertEqual(json.loads(json.dumps(payload, cls=view_json.KordaJSONEncoder)), payload)

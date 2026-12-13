@@ -15,6 +15,8 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Shared JSON response helpers: body parser, int coercion, and KordaJSONEncoder."""
+
 from __future__ import annotations
 
 import json
@@ -27,7 +29,7 @@ from extractor.json_security import loads_json_within_budget
 from extractor.utils import ISO_8601_FORMAT, parse_datetime  # noqa: F401
 
 
-class AetherJSONEncoder(DjangoJSONEncoder):
+class KordaJSONEncoder(DjangoJSONEncoder):
     """Custom JSON encoder that gracefully handles SurrealDB RecordIDs and custom objects."""
 
     def default(self, obj):

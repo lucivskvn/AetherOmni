@@ -15,6 +15,8 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Small public endpoints: favicon, healthz, release metadata, and sentry debug."""
+
 from __future__ import annotations
 
 import logging
@@ -24,6 +26,7 @@ from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.views.decorators.http import require_http_methods
 
 import extractor.views.view_common as view_common
+from core.public_routes import SENTRY_DEBUG_VIEW_NAME
 from extractor.context_processors import resolve_commit_sha, resolve_release_version
 from extractor.request_utils import is_superuser_only
 
@@ -62,7 +65,7 @@ def sentry_debug_view(request: HttpRequest) -> HttpResponse:
     try:
         import sentry_sdk
 
-        sentry_sdk.set_tag("debug_endpoint", "sentry_debug_view")
+        sentry_sdk.set_tag("debug_endpoint", SENTRY_DEBUG_VIEW_NAME)
     except Exception as exc:
         logger.debug("[SentryDebug] Failed to tag debug event: %s", exc)
     raise ZeroDivisionError("Sentry verification debug error: division by zero trigger.")

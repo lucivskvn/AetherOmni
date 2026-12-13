@@ -15,6 +15,8 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Document upload view with hash deduplication and retry-clone paths."""
+
 from __future__ import annotations
 
 import logging
@@ -40,7 +42,13 @@ from extractor.documents.file_ingest import (
 )
 from extractor.models import AuditAction, DocumentStatus
 from extractor.request_utils import get_client_ip
-from extractor.task_state import CANCEL_REQUESTED, IN_FLIGHT_STATUSES, PENDING_OPERATION, PROCESS_DOCUMENT_TASK
+from extractor.task_state import (
+    CANCEL_REQUESTED,
+    IN_FLIGHT_STATUSES,
+    PENDING_OP_REEMBED,
+    PENDING_OPERATION,
+    PROCESS_DOCUMENT_TASK,
+)
 from extractor.utils import broadcast_status_change
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
@@ -139,7 +147,7 @@ def _clone_deduplicated_doc(request, existing_doc, orig_name: str, file_hash: st
             # claim_document_for_reembedding only claims documents carrying
             # the pending_operation="reembed" marker, which is also what
             # fences duplicate at-least-once deliveries after completion.
-            surreal_db.update_document(new_uuid, {PENDING_OPERATION: "reembed"})
+            surreal_db.update_document(new_uuid, {PENDING_OPERATION: PENDING_OP_REEMBED})
             cloud_tasks.enqueue_document_task(REEMBED_DOCUMENT_TASK, doc, new_uuid)
         except Exception as enqueue_err:
             logger.warning("[Upload] Failed to enqueue chunk-repair re-embed for %s: %s", new_uuid, enqueue_err)
@@ -179,7 +187,7 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
     # mirroring the documents-view retry path. The marker is also pinned in
     # the CAS so a concurrent state change cannot be clobbered (AUD-433).
     pending_marker = view_common.doc_field(existing_doc, PENDING_OPERATION) or ""
-    pending_reembed = pending_marker == "reembed"
+    pending_reembed = pending_marker == PENDING_OP_REEMBED
     # CAS on FAILED: a concurrent retry/reaper/cancel between the dedup read and
     # this write must not be clobbered back to PENDING. Spend fields are left
     # untouched — zeroing them would erase already-incurred cost from budget
@@ -189,7 +197,7 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
         doc_uuid,
         {
             "status": DocumentStatus.PENDING,
-            PENDING_OPERATION: "reembed" if pending_reembed else "",
+            PENDING_OPERATION: PENDING_OP_REEMBED if pending_reembed else "",
             "error_message": "",
             CANCEL_REQUESTED: False,
             "retry_count": retry_cnt + 1,
@@ -375,7 +383,7 @@ class UploadView(LoginRequiredMixin, View):
         # files, so unbounded upload POSTs could flood storage and the task queue.
         actor_id = view_common.get_request_actor_id(request)
         rl_key = f"upload:{actor_id}"
-        if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=10, window_seconds=60):
+        if not view_common.check_distributed_rate_limit(rl_key, rl_key, max_requests=10, window_seconds=60):
             messages.error(request, view_common.ERR_RATE_LIMIT)
             return redirect("dashboard")
 

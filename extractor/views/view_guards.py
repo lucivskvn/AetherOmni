@@ -77,13 +77,13 @@ def is_budget_exceeded(user) -> bool:
         return True
 
 
-def enforce_distributed_rate_limit(
+def check_distributed_rate_limit(
     surreal_key: str,
     cache_key: str,
     max_requests: int,
     window_seconds: int = 60,
 ) -> bool:
-    """Enforce rate limit via SurrealDB in production, or local cache in debug/offline mode."""
+    """Check the rate limit via SurrealDB in production, or local cache in debug/offline mode."""
     if not getattr(settings, "DEBUG", False) and not is_offline():
         try:
             from extractor import surreal_db

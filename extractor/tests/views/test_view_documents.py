@@ -281,7 +281,7 @@ class CoreDesignHardeningTests(TestCase):
             "filtered", document_ids=[7], top_k=5, user=self.user, actor_id=str(self.user.id)
         )
 
-    @patch("extractor.views.view_common.enforce_distributed_rate_limit")
+    @patch("extractor.views.view_common.check_distributed_rate_limit")
     @patch("extractor.views.view_common.is_budget_exceeded", return_value=True)
     def test_document_rag_search_view_budget_exceeded_skips_rate_limit(self, mock_budget, mock_rate_limit):
         response = self.client.get(reverse("rag_search") + "?q=budgeted")
@@ -289,7 +289,7 @@ class CoreDesignHardeningTests(TestCase):
         mock_budget.assert_called_once()
         mock_rate_limit.assert_not_called()
 
-    @patch("extractor.views.view_common.enforce_distributed_rate_limit")
+    @patch("extractor.views.view_common.check_distributed_rate_limit")
     @patch("extractor.views.view_common.is_budget_exceeded", return_value=True)
     def test_stream_query_rag_budget_exceeded_skips_rate_limit(self, mock_budget, mock_rate_limit):
         response = self.client.get(reverse("stream_query_rag") + "?q=budgeted")
@@ -854,17 +854,16 @@ class ViewsExceptionPathsTestCase(TestCase):
         # Document record must be retained because physical storage deletion failed
         self.assertTrue(SourceDocument.objects.filter(id=doc.id).exists())
 
-    def test_surreal_audit_fallback_document_status_display(self):
-        """Verify _get_surreal_audit_document returns fallback SimpleNamespace with get_status_display."""
+    def test_surreal_audit_fallback_document(self):
+        """Verify _get_surreal_audit_document returns the deleted-doc stand-in record."""
         from extractor.views.view_audit import _get_surreal_audit_document
 
         raw_log = {"doc_uuid": "deleted-uuid-12345678"}
         with patch("extractor.surreal_db.get_document", return_value=None):
             fallback_doc = _get_surreal_audit_document(raw_log, {})
             self.assertIsNotNone(fallback_doc)
-            self.assertEqual(fallback_doc.status, "DELETED")
-            self.assertTrue(callable(getattr(fallback_doc, "get_status_display", None)))
-            self.assertEqual(fallback_doc.get_status_display(), "Deleted")
+            self.assertEqual(fallback_doc.uuid, "deleted-uuid-12345678")
+            self.assertEqual(fallback_doc.original_filename, "Deleted Document (deleted-)")
 
 
 class AuthorizedWrappedDocTest(TestCase):
