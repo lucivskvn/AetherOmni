@@ -70,7 +70,14 @@ class RagCacheCrudTests(SimpleTestCase):
     @patch("extractor.surreal_db.run")
     def test_upsert_passes_all_fields(self, mock_run):
         before = datetime.now(UTC)
-        surreal_cache.upsert_rag_cache("user-1", "query text", [0.1, 0.2], "answer", ["doc-a"], ttl_seconds=60)
+        surreal_cache.upsert_rag_cache(
+            user_id="user-1",
+            query_text="query text",
+            query_embedding=[0.1, 0.2],
+            answer_text="answer",
+            sources=["doc-a"],
+            ttl_seconds=60,
+        )
         sql, params = mock_run.call_args[0]
         self.assertIn("INSERT INTO rag_cache", sql)
         self.assertEqual(params["user_id"], "user-1")
@@ -88,7 +95,9 @@ class RagCacheCrudTests(SimpleTestCase):
         # Statement-level ERR results do not raise from run(); the cache
         # write must surface them so callers can log the skipped entry.
         with self.assertRaises(RuntimeError):
-            surreal_cache.upsert_rag_cache("user-1", "q", [0.1], "a", ["d"])
+            surreal_cache.upsert_rag_cache(
+                user_id="user-1", query_text="q", query_embedding=[0.1], answer_text="a", sources=["d"]
+            )
 
     @patch("extractor.surreal_db.check_surreal_error")
     @patch("extractor.surreal_db.run")
