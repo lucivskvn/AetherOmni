@@ -124,3 +124,22 @@ class SupabaseAuthBackendSecurityTests(TestCase):
 
         with self.assertRaises(ValueError):
             sync_supabase_user(None, {"user": {"id": "phone-user", "email": None}}, None)
+
+
+class AdminLoginTurnstileTests(TestCase):
+    """The admin login form must render the Turnstile widget: the shared
+    SupabaseAuthBackend rejects token-less POSTs whenever
+    CF_TURNSTILE_SITE_KEY is configured, so a widget-less form is a dead end."""
+
+    @override_settings(CF_TURNSTILE_SITE_KEY="site-key")
+    def test_admin_login_renders_turnstile_widget_when_configured(self):
+        response = self.client.get("/admin/login/")
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "cf-turnstile")
+        self.assertContains(response, "challenges.cloudflare.com/turnstile")
+
+    @override_settings(CF_TURNSTILE_SITE_KEY="")
+    def test_admin_login_omits_turnstile_when_unconfigured(self):
+        response = self.client.get("/admin/login/")
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, "cf-turnstile")
