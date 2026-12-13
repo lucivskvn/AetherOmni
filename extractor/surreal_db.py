@@ -53,12 +53,12 @@ from surrealdb.connections.async_ws import AsyncWsSurrealConnection
 # parameters with the union, not the factory function.
 _SurrealConnection = AsyncEmbeddedSurrealConnection | AsyncWsSurrealConnection | AsyncHttpSurrealConnection
 
-from extractor.documents.document_record import AuditLogRecord, DocumentRecord, SystemSettingsRecord
+from extractor.documents.document_record import DocumentRecord, SystemSettingsRecord
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, document_task_name as document_task_name
 
 if TYPE_CHECKING:
-    from extractor.models import AuditLog, SourceDocument
+    from extractor.models import SourceDocument
 
 logger = logging.getLogger(__name__)
 
@@ -134,30 +134,6 @@ def settings_to_dict(settings_obj) -> SystemSettingsRecord:
         "selected_model": settings_obj.selected_model,
         "currency": settings_obj.currency,
     }
-
-
-def audit_log_to_dict(log: AuditLog | None) -> AuditLogRecord:
-    """Project a Django ``AuditLog`` row onto the ``audit_logs`` record shape.
-
-    Offline/legacy projection only — production audit reads come from
-    ``surreal_audit.list_audit_logs``. ``details`` is the Django-side
-    free-text field; SurrealDB rows carry the JSON ``metadata`` blob.
-    """
-    if not log:
-        return {}
-    from extractor.utils import format_datetime
-
-    return cast(
-        AuditLogRecord,
-        {
-            "user_id": str(log.user.id) if log.user else None,
-            "doc_uuid": str(log.document.uuid) if log.document else None,
-            "action": log.action,
-            "details": log.details,
-            "ip_address": log.ip_address,
-            "timestamp": format_datetime(log.timestamp),
-        },
-    )
 
 
 _detected_url: str | None = None

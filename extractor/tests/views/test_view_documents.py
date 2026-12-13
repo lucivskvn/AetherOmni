@@ -886,7 +886,7 @@ class AuthorizedWrappedDocTest(TestCase):
 
         request = SimpleNamespace(user=SimpleNamespace(is_authenticated=True, is_staff=False, is_superuser=False, id=1))
         raw = {"doc_uuid": "doc-1", "uploaded_by_id": uploaded_by_id, "is_public": is_public, "title": "Secret"}
-        with patch("extractor.views.view_common.surreal_db.get_document", return_value=raw):
+        with patch("extractor.surreal_db.get_document", return_value=raw):
             return view_common.get_authorized_wrapped_doc(request, "doc-1", allow_public=allow_public)
 
     def test_other_tenants_doc_is_not_treated_as_public(self):

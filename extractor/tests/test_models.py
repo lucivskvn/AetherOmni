@@ -47,7 +47,8 @@ class MonthlySpendLogTestCase(TestCase):
         mock_get.return_value = {"accumulated_cost_usd": 12.345678}
 
         with self.settings(SURREALDB_OFFLINE=False):
-            self.assertEqual(str(MonthlySpendLog.total_for_month(2026, 7)), "12.345678")
+            total, _complete = MonthlySpendLog.total_for_month_detail(2026, 7)
+            self.assertEqual(str(total), "12.345678")
 
     @patch("extractor.surreal_db.monthly_spend_ledger_total", return_value={"cost_usd": 3.5})
     @patch("extractor.surreal_db.kv_cache_get")
@@ -55,7 +56,8 @@ class MonthlySpendLogTestCase(TestCase):
         mock_get.return_value = {"accumulated_cost_usd": 10.0}
 
         with self.settings(SURREALDB_OFFLINE=False):
-            self.assertEqual(str(MonthlySpendLog.total_for_month(2026, 7)), "13.5")
+            total, _complete = MonthlySpendLog.total_for_month_detail(2026, 7)
+            self.assertEqual(str(total), "13.5")
 
     @patch("extractor.surreal_db.monthly_spend_ledger_total", return_value={"cost_usd": "corrupt"})
     @patch("extractor.surreal_db.kv_cache_get", return_value=None)
@@ -148,15 +150,6 @@ class AuditLogSignalsTestCase(TestCase):
         log = AuditLog.objects.create(user=user, action="TEST_ACTION", details="Testing timestamp property alias")
         self.assertIsNotNone(log.created_at)
         self.assertEqual(log.timestamp, log.created_at)
-
-    def test_audit_log_to_dict_serialization(self):
-        from extractor.surreal_db import audit_log_to_dict
-
-        user = User.objects.create_user(username="todictuser", password="password123")
-        log = AuditLog.objects.create(user=user, action="TEST_ACTION", details="Testing dict serialization")
-        log_dict = audit_log_to_dict(log)
-        self.assertEqual(log_dict["timestamp"], log.created_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
-        self.assertEqual(log_dict["action"], "TEST_ACTION")
 
 
 class GdrpReferenceCountingTestCase(TestCase):

@@ -201,7 +201,9 @@ def _restart_single_document(doc, request, cloud_tasks):
     _enqueue_restarted_document(doc, doc_uuid, cloud_tasks, reembed_only=pending_reembed)
     # Reprocessing may change refined content; drop cached answers derived
     # from the previous pipeline output for this document's owner.
-    view_common.invalidate_doc_rag_caches(str(doc_uuid), doc.get("uploaded_by_id"))
+    view_common.invalidate_doc_rag_caches(
+        str(doc_uuid), doc.get("uploaded_by_id"), shared_corpus=bool(doc.get("is_public"))
+    )
     doc_title = doc.get("title") or doc.get("original_filename") or doc_uuid
     view_common.record_view_audit(
         request,

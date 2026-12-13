@@ -195,3 +195,38 @@ def delete_rag_cache_for_document(doc_uuid: str) -> None:
     # Statement-level ERR entries must surface: callers rely on this delete to
     # keep stale grounded answers from being served after content changes.
     surreal_db.check_surreal_error(res)
+
+
+def invalidate_document_rag_caches(
+    doc_uuid: str,
+    *,
+    actor_id: str | None = None,
+    shared_corpus: bool = False,
+) -> None:
+    """Purge every cached RAG answer derived from a document's prior content.
+
+    Deletes the document-scoped ``rag_cache`` rows, then invalidates the KV
+    search prefix. The prefix is actor-scoped for private documents but the
+    global prefix when the document feeds the shared corpus (``is_public``)
+    or has no owner, because every tenant's ``{actor}:{scope}:{hash}`` keys
+    can hold answers derived from it.
+
+    Each leg is failure-isolated: a purge error is logged, never raised into
+    the caller. ``delete_rag_cache_for_document`` self-guards offline mode;
+    callers that must skip entirely check ``is_offline`` themselves.
+    """
+    from extractor import surreal_db
+
+    try:
+        surreal_db.delete_rag_cache_for_document(str(doc_uuid))
+    except Exception as exc:
+        logger.warning("[RAGCache] Document cache purge failed for %s: %s", doc_uuid, exc)
+    prefix = (
+        surreal_db.RAG_SEARCH_CACHE_PREFIX
+        if (shared_corpus or not actor_id)
+        else f"{surreal_db.RAG_SEARCH_CACHE_PREFIX}{actor_id}:"
+    )
+    try:
+        surreal_db.kv_cache_delete_pattern(prefix)
+    except Exception as exc:
+        logger.warning("[RAGCache] KV cache purge failed for prefix %r: %s", prefix, exc)

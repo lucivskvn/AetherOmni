@@ -231,9 +231,9 @@ class AuditLog(models.Model):
     class Meta:
         ordering = ["-created_at"]
 
-    # SEC-06 fix: expose `timestamp` as a property alias for `created_at` so that
-    # audit_log_to_dict() serialising key "timestamp" does not cause AttributeError
-    # in consumers. The underlying DB column remains `created_at`.
+    # SEC-06 fix: expose `timestamp` as a property alias for `created_at` so
+    # consumers (audit_logs template, record projections) can serialise key
+    # "timestamp" without an AttributeError. The DB column remains `created_at`.
     @property
     def timestamp(self) -> datetime:
         return cast(datetime, self.created_at)
@@ -331,11 +331,6 @@ class MonthlySpendLog(models.Model):
         if not is_offline():
             return cls._add_cost_surreal(year, month, cost, in_tok, out_tok)
         return cls._add_cost_django(year, month, cost, in_tok, out_tok)
-
-    @classmethod
-    def total_for_month(cls, year: int, month: int) -> Decimal:
-        """Return the total spend for the given calendar month."""
-        return cls.total_for_month_detail(year, month)[0]
 
     @classmethod
     def total_for_month_detail(cls, year: int, month: int) -> tuple[Decimal, bool]:
@@ -505,22 +500,6 @@ def _delete_orphaned_document_blob(instance: SourceDocument) -> None:
         logger.warning("[Cleanup] Failed to delete orphaned file for %s: %s", instance.uuid, exc)
 
 
-def _rag_cache_prefix_for(instance: SourceDocument) -> str:
-    """KV prefix for RAG-cache invalidation scoped to the document's audience.
-
-    KV entries are keyed per actor (``rag_search_cache:{actor}:{scope}:{hash}``).
-    Public-corpus documents (``is_public``) and ownerless rows feed every
-    tenant's scope, so only the global prefix invalidates them correctly;
-    private documents wipe just the owning actor's entries.
-    """
-    from extractor import surreal_db
-
-    actor_id = getattr(instance, "uploaded_by_id", None)
-    if not actor_id or getattr(instance, "is_public", False):
-        return surreal_db.RAG_SEARCH_CACHE_PREFIX
-    return f"{surreal_db.RAG_SEARCH_CACHE_PREFIX}{actor_id}:"
-
-
 @receiver(post_save, sender=SourceDocument)
 def invalidate_rag_cache_on_save(sender: type[models.Model], instance: SourceDocument, **kwargs: Any) -> None:
     """Invalidate only the semantic-cache rows derived from this document.
@@ -535,14 +514,13 @@ def invalidate_rag_cache_on_save(sender: type[models.Model], instance: SourceDoc
     if is_offline():
         return
     try:
-        from extractor import surreal_db
+        from extractor.surreal import surreal_cache
 
-        try:
-            surreal_db.delete_rag_cache_for_document(str(instance.uuid))
-        except Exception as exc:
-            logger.warning(_RAG_CACHE_INVALIDATION_FAILED, instance.uuid, exc)
-        # KV entries are keyed per actor (rag_search_cache:{actor}:{scope}:{hash}).
-        surreal_db.kv_cache_delete_pattern(_rag_cache_prefix_for(instance))
+        surreal_cache.invalidate_document_rag_caches(
+            str(instance.uuid),
+            actor_id=getattr(instance, "uploaded_by_id", None),
+            shared_corpus=bool(getattr(instance, "is_public", False)),
+        )
     except Exception as exc:
         logger.warning(_RAG_CACHE_INVALIDATION_FAILED, instance.uuid, exc)
 
@@ -555,17 +533,18 @@ def invalidate_rag_cache_on_delete(sender: type[models.Model], instance: SourceD
     surreal_deleted = False
     try:
         from extractor import surreal_db
+        from extractor.surreal import surreal_cache
 
         try:
             surreal_db.delete_document(str(instance.uuid))
             surreal_deleted = True
         except Exception as exc:
             logger.warning("[Cleanup] Failed to delete SurrealDB document: %s", exc)
-        try:
-            surreal_db.delete_rag_cache_for_document(str(instance.uuid))
-        except Exception as exc:
-            logger.warning(_RAG_CACHE_INVALIDATION_FAILED, instance.uuid, exc)
-        surreal_db.kv_cache_delete_pattern(_rag_cache_prefix_for(instance))
+        surreal_cache.invalidate_document_rag_caches(
+            str(instance.uuid),
+            actor_id=getattr(instance, "uploaded_by_id", None),
+            shared_corpus=bool(getattr(instance, "is_public", False)),
+        )
     except Exception as exc:
         logger.warning("[Cleanup] Failed to invalidate caches for %s: %s", instance.uuid, exc)
     if surreal_deleted:
