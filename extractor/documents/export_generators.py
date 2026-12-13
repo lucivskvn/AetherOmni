@@ -95,27 +95,26 @@ class ZipExportContext:
     include_taxonomic_views: bool = True
 
 
+def _unique_member_path(directory: str, base_slug: str, seen: set[str]) -> str:
+    """Return a collision-free ``{directory}/{base_slug}.md`` member path.
+
+    The chosen path is recorded in ``seen`` so subsequent calls deduplicate.
+    """
+    path = f"{directory}/{base_slug}.md"
+    counter = 1
+    while path in seen:
+        counter += 1
+        path = f"{directory}/{base_slug}_{counter}.md"
+    seen.add(path)
+    return path
+
+
 def _write_taxonomic_views(
     base_slug: str, clean_lang: str, clean_author: str, full_content: str, ctx: ZipExportContext
 ):
     """Helper to write duplicate organized views by language and author."""
-    lang_slug = f"{base_slug}.md"
-    lang_path = f"Language/{clean_lang}/{lang_slug}"
-    counter = 1
-    while lang_path in ctx.seen_lang_paths:
-        counter += 1
-        lang_slug = f"{base_slug}_{counter}.md"
-        lang_path = f"Language/{clean_lang}/{lang_slug}"
-    ctx.seen_lang_paths.add(lang_path)
-
-    author_slug = f"{base_slug}.md"
-    author_path = f"Author/{clean_author}/{author_slug}"
-    counter = 1
-    while author_path in ctx.seen_author_paths:
-        counter += 1
-        author_slug = f"{base_slug}_{counter}.md"
-        author_path = f"Author/{clean_author}/{author_slug}"
-    ctx.seen_author_paths.add(author_path)
+    lang_path = _unique_member_path(f"Language/{clean_lang}", base_slug, ctx.seen_lang_paths)
+    author_path = _unique_member_path(f"Author/{clean_author}", base_slug, ctx.seen_author_paths)
 
     ctx.zip_file.writestr(lang_path, full_content)
     ctx.zip_file.writestr(author_path, full_content)
@@ -180,12 +179,7 @@ def _process_zip_doc(idx: int, doc: Any, ctx: ZipExportContext):
     full_content = frontmatter + doc_markdown
 
     # Primary single-copy standardized document output with collision deduplication
-    doc_path = f"documents/{base_slug}.md"
-    counter = 1
-    while doc_path in ctx.seen_doc_paths:
-        counter += 1
-        doc_path = f"documents/{base_slug}_{counter}.md"
-    ctx.seen_doc_paths.add(doc_path)
+    doc_path = _unique_member_path("documents", base_slug, ctx.seen_doc_paths)
     ctx.zip_file.writestr(doc_path, full_content)
 
     if ctx.include_taxonomic_views:
