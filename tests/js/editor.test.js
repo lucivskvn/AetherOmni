@@ -22,7 +22,7 @@ import {
   initDeepLinkScroll,
   setupScrollSync,
   copyTextToClipboard
-} from '../editor.js';
+} from '../../static/js/editor.js';
 
 
 // ---------------------------------------------------------------------------

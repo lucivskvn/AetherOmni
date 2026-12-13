@@ -98,7 +98,7 @@ class ParseJsonDictBodyTests(SimpleTestCase):
         self.assertEqual(err.status_code, 400)
 
 
-class AetherJsonEncoderTests(SimpleTestCase):
+class KordaJsonEncoderTests(SimpleTestCase):
     def test_surreal_record_id_serialized_as_string(self):
         class FakeRecord:
             def __str__(self):

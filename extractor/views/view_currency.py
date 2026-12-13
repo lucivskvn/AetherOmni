@@ -190,8 +190,6 @@ def _get_exchange_rates() -> dict[str, float] | None:
     if not rates:
         rates = _fetch_live_rates_with_fallback()
         try:
-            from django.core.cache import cache
-
             cache.set("usd_exchange_rates", rates, 3600)
         except Exception as exc:
             logger.debug("[Exchange Rates] Failed to populate local cache: %s", exc)

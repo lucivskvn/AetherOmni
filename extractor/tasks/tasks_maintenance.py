@@ -215,8 +215,6 @@ def _reconcile_source_assets(surreal_db, limit: int = 200) -> None:
     objects. Bounded per run; tombstoned rows leave the active set so the
     oldest-first scan rotates through the corpus.
     """
-    from django.core.files.storage import default_storage
-
     if is_offline():
         return
 
@@ -437,7 +435,7 @@ def reap_stale_tasks(_payload: TaskPayload | None = None) -> int:
     return reaped_count
 
 
-def _record_memory_distill_spend(model_used: str, response: Any) -> None:
+def record_memory_distill_spend(model_used: str, response: Any) -> None:
     """Persist token spend for the memory-distillation LLM call to the monthly ledger."""
     from extractor.llm.llm_gateway import record_llm_spend, usage_token_counts
 
@@ -491,7 +489,7 @@ def store_user_memory_task(payload: TaskPayload) -> None:
 
     try:
         response, model_used = execute_generate_content_with_fallback(client, model, contents=[distill_prompt])
-        _record_memory_distill_spend(model_used, response)
+        record_memory_distill_spend(model_used, response)
         # Cap the distilled statement: raw_text is bounded at 1000 chars but the
         # model response is not, and an unbounded memory_text inflates every
         # future embedding call and RAG context block.

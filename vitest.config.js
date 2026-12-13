@@ -7,7 +7,7 @@ export default defineConfig({
     environment: 'jsdom',
 
     // Test file discovery
-    include: ['static/js/tests/**/*.test.js'],
+    include: ['tests/js/**/*.test.js'],
 
     // Coverage configuration — outputs LCOV for SonarCloud
     coverage: {
@@ -22,7 +22,7 @@ export default defineConfig({
 
       // Exclude test files and minified bundles from coverage
       exclude: [
-        'static/js/tests/**',
+        'tests/js/**',
         'static/js/**/*.min.js',
       ],
 

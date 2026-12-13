@@ -24,7 +24,7 @@ from typing import Any, NamedTuple, cast
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.http import HttpRequest, HttpResponse, JsonResponse
+from django.http import Http404, HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
 from django.utils.decorators import method_decorator
 from django.views import View
@@ -86,8 +86,6 @@ class DocumentDetailView(LoginRequiredMixin, View):
 
     def get(self, request: HttpRequest, doc_uuid: str) -> HttpResponse:
         if not doc_uuid or len(str(doc_uuid)) > 128:
-            from django.http import Http404
-
             raise Http404(view_common.DOCUMENT_NOT_FOUND_MSG)
 
         try:
@@ -96,8 +94,6 @@ class DocumentDetailView(LoginRequiredMixin, View):
             logger.warning("[Detail View] Knowledge store unreachable for doc %s; rendering 503 page.", doc_uuid)
             return render(request, "extractor/service_unavailable.html", status=503)
         if not authorized.raw_doc or authorized.doc is None:
-            from django.http import Http404
-
             raise Http404(view_common.DOCUMENT_NOT_FOUND_MSG)
 
         if not authorized.is_authorized:

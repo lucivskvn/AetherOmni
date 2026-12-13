@@ -43,7 +43,7 @@ import {
   _checkNeedsPolling,
   initializeSupabaseRealtime,
   trapFocus,
-} from '../main.js';
+} from '../../static/js/main.js';
 
 describe('Dashboard refresh recovery', () => {
   let poller;

@@ -55,7 +55,7 @@ class DocumentRetryView(LoginRequiredMixin, View):
     - Standard form POST requests receive a HTTP redirect to the dashboard view.
     """
 
-    def _handle_retry_status_limits(self, doc):
+    def _retry_status_gate(self, doc):
         is_restart = doc.status in [DocumentStatus.COMPLETED, DocumentStatus.PENDING]
         retry_cnt = doc.retry_count
 
@@ -116,7 +116,7 @@ class DocumentRetryView(LoginRequiredMixin, View):
             err_msg, status_code = "Permission denied to retry this document.", 403
             is_restart = retry_cnt = None
         else:
-            err_msg, status_code, is_restart, retry_cnt = self._handle_retry_status_limits(authorized.doc)
+            err_msg, status_code, is_restart, retry_cnt = self._retry_status_gate(authorized.doc)
         if err_msg:
             return view_common.error_redirect_response(request, err_msg, status=status_code, is_ajax=is_ajax)
 

@@ -141,7 +141,7 @@ class DashboardReliabilityTests(TestCase):
         }
         with (
             patch("extractor.views.view_dashboard.is_offline", return_value=False),
-            patch("extractor.views.view_dashboard._get_unbounded_doc_aggregates", return_value=agg),
+            patch("extractor.views.view_dashboard.get_unbounded_doc_aggregates", return_value=agg),
             patch(
                 "extractor.models.MonthlySpendLog.total_for_month_detail",
                 return_value=(Decimal("0"), False),
@@ -174,7 +174,7 @@ class DashboardReliabilityTests(TestCase):
         }
         with (
             patch("extractor.views.view_dashboard.is_offline", return_value=False),
-            patch("extractor.views.view_dashboard._get_unbounded_doc_aggregates", return_value=agg),
+            patch("extractor.views.view_dashboard.get_unbounded_doc_aggregates", return_value=agg),
             patch(
                 "extractor.models.MonthlySpendLog.total_for_month_detail",
                 return_value=(Decimal("12.5"), True),
@@ -209,7 +209,7 @@ class DashboardReliabilityTests(TestCase):
         }
         with (
             patch("extractor.views.view_dashboard.is_offline", return_value=False),
-            patch("extractor.views.view_dashboard._get_unbounded_doc_aggregates", return_value=agg),
+            patch("extractor.views.view_dashboard.get_unbounded_doc_aggregates", return_value=agg),
             patch(
                 "extractor.models.MonthlySpendLog.total_for_month_detail",
                 return_value=(Decimal("0"), True),
@@ -992,7 +992,7 @@ class DurableDeliveryTests(SimpleTestCase):
         # called_args: (client, model, contents=...)
         self.assertEqual(called_args[1], MODEL_GEMINI_FLASH_LITE)
 
-    @patch("extractor.tasks.tasks_maintenance._record_memory_distill_spend")
+    @patch("extractor.tasks.tasks_maintenance.record_memory_distill_spend")
     @patch("extractor.llm.llm_stages.init_refinement_client")
     @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
     @patch("extractor.rag.rag_embeddings.generate_surreal_embeddings")
@@ -1015,7 +1015,7 @@ class DurableDeliveryTests(SimpleTestCase):
         mock_embeddings.assert_not_called()
         mock_add_memory.assert_not_called()
 
-    @patch("extractor.tasks.tasks_maintenance._record_memory_distill_spend")
+    @patch("extractor.tasks.tasks_maintenance.record_memory_distill_spend")
     @patch("extractor.llm.llm_stages.init_refinement_client")
     @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
     @patch("extractor.rag.rag_embeddings.generate_surreal_embeddings")
@@ -1037,7 +1037,7 @@ class DurableDeliveryTests(SimpleTestCase):
         mock_embeddings.assert_called_once()
         mock_add_memory.assert_not_called()
 
-    @patch("extractor.tasks.tasks_maintenance._record_memory_distill_spend")
+    @patch("extractor.tasks.tasks_maintenance.record_memory_distill_spend")
     @patch("extractor.llm.llm_stages.init_refinement_client")
     @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
     @patch("extractor.rag.rag_embeddings.generate_surreal_embeddings")

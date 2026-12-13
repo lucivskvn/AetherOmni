@@ -63,6 +63,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import subprocess  # nosec B404
@@ -211,8 +212,6 @@ def get_health_scores() -> dict[str, str]:
     # If query.json is missing, trigger a fast local desloppify scan
     if not query_file.exists() and not score_file.exists():
         try:
-            import subprocess  # nosec B404
-
             subprocess.run(  # nosec B607 B603
                 ["desloppify", "scan", "--badge-path", "docs/scorecard.png"],
                 cwd=ROOT,
@@ -225,8 +224,6 @@ def get_health_scores() -> dict[str, str]:
 
     if query_file.exists():
         try:
-            import json
-
             data = json.loads(query_file.read_text(encoding="utf-8"))
             if "objective_score" in data:
                 return {
@@ -239,8 +236,6 @@ def get_health_scores() -> dict[str, str]:
 
     if score_file.exists():
         try:
-            import json
-
             data = json.loads(score_file.read_text(encoding="utf-8"))
             return {
                 "objective": str(round(float(data.get("objective", 0)), 1)),

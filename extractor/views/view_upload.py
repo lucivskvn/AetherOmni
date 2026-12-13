@@ -222,7 +222,7 @@ def _create_fresh_uploaded_doc(request, uploaded_file, file_hash: str) -> dict[s
     return {"status": "success", "name": orig_name}
 
 
-def _handle_existing_doc_match(
+def _resolve_existing_doc_match(
     request, existing_doc, orig_name: str, file_hash: str, actor_id: str
 ) -> dict[str, str] | None:
     status = view_common.doc_field(existing_doc, "status")
@@ -268,7 +268,7 @@ def _process_single_upload_file(request, uploaded_file, processed_hashes: set[st
 
     try:
         if existing_doc:
-            res = _handle_existing_doc_match(request, existing_doc, orig_name, file_hash, actor_id)
+            res = _resolve_existing_doc_match(request, existing_doc, orig_name, file_hash, actor_id)
             if res is not None:
                 return res
 

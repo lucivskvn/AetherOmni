@@ -296,7 +296,7 @@ def _request_supabase_token(
     headers = {
         "apikey": supabase_key,
         "Content-Type": APPLICATION_JSON,
-        "User-Agent": f"AetherOmni-AuthClient/{app_ver}",
+        "User-Agent": f"KORDA-AuthClient/{app_ver}",
     }
     try:
         validate_url_scheme(url)

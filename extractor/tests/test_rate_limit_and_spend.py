@@ -31,7 +31,7 @@ class DistributedRateLimitAndSpendTestCase(SimpleTestCase):
         request.session = {}
 
         with patch("extractor.surreal_db.consume_rate_limit_slot_pair_atomic", side_effect=RuntimeError("db down")):
-            allowed = view_exports._reserve_export_rate_limit(request)
+            allowed = view_exports._consume_export_rate_limit(request)
         self.assertFalse(allowed)
 
     @override_settings(DEBUG=False, SURREALDB_OFFLINE=False)
@@ -41,7 +41,7 @@ class DistributedRateLimitAndSpendTestCase(SimpleTestCase):
         request.session = {}
 
         with patch("extractor.surreal_db.consume_rate_limit_slot_pair_atomic", return_value=True) as mock_rl:
-            allowed = view_exports._reserve_export_rate_limit(request)
+            allowed = view_exports._consume_export_rate_limit(request)
         self.assertTrue(allowed)
         mock_rl.assert_called_once()
         kwargs = mock_rl.call_args.kwargs

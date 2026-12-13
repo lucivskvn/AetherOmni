@@ -255,7 +255,7 @@ def broadcast_status_change(doc_uuid: str, status: str, owner_id: str | None = N
                 "apikey": supabase_key,
                 "Authorization": f"Bearer {supabase_key}",
                 "Content-Type": APPLICATION_JSON,
-                "User-Agent": f"AetherOmni-RealtimeClient/{app_ver}",
+                "User-Agent": f"KORDA-RealtimeClient/{app_ver}",
             },
             json_body={
                 "messages": [

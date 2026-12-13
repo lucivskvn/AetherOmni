@@ -223,7 +223,7 @@ jobs:
           DATABASE_URL: "sqlite:///:memory:"
 
       - name: JavaScript Lint (eslint)
-        run: ./node_modules/.bin/eslint --no-warn-ignored --max-warnings 0 "static/js/**/*.js"
+        run: ./node_modules/.bin/eslint --no-warn-ignored --max-warnings 0 "static/js/**/*.js" "tests/js/**/*.js"
 
       - name: YAML Lint (yamllint)
         run: |

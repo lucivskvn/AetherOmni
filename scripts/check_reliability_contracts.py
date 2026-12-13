@@ -67,7 +67,7 @@ def _check_sonar_autoscan_contract(errors: list[str], sonar_autoscan: str) -> No
         sonar_autoscan,
         (
             "sonar.sources=.",
-            "sonar.tests=extractor/tests,core/tests,static/js/tests",
+            "sonar.tests=extractor/tests,core/tests,tests/js",
             "sonar.python.version=3.14",
         ),
         "SonarCloud Automatic Analysis must use the supported Python version and complete Python/JavaScript test scope.",
@@ -222,15 +222,10 @@ def _load_contract_sources() -> dict[str, str]:
     )
     export_paths = sorted(
         str(path.relative_to(ROOT))
-        for pattern in ("file_*.py", "export_*.py", "documents/file_*.py", "documents/export_*.py")
+        for pattern in ("documents/file_*.py", "documents/export_*.py")
         for path in extractor_dir.glob(pattern)
     )
-    views_dir = extractor_dir / "views"
-    view_paths = {str(path.relative_to(ROOT)) for path in extractor_dir.glob("view_*.py")}
-    if views_dir.is_dir():
-        view_paths |= {str(path.relative_to(ROOT)) for path in views_dir.glob("*.py")}
-    elif (extractor_dir / "views.py").is_file():
-        view_paths.add("extractor/views.py")
+    view_paths = {str(path.relative_to(ROOT)) for path in (extractor_dir / "views").glob("*.py")}
     task_paths = sorted(str(path.relative_to(ROOT)) for path in (extractor_dir / "tasks").glob("*.py"))
     return {
         "settings": _read("core/settings.py"),

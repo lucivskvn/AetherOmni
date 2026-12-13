@@ -46,9 +46,9 @@ from google.genai import types
 
 from extractor import http_utils
 from extractor.llm.llm_pricing import (
-    _record_embedding_spend,
     calculate_gemini_cost,
     calculate_openrouter_cost,
+    record_embedding_spend,
     usage_token_counts,
 )
 from extractor.request_utils import APPLICATION_JSON
@@ -596,7 +596,7 @@ def execute_embed_content_with_fallback(
             try:
                 logger.info("[Embed Gateway] Fetching embeddings using Vertex AI in %s...", region)
                 response = execute_with_backoff(vertex_client.models.embed_content, model=model_name, contents=contents)
-                _record_embedding_spend(model_name, contents)
+                record_embedding_spend(model_name, contents)
                 return response
             except Exception as e:
                 logger.warning("[Embed Gateway] Vertex AI embedding in region %s failed: %s.", region, e)
@@ -611,7 +611,7 @@ def execute_embed_content_with_fallback(
             logger.info("[Embed Gateway] Fetching embeddings using AI Studio fallback...")
             client = genai.Client(api_key=api_key)
             response = execute_with_backoff(client.models.embed_content, model=model_name, contents=contents)
-            _record_embedding_spend(model_name, contents)
+            record_embedding_spend(model_name, contents)
             return response
         except Exception as e:
             logger.warning("[Embed Gateway] AI Studio embedding failed: %s.", e)

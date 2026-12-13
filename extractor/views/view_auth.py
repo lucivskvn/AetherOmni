@@ -153,7 +153,7 @@ def _call_supabase_auth_endpoint(
         headers = {
             "apikey": ctx.key,
             "Content-Type": "application/json",
-            "User-Agent": f"AetherOmni-AuthClient/{getattr(settings, 'APP_VERSION', 'unknown')}",
+            "User-Agent": f"KORDA-AuthClient/{getattr(settings, 'APP_VERSION', 'unknown')}",
         }
         if ctx.captcha_token:
             request_body["gotrue_meta_security"] = {"captcha_token": ctx.captcha_token}

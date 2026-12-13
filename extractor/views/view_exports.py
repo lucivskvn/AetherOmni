@@ -133,9 +133,9 @@ def _release_export_lock(request, token: str | None) -> None:
 SFT_PREVIEW_RATE_LIMIT_MSG = "Preview rate limit reached. Please wait a moment before trying again."
 
 
-def _reserve_export_rate_limit(request) -> bool:
-    """Atomically reserves a 60-second export rate limit for both actor and IP keys.
-    Returns True if reservation succeeded, or False if rate limit is active."""
+def _consume_export_rate_limit(request) -> bool:
+    """Atomically consumes a 60-second export rate-limit slot for both actor and IP keys.
+    Returns True if the slot was acquired, or False if rate limit is active."""
     user_key = f"export_ratelimit_{view_common.get_request_actor_id(request)}"
     ip_key = f"export_ratelimit_{get_client_ip(request)}"
 
@@ -224,7 +224,7 @@ def _run_document_export_post(request: HttpRequest, spec: _ExportSpec) -> HttpRe
         return redirect("dashboard")
 
     try:
-        if not _reserve_export_rate_limit(request):
+        if not _consume_export_rate_limit(request):
             messages.error(request, EXPORT_RATE_LIMIT_MSG)
             return redirect("dashboard")
         export_data = spec.generate(document_ids, user=request.user, actor_id=view_common.get_request_actor_id(request))

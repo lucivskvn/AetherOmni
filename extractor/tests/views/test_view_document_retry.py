@@ -19,10 +19,10 @@ def _doc(status, retry_count=0):
 
 
 class RetryStatusLimitsTests(SimpleTestCase):
-    """_handle_retry_status_limits: in-flight 409, retry cap 400, restart bypass."""
+    """_retry_status_gate: in-flight 409, retry cap 400, restart bypass."""
 
     def _limits(self, status, retry_count=0):
-        return retry_views.DocumentRetryView()._handle_retry_status_limits(_doc(status, retry_count))
+        return retry_views.DocumentRetryView()._retry_status_gate(_doc(status, retry_count))
 
     def test_completed_and_pending_are_restartable(self):
         for status in (DocumentStatus.COMPLETED, DocumentStatus.PENDING):

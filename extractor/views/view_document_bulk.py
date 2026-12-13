@@ -194,7 +194,7 @@ def _handle_bulk_restart(request, document_ids):
     if is_offline():
         from extractor.surreal_db import model_to_dict
 
-        docs = [model_to_dict(d) for d in _get_offline_docs_for_delete(request, document_ids)]
+        docs = [model_to_dict(d) for d in _get_offline_docs_for_bulk(request, document_ids)]
     else:
         clean_ids = [view_common.extract_clean_doc_uuid(i) for i in document_ids if i]
         docs = surreal_db.get_documents(clean_ids)
@@ -282,7 +282,7 @@ def _delete_single_document(doc, path_ref_counts, request, default_storage, skip
         document_teardown.broadcast_document_deleted(doc_uuid, owner_id=view_common.doc_owner_id(doc))
 
 
-def _get_offline_docs_for_delete(request, document_ids):
+def _get_offline_docs_for_bulk(request, document_ids):
 
     from extractor.models import SourceDocument
 
@@ -297,7 +297,7 @@ def _get_offline_docs_for_delete(request, document_ids):
     return list(qs)
 
 
-def _get_surreal_docs_for_delete(request, document_ids, users_map=None):
+def _get_surreal_docs_for_bulk(request, document_ids, users_map=None):
     clean_ids = [view_common.extract_clean_doc_uuid(i) for i in document_ids if i]
     raw_docs = surreal_db.get_documents(clean_ids)
     if users_map is None:
@@ -311,11 +311,11 @@ def _get_surreal_docs_for_delete(request, document_ids, users_map=None):
     return docs
 
 
-def _get_docs_for_delete(request, document_ids, users_map=None):
+def _get_docs_for_bulk(request, document_ids, users_map=None):
 
     if is_offline():
-        return _get_offline_docs_for_delete(request, document_ids)
-    return _get_surreal_docs_for_delete(request, document_ids, users_map=users_map)
+        return _get_offline_docs_for_bulk(request, document_ids)
+    return _get_surreal_docs_for_bulk(request, document_ids, users_map=users_map)
 
 
 def _get_path_ref_counts(file_paths):
@@ -331,7 +331,7 @@ def _get_path_ref_counts(file_paths):
 def _handle_bulk_delete(request, document_ids):
     from django.core.files.storage import default_storage
 
-    docs = _get_docs_for_delete(request, document_ids)
+    docs = _get_docs_for_bulk(request, document_ids)
     file_paths = {_doc_storage_path(doc) for doc in docs}
     file_paths.discard(None)
     path_ref_counts = _get_path_ref_counts(file_paths)

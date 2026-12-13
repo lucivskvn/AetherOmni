@@ -557,8 +557,8 @@ class ViewsExceptionPathsTestCase(TestCase):
         self.assertIn("being processed", data.get("error", "").lower())
 
     def test_bulk_delete_with_uuid_strings_offline(self):
-        """Verify bulk delete and _get_docs_for_delete handle string UUIDs in offline mode."""
-        from extractor.views.view_document_bulk import _get_docs_for_delete
+        """Verify bulk delete and _get_docs_for_bulk handle string UUIDs in offline mode."""
+        from extractor.views.view_document_bulk import _get_docs_for_bulk
 
         user = User.objects.create_user(username="bulk_del_tester", password="Password123!")
         doc = SourceDocument.objects.create(
@@ -572,7 +572,7 @@ class ViewsExceptionPathsTestCase(TestCase):
         request.user = user
 
         with self.settings(SURREALDB_OFFLINE=True):
-            resolved = _get_docs_for_delete(request, [str(doc.uuid)])
+            resolved = _get_docs_for_bulk(request, [str(doc.uuid)])
             self.assertEqual(len(resolved), 1)
             self.assertEqual(resolved[0].id, doc.id)
 

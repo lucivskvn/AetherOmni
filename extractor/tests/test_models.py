@@ -88,7 +88,7 @@ class MonthlySpendLogTestCase(TestCase):
             patch("extractor.surreal_db.delete_document"),
             patch("extractor.surreal_db.delete_rag_cache_for_document"),
             patch("extractor.surreal_db.kv_cache_delete_pattern"),
-            patch("extractor.models._delete_orphaned_document_blob"),
+            patch("extractor.models.delete_orphaned_document_blob"),
         ):
             document.delete()
 
@@ -103,7 +103,7 @@ class MonthlySpendLogTestCase(TestCase):
             cost_usd=Decimal("1.250000"),
         )
 
-        with patch("extractor.models._delete_orphaned_document_blob"):
+        with patch("extractor.models.delete_orphaned_document_blob"):
             document.delete()
 
         add_cost.assert_called_once()

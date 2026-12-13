@@ -200,13 +200,13 @@ def generate_llm_stream_unified(
 from extractor.llm.llm_pricing import (  # noqa: F401
     _estimate_embedding_tokens,
     _parse_openrouter_pricing_response,
-    _record_embedding_spend,
     _soft_match_pricing,
     calculate_embedding_cost,
     calculate_gemini_cost,
     calculate_openrouter_cost,
     fetch_realtime_model_pricing,
     get_cached_realtime_pricing,
+    record_embedding_spend,
     resolve_realtime_pricing,
 )
 from extractor.llm.llm_response_parsing import (  # noqa: F401

@@ -312,7 +312,7 @@ def record_llm_spend(
         logger.warning("%s Failed to record spend: %s", log_tag, exc)
 
 
-def _record_embedding_spend(model_name: str, contents: Any) -> None:
+def record_embedding_spend(model_name: str, contents: Any) -> None:
     """Ledger estimated embedding spend; never breaks the caller."""
 
     try:

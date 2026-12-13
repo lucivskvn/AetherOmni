@@ -78,7 +78,7 @@ class DashboardStats(TypedDict):
     snapshot_capped: bool
 
 
-def _get_unbounded_doc_aggregates(request) -> DocumentAggregatesRecord:
+def get_unbounded_doc_aggregates(request) -> DocumentAggregatesRecord:
     """Spend/token/status aggregates over ALL scoped documents.
 
     The display snapshot is capped for page weight; stats derived from it
@@ -119,7 +119,7 @@ def _get_dashboard_stats(request: HttpRequest, document_limit: int | None = None
     # Unbounded aggregates: the display snapshot may be capped, but spend,
     # tokens, status counts, and pages must reflect every scoped document so
     # the page agrees with the worker budget gate and the status API (AUD-342).
-    agg = _get_unbounded_doc_aggregates(request)
+    agg = get_unbounded_doc_aggregates(request)
 
     # The budget card consumes the same shared snapshot the worker gate and
     # the is_budget_exceeded pre-check use: live + ledger + deleted spend and

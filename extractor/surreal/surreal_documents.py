@@ -140,7 +140,6 @@ def create_document(data: DocumentWritePayload) -> DocumentRecord:
     if is_offline():
         from django.contrib.auth import get_user_model
 
-        from extractor import surreal_db
         from extractor.models import SourceDocument
 
         # Route creation through the shared update mapper so the writable

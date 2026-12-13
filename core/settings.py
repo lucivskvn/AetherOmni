@@ -39,9 +39,9 @@ load_dotenv(os.path.join(BASE_DIR, ".env"))
 # Configure private per-process cache directories. Cloud Run exposes /tmp, but
 # fixed paths there are shared by concurrent processes and are not safe defaults.
 for cache_variable, cache_prefix in (
-    ("HF_HOME", "aetheromni-hf-"),
-    ("XDG_CACHE_HOME", "aetheromni-xdg-"),
-    ("MPLCONFIGDIR", "aetheromni-mpl-"),
+    ("HF_HOME", "korda-hf-"),
+    ("XDG_CACHE_HOME", "korda-xdg-"),
+    ("MPLCONFIGDIR", "korda-mpl-"),
 ):
     os.environ.setdefault(cache_variable, tempfile.mkdtemp(prefix=cache_prefix))
 

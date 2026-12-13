@@ -483,7 +483,7 @@ def flush_cost_to_monthly_log(sender: type[models.Model], instance: SourceDocume
             logger.warning("[MonthlyLog] Failed to flush cost before delete: %s", exc)
 
 
-def _delete_orphaned_document_blob(instance: SourceDocument) -> None:
+def delete_orphaned_document_blob(instance: SourceDocument) -> None:
     """Remove the backing storage object when no surviving document shares its path.
 
     Delegates to ``document_teardown.sweep_orphaned_blob`` so the ORM-delete
@@ -555,4 +555,4 @@ def invalidate_rag_cache_on_delete(sender: type[models.Model], instance: SourceD
     except Exception as exc:
         logger.warning("[Cleanup] Failed to invalidate caches for %s: %s", instance.uuid, exc)
     if surreal_deleted:
-        _delete_orphaned_document_blob(instance)
+        delete_orphaned_document_blob(instance)

@@ -38,8 +38,8 @@ from extractor.tasks.stage_results import Stage1Result
 logger = logging.getLogger(__name__)
 
 
-def _count_page_markers(working_path, chunk_size, overlap, pages_pattern) -> int:
-    pages_count = 0
+def _iter_overlapping_chunks(working_path, chunk_size, overlap):
+    """Yield overlapping binary read windows without loading the file whole."""
     with open(working_path, "rb") as f:
         buffer = b""
         while True:
@@ -47,11 +47,14 @@ def _count_page_markers(working_path, chunk_size, overlap, pages_pattern) -> int
             if not chunk:
                 break
             content = buffer + chunk
-            pages_count += len(pages_pattern.findall(content))
-            if len(content) > overlap:
-                buffer = content[-overlap:]
-            else:
-                buffer = content
+            yield content
+            buffer = content[-overlap:] if len(content) > overlap else content
+
+
+def _count_page_markers(working_path, chunk_size, overlap, pages_pattern) -> int:
+    pages_count = 0
+    for content in _iter_overlapping_chunks(working_path, chunk_size, overlap):
+        pages_count += len(pages_pattern.findall(content))
     return pages_count
 
 
@@ -96,17 +99,10 @@ def _find_pages_count_in_chunk(content: bytes) -> int | None:
 
 
 def _read_pages_root_count(working_path, chunk_size, overlap) -> int:
-    with open(working_path, "rb") as f:
-        buffer = b""
-        while True:
-            chunk = f.read(chunk_size)
-            if not chunk:
-                break
-            content = buffer + chunk
-            count = _find_pages_count_in_chunk(content)
-            if count is not None:
-                return count
-            buffer = content[-overlap:] if len(content) > overlap else content
+    for content in _iter_overlapping_chunks(working_path, chunk_size, overlap):
+        count = _find_pages_count_in_chunk(content)
+        if count is not None:
+            return count
     return 1
 
 
