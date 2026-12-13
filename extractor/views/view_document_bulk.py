@@ -18,7 +18,6 @@
 from __future__ import annotations
 
 import logging
-import uuid
 from typing import Any
 
 from django.contrib import messages
@@ -285,23 +284,10 @@ def _get_offline_docs_for_delete(request, document_ids):
 
     from extractor.models import SourceDocument
 
-    int_ids = []
-    uuid_strs = []
-    for item in document_ids:
-        try:
-            int_ids.append(int(item))
-            continue
-        except ValueError, TypeError:
-            pass
-        clean_str = view_common.extract_clean_doc_uuid(item)
-        if not clean_str:
-            continue
-        # Invalid UUID strings make the ORM raise ValidationError for the
-        # whole IN clause — one bad selection must not 500 the bulk action.
-        try:
-            uuid_strs.append(str(uuid.UUID(clean_str)))
-        except ValueError, TypeError, AttributeError:
-            continue
+    # Invalid UUID strings make the ORM raise ValidationError for the whole
+    # IN clause — split_document_ids drops them so one bad selection cannot
+    # 500 the bulk action.
+    uuid_strs, int_ids, _unparsed = view_common.split_document_ids(document_ids)
 
     qs = SourceDocument.objects.filter(Q(id__in=int_ids) | Q(uuid__in=uuid_strs))
     if not is_staff_or_admin(request.user):

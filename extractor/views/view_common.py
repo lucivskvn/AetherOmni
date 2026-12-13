@@ -42,6 +42,7 @@ from extractor.documents.document_projection import (  # noqa: F401
     get_offline_surreal_doc,
     parse_user_query_ids,
     render_sanitized_markdown,
+    split_document_ids,
     wrap_surreal_doc,
 )
 from extractor.request_utils import APPLICATION_JSON, get_client_ip

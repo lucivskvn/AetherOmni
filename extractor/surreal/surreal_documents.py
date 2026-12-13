@@ -35,6 +35,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, TypeVar, cast
 
+from extractor.documents.document_projection import split_document_ids
 from extractor.documents.document_record import DocumentAggregatesRecord, DocumentRecord
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline
@@ -93,6 +94,11 @@ VALID_DOCUMENT_FIELDS = {
 }
 
 _DATETIME_FIELDS = frozenset({"created_at", "updated_at", "expires_at"})
+
+# Writable fieldset shared by the status-guarded conditional update on both
+# backends (offline ORM leg and Surreal UPDATE leg must accept exactly the
+# same keys).
+_CONDITIONAL_UPDATE_FIELDS = frozenset({"status", "retry_count", "error_message", CANCEL_REQUESTED})
 
 _DOC_UUID_CONDITION = "doc_uuid = $doc_uuid"
 
@@ -472,7 +478,7 @@ def _conditional_update_document_offline(
     payload = {
         k: (_offline_clear_value(k) if v is CLEAR_FIELD else v)
         for k, v in data.items()
-        if k in {"status", "retry_count", "error_message", CANCEL_REQUESTED} and v is not None
+        if k in _CONDITIONAL_UPDATE_FIELDS and v is not None
     }
     if not payload:
         return None
@@ -498,8 +504,7 @@ def _conditional_update_document_surreal(
     """SurrealDB counterpart: UPDATE ... WHERE status still in the allowed set."""
     from extractor import surreal_db
 
-    VALID_FIELDS = {"status", "retry_count", "error_message", CANCEL_REQUESTED}
-    payload = {k: v for k, v in data.items() if k in VALID_FIELDS and v is not None}
+    payload = {k: v for k, v in data.items() if k in _CONDITIONAL_UPDATE_FIELDS and v is not None}
     if not payload:
         return None
 
@@ -748,28 +753,6 @@ def get_document(doc_uuid: str) -> DocumentRecord | None:
     return cast(DocumentRecord, rows[0]) if rows else None
 
 
-def _split_offline_document_ids(clean_uuids: list[str]) -> tuple[list[int], list[str]]:
-    """Split lookup keys into integer PKs and valid UUID strings.
-
-    Invalid UUID strings make the ORM raise ValidationError for the whole
-    IN clause — one bad entry must not drop the rest of the batch.
-    """
-    int_ids: list[int] = []
-    uuid_strs: list[str] = []
-    for item in clean_uuids:
-        try:
-            int_ids.append(int(item))
-            continue
-        except ValueError, TypeError:
-            pass
-        try:
-            uuid.UUID(str(item))
-        except ValueError, TypeError, AttributeError:
-            continue
-        uuid_strs.append(str(item))
-    return int_ids, uuid_strs
-
-
 def get_documents(doc_uuids: list[str]) -> list[DocumentRecord]:
     """Retrieve multiple document records by a list of UUIDs."""
     from extractor import surreal_db
@@ -794,7 +777,7 @@ def get_documents(doc_uuids: list[str]) -> list[DocumentRecord]:
 
         from extractor.models import SourceDocument
 
-        int_ids, uuid_strs = _split_offline_document_ids(clean_uuids)
+        uuid_strs, int_ids, _unparsed = split_document_ids(clean_uuids)
         try:
             docs = SourceDocument.objects.filter(Q(id__in=int_ids) | Q(uuid__in=uuid_strs))
             return [surreal_db.model_to_dict(doc) for doc in docs]
@@ -824,42 +807,18 @@ def list_documents(user_id: str | None = None, limit: int | None = None) -> list
             qs = qs[: max(1, int(limit))]
         return [surreal_db.model_to_dict(doc) for doc in qs]
 
+    scope = ""
+    params: dict[str, Any] = {}
     if user_id is not None:
-        if limit is not None:
-            return cast(
-                list[DocumentRecord],
-                surreal_db.first_result(
-                    surreal_db.run(
-                        f"SELECT * FROM documents WHERE {surreal_document_visibility_clause()} "  # nosec B608 # noqa: S608 -- static scope clause; values bound
-                        "ORDER BY created_at DESC LIMIT $limit;",
-                        {"user_id": str(user_id), "limit": max(1, int(limit))},
-                    )
-                ),
-            )
-        return cast(
-            list[DocumentRecord],
-            surreal_db.first_result(
-                surreal_db.run(
-                    f"SELECT * FROM documents WHERE {surreal_document_visibility_clause()} "  # nosec B608 # noqa: S608 -- static scope clause; values bound
-                    "ORDER BY created_at DESC;",
-                    {"user_id": str(user_id)},
-                )
-            ),
-        )
+        scope = f"WHERE {surreal_document_visibility_clause()} "  # nosec B608
+        params["user_id"] = str(user_id)
+    sql = f"SELECT * FROM documents {scope}ORDER BY created_at DESC"  # nosec B608 # noqa: S608 -- static scope clause; values bound
     if limit is not None:
-        return cast(
-            list[DocumentRecord],
-            surreal_db.first_result(
-                surreal_db.run(
-                    "SELECT * FROM documents ORDER BY created_at DESC LIMIT $limit;",
-                    {"limit": max(1, int(limit))},
-                )
-            ),
-        )
-    return cast(
-        list[DocumentRecord],
-        surreal_db.first_result(surreal_db.run("SELECT * FROM documents ORDER BY created_at DESC;")),
-    )
+        sql += " LIMIT $limit;"
+        params["limit"] = max(1, int(limit))
+    else:
+        sql += ";"
+    return cast(list[DocumentRecord], surreal_db.first_result(surreal_db.run(sql, params)))
 
 
 # Fields rendered by the dashboard/status snapshot views. Excludes the heavy

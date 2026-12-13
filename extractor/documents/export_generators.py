@@ -30,7 +30,6 @@ import logging
 import os
 import sqlite3
 import tempfile
-import uuid
 import zipfile
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -211,18 +210,12 @@ def _get_offline_docs(document_ids, user):
 
     from django.db.models import Q
 
+    from extractor.documents.document_projection import split_document_ids
     from extractor.models import DocumentStatus, SourceDocument
 
-    int_ids = []
-    uuid_strs = []
-    for item in document_ids:
-        try:
-            int_ids.append(int(item))
-        except ValueError, TypeError:
-            try:
-                uuid_strs.append(str(uuid.UUID(str(item))))
-            except ValueError, TypeError, AttributeError:
-                continue
+    # Invalid UUID strings are dropped by the splitter — one bad id must not
+    # raise ValidationError for the whole uuid__in IN clause.
+    uuid_strs, int_ids, _unparsed = split_document_ids(document_ids)
 
     docs = SourceDocument.objects.filter(Q(id__in=int_ids) | Q(uuid__in=uuid_strs), status=DocumentStatus.COMPLETED)
     if user and not is_staff_or_admin(user):

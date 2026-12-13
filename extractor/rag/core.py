@@ -33,6 +33,7 @@ import uuid
 from collections.abc import Iterator
 from typing import Any, Literal, TypedDict, cast
 
+from extractor.documents.document_projection import split_document_ids
 from extractor.documents.document_record import ChunkSearchRecord, DocumentMetadataRecord
 from extractor.llm.llm_gateway import (
     generate_llm_content_unified,
@@ -585,22 +586,14 @@ def _get_offline_uuids(user, document_ids) -> list[str] | None:
 
 
 def _resolve_doc_id_inputs(document_ids) -> tuple[list[str], list[int]]:
-    """Partition input document IDs into valid UUID strings and integers."""
+    """Partition input document IDs into valid UUID strings and integers.
 
-    str_uuids: list[str] = []
-    int_ids: list[int] = []
-    for item in document_ids:
-        if not item:
-            continue
-        item_str = str(item).strip()
-        try:
-            str_uuids.append(str(uuid.UUID(item_str)))
-        except ValueError, TypeError, AttributeError:
-            try:
-                int_ids.append(int(item_str))
-            except ValueError, TypeError:
-                str_uuids.append(item_str)
-    return str_uuids, int_ids
+    Unparseable candidates are retained alongside the UUID strings: the RAG
+    id filter is a membership check where non-matching entries are harmless,
+    unlike ``uuid__in`` ORM lookups which reject invalid UUIDs outright.
+    """
+    uuid_strs, int_ids, unparsed = split_document_ids(document_ids)
+    return uuid_strs + unparsed, int_ids
 
 
 def _resolve_allowed_uuids_filter(document_ids) -> list[str]:

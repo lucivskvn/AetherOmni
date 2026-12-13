@@ -30,6 +30,7 @@ enrichment fields.
 from __future__ import annotations
 
 import logging
+import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -65,6 +66,41 @@ def extract_clean_doc_uuid(doc_or_id: Any) -> str:
     if ":" in raw:
         raw = raw.split(":", 1)[1]
     return raw.strip()
+
+
+def split_document_ids(items: Iterable[Any]) -> tuple[list[str], list[int], list[str]]:
+    """Partition document-id candidates into ``(uuid_strs, int_ids, unparsed)``.
+
+    Each candidate is normalized via :func:`extract_clean_doc_uuid` (strip +
+    ``table:`` prefix removal). UUID-parseable values land in ``uuid_strs``
+    normalized; integer-lookalikes land in ``int_ids``; everything else is
+    returned in ``unparsed`` so callers can keep or drop it. UUIDs are tried
+    before ints so 32-digit hex strings keep their uuid interpretation.
+    Callers feeding ``uuid__in`` ORM filters must drop ``unparsed`` —
+    invalid UUID strings raise ``ValidationError`` for the whole ``IN``
+    clause.
+    """
+    uuid_strs: list[str] = []
+    int_ids: list[int] = []
+    unparsed: list[str] = []
+    for item in items:
+        if item is None:
+            continue
+        text = extract_clean_doc_uuid(item)
+        if not text:
+            continue
+        try:
+            uuid_strs.append(str(uuid.UUID(text)))
+            continue
+        except ValueError, TypeError, AttributeError:
+            pass
+        try:
+            int_ids.append(int(text))
+            continue
+        except ValueError, TypeError:
+            pass
+        unparsed.append(text)
+    return uuid_strs, int_ids, unparsed
 
 
 def parse_user_query_ids(needed_ids: set[str], pk_field: Any) -> list[Any]:

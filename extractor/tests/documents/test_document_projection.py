@@ -1,5 +1,6 @@
 """Direct tests for extractor.documents.document_projection pure helpers."""
 
+import uuid
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -34,6 +35,35 @@ class ExtractCleanDocUuidTests(SimpleTestCase):
 
     def test_plain_string_passthrough(self):
         self.assertEqual(document_projection.extract_clean_doc_uuid("  plain-id  "), "plain-id")
+
+
+class SplitDocumentIdsTests(SimpleTestCase):
+    def test_partitions_uuids_ints_and_unparsed(self):
+        uuid_strs, int_ids, unparsed = document_projection.split_document_ids(
+            ["550e8400-e29b-41d4-a716-446655440000", "  documents:42 ", "not-an-id", None, ""]
+        )
+        self.assertEqual(uuid_strs, ["550e8400-e29b-41d4-a716-446655440000"])
+        self.assertEqual(int_ids, [42])
+        self.assertEqual(unparsed, ["not-an-id"])
+
+    def test_normalizes_uuid_forms(self):
+        uuid_strs, _, _ = document_projection.split_document_ids(["550E8400E29B41D4A716446655440000"])
+        self.assertEqual(uuid_strs, ["550e8400-e29b-41d4-a716-446655440000"])
+
+    def test_32_digit_hex_stays_uuid_not_int(self):
+        # A 32-digit all-numeric string is a valid uuid hex form; uuid wins
+        # over the int interpretation so doc_uuid lookups still match.
+        hex32 = "1" * 32
+        uuid_strs, int_ids, _ = document_projection.split_document_ids([hex32])
+        self.assertEqual(uuid_strs, [str(uuid.UUID(hex32))])
+        self.assertEqual(int_ids, [])
+
+    def test_objects_and_dicts_resolve_like_extract_clean_doc_uuid(self):
+        uuid_strs, int_ids, _ = document_projection.split_document_ids(
+            [SimpleNamespace(doc_uuid="550e8400-e29b-41d4-a716-446655440000"), {"id": "7"}]
+        )
+        self.assertEqual(len(uuid_strs), 1)
+        self.assertEqual(int_ids, [7])
 
 
 class ParseUserQueryIdsTests(SimpleTestCase):
