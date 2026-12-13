@@ -96,20 +96,20 @@ class InitRefinementClientTests(SimpleTestCase):
     def test_returns_vertex_client(self, mock_vertex):
         vertex = MagicMock()
         mock_vertex.return_value = vertex
-        self.assertIs(pipeline._init_refinement_client(), vertex)
+        self.assertIs(pipeline.init_refinement_client(), vertex)
 
     @override_settings(GEMINI_API_KEY="")
     @patch("extractor.llm.llm_gateway.get_vertex_client", return_value=None)
     def test_raises_when_unavailable(self, _mock_vertex):
         with self.assertRaises(ValueError):
-            pipeline._init_refinement_client()
+            pipeline.init_refinement_client()
 
     @override_settings(GEMINI_API_KEY="test-key")
     @patch("extractor.llm.llm_stages_pipeline.genai.Client")
     @patch("extractor.llm.llm_gateway.get_vertex_client")
     def test_api_key_client_preferred_offline(self, mock_vertex, mock_genai):
         mock_genai.return_value = MagicMock()
-        self.assertIs(pipeline._init_refinement_client(), mock_genai.return_value)
+        self.assertIs(pipeline.init_refinement_client(), mock_genai.return_value)
         mock_vertex.assert_not_called()
 
 
@@ -245,7 +245,7 @@ class RunStage1MultimodalOcrTests(SimpleTestCase):
 
     @patch("extractor.llm.llm_stages_pipeline._run_ocr_vertex")
     @patch("extractor.llm.llm_stages_pipeline._init_ocr_client")
-    @patch("extractor.llm.llm_gateway._resolve_model_name", side_effect=lambda m: m)
+    @patch("extractor.llm.llm_gateway.resolve_model_name", side_effect=lambda m: m)
     def test_vertex_direct_path_returns_token_accounting(self, _mock_resolve, mock_init, mock_vertex_ocr):
         client = MagicMock()
         mock_init.return_value = (client, True)
@@ -261,7 +261,7 @@ class RunStage1MultimodalOcrTests(SimpleTestCase):
 
     @patch("extractor.llm.llm_stages_pipeline._run_ocr_with_upload")
     @patch("extractor.llm.llm_stages_pipeline._init_ocr_client")
-    @patch("extractor.llm.llm_gateway._resolve_model_name", side_effect=lambda m: m)
+    @patch("extractor.llm.llm_gateway.resolve_model_name", side_effect=lambda m: m)
     def test_studio_upload_path_and_empty_text_warning(self, _mock_resolve, mock_init, mock_upload):
         mock_init.return_value = (MagicMock(), False)
         mock_upload.return_value = (_response(""), "gemini-2.5-flash-lite")
@@ -271,7 +271,7 @@ class RunStage1MultimodalOcrTests(SimpleTestCase):
 
     @patch("extractor.llm.llm_stages_pipeline._run_ocr_vertex")
     @patch("extractor.llm.llm_stages_pipeline._init_ocr_client")
-    @patch("extractor.llm.llm_gateway._resolve_model_name", side_effect=lambda m: m)
+    @patch("extractor.llm.llm_gateway.resolve_model_name", side_effect=lambda m: m)
     def test_video_extension_selects_transcription_prompt(self, _mock_resolve, mock_init, mock_vertex_ocr):
         mock_init.return_value = (MagicMock(), True)
         mock_vertex_ocr.return_value = (_response("transcript"), "model")
@@ -282,7 +282,7 @@ class RunStage1MultimodalOcrTests(SimpleTestCase):
 
     @patch("extractor.llm.llm_stages_pipeline._run_ocr_vertex")
     @patch("extractor.llm.llm_stages_pipeline._init_ocr_client")
-    @patch("extractor.llm.llm_gateway._resolve_model_name", return_value="auto")
+    @patch("extractor.llm.llm_gateway.resolve_model_name", return_value="auto")
     def test_auto_model_resolves_to_flash_lite(self, _mock_resolve, mock_init, mock_vertex_ocr):
         mock_init.return_value = (MagicMock(), True)
         mock_vertex_ocr.return_value = (_response("md"), "gemini-2.5-flash-lite")
@@ -293,8 +293,8 @@ class RunStage1MultimodalOcrTests(SimpleTestCase):
 class RunStage2EditorialRefinementTests(SimpleTestCase):
     @patch("extractor.llm.llm_stages_pipeline.parse_refinement_output")
     @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
-    @patch("extractor.llm.llm_stages._init_refinement_client")
-    @patch("extractor.llm.llm_gateway._resolve_model_name", side_effect=lambda m: m)
+    @patch("extractor.llm.llm_stages.init_refinement_client")
+    @patch("extractor.llm.llm_gateway.resolve_model_name", side_effect=lambda m: m)
     def test_returns_parsed_front_matter_and_qa(self, _mock_resolve, mock_init, mock_fallback, mock_parse):
         client = MagicMock()
         mock_init.return_value = client
@@ -317,8 +317,8 @@ class RunStage2EditorialRefinementTests(SimpleTestCase):
 
     @patch("extractor.llm.llm_stages_pipeline.parse_refinement_output")
     @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
-    @patch("extractor.llm.llm_stages._init_refinement_client")
-    @patch("extractor.llm.llm_gateway._resolve_model_name", return_value="auto")
+    @patch("extractor.llm.llm_stages.init_refinement_client")
+    @patch("extractor.llm.llm_gateway.resolve_model_name", return_value="auto")
     def test_auto_model_resolves_to_flash(self, _mock_resolve, mock_init, mock_fallback, mock_parse):
         mock_init.return_value = MagicMock()
         mock_fallback.return_value = (_response("out"), "gemini-2.5-flash")

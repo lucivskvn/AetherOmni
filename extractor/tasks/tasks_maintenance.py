@@ -460,10 +460,10 @@ def store_user_memory_task(payload: TaskPayload) -> None:
         return
 
     from extractor import surreal_db
-    from extractor.llm.llm_gateway import _resolve_model_name
+    from extractor.llm.llm_gateway import resolve_model_name
     from extractor.llm.llm_stages import (
-        _init_refinement_client,
         execute_generate_content_with_fallback,
+        init_refinement_client,
     )
     from extractor.rag.rag_embeddings import generate_surreal_embeddings
 
@@ -488,10 +488,10 @@ def store_user_memory_task(payload: TaskPayload) -> None:
         "Distilled Preference (or 'NONE'):"
     )
 
-    client = _init_refinement_client()
+    client = init_refinement_client()
     from extractor.llm.llm_gateway import MODEL_GEMINI_FLASH_LITE
 
-    model = _resolve_model_name(MODEL_GEMINI_FLASH_LITE)
+    model = resolve_model_name(MODEL_GEMINI_FLASH_LITE)
 
     try:
         response, model_used = execute_generate_content_with_fallback(client, model, contents=[distill_prompt])

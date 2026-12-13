@@ -152,7 +152,7 @@ def run_stage1_multimodal_ocr(file_path: str, model_name: str = _llm.MODEL_GEMIN
     cost-optimized batch ingestion.
     If Gemini API Key is missing or rate-limited/exhausted, falls back to Vertex AI inline bytes.
     """
-    model_name = _llm._resolve_model_name(model_name)
+    model_name = _llm.resolve_model_name(model_name)
     if model_name == "auto":
         model_name = _llm.MODEL_GEMINI_FLASH_LITE
 
@@ -209,7 +209,7 @@ def run_stage1_multimodal_ocr(file_path: str, model_name: str = _llm.MODEL_GEMIN
     return OcrResult(raw_markdown=raw_markdown, input_tokens=input_toks, output_tokens=output_toks, cost_usd=cost)
 
 
-def _init_refinement_client() -> Any:
+def init_refinement_client() -> Any:
     return _init_llm_client("Refinement Pass 2")[0]
 
 
@@ -221,11 +221,11 @@ def run_stage2_editorial_refinement(raw_markdown: str, model_name: str = _llm.MO
     """
     from extractor.llm import llm_stages
 
-    model_name = _llm._resolve_model_name(model_name)
+    model_name = _llm.resolve_model_name(model_name)
     if model_name == "auto":
         model_name = _llm.MODEL_GEMINI_FLASH
 
-    client = llm_stages._init_refinement_client()
+    client = llm_stages.init_refinement_client()
 
     refinement_prompt = """
     You are a Digital Preservation Librarian and Archival Scholar.

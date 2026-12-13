@@ -99,7 +99,7 @@ def generate_llm_content_unified(
     if system_instruction:
         system_instruction = unicodedata.normalize("NFC", system_instruction)
 
-    model_name = _routing._resolve_model_name(model_name)
+    model_name = _routing.resolve_model_name(model_name)
     openrouter_api_key = _transport._get_openrouter_api_key()
 
     final_model, use_openrouter = _routing._determine_api_routing(model_name, bool(files), openrouter_api_key)
@@ -161,7 +161,7 @@ def generate_llm_stream_unified(
     if system_instruction:
         system_instruction = unicodedata.normalize("NFC", system_instruction)
 
-    model_name = _routing._resolve_model_name(model_name)
+    model_name = _routing.resolve_model_name(model_name)
     openrouter_api_key = _transport._get_openrouter_api_key()
     final_model, use_openrouter = _routing._determine_api_routing(model_name, False, openrouter_api_key)
 
@@ -222,8 +222,8 @@ from extractor.llm.llm_response_parsing import (  # noqa: F401
 from extractor.llm.llm_routing import (  # noqa: F401
     KNOWN_GEMINI_MODELS,
     _determine_api_routing,
-    _resolve_model_name,
     get_cheapest_regional_gemini_model,
+    resolve_model_name,
 )
 from extractor.llm.llm_transport import (  # noqa: F401
     _CASCADE_MESSAGE_TERMS,

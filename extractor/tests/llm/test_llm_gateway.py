@@ -332,7 +332,7 @@ class LLMGatewayTestCase(TestCase):
     @patch("extractor.models.MonthlySpendLog.add_cost")
     @patch("extractor.llm.llm_transport._stream_gemini_direct")
     @patch("extractor.llm.llm_routing._determine_api_routing", return_value=("gemini-2.5-flash", False))
-    @patch("extractor.llm.llm_routing._resolve_model_name", return_value="gemini-2.5-flash")
+    @patch("extractor.llm.llm_routing.resolve_model_name", return_value="gemini-2.5-flash")
     @patch("extractor.llm.llm_transport._get_openrouter_api_key", return_value="")
     def test_stream_unified_records_provider_usage_spend(
         self, mock_or_key, mock_resolve, mock_routing, mock_stream, mock_add_cost
@@ -365,7 +365,7 @@ class LLMGatewayTestCase(TestCase):
     @patch("extractor.models.MonthlySpendLog.add_cost")
     @patch("extractor.llm.llm_transport._stream_gemini_direct")
     @patch("extractor.llm.llm_routing._determine_api_routing", return_value=("gemini-2.5-flash", False))
-    @patch("extractor.llm.llm_routing._resolve_model_name", return_value="gemini-2.5-flash")
+    @patch("extractor.llm.llm_routing.resolve_model_name", return_value="gemini-2.5-flash")
     @patch("extractor.llm.llm_transport._get_openrouter_api_key", return_value="")
     def test_stream_unified_skips_spend_when_no_usage_metadata(
         self, mock_or_key, mock_resolve, mock_routing, mock_stream, mock_add_cost

@@ -116,7 +116,7 @@ def get_cheapest_regional_gemini_model(region: str | None = None, is_vision: boo
     return selected_model
 
 
-def _resolve_model_name(model_name: str | None) -> str:
+def resolve_model_name(model_name: str | None) -> str:
     from extractor.models import SystemSettings
 
     if not model_name:

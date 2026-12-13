@@ -970,7 +970,7 @@ class DurableDeliveryTests(SimpleTestCase):
             self.assertTrue(_reap_single_stale_doc(plain))
         self.assertEqual(mock_update.call_args[1]["allowed_pending_operations"], [""])
 
-    @patch("extractor.llm.llm_stages._init_refinement_client")
+    @patch("extractor.llm.llm_stages.init_refinement_client")
     @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
     @patch("extractor.rag.rag_embeddings.generate_surreal_embeddings")
     @patch("extractor.surreal_db.add_user_memory")
@@ -993,7 +993,7 @@ class DurableDeliveryTests(SimpleTestCase):
         self.assertEqual(called_args[1], MODEL_GEMINI_FLASH_LITE)
 
     @patch("extractor.tasks.tasks_maintenance._record_memory_distill_spend")
-    @patch("extractor.llm.llm_stages._init_refinement_client")
+    @patch("extractor.llm.llm_stages.init_refinement_client")
     @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
     @patch("extractor.rag.rag_embeddings.generate_surreal_embeddings")
     @patch("extractor.surreal_db.add_user_memory")
@@ -1016,7 +1016,7 @@ class DurableDeliveryTests(SimpleTestCase):
         mock_add_memory.assert_not_called()
 
     @patch("extractor.tasks.tasks_maintenance._record_memory_distill_spend")
-    @patch("extractor.llm.llm_stages._init_refinement_client")
+    @patch("extractor.llm.llm_stages.init_refinement_client")
     @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
     @patch("extractor.rag.rag_embeddings.generate_surreal_embeddings")
     @patch("extractor.surreal_db.add_user_memory")
@@ -1038,7 +1038,7 @@ class DurableDeliveryTests(SimpleTestCase):
         mock_add_memory.assert_not_called()
 
     @patch("extractor.tasks.tasks_maintenance._record_memory_distill_spend")
-    @patch("extractor.llm.llm_stages._init_refinement_client")
+    @patch("extractor.llm.llm_stages.init_refinement_client")
     @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
     @patch("extractor.rag.rag_embeddings.generate_surreal_embeddings")
     @patch("extractor.surreal_db.add_user_memory")

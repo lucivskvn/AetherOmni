@@ -204,7 +204,7 @@ def execute_generate_content_with_fallback(
     attempts Vertex AI fallback.
     Returns a tuple of (response_object, actual_model_used).
     """
-    model_name = _llm._resolve_model_name(model_name)
+    model_name = _llm.resolve_model_name(model_name)
     if model_name == "auto":
         model_name = _llm.MODEL_GEMINI_FLASH
 
@@ -247,8 +247,8 @@ from extractor.llm.llm_stages_anchors import (  # noqa: F401
     generate_query_embedding,
 )
 from extractor.llm.llm_stages_pipeline import (  # noqa: F401
-    _init_refinement_client,
     get_ocr_vertex_client,
+    init_refinement_client,
     run_stage1_multimodal_ocr,
     run_stage2_editorial_refinement,
 )
