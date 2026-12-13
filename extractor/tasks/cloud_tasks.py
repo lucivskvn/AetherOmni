@@ -55,6 +55,7 @@ from extractor.task_state import (
 )
 
 if TYPE_CHECKING:
+    from extractor.documents.document_projection import DocumentView
     from extractor.models import SourceDocument
 
 logger = logging.getLogger(__name__)
@@ -113,14 +114,14 @@ def enqueue(task_name: str, payload: TaskPayload, *, countdown: int = 0) -> None
 
 
 def enqueue_document_task(
-    task_name: str, doc: DocumentRecord | SourceDocument, doc_uuid: str, *, countdown: int = 0
+    task_name: str, doc: DocumentRecord | SourceDocument | DocumentView, doc_uuid: str, *, countdown: int = 0
 ) -> None:
     """Enqueue a document pipeline task with the backend-appropriate payload key.
 
     Offline mode keys deliveries by the Django row id (``doc["id"]`` on a
-    ``DocumentRecord`` or ``doc.id`` on a ``SourceDocument``); SurrealDB mode
-    keys them by document uuid. Centralizing the branch keeps the offline
-    flag out of view/task call sites.
+    ``DocumentRecord`` or ``doc.id`` on a ``SourceDocument``/``DocumentView``);
+    SurrealDB mode keys them by document uuid. Centralizing the branch keeps
+    the offline flag out of view/task call sites.
     """
     if is_offline():
         doc_id = doc.get("id") if isinstance(doc, dict) else getattr(doc, "id", None)

@@ -31,9 +31,9 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 from django.core.exceptions import ValidationError
@@ -82,7 +82,60 @@ def parse_user_query_ids(needed_ids: set[str], pk_field: Any) -> list[Any]:
     return query_ids
 
 
-def build_users_map(user_ids: Iterable[Any] | None = None, fallback_user: Any = None) -> dict[str, Any]:
+@dataclass(frozen=True)
+class DocumentView:
+    """Read-model projection of a ``documents`` row for view/template consumers.
+
+    Mirrors the ``SourceDocument`` attribute surface that views, exports, and
+    templates consume, so the synthetic SurrealDB projection fails statically
+    on a missing field instead of rendering a blank at template time. Fields
+    the builder coerces carry concrete types; raw passthrough fields stay
+    ``Any`` because ``DocumentRecord`` values are untyped at the storage
+    boundary.
+    """
+
+    doc_uuid: Any = None
+    id: Any = None
+    uuid: Any = None
+    uploaded_by_id: str | None = None
+    is_public: bool = False
+    file: Any = None
+    file_hash: Any = None
+    original_filename: Any = None
+    title: Any = None
+    author: Any = None
+    language: Any = None
+    document_type: Any = None
+    status: Any = None
+    cost_usd: Decimal = Decimal("0")
+    page_count: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    raw_markdown: Any = None
+    refined_markdown: Any = None
+    yaml_metadata: Any = None
+    qa_dataset: Any = None
+    semantic_signature: Any = None
+    publisher: str = ""
+    publication_year: str = ""
+    license_type: str = ""
+    doi: str = ""
+    error_message: Any = None
+    retry_count: int = 0
+    expires_at: datetime | None = None
+    created_at: datetime = datetime(1970, 1, 1, tzinfo=UTC)
+    updated_at: datetime = datetime(1970, 1, 1, tzinfo=UTC)
+    uploaded_by: Any = None
+
+    def get_status_display(self) -> str:
+        """Status label matching ``SourceDocument.get_status_display``."""
+        from extractor.models import SourceDocument
+
+        choices = dict(SourceDocument.STATUS_CHOICES)
+        return str(choices.get(self.status, str(self.status or "").title()))
+
+
+def build_users_map(user_ids: Iterable[Any], fallback_user: Any = None) -> dict[str, Any]:
     """
     Build a mapping of {str(user_id): user_obj} targeting only requested user_ids
     instead of bulk-loading all users in the database.
@@ -132,53 +185,50 @@ def _coerce_retry_count(value: Any) -> int:
     return value
 
 
-def build_synthetic_surreal_doc(raw_doc: DocumentRecord, users_map: dict[str, Any] | None = None) -> SimpleNamespace:
-    from extractor.models import SourceDocument
-
-    doc_obj = SimpleNamespace()
+def build_synthetic_surreal_doc(raw_doc: DocumentRecord, users_map: dict[str, Any] | None = None) -> DocumentView:
     doc_uuid = raw_doc.get("doc_uuid") or raw_doc.get("id")
-    doc_obj.id = doc_uuid
-    doc_obj.uuid = doc_uuid
-    doc_obj.doc_uuid = doc_uuid
-    doc_obj.file = raw_doc.get("file")
-    doc_obj.file_hash = raw_doc.get("file_hash")
-    doc_obj.original_filename = raw_doc.get("original_filename")
-    doc_obj.title = raw_doc.get("title")
-    doc_obj.author = raw_doc.get("author")
-    doc_obj.language = raw_doc.get("language")
-    doc_obj.document_type = raw_doc.get("document_type")
-    doc_obj.status = raw_doc.get("status")
-    doc_obj.cost_usd = Decimal(str(raw_doc.get("cost_usd") if raw_doc.get("cost_usd") is not None else 0.0))
-    doc_obj.page_count = raw_doc.get("page_count") if raw_doc.get("page_count") is not None else 0
-    doc_obj.input_tokens = raw_doc.get("input_tokens") if raw_doc.get("input_tokens") is not None else 0
-    doc_obj.output_tokens = raw_doc.get("output_tokens") if raw_doc.get("output_tokens") is not None else 0
-    doc_obj.raw_markdown = raw_doc.get("raw_markdown")
-    doc_obj.refined_markdown = raw_doc.get("refined_markdown")
-    doc_obj.yaml_metadata = raw_doc.get("yaml_metadata")
-    doc_obj.qa_dataset = raw_doc.get("qa_dataset")
-    doc_obj.semantic_signature = raw_doc.get("semantic_signature")
-    doc_obj.publisher = raw_doc.get("publisher") or ""
-    doc_obj.publication_year = str(raw_doc.get("publication_year") or "")
-    doc_obj.license_type = raw_doc.get("license_type") or ""
-    doc_obj.doi = raw_doc.get("doi") or ""
-    doc_obj.error_message = raw_doc.get("error_message")
-    doc_obj.retry_count = _coerce_retry_count(raw_doc.get("retry_count"))
-    doc_obj.is_public = bool(raw_doc.get("is_public"))
+    uid = raw_doc.get("uploaded_by_id")
+    page_count = raw_doc.get("page_count")
+    input_tokens = raw_doc.get("input_tokens")
+    output_tokens = raw_doc.get("output_tokens")
 
     # Missing/corrupt timestamps surface as the epoch sentinel rather than
     # "now" so they cannot be misattributed to the current budget month.
     epoch = datetime(1970, 1, 1, tzinfo=UTC)
-    doc_obj.created_at = parse_datetime(raw_doc.get("created_at")) or epoch
-    doc_obj.updated_at = parse_datetime(raw_doc.get("updated_at")) or epoch
-    doc_obj.expires_at = parse_datetime(raw_doc.get("expires_at")) if raw_doc.get("expires_at") else None
-
-    uid = raw_doc.get("uploaded_by_id")
-    doc_obj.uploaded_by_id = uid
-    doc_obj.uploaded_by = users_map.get(uid) if (users_map and uid in users_map) else None
-
-    status_display_map = dict(SourceDocument.STATUS_CHOICES)
-    doc_obj.get_status_display = lambda: status_display_map.get(doc_obj.status, str(doc_obj.status or "").title())
-    return doc_obj
+    return DocumentView(
+        id=doc_uuid,
+        uuid=doc_uuid,
+        doc_uuid=doc_uuid,
+        file=raw_doc.get("file"),
+        file_hash=raw_doc.get("file_hash"),
+        original_filename=raw_doc.get("original_filename"),
+        title=raw_doc.get("title"),
+        author=raw_doc.get("author"),
+        language=raw_doc.get("language"),
+        document_type=raw_doc.get("document_type"),
+        status=raw_doc.get("status"),
+        cost_usd=Decimal(str(raw_doc.get("cost_usd") if raw_doc.get("cost_usd") is not None else 0.0)),
+        page_count=page_count if page_count is not None else 0,
+        input_tokens=input_tokens if input_tokens is not None else 0,
+        output_tokens=output_tokens if output_tokens is not None else 0,
+        raw_markdown=raw_doc.get("raw_markdown"),
+        refined_markdown=raw_doc.get("refined_markdown"),
+        yaml_metadata=raw_doc.get("yaml_metadata"),
+        qa_dataset=raw_doc.get("qa_dataset"),
+        semantic_signature=raw_doc.get("semantic_signature"),
+        publisher=raw_doc.get("publisher") or "",
+        publication_year=str(raw_doc.get("publication_year") or ""),
+        license_type=raw_doc.get("license_type") or "",
+        doi=raw_doc.get("doi") or "",
+        error_message=raw_doc.get("error_message"),
+        retry_count=_coerce_retry_count(raw_doc.get("retry_count")),
+        is_public=bool(raw_doc.get("is_public")),
+        created_at=parse_datetime(raw_doc.get("created_at")) or epoch,
+        updated_at=parse_datetime(raw_doc.get("updated_at")) or epoch,
+        expires_at=parse_datetime(raw_doc.get("expires_at")) if raw_doc.get("expires_at") else None,
+        uploaded_by_id=uid,
+        uploaded_by=users_map.get(uid) if (users_map and uid in users_map) else None,
+    )
 
 
 def resolve_user_by_id(uploaded_by_id: Any) -> Any | None:
@@ -216,7 +266,7 @@ def doc_owner_id(doc: Any) -> str | None:
 
 def wrap_surreal_doc(
     raw_doc: DocumentRecord | None, users_map: dict[str, Any] | None = None
-) -> SourceDocument | SimpleNamespace | None:
+) -> SourceDocument | DocumentView | None:
     if not raw_doc:
         return None
 

@@ -35,6 +35,7 @@ from django.shortcuts import redirect
 from extractor import surreal_db
 from extractor.currency import CurrencyDetails, format_localized_cost
 from extractor.documents.document_projection import (  # noqa: F401
+    DocumentView,
     build_synthetic_surreal_doc,
     build_users_map,
     doc_field,

@@ -37,8 +37,7 @@ from extractor.surreal.surreal_offline_store import is_offline
 from extractor.views import VIEWS_LOGGER_NAME
 
 if TYPE_CHECKING:
-    from types import SimpleNamespace
-
+    from extractor.documents.document_projection import DocumentView
     from extractor.documents.document_record import DocumentRecord
     from extractor.models import SourceDocument
 
@@ -96,7 +95,7 @@ class AuthorizedDocument(NamedTuple):
     """
 
     raw_doc: DocumentRecord | None
-    doc: SourceDocument | SimpleNamespace | None
+    doc: SourceDocument | DocumentView | None
     is_authorized: bool
     users_map: dict[str, Any]
 
