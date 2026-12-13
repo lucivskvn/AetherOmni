@@ -727,9 +727,11 @@ def check_health() -> bool:
 
 from extractor.data_lifecycle import purge_all  # noqa: F401
 from extractor.surreal.surreal_audit import (  # noqa: F401
+    MonthlyBudgetEvaluation,
     deleted_document_spend_total,
     list_audit_logs,
     log_audit,
+    monthly_budget_evaluation,
     monthly_spend_ledger_add,
     monthly_spend_ledger_total,
 )

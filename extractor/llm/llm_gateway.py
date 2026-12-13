@@ -82,43 +82,18 @@ def enforce_monthly_budget() -> None:
         monthly_cap = Decimal(str(settings_obj.monthly_budget_usd))
     else:
         from extractor import surreal_db
-        from extractor.utils import format_datetime
 
         # Fail closed: any spend leg that could not be read (KV aggregate or
         # ledger) undercounts the monthly total and would bypass the cap.
         if not spend_read_complete:
             raise RuntimeError("Monthly spend read is incomplete; failing closed on budget check.")
 
-        # EDGE-03 / Q2 decision: SurrealDB BEGIN TRANSACTION block for atomic budget evaluation.
-        # Reconciliation rows for still-live documents (flush committed but the
-        # delete rolled back) are excluded so their spend is not double-counted
-        # alongside the live leg — mirrors deleted_document_spend_total.
-        transaction_sql = """
-        BEGIN TRANSACTION;
-        LET $live = (SELECT math::sum(cost_usd) AS total FROM documents WHERE updated_at >= <datetime> $first_of_month GROUP ALL);
-        LET $spent = IF array::len($live) > 0 AND $live[0].total != NONE THEN $live[0].total ELSE 0.0 END;
-        LET $live_doc_uuids = (SELECT VALUE doc_uuid FROM documents);
-        LET $deleted = (SELECT math::sum(cost_usd) AS total FROM document_spend_reconciliations WHERE year = $year AND month = $month AND doc_uuid NOTINSIDE $live_doc_uuids GROUP ALL);
-        LET $deleted_spent = IF array::len($deleted) > 0 AND $deleted[0].total != NONE THEN $deleted[0].total ELSE 0.0 END;
-        LET $settings = (SELECT monthly_budget_usd FROM system_settings:1);
-        LET $cap = IF array::len($settings) > 0 AND $settings[0].monthly_budget_usd != NONE THEN $settings[0].monthly_budget_usd ELSE 10.0 END;
-        RETURN { live_spent: $spent, deleted_spent: $deleted_spent, cap: $cap };
-        COMMIT TRANSACTION;
-        """
-        res = surreal_db.last_non_null_result(
-            surreal_db.run(
-                transaction_sql,
-                {"first_of_month": format_datetime(first_of_month), "year": now.year, "month": now.month},
-            )
-        )
-        # Fail closed: a malformed result must not silently zero out spend.
-        if not isinstance(res, dict) or not {"live_spent", "deleted_spent", "cap"}.issubset(res):
-            raise RuntimeError("SurrealDB budget evaluation returned an unexpected result; failing closed.")
-        live_spent = Decimal(str(res.get("live_spent") or 0.0))
-        deleted_spent = Decimal(str(res.get("deleted_spent") or 0.0))
-        # A configured cap of 0 must halt spend; only a missing value defaults.
-        cap_value = res.get("cap")
-        monthly_cap = Decimal(str(10.0 if cap_value is None else cap_value))
+        # EDGE-03 / Q2: the live/deleted/settings legs evaluate atomically in
+        # the store layer (surreal_audit.monthly_budget_evaluation).
+        evaluation = surreal_db.monthly_budget_evaluation(first_of_month=first_of_month, year=now.year, month=now.month)
+        live_spent = evaluation.live_spent
+        deleted_spent = evaluation.deleted_spent
+        monthly_cap = evaluation.cap
 
     if is_offline():
         deleted_spent = Decimal("0.0")

@@ -20,6 +20,7 @@ from google.genai import types
 
 from extractor.llm import llm_gateway as _llm
 from extractor.llm.llm_pricing import usage_token_counts
+from extractor.llm.llm_results import AnchorResult
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +60,7 @@ def _parse_anchor_extraction_response(
     model_name: str,
     doc_slug: str,
     gcs_uri: str,
-) -> dict[str, Any]:
+) -> AnchorResult:
     try:
         parsed = json.loads(response.text or "{}")
     except json.JSONDecodeError as exc:
@@ -84,13 +85,13 @@ def _parse_anchor_extraction_response(
             doc_slug or gcs_uri,
         )
     usage = getattr(response, "usage_metadata", None)
-    return {
-        "title": str(parsed.get("title") or doc_slug or "Untitled"),
-        "anchors": anchors,
-        "model_used": model_name,
-        "input_tokens": usage_token_counts(usage)[0],
-        "output_tokens": usage_token_counts(usage)[1],
-    }
+    return AnchorResult(
+        title=str(parsed.get("title") or doc_slug or "Untitled"),
+        anchors=anchors,
+        model_used=model_name,
+        input_tokens=usage_token_counts(usage)[0],
+        output_tokens=usage_token_counts(usage)[1],
+    )
 
 
 def extract_anchors_from_gcs_uri(
@@ -100,7 +101,7 @@ def extract_anchors_from_gcs_uri(
     dense_mode: bool = False,
     doc_slug: str = "",
     access_uri: str | None = None,
-) -> dict[str, Any]:
+) -> AnchorResult:
     """Zero-copy GCS URI extraction returning verbatim anchors with deterministic coordinates."""
     from extractor.llm import llm_stages
 
