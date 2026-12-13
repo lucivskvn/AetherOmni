@@ -248,7 +248,12 @@ class HybridRAGTestCase(TestCase):
             patch("extractor.rag.core._hydrate_source_from_uuid", return_value={}),
         ):
             res_sem = lookup_semantic_cache(
-                "user_part", "cache_key", [0.1] * 768, None, ["doc-1"], actor_id="actor-123"
+                "cache_key",
+                None,
+                ["doc-1"],
+                query_embedding=[0.1] * 768,
+                user_part="user_part",
+                actor_id="actor-123",
             )
             self.assertIsNotNone(res_sem)
             mock_allowed_uuids.assert_called_with(None, ["doc-1"], actor_id="actor-123")

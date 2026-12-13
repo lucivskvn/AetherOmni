@@ -222,7 +222,7 @@ def _abort_inflight_processing(doc, doc_uuid, *, document=None) -> None:
 
     Single abort contract for bulk delete and purge-all: ``doc`` may be an ORM
     row or mapping and supplies the status gate plus broadcast owner, while
-    ``document`` is an optional mapping forwarded to ``abort_inflight_document``
+    ``document`` is an optional record forwarded to ``abort_inflight_document``
     as the fetch fallback. Abort failures are logged and swallowed — the
     record is being destroyed either way and late worker writes are fenced on
     document existence, so one bad abort must not fail a batch or a RESET.

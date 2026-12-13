@@ -89,7 +89,13 @@ class PrepareRagPlanTests(SimpleTestCase):
         self.mocks["context"].assert_called_once_with("  spaced query  ", ["d1"], user, "actor")
         self.mocks["kv"].assert_called_once_with("cache-key", user, ["d1"], actor_id="actor", allowed_uuids=["uuid-1"])
         self.mocks["semantic"].assert_called_once_with(
-            "scope:", "cache-key", [0.1, 0.2], user, ["d1"], actor_id="actor", allowed_uuids=["uuid-1"]
+            "cache-key",
+            user,
+            ["d1"],
+            query_embedding=[0.1, 0.2],
+            user_part="scope:",
+            actor_id="actor",
+            allowed_uuids=["uuid-1"],
         )
         self.mocks["retrieve"].assert_called_once_with([0.1, 0.2], "clean query", ["uuid-1"], 3)
         self.mocks["enqueue"].assert_called_once_with(user, "actor", "clean query")

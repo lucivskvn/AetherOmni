@@ -85,12 +85,12 @@ def _rag_scope_key(allowed_uuids: list[str] | None) -> str:
 
 
 def lookup_semantic_cache(
-    user_part: str,
     cache_key: str,
-    query_embedding: list[float],
     user: Any,
     document_ids: list[str] | list[int] | None,
     *,
+    query_embedding: list[float],
+    user_part: str,
     actor_id: str | None = None,
     allowed_uuids: list[str] | None = None,
 ) -> RagAnswerRecord | None:

@@ -107,11 +107,11 @@ def prepare_rag_plan(
 
     # 4. Semantic cache lookup (SurrealDB HNSW)
     semantic_hit = core.lookup_semantic_cache(
-        plan.scope_part,
         plan.cache_key,
-        plan.query_embedding,
         user,
         document_ids,
+        query_embedding=plan.query_embedding,
+        user_part=plan.scope_part,
         actor_id=actor_id,
         allowed_uuids=plan.allowed_uuids,
     )

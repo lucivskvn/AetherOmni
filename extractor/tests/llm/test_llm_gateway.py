@@ -500,3 +500,35 @@ class LLMGatewayTestCase(TestCase):
     def test_generate_query_embedding_degrades_to_empty(self, _mock_embed):
         self.assertEqual(generate_query_embedding("query"), [])
         self.assertEqual(generate_query_embedding("   "), [])
+
+
+class CostCalculatorTestCase(TestCase):
+    """Verifies billing calculation math for Gemini APIs."""
+
+    def test_cost_calculation_flash_standard(self):
+        # 10k input, 5k output, within 128k context
+        cost = calculate_gemini_cost("gemini-3.5-flash", 10000, 5000)
+        # Expected: (10000/1M * 1.50) + (5000/1M * 9.00) = 0.0150 + 0.0450 = 0.0600 USD
+        self.assertAlmostEqual(float(cost), 0.0600)
+
+    def test_cost_calculation_pro_standard(self):
+        # 10k input, 5k output, within 128k context
+        cost = calculate_gemini_cost("gemini-2.5-pro", 10000, 5000)
+        # Expected: (10000/1M * 1.25) + (5000/1M * 10.00) = 0.0125 + 0.0500 = 0.0625 USD
+        self.assertAlmostEqual(float(cost), 0.0625)
+
+
+class RegionalModelTestCase(TestCase):
+    """Tests dynamic cheapest regional Gemini model resolution."""
+
+    def test_cheapest_regional_model_text(self):
+        from extractor.llm.llm_gateway import get_cheapest_regional_gemini_model
+
+        model = get_cheapest_regional_gemini_model(region="asia-southeast1", is_vision=False)
+        self.assertTrue(model in {"gemini-2.5-flash-lite", "gemini-2.5-flash"})
+
+    def test_cheapest_regional_model_vision(self):
+        from extractor.llm.llm_gateway import get_cheapest_regional_gemini_model
+
+        model = get_cheapest_regional_gemini_model(region="asia-southeast1", is_vision=True)
+        self.assertTrue(model in {"gemini-2.5-flash", "gemini-2.5-flash-lite"})

@@ -7,6 +7,15 @@ from unittest.mock import patch
 from django.test import TestCase
 
 from extractor.documents import file_ingest
+from extractor.documents.document_chunking import chunk_document_semantically
+from extractor.documents.file_ingest import (
+    calculate_file_sha256,
+    convert_csv_local_to_markdown,
+    convert_excel_local_to_markdown,
+    convert_json_local_to_markdown,
+    convert_pdf_local_to_markdown,
+    convert_txt_local_to_markdown,
+)
 
 
 class FileIngestTestCase(TestCase):
@@ -194,3 +203,179 @@ class FileIngestTestCase(TestCase):
                 file_ingest.convert_excel_local_to_markdown(tmp_path)
         finally:
             os.unlink(tmp_path)
+
+
+class LocalParsersTestCase(TestCase):
+    """Verifies that offline CSV, Excel, JSON, TXT, and digital PDF local parsers function with $0 API cost."""
+
+    def test_csv_parser_success(self):
+        # Create a temp CSV file
+        with tempfile.NamedTemporaryFile(mode="w+", delete=False, suffix=".csv", encoding="utf-8") as f:
+            f.write("Name,Language,Cost\nBook 1,Arabic,0.02\nBook 2,English,0.05")
+            temp_path = f.name
+
+        try:
+            markdown_table = convert_csv_local_to_markdown(temp_path)
+            self.assertIn("| Name | Language | Cost |", markdown_table)
+            self.assertIn("| Book 1 | Arabic | 0.02 |", markdown_table)
+            self.assertIn("| Book 2 | English | 0.05 |", markdown_table)
+        finally:
+            os.unlink(temp_path)
+
+    def test_txt_parser_success(self):
+        # Create a temp TXT file
+        with tempfile.NamedTemporaryFile(mode="w+", delete=False, suffix=".txt", encoding="utf-8") as f:
+            f.write("Islamic Knowledge Extract\nPage 1 Content")
+            temp_path = f.name
+
+        try:
+            content = convert_txt_local_to_markdown(temp_path)
+            self.assertEqual(content, "Islamic Knowledge Extract\nPage 1 Content")
+        finally:
+            os.unlink(temp_path)
+
+    def test_txt_parser_quran_arabic_and_translations(self):
+        # Test UTF-8 Quranic verses with Harakat and multi-language translations
+        quran_text = (
+            "بِسْمِ ٱللَّهِ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ (1)\n"
+            "ٱلْحَمْدُ لِلَّهِ رَبِّ ٱلْعَـٰلَمِينَ (2)\n"
+            "Translation (EN): In the Name of Allah—the Most Compassionate, Most Merciful. (1)\n"
+            "Terjemahan (ID): Dengan nama Allah Yang Maha Pengasih, Maha Penyayang. (1)"
+        )
+        with tempfile.NamedTemporaryFile(mode="w+", delete=False, suffix=".txt", encoding="utf-8") as f:
+            f.write(quran_text)
+            temp_path = f.name
+
+        try:
+            content = convert_txt_local_to_markdown(temp_path)
+            self.assertIn("بِسْمِ ٱللَّهِ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ", content)
+            self.assertIn("In the Name of Allah", content)
+            self.assertIn("Dengan nama Allah", content)
+        finally:
+            os.unlink(temp_path)
+
+    def test_excel_parser_empty(self):
+        with tempfile.NamedTemporaryFile(mode="w+", delete=False, suffix=".xlsx") as f:
+            f.write("invalid binary data")
+            temp_path = f.name
+
+        try:
+            result = convert_excel_local_to_markdown(temp_path)
+            self.assertIn("Empty or Unreadable", result)
+        finally:
+            os.unlink(temp_path)
+
+    def test_pdf_parser_uninstalled_or_empty(self):
+        with tempfile.NamedTemporaryFile(mode="w+", delete=False, suffix=".pdf") as f:
+            f.write("plain binary")
+            temp_path = f.name
+
+        try:
+            text, _pages = convert_pdf_local_to_markdown(temp_path)
+            self.assertEqual(text, "")
+        finally:
+            os.unlink(temp_path)
+
+    def test_json_parser_dataset_and_dict(self):
+        # 1. Test tabular JSON list (e.g., Quran verse dataset)
+        verse_data = [
+            {"surah": "1", "ayah": "1", "text_ar": "بِسْمِ ٱللَّهِ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ", "text_en": "In the Name of Allah"},
+            {"surah": "1", "ayah": "2", "text_ar": "ٱلْحَمْدُ لِلَّهِ رَبِّ ٱلْعَـٰلَمِينَ", "text_en": "Praise be to Allah"},
+        ]
+        with tempfile.NamedTemporaryFile(mode="w+", delete=False, suffix=".json", encoding="utf-8") as f:
+            import json
+
+            json.dump(verse_data, f)
+            temp_path = f.name
+
+        try:
+            result = convert_json_local_to_markdown(temp_path)
+            self.assertIn("| surah | ayah | text_ar | text_en |", result)
+            self.assertIn("بِسْمِ ٱللَّهِ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ", result)
+        finally:
+            os.unlink(temp_path)
+
+        # 2. Test structured JSON dict
+        hadith_dict = {
+            "book_title": "Sahih Hadith Collection",
+            "narrator": "Abu Hurairah",
+            "hadith_text": "Actions are judged by intentions.",
+        }
+        with tempfile.NamedTemporaryFile(mode="w+", delete=False, suffix=".json", encoding="utf-8") as f:
+            json.dump(hadith_dict, f)
+            temp_path = f.name
+
+        try:
+            result_dict = convert_json_local_to_markdown(temp_path)
+            self.assertIn("## Book Title", result_dict)
+            self.assertIn("Sahih Hadith Collection", result_dict)
+            self.assertIn("Actions are judged by intentions.", result_dict)
+        finally:
+            os.unlink(temp_path)
+
+    def test_semantic_chunking_islamic_structural_boundaries(self):
+        text = (
+            "## Page 1\n\n"
+            "### Surah Al-Fatiha\n\n"
+            "بِسْمِ ٱللَّهِ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ (1)\n"
+            "ٱلْحَمْدُ لِلَّهِ رَبِّ ٱلْعَـٰلَمِينَ (2)\n\n"
+            "### Surah Al-Baqarah\n\n"
+            "الم (1)\n"
+            "ذَٰلِكَ ٱلْكِتَـٰبُ لَا رَيْبَ ۛ فِيهِ ۛ هُدًۭى لِّلْمُتَّقِينَ (2)"
+        )
+        chunks = chunk_document_semantically(text, max_chunk_size=150)
+        self.assertGreaterEqual(len(chunks), 2)
+        # Verify Surah headers remain grouped with their verses
+        self.assertTrue(any("Surah Al-Fatiha" in c for c in chunks))
+        self.assertTrue(any("Surah Al-Baqarah" in c for c in chunks))
+
+
+class LocalParsersEncodingFallbackTestCase(TestCase):
+    """Verifies that local parser handles non-UTF-8 files by falling back to latin-1."""
+
+    def test_csv_parser_encoding_fallback(self):
+        # Write CSV content in latin-1 (non-UTF-8) encoding
+        content = "Name,Language,Cost\nRésumé,Français,0.05".encode("latin-1")
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".csv") as f:
+            f.write(content)
+            temp_path = f.name
+
+        try:
+            markdown_table = convert_csv_local_to_markdown(temp_path)
+            self.assertIn("Résumé", markdown_table)
+            self.assertIn("Français", markdown_table)
+        finally:
+            os.unlink(temp_path)
+
+    def test_txt_parser_encoding_fallback(self):
+        # Write TXT content in latin-1 encoding
+        content = "Islamic Knowledge Résumé".encode("latin-1")
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".txt") as f:
+            f.write(content)
+            temp_path = f.name
+
+        try:
+            text = convert_txt_local_to_markdown(temp_path)
+            self.assertEqual(text, "Islamic Knowledge Résumé")
+        finally:
+            os.unlink(temp_path)
+
+
+class ContentAddressingTestCase(TestCase):
+    """Verifies SHA-256 hash calculation and de-duplication rules."""
+
+    def test_sha256_calculator(self):
+        # Create a temporary file
+        content_bytes = b"Sample booklet bytes for hashing"
+        with tempfile.NamedTemporaryFile(mode="wb+", delete=False) as f:
+            f.write(content_bytes)
+            temp_path = f.name
+
+        try:
+            with open(temp_path, "rb") as f:
+                file_hash = calculate_file_sha256(f)
+            # Match against expected sha256 of 'Sample booklet bytes for hashing'
+            expected_hash = "9f613fcfa103ec3806438aceacaef2099ddc71ec5cf9c4b2c5e8e7f4b2622f5b"
+            self.assertEqual(file_hash, expected_hash)
+        finally:
+            os.unlink(temp_path)

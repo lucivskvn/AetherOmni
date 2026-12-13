@@ -28,7 +28,6 @@ from collections.abc import Mapping
 from typing import Any, cast
 
 from extractor.documents.document_record import SystemSettingsRecord
-from extractor.request_utils import KEY_CSRF_TRUSTED_ORIGINS
 from extractor.surreal.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
@@ -42,7 +41,7 @@ class SurrealSettings:
     local row. Writes are rejected: settings persist via SaveSettingsView.
     """
 
-    def __init__(self, raw_data: Mapping[str, Any]) -> None:
+    def __init__(self, raw_data: SystemSettingsRecord) -> None:
         from decimal import Decimal
 
         self.id = 1
@@ -50,7 +49,7 @@ class SurrealSettings:
         self.monthly_budget_usd: Decimal = Decimal(str(raw_data.get("monthly_budget_usd", 10.0)))
         self.selected_model: str = raw_data.get("selected_model", "auto")
         self.currency: str = raw_data.get("currency", "auto")
-        self.csrf_trusted_origins: str = raw_data.get(KEY_CSRF_TRUSTED_ORIGINS, "")
+        self.csrf_trusted_origins: str = raw_data.get("csrf_trusted_origins", "")
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         raise RuntimeError("SurrealSettings is a read-only proxy; persist settings via SaveSettingsView.")
