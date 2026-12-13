@@ -36,7 +36,11 @@ from decimal import Decimal
 from typing import Any, TypeVar, cast
 
 from extractor.documents.document_projection import split_document_ids
-from extractor.documents.document_record import DocumentAggregatesRecord, DocumentRecord
+from extractor.documents.document_record import (
+    DocumentAggregatesRecord,
+    DocumentRecord,
+    DocumentWritePayload,
+)
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.surreal.tenant_scope import (
@@ -112,7 +116,7 @@ def _validate_field_name(field_name: str) -> None:
         raise ValueError(f"Invalid field name: {field_name}")
 
 
-def create_document(data: dict) -> DocumentRecord:
+def create_document(data: DocumentWritePayload) -> DocumentRecord:
     """Create a new document metadata record in SurrealDB."""
 
     from extractor import surreal_db
@@ -194,7 +198,7 @@ def _offline_clear_value(field_name: str) -> Any:
     return None
 
 
-def _apply_offline_doc_update(doc, data, user_model):
+def _apply_offline_doc_update(doc, data: DocumentWritePayload, user_model):
     for k, v in data.items():
         # Match the Surreal leg's writable vocabulary: keys outside
         # VALID_DOCUMENT_FIELDS are dropped online, so offline must reject
@@ -264,7 +268,7 @@ def _resolve_offline_owner_id(value, user_model):
         return _KEEP_STORED_OWNER
 
 
-def _offline_update_values(data, user_model):
+def _offline_update_values(data: DocumentWritePayload, user_model):
     from extractor.models import SourceDocument
 
     # field.attname exposes FK column names (uploaded_by_id) so the SurrealDB
@@ -294,7 +298,9 @@ def _offline_update_values(data, user_model):
     return {key: val for key, val in values.items() if val is not _KEEP_STORED_OWNER}
 
 
-def _update_document_worker_offline(source_document, lookup, data, user_model, expected_task) -> DocumentRecord | None:
+def _update_document_worker_offline(
+    source_document, lookup, data: DocumentWritePayload, user_model, expected_task
+) -> DocumentRecord | None:
     from extractor import surreal_db
 
     values = _offline_update_values(data, user_model)
@@ -315,7 +321,7 @@ def _update_document_worker_offline(source_document, lookup, data, user_model, e
     return cast(DocumentRecord | None, retry_sqlite_lock(conditional_update))
 
 
-def _update_document_offline(doc_uuid, data) -> DocumentRecord | None:
+def _update_document_offline(doc_uuid, data: DocumentWritePayload) -> DocumentRecord | None:
     from django.contrib.auth import get_user_model
     from django.db import transaction
 
@@ -343,12 +349,12 @@ def _update_document_offline(doc_uuid, data) -> DocumentRecord | None:
         return surreal_db.model_to_dict(doc)
 
 
-def _document_update_payload(data: dict) -> dict:
+def _document_update_payload(data: DocumentWritePayload) -> dict[str, Any]:
     """Writable payload shared by the unconditional and CAS update variants."""
     return {k: v for k, v in data.items() if v is not None and k in VALID_DOCUMENT_FIELDS and k != "doc_uuid"}
 
 
-def _surreal_set_parts(payload: dict, params: dict[str, Any]) -> list[str]:
+def _surreal_set_parts(payload: dict[str, Any], params: dict[str, Any]) -> list[str]:
     """SET fragments plus bound params for a ``documents`` UPDATE payload.
 
     Shared by the unconditional, status-guarded, and CAS variants so
@@ -391,7 +397,7 @@ def _surreal_pending_ops_condition(allowed_pending_operations, params: dict[str,
     )
 
 
-def _update_document_surreal(doc_uuid, data) -> DocumentRecord | None:
+def _update_document_surreal(doc_uuid, data: DocumentWritePayload) -> DocumentRecord | None:
     from extractor import surreal_db
 
     # doc_uuid is the record identity used by the WHERE clause and $doc_uuid
@@ -413,7 +419,7 @@ def _update_document_surreal(doc_uuid, data) -> DocumentRecord | None:
     return cast(DocumentRecord, rows[0]) if rows else None
 
 
-def update_document(doc_uuid: str, data: dict) -> DocumentRecord | None:
+def update_document(doc_uuid: str, data: DocumentWritePayload) -> DocumentRecord | None:
     """Update fields on a document record in SurrealDB.
 
     Returns ``None`` when the document is missing or the task-identity fence
@@ -462,7 +468,7 @@ def touch_document(doc_uuid: str, *, expected_task: str = "") -> bool:
 
 
 def _conditional_update_document_offline(
-    doc_uuid, data, allowed_statuses, allowed_pending_operations=None
+    doc_uuid, data: DocumentWritePayload, allowed_statuses, allowed_pending_operations=None
 ) -> DocumentRecord | None:
     """Atomic compare-and-swap update guarded by the document's current status."""
     from django.utils import timezone
@@ -499,7 +505,7 @@ def _conditional_update_document_offline(
 
 
 def _conditional_update_document_surreal(
-    doc_uuid, data, allowed_statuses, allowed_pending_operations=None
+    doc_uuid, data: DocumentWritePayload, allowed_statuses, allowed_pending_operations=None
 ) -> DocumentRecord | None:
     """SurrealDB counterpart: UPDATE ... WHERE status still in the allowed set."""
     from extractor import surreal_db
@@ -526,7 +532,7 @@ def _conditional_update_document_surreal(
 
 def update_document_if_status(
     doc_uuid: str,
-    data: dict,
+    data: DocumentWritePayload,
     *,
     allowed_statuses: list[str],
     allowed_pending_operations: list[str] | None = None,
@@ -552,7 +558,7 @@ def update_document_if_status(
 
 
 def _cas_update_document_offline(
-    doc_uuid, data, allowed_statuses, allowed_pending_operations=None
+    doc_uuid, data: DocumentWritePayload, allowed_statuses, allowed_pending_operations=None
 ) -> DocumentRecord | None:
     """Offline counterpart of ``_cas_update_document_surreal``: single-statement
     UPDATE guarded by status so the check-and-write cannot interleave."""
@@ -602,7 +608,7 @@ def _cas_update_document_offline(
 
 
 def _cas_update_document_surreal(
-    doc_uuid, data, allowed_statuses, allowed_pending_operations=None
+    doc_uuid, data: DocumentWritePayload, allowed_statuses, allowed_pending_operations=None
 ) -> DocumentRecord | None:
     """Full-payload CAS: same field handling as ``_update_document_surreal`` but
     the WHERE clause additionally requires status IN allowed_statuses. Worker
@@ -630,7 +636,7 @@ def _cas_update_document_surreal(
 
 def update_document_cas(
     doc_uuid: str,
-    data: dict,
+    data: DocumentWritePayload,
     *,
     allowed_statuses: list[str],
     allowed_pending_operations: list[str] | None = None,

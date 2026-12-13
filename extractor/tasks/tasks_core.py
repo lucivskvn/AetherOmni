@@ -51,7 +51,7 @@ from django.utils import timezone
 from extractor import surreal_db
 from extractor.documents.document_chunking import build_chunk_payload, chunk_document_semantically
 from extractor.documents.document_projection import resolve_user_by_id
-from extractor.documents.document_record import DocumentRecord
+from extractor.documents.document_record import DocumentRecord, DocumentWritePayload
 from extractor.documents.file_ingest import (
     convert_csv_local_to_markdown,
     convert_excel_local_to_markdown,
@@ -592,7 +592,7 @@ def _run_extraction_stage(working_path: str, document_id: str | int) -> Any:
     current_output = doc.get("output_tokens") or 0
     current_cost = doc.get("cost_usd") or 0.0
 
-    updated_data = {
+    updated_data: DocumentWritePayload = {
         "document_type": doc_type_detected,
         "page_count": page_count_detected,
         "raw_markdown": raw_markdown,

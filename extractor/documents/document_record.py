@@ -69,6 +69,50 @@ class DocumentRecord(TypedDict, total=False):
     updated_at: Any
 
 
+class DocumentWritePayload(TypedDict, total=False):
+    """Writable ``documents`` field set for create/update calls.
+
+    Mirrors ``surreal_documents.VALID_DOCUMENT_FIELDS`` — the runtime
+    allowlist stays the enforcement; this type gives callers compile-time
+    key checking. Values are ``Any`` because the payload legitimately
+    carries str/int/float/bool/datetime/list values plus the
+    ``surreal_documents.CLEAR_FIELD`` null sentinel.
+    """
+
+    doc_uuid: Any
+    file: Any
+    original_filename: Any
+    file_hash: Any
+    status: Any
+    error_message: Any
+    cloud_task_name: Any
+    cancel_requested: Any
+    uploaded_by_id: Any
+    is_public: Any
+    language: Any
+    author: Any
+    title: Any
+    document_type: Any
+    page_count: Any
+    raw_markdown: Any
+    refined_markdown: Any
+    yaml_metadata: Any
+    qa_dataset: Any
+    cost_usd: Any
+    semantic_signature: Any
+    retry_count: Any
+    created_at: Any
+    updated_at: Any
+    expires_at: Any
+    input_tokens: Any
+    output_tokens: Any
+    publisher: Any
+    publication_year: Any
+    license_type: Any
+    doi: Any
+    pending_operation: Any
+
+
 class ChunkRecord(TypedDict, total=False):
     """A ``chunks`` table row as stored by the document-store facade."""
 

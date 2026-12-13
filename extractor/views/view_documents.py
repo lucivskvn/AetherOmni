@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
@@ -31,6 +31,7 @@ from django.views.decorators.cache import never_cache
 import extractor.views.view_common as view_common
 from extractor import surreal_db
 from extractor.documents import document_teardown
+from extractor.documents.document_record import DocumentWritePayload
 from extractor.models import AuditAction, DocumentStatus
 from extractor.request_utils import get_client_ip
 from extractor.task_state import (
@@ -124,7 +125,7 @@ class DocumentDetailView(LoginRequiredMixin, View):
         return render(request, "extractor/document_detail.html", context)
 
 
-def _build_document_save_payload(request, sanitized_markdown: str) -> dict[str, Any]:
+def _build_document_save_payload(request, sanitized_markdown: str) -> DocumentWritePayload:
     payload: dict[str, Any] = {
         "refined_markdown": sanitized_markdown,
         "status": DocumentStatus.PENDING,
@@ -147,7 +148,9 @@ def _build_document_save_payload(request, sanitized_markdown: str) -> dict[str, 
         val = request.POST.get(field)
         if val is not None:
             payload[field] = val.strip()[:max_len]
-    return payload
+    # field_limits keys are all writable document fields; the runtime
+    # VALID_DOCUMENT_FIELDS allowlist re-checks them at the store boundary.
+    return cast(DocumentWritePayload, payload)
 
 
 class DocumentSaveView(LoginRequiredMixin, View):

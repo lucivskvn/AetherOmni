@@ -32,7 +32,7 @@ from django.views import View
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
-from extractor.documents.document_record import DocumentRecord
+from extractor.documents.document_record import DocumentRecord, DocumentWritePayload
 from extractor.documents.file_ingest import (
     ALLOWED_UPLOAD_EXTENSIONS,
     VIDEO_FILE_EXTENSIONS,
@@ -90,7 +90,7 @@ def _clone_deduplicated_doc(request, existing_doc, orig_name: str, file_hash: st
     new_uuid = str(uuid.uuid4())
     file_path = view_common.doc_field(existing_doc, "file")
 
-    data = {
+    data: DocumentWritePayload = {
         "doc_uuid": new_uuid,
         "file": file_path,
         "original_filename": orig_name,
@@ -240,7 +240,7 @@ def _create_fresh_uploaded_doc(request, uploaded_file, file_hash: str) -> dict[s
     saved_path = default_storage.save(filename, uploaded_file)
 
     new_uuid = str(uuid.uuid4())
-    data = {
+    data: DocumentWritePayload = {
         "doc_uuid": new_uuid,
         "file": saved_path,
         "original_filename": orig_name,

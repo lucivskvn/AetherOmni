@@ -40,7 +40,7 @@ from django.utils import timezone
 
 from extractor import surreal_db
 from extractor.documents.document_chunking import build_chunk_payload, chunk_document_semantically
-from extractor.documents.document_record import ChunkRecord, DocumentRecord
+from extractor.documents.document_record import ChunkRecord, DocumentRecord, DocumentWritePayload
 from extractor.llm.llm_gateway import enforce_monthly_budget
 from extractor.llm.llm_stages import run_stage2_editorial_refinement
 from extractor.models import DocumentStatus
@@ -281,7 +281,7 @@ def _persist_stage2_results(
     output_tokens = doc_ref.get("output_tokens", 0) + stage2_result.output_tokens
     cost_usd = float(doc_ref.get("cost_usd", 0.0)) + stage2_result.cost_usd
 
-    updated_data = {
+    updated_data: DocumentWritePayload = {
         "refined_markdown": stage2_result.refined_markdown,
         "yaml_metadata": stage2_result.yaml_metadata,
         "qa_dataset": stage2_result.qa_dataset,

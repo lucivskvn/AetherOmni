@@ -1,10 +1,12 @@
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import cast
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 from django.test import TestCase, override_settings
 
 from extractor import surreal_db
+from extractor.documents.document_record import DocumentWritePayload
 from extractor.surreal import surreal_audit, surreal_documents
 
 
@@ -223,7 +225,9 @@ class SurrealDBClientTestCase(TestCase):
             "title": "Test",
             "malicious_key": "DROP TABLE documents",
         }
-        res = surreal_db.create_document(data)
+        # Deliberately out-of-contract key: the runtime VALID_DOCUMENT_FIELDS
+        # allowlist must filter it even though the TypedDict forbids it.
+        res = surreal_db.create_document(cast(DocumentWritePayload, data))
         self.assertEqual(res, {"doc_uuid": "123", "title": "Test"})
 
         # Check that the payload parameters do not contain malicious_key
@@ -247,7 +251,7 @@ class SurrealDBClientTestCase(TestCase):
             "title": "Test Updated",
             "malicious_key": "DROP TABLE documents",
         }
-        res = surreal_db.update_document("123", data)
+        res = surreal_db.update_document("123", cast(DocumentWritePayload, data))
         self.assertEqual(res, {"doc_uuid": "123", "title": "Test Updated"})
 
         # Check that the sql does not contain malicious_key
@@ -452,7 +456,7 @@ class SurrealDBClientTestCase(TestCase):
         mock_db = self._create_mock_db(query_res)
         mock_surreal.return_value = mock_db
 
-        data = {
+        data: DocumentWritePayload = {
             "doc_uuid": "123",
             "title": "Test",
             "created_at": "2026-08-16T07:33:18Z",
