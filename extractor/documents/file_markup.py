@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 import markdown as md_lib
 import nh3
+import yaml
 
 if TYPE_CHECKING:
     from extractor.documents.document_projection import DocumentLike
@@ -248,8 +249,6 @@ def parse_yaml_mapping(raw: str) -> dict[str, Any] | None:
     ``sanitize_yaml_block``. Returns the normalized dict, or None when
     neither attempt produces a mapping.
     """
-    import yaml
-
     for attempt, block in enumerate((raw, sanitize_yaml_block(raw))):
         try:
             meta_raw = yaml.safe_load(block)
