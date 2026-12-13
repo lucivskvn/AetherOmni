@@ -50,13 +50,15 @@ from extractor.task_state import DIGITALIZE_GCS_OBJECT_TASK, ENV_CLOUD_TASKS_SA
 
 logger = logging.getLogger(__name__)
 
+_EVENTARC_MAX_PAYLOAD_BYTES = 1024 * 1024
+
 
 def _decode_pubsub_message_data(raw_data: str) -> dict:
     """Decode a base64 Pub/Sub ``message.data`` payload under size/depth budgets."""
     import base64
 
     raw_bytes = base64.b64decode(raw_data, validate=True)
-    if len(raw_bytes) > 1024 * 1024:
+    if len(raw_bytes) > _EVENTARC_MAX_PAYLOAD_BYTES:
         raise ValueError("Decoded Pub/Sub Eventarc payload exceeds 1MB limit")
     if not json_nesting_within_budget(raw_bytes):
         raise ValueError("Decoded Pub/Sub Eventarc payload exceeds JSON nesting depth limit")
@@ -79,7 +81,7 @@ def _unwrap_eventarc_envelope(request: HttpRequest, payload: dict) -> tuple[dict
 
 def _parse_eventarc_payload(request: HttpRequest) -> tuple[dict | None, str, JsonResponse | None]:
     """Validate Eventarc request size, parse JSON, and unwrap CloudEvent/PubSub envelopes."""
-    if request.body and len(request.body) > 1024 * 1024:
+    if request.body and len(request.body) > _EVENTARC_MAX_PAYLOAD_BYTES:
         return None, "", JsonResponse({"error": "Eventarc payload exceeds 1MB limit"}, status=413)
     try:
         payload = loads_json_within_budget(request.body)
@@ -313,7 +315,7 @@ def _eventarc_service_accounts() -> tuple[str, ...]:
     return tuple(sa.strip() for sa in candidates if sa and sa.strip())
 
 
-DEFERRED_DIGITALIZATION_COUNTDOWN = 6 * 3600
+DEFERRED_DIGITALIZATION_COUNTDOWN = 6 * 60 * 60
 
 
 def _enqueue_digitalization_retry(bucket_name: str, object_name: str, event: dict) -> None:
