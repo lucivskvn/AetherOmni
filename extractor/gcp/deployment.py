@@ -46,6 +46,9 @@ GCP_TOKEN_RE = re.compile(r"^[a-z0-9][-a-z0-9_]{0,62}$")
 
 _METADATA_BASE_URL = "http://metadata.google.internal/computeMetadata/v1"
 _LOGGING_ENTRIES_URL = "https://logging.googleapis.com/v2/entries:list"
+_KNATIVE_SERVICE_URL_TEMPLATE = (
+    "https://{region}-run.googleapis.com/apis/serving.knative.dev/v1/namespaces/{namespace}/services/{service}"
+)
 
 
 def sanitize_gcp_token(val: str | None, default: str = "") -> str:
@@ -311,10 +314,7 @@ def _resolved_gcp_context(service_name: str) -> _GcpServiceContext:
 
 
 def _knative_service_url(ctx: _GcpServiceContext) -> str:
-    return (
-        f"https://{ctx.region}-run.googleapis.com/apis/serving.knative.dev/v1/"
-        f"namespaces/{ctx.project_namespace}/services/{ctx.service}"
-    )
+    return _KNATIVE_SERVICE_URL_TEMPLATE.format(region=ctx.region, namespace=ctx.project_namespace, service=ctx.service)
 
 
 class _GcpLogIds(NamedTuple):
