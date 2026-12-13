@@ -18,7 +18,8 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, cast
+from decimal import Decimal
+from typing import Any, Final, TypedDict, cast
 
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.http import HttpRequest, HttpResponse, JsonResponse
@@ -33,12 +34,41 @@ from extractor import surreal_db
 from extractor.documents.document_record import DocumentAggregatesRecord, DocumentRecord
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
-from extractor.views.currency import format_localized_cost, get_locale_currency_details
+from extractor.views.currency import CurrencyDetails, format_localized_cost, get_locale_currency_details
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
-SNAPSHOT_CAPPED = "snapshot_capped"
-SPEND_READ_INCOMPLETE = "spend_read_incomplete"
+SNAPSHOT_CAPPED: Final = "snapshot_capped"
+SPEND_READ_INCOMPLETE: Final = "spend_read_incomplete"
+
+
+class DashboardStats(TypedDict):
+    """Complete key set emitted by ``_get_dashboard_stats``.
+
+    ``total=True``: every key is always present; consumers index by the
+    literal keys below (or the ``SNAPSHOT_CAPPED``/``SPEND_READ_INCOMPLETE``
+    ``Final`` constants) instead of raw strings that fail only at runtime.
+    ``docs`` stays ``list[Any]`` because elements are polymorphic wrapped
+    records (``SourceDocument`` | ``DocumentView``) consumers duck-type.
+    """
+
+    monthly_spent: Decimal
+    spend_read_incomplete: bool
+    total_spent_usd: Decimal
+    prompt_tokens: int
+    candidates_tokens: int
+    total_tokens_spent: int
+    stats_dict: dict[str, int]
+    total_pages: int
+    budget_cap: Decimal
+    budget_exceeded: bool
+    percent_spent: int
+    formatted_monthly_spent: str
+    formatted_total_spent: str
+    formatted_budget_cap: str
+    currency_details: CurrencyDetails
+    docs: list[Any]
+    snapshot_capped: bool
 
 
 def _get_unbounded_doc_aggregates(request) -> DocumentAggregatesRecord:
@@ -56,7 +86,7 @@ def _get_unbounded_doc_aggregates(request) -> DocumentAggregatesRecord:
     return surreal_db.get_document_aggregates(actor_id)
 
 
-def _get_dashboard_stats(request, document_limit: int | None = None):
+def _get_dashboard_stats(request: HttpRequest, document_limit: int | None = None) -> DashboardStats:
     """
     Helper to calculate and format dashboard statistics, avoiding duplicate logic
     between DashboardView and DocumentStatusAPIView.
