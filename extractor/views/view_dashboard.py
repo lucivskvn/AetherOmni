@@ -257,11 +257,7 @@ class DashboardView(LoginRequiredMixin, View):
         sorted_docs = _sort_dashboard_docs(docs, sort_by)
 
         list_docs = [
-            {
-                "obj": d,
-                "formatted_cost": format_localized_cost(d.cost_usd, stats["currency_details"]),
-                "created_at_local": d.created_at.strftime("%Y-%m-%d %H:%M"),
-            }
+            {"obj": d, **view_common.document_row_display_fields(d, stats["currency_details"])}
             for d in sorted_docs[:50]
         ]
 
@@ -312,13 +308,12 @@ class DocumentStatusAPIView(LoginRequiredMixin, View):
                     "status_display": _document_status_display(d),
                     "title": d.title,
                     "cost_usd": float(round(d.cost_usd, 6)),
-                    "formatted_cost": format_localized_cost(d.cost_usd, stats["currency_details"]),
+                    **view_common.document_row_display_fields(d, stats["currency_details"]),
                     "input_tokens": d.input_tokens,
                     "output_tokens": d.output_tokens,
                     "language": d.language or "Unknown",
                     "author": d.author or "Unknown",
                     "page_count": d.page_count or 0,
-                    "created_at_local": d.created_at.strftime("%Y-%m-%d %H:%M"),
                 }
             )
 
