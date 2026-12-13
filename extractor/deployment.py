@@ -1,3 +1,20 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
 """Cloud Run / GCP deployment control-plane helpers.
 
 Error contract: functions return ``None`` when a target service or optional
@@ -15,7 +32,7 @@ import re
 import subprocess  # nosec B404
 import sys
 import urllib.request
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 from extractor.request_utils import APPLICATION_JSON
 from extractor.utils import KNATIVE_MIN_SCALE, validate_url_scheme
@@ -237,35 +254,73 @@ def get_gcp_access_token() -> str | None:
         return None
 
 
+class _GcpServiceContext(NamedTuple):
+    """Sanitized Cloud Run target identifiers plus the access token."""
+
+    service: str
+    project_id: str
+    project_namespace: str
+    region: str
+    token: str | None
+
+
+def _resolved_gcp_context(service_name: str) -> _GcpServiceContext:
+    """Resolve sanitized service/project/region identifiers and the access token.
+
+    Raises ValueError when no GCP project is configured.
+    """
+    safe_service = sanitize_gcp_token(service_name, "korda-web")
+    details = get_gcp_project_details()
+    project_id = sanitize_gcp_token(details.get("project_id"))
+    if not project_id:
+        raise ValueError("GCP Project ID is not configured.")
+    return _GcpServiceContext(
+        service=safe_service,
+        project_id=project_id,
+        project_namespace=sanitize_gcp_token(details.get("project_number") or details.get("project_id")),
+        region=sanitize_gcp_token(details.get("region"), "asia-southeast1"),
+        token=get_gcp_access_token(),
+    )
+
+
+class _GcpLogIds(NamedTuple):
+    """Sanitized identifiers shared by the Cloud Logging retrieval helpers."""
+
+    service: str
+    project: str
+    region: str
+
+
+def _sanitize_gcp_ids(service_name: str, project_id: str | None, region: str | None) -> _GcpLogIds:
+    return _GcpLogIds(
+        service=sanitize_gcp_token(service_name, "korda-web"),
+        project=sanitize_gcp_token(project_id),
+        region=sanitize_gcp_token(region, "asia-southeast1"),
+    )
+
+
 def get_service_config(service_name: str) -> dict[str, Any] | None:
     """
     Fetches the active Knative service JSON configuration.
     Uses Google REST API in production or falls back to 'gcloud' CLI locally.
     """
-    safe_service = sanitize_gcp_token(service_name, "korda-web")
-    details = get_gcp_project_details()
-    project_id = sanitize_gcp_token(details.get("project_id"))
-    raw_namespace = details.get("project_number") or details.get("project_id")
-    project_namespace = sanitize_gcp_token(raw_namespace)
-    region = sanitize_gcp_token(details.get("region"), "asia-southeast1")
+    ctx = _resolved_gcp_context(service_name)
 
-    if not project_id:
-        raise ValueError("GCP Project ID is not configured.")
-
-    token = get_gcp_access_token()
-    if token:
+    if ctx.token:
         # GCP REST API (Knative v1)
-        url = f"https://{region}-run.googleapis.com/apis/serving.knative.dev/v1/namespaces/{project_namespace}/services/{safe_service}"
+        url = f"https://{ctx.region}-run.googleapis.com/apis/serving.knative.dev/v1/namespaces/{ctx.project_namespace}/services/{ctx.service}"
         try:
-            req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "Accept": APPLICATION_JSON})
+            req = urllib.request.Request(
+                url, headers={"Authorization": f"Bearer {ctx.token}", "Accept": APPLICATION_JSON}
+            )
             with urllib.request.urlopen(req, timeout=5) as response:  # nosec B310 # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- Cloud Run HTTPS API URL built from validated service and region identifiers.
                 return cast(dict[str, Any] | None, json.loads(response.read().decode("utf-8")))
         except urllib.error.HTTPError as he:
             body = he.read().decode("utf-8") if he.fp else ""
-            logger.exception("GCP REST API describe HTTPError %d: %s for %s", he.code, body, safe_service)
+            logger.exception("GCP REST API describe HTTPError %d: %s for %s", he.code, body, ctx.service)
             raise he
         except Exception:
-            logger.exception("GCP REST API describe failed for %s.", safe_service)
+            logger.exception("GCP REST API describe failed for %s.", ctx.service)
             raise
     else:
         # Local development fallback using gcloud CLI
@@ -275,18 +330,18 @@ def get_service_config(service_name: str) -> dict[str, Any] | None:
                 "run",
                 "services",
                 "describe",
-                safe_service,
+                ctx.service,
                 "--region",
-                region,
+                ctx.region,
                 "--project",
-                project_id,
+                ctx.project_id,
                 "--format",
                 "json",
             ]
             output = subprocess.check_output(cmd, stderr=subprocess.STDOUT, env=_get_subprocess_env(), timeout=30)  # nosec B603
             return cast(dict[str, Any] | None, json.loads(output.decode("utf-8")))
         except Exception as e:
-            logger.warning("Local gcloud describe failed for %s: %s", safe_service, e)
+            logger.warning("Local gcloud describe failed for %s: %s", ctx.service, e)
             raise
 
 
@@ -327,15 +382,10 @@ def update_service_scale(service_name: str, min_scale: int, max_scale: int) -> d
     Updates the scaling settings of a Cloud Run service (min and max scale).
     Uses GCP REST PUT API in production or falls back to local gcloud updates.
     """
-    safe_service = sanitize_gcp_token(service_name, "korda-web")
-    details = get_gcp_project_details()
-    project_id = sanitize_gcp_token(details.get("project_id"))
-    raw_namespace = details.get("project_number") or details.get("project_id")
-    project_namespace = sanitize_gcp_token(raw_namespace)
-    region = sanitize_gcp_token(details.get("region"), "asia-southeast1")
+    ctx = _resolved_gcp_context(service_name)
 
     # 1. Fetch current service config first (required for Knative PUT updates)
-    service_json = get_service_config(safe_service)
+    service_json = get_service_config(ctx.service)
 
     # Clean read-only status and metadata fields GCP rejects on PUT
     _clean_read_only_metadata(service_json)
@@ -348,17 +398,16 @@ def update_service_scale(service_name: str, min_scale: int, max_scale: int) -> d
     annotations["run.googleapis.com/minScale"] = str(min_scale)
     annotations["run.googleapis.com/maxScale"] = str(max_scale)
 
-    token = get_gcp_access_token()
-    if token:
+    if ctx.token:
         # GCP REST API (Knative PUT update)
-        url = f"https://{region}-run.googleapis.com/apis/serving.knative.dev/v1/namespaces/{project_namespace}/services/{safe_service}"
+        url = f"https://{ctx.region}-run.googleapis.com/apis/serving.knative.dev/v1/namespaces/{ctx.project_namespace}/services/{ctx.service}"
         try:
             data = json.dumps(service_json).encode("utf-8")
             req = urllib.request.Request(
                 url,
                 data=data,
                 headers={
-                    "Authorization": f"Bearer {token}",
+                    "Authorization": f"Bearer {ctx.token}",
                     "Content-Type": APPLICATION_JSON,
                     "Accept": APPLICATION_JSON,
                 },
@@ -368,10 +417,10 @@ def update_service_scale(service_name: str, min_scale: int, max_scale: int) -> d
                 return cast(dict[str, Any] | None, json.loads(response.read().decode("utf-8")))
         except urllib.error.HTTPError as he:
             body = he.read().decode("utf-8") if he.fp else ""
-            logger.exception("GCP REST API update HTTPError %d: %s for %s", he.code, body, safe_service)
+            logger.exception("GCP REST API update HTTPError %d: %s for %s", he.code, body, ctx.service)
             raise he
         except Exception:
-            logger.exception("GCP REST API update failed for %s.", safe_service)
+            logger.exception("GCP REST API update failed for %s.", ctx.service)
             raise
     else:
         # Local development fallback using gcloud CLI
@@ -381,21 +430,21 @@ def update_service_scale(service_name: str, min_scale: int, max_scale: int) -> d
                 "run",
                 "services",
                 "update",
-                safe_service,
+                ctx.service,
                 "--min-instances",
                 str(min_scale),
                 "--max-instances",
                 str(max_scale),
                 "--region",
-                region,
+                ctx.region,
                 "--project",
-                project_id,
+                ctx.project_id,
                 "--async",
             ]
             output = subprocess.check_output(cmd, stderr=subprocess.STDOUT, env=_get_subprocess_env(), timeout=30)  # nosec B603
             return {"status": "success", "output": output.decode("utf-8")}
         except Exception:
-            logger.exception("Local gcloud update failed for %s.", safe_service)
+            logger.exception("Local gcloud update failed for %s.", ctx.service)
             raise
 
 
@@ -433,9 +482,7 @@ def _parse_text_payload(entry):
 
 
 def _fallback_local_run_logs(service_name, region, project_id, limit) -> list[dict[Any, Any]]:
-    safe_service = sanitize_gcp_token(service_name, "korda-web")
-    safe_region = sanitize_gcp_token(region, "asia-southeast1")
-    safe_project = sanitize_gcp_token(project_id)
+    ids = _sanitize_gcp_ids(service_name, project_id, region)
     try:
         cmd = [
             "gcloud",
@@ -443,11 +490,11 @@ def _fallback_local_run_logs(service_name, region, project_id, limit) -> list[di
             "services",
             "logs",
             "read",
-            safe_service,
+            ids.service,
             "--region",
-            safe_region,
+            ids.region,
             "--project",
-            safe_project,
+            ids.project,
             "--limit",
             str(int(limit)),
         ]
@@ -463,12 +510,11 @@ def _fallback_local_run_logs(service_name, region, project_id, limit) -> list[di
 
 
 def _get_service_logs_gcp(service_name, project_id, region, limit, token) -> list[dict[Any, Any]]:
-    safe_service = sanitize_gcp_token(service_name, "korda-web")
-    safe_project = sanitize_gcp_token(project_id)
+    ids = _sanitize_gcp_ids(service_name, project_id, region)
     url = "https://logging.googleapis.com/v2/entries:list"
     body = {
-        "resourceNames": [f"projects/{safe_project}"],
-        "filter": f'resource.type="cloud_run_revision" AND resource.labels.service_name="{safe_service}"',
+        "resourceNames": [f"projects/{ids.project}"],
+        "filter": f'resource.type="cloud_run_revision" AND resource.labels.service_name="{ids.service}"',
         "orderBy": "timestamp desc",
         "pageSize": int(limit),
     }
@@ -501,19 +547,17 @@ def _get_service_logs_gcp(service_name, project_id, region, limit, token) -> lis
 
 
 def _get_service_logs_local(service_name, project_id, region, limit) -> list[dict[Any, Any]]:
-    safe_service = sanitize_gcp_token(service_name, "korda-web")
-    safe_project = sanitize_gcp_token(project_id)
-    safe_region = sanitize_gcp_token(region, "asia-southeast1")
+    ids = _sanitize_gcp_ids(service_name, project_id, region)
     try:
         cmd = [
             "gcloud",
             "logging",
             "read",
-            f'resource.type="cloud_run_revision" AND resource.labels.service_name="{safe_service}"',
+            f'resource.type="cloud_run_revision" AND resource.labels.service_name="{ids.service}"',
             "--limit",
             str(int(limit)),
             "--project",
-            safe_project,
+            ids.project,
             "--format",
             "json",
         ]
@@ -530,7 +574,7 @@ def _get_service_logs_local(service_name, project_id, region, limit) -> list[dic
         return list(reversed(logs_parsed))
 
     except Exception:
-        return _fallback_local_run_logs(safe_service, safe_region, safe_project, limit)
+        return _fallback_local_run_logs(ids.service, ids.region, ids.project, limit)
 
 
 def get_service_logs(service_name: str, limit: int = 50) -> list[dict]:

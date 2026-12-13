@@ -1,3 +1,20 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
 """
 KORDA LLM Pricing & Cost Accounting
 
@@ -19,6 +36,9 @@ from typing import Any
 import httpx
 
 logger = logging.getLogger(__name__)
+
+OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
+OPENROUTER_REFERER = "https://korda.app"
 
 
 def _get_cached_realtime_pricing(cache) -> dict[str, dict[str, Decimal]] | None:
@@ -117,9 +137,9 @@ def fetch_realtime_model_pricing() -> dict[str, dict[str, Decimal]] | None:
     try:
         headers = {
             "User-Agent": "KORDA-Platform/1.5",
-            "HTTP-Referer": "https://korda.app",
+            "HTTP-Referer": OPENROUTER_REFERER,
         }
-        response = httpx.get("https://openrouter.ai/api/v1/models", headers=headers, timeout=5.0, verify=True)
+        response = httpx.get(OPENROUTER_MODELS_URL, headers=headers, timeout=5.0, verify=True)
         if response.status_code == 200:
             pricing_map = _parse_openrouter_pricing_response(response.json())
             if pricing_map:
@@ -176,7 +196,7 @@ def resolve_realtime_pricing(model_name: str) -> tuple[Decimal, Decimal] | None:
 
         # 2. Match without provider prefix (e.g. "google/gemini-3.5-flash" -> "gemini-3.5-flash")
         for m_id, pricing in pricing_map.items():
-            if m_id == model_name or m_id.split("/")[-1] == model_name:
+            if m_id.split("/")[-1] == model_name:
                 return pricing["prompt"], pricing["completion"]
 
         # 3. Soft match on the model tail (e.g. "gemini-3.5-flash" matching
@@ -303,19 +323,26 @@ def _record_embedding_spend(model_name: str, contents: Any) -> None:
         logger.warning("[Embed Gateway] Failed to record embedding spend: %s", exc)
 
 
+def _priced_cost(input_tokens: int, output_tokens: int, rt_pricing: tuple[Decimal, Decimal]) -> Decimal:
+    """Token cost at resolved realtime per-token rates."""
+    prompt_rate, completion_rate = rt_pricing
+    return (Decimal(input_tokens) * prompt_rate) + (Decimal(output_tokens) * completion_rate)
+
+
 def calculate_gemini_cost(model_name: str, input_tokens: int, output_tokens: int) -> Decimal:
 
     model_name = model_name.lower().strip()
     input_tokens = max(0, int(input_tokens))
     output_tokens = max(0, int(output_tokens))
 
-    rt_pricing = resolve_realtime_pricing(model_name)
-    if rt_pricing:
-        prompt_rate, completion_rate = rt_pricing
-        return (Decimal(input_tokens) * prompt_rate) + (Decimal(output_tokens) * completion_rate)
-
+    # Embedding models carry no output tokens; resolve their cost first so
+    # the realtime lookup runs once inside calculate_embedding_cost.
     if "embedding" in model_name or "embed" in model_name:
         return calculate_embedding_cost(model_name, input_tokens)
+
+    rt_pricing = resolve_realtime_pricing(model_name)
+    if rt_pricing:
+        return _priced_cost(input_tokens, output_tokens, rt_pricing)
     if "lite" in model_name:
         in_rate = Decimal("0.25")
         out_rate = Decimal("1.50")
@@ -351,8 +378,7 @@ def calculate_openrouter_cost(model_name: str, input_tokens: int, output_tokens:
     # Try resolving real-time pricing first
     rt_pricing = resolve_realtime_pricing(model_name)
     if rt_pricing:
-        prompt_rate, completion_rate = rt_pricing
-        return (Decimal(input_tokens) * prompt_rate) + (Decimal(output_tokens) * completion_rate)
+        return _priced_cost(input_tokens, output_tokens, rt_pricing)
 
     # Standard rates (e.g. general fallback $0.50 per M tokens)
     return (Decimal(input_tokens) / Decimal(1000000) * Decimal("0.50")) + (

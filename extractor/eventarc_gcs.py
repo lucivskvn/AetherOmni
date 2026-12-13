@@ -1,3 +1,20 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
 """Eventarc GCS raw-upload receiver and deferred digitalization pipeline.
 
 Handles the ``google.cloud.storage.object.v1.finalized`` Eventarc delivery
@@ -22,12 +39,12 @@ import re
 from typing import Any
 
 from django.conf import settings
-from django.http import JsonResponse
+from django.http import HttpRequest, JsonResponse
 from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
-from extractor.json_security import json_nesting_within_budget
+from extractor.json_security import json_nesting_within_budget, loads_json_within_budget
 from extractor.oidc import verify_oidc_token
 from extractor.task_state import DIGITALIZE_GCS_OBJECT_TASK, ENV_CLOUD_TASKS_SA
 
@@ -49,7 +66,7 @@ def _decode_pubsub_message_data(raw_data: str) -> dict:
     return unwrapped
 
 
-def _unwrap_eventarc_envelope(request, payload: dict) -> tuple[dict | None, str]:
+def _unwrap_eventarc_envelope(request: HttpRequest, payload: dict) -> tuple[dict | None, str]:
     """Unwrap direct GCS object, Structured CloudEvent (`data`), or Pub/Sub (`message.data`) envelopes."""
     event_type = str(request.headers.get("ce-type") or payload.get("type") or "")
     if isinstance(payload.get("data"), dict):
@@ -60,14 +77,12 @@ def _unwrap_eventarc_envelope(request, payload: dict) -> tuple[dict | None, str]
     return payload, event_type
 
 
-def _parse_eventarc_payload(request) -> tuple[dict | None, str, JsonResponse | None]:
+def _parse_eventarc_payload(request: HttpRequest) -> tuple[dict | None, str, JsonResponse | None]:
     """Validate Eventarc request size, parse JSON, and unwrap CloudEvent/PubSub envelopes."""
     if request.body and len(request.body) > 1024 * 1024:
         return None, "", JsonResponse({"error": "Eventarc payload exceeds 1MB limit"}, status=413)
     try:
-        if request.body and not json_nesting_within_budget(request.body):
-            raise json.JSONDecodeError("JSON nesting depth exceeded", request.body.decode("utf-8", errors="replace"), 0)
-        payload = json.loads(request.body) if request.body else {}
+        payload = loads_json_within_budget(request.body)
     except UnicodeDecodeError, json.JSONDecodeError, RecursionError:
         return None, "", JsonResponse({"error": "Invalid Eventarc JSON payload"}, status=400)
     if not isinstance(payload, dict):
@@ -240,7 +255,6 @@ def _digitalize_gcs_object(payload: dict, bucket_name: str, object_name: str) ->
     if saved_state.is_stale_for(int(meta["gcs_generation"])):
         return _stale_generation_result(meta, bucket_name, object_name, saved_state.version, saved_state.gcs_generation)
     persisted_version = saved_state.version
-    persisted_generation = saved_state.gcs_generation
     anchors_created = 0
     if anchors:
         anchors_created = surreal_db.create_anchors_with_provenance(
@@ -393,7 +407,7 @@ class EventarcGCSRawView(View):
 
     http_method_names = ["post"]
 
-    def post(self, request):
+    def post(self, request: HttpRequest) -> JsonResponse:
         if not settings.DEBUG and not verify_oidc_token(
             request,
             _build_eventarc_audiences(request),

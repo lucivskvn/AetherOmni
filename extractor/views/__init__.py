@@ -1,3 +1,13 @@
+"""KORDA views package barrel.
+
+Re-exports the full view-layer surface (CBVs, module-level view functions,
+and shared helpers) so existing ``extractor.views.*`` imports and
+``mock.patch`` targets keep resolving after the view modules were split.
+New code should import from the owning ``extractor.views.view_*`` module
+directly; this barrel exists for compatibility, not as the preferred
+import path.
+"""
+
 from __future__ import annotations
 
 from extractor.views.view_admin import SaveSettingsView

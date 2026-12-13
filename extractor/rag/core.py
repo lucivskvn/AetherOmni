@@ -706,7 +706,10 @@ def strict_librarian_search(
     if query_embedding is None:
         try:
             query_embedding = llm_stages.generate_query_embedding(query_text)
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                "[Strict Librarian] Query embedding failed; falling back to keyword-only anchor search: %s", exc
+            )
             query_embedding = None
 
     anchors = surreal_db.search_anchors_hybrid(

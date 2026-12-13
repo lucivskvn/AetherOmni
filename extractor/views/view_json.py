@@ -1,3 +1,20 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
 from __future__ import annotations
 
 import json
@@ -6,7 +23,7 @@ from typing import Any
 from django.core.serializers.json import DjangoJSONEncoder
 from django.http import JsonResponse
 
-from extractor.json_security import json_nesting_within_budget
+from extractor.json_security import loads_json_within_budget
 from extractor.utils import ISO_8601_FORMAT, parse_datetime  # noqa: F401
 
 
@@ -44,9 +61,7 @@ def parse_json_dict_body(request) -> tuple[dict | None, JsonResponse | None]:
             raw_body = request.read(MAX_JSON_BODY_BYTES + 1)
             if len(raw_body) > MAX_JSON_BODY_BYTES:
                 return None, JsonResponse({"error": "Request body too large."}, status=413)
-        if raw_body and not json_nesting_within_budget(raw_body):
-            raise json.JSONDecodeError("JSON nesting depth exceeded", raw_body.decode("utf-8", errors="replace"), 0)
-        body = json.loads(raw_body) if raw_body else {}
+        body = loads_json_within_budget(raw_body)
     except UnicodeDecodeError, json.JSONDecodeError, RecursionError:
         return None, JsonResponse({"error": ERR_INVALID_JSON_PAYLOAD}, status=400)
     if not isinstance(body, dict):

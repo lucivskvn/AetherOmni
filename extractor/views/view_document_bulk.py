@@ -1,3 +1,20 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
 from __future__ import annotations
 
 import logging
@@ -7,6 +24,7 @@ from typing import Any
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 from django.db.models import Q
+from django.http import HttpRequest
 from django.shortcuts import redirect
 from django.utils import timezone
 from django.views import View
@@ -66,7 +84,7 @@ class DocumentPurgeAllView(LoginRequiredMixin, UserPassesTestMixin, View):
 
             abort_inflight_document(doc_uuid, doc, owner_id=doc.get("uploaded_by_id"))
 
-    def post(self, request):
+    def post(self, request: HttpRequest):
         # The RESET confirmation is enforced server-side; the template gate is
         # only a UX affordance and cannot be trusted to protect a global wipe.
         if request.POST.get("confirm") != "RESET":
@@ -399,15 +417,15 @@ class BulkDocumentActionView(LoginRequiredMixin, View):
     def get(self, request):
         return redirect("dashboard")
 
-    def post(self, request):
+    def post(self, request: HttpRequest):
         action = request.POST.get("action")
         raw_ids = [d.strip() for d in request.POST.getlist("selected_documents") if d.strip()]
         document_ids = list(dict.fromkeys(raw_ids))[:100]
         if not document_ids:
             messages.error(request, "No documents selected.")
             return redirect("dashboard")
+        actor_id = view_common.get_request_actor_id(request)
         if action == "restart":
-            actor_id = view_common.get_request_actor_id(request)
             if view_common.is_budget_exceeded(request.user):
                 messages.error(request, view_common.ERR_BUDGET_EXCEEDED)
                 return redirect("dashboard")
@@ -417,6 +435,10 @@ class BulkDocumentActionView(LoginRequiredMixin, View):
                 return redirect("dashboard")
             _handle_bulk_restart(request, document_ids)
         elif action == "delete":
+            rl_key = f"bulk_delete:{actor_id}"
+            if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=5, window_seconds=300):
+                messages.error(request, view_common.ERR_RATE_LIMIT)
+                return redirect("dashboard")
             _handle_bulk_delete(request, document_ids)
         else:
             messages.error(request, "Invalid bulk action requested.")

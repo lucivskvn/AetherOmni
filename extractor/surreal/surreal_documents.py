@@ -1,3 +1,20 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
 """
 KORDA SurrealDB Document & Chunk Store Adapter
 
@@ -13,9 +30,10 @@ from __future__ import annotations
 import logging
 import re
 import uuid
+from collections.abc import Callable
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, cast
+from typing import Any, TypeVar, cast
 
 from extractor.documents.document_record import DocumentAggregatesRecord, DocumentRecord
 from extractor.surreal import surreal_offline_store
@@ -203,7 +221,10 @@ def offline_document_lookup(doc_uuid):
         return {"id": int(doc_uuid)}
 
 
-def retry_sqlite_lock(operation):
+_T = TypeVar("_T")
+
+
+def retry_sqlite_lock(operation: Callable[[], _T]) -> _T:  # noqa: UP047  # semgrep 1.187 cannot parse PEP 695 generics alongside PEP 758 dotted excepts
     """Retry only transient SQLite lock errors with a small bounded backoff."""
     import time
 
@@ -269,7 +290,7 @@ def _update_document_worker_offline(source_document, lookup, data, user_model, e
 
     values = _offline_update_values(data, user_model)
 
-    def conditional_update():
+    def conditional_update() -> DocumentRecord | dict[str, Any]:
         from django.utils import timezone
 
         query = source_document.objects.filter(**lookup, cancel_requested=False)
@@ -353,6 +374,9 @@ def update_document(doc_uuid: str, data: dict) -> DocumentRecord:
 
     Returns ``{}`` when the document is missing or the task-identity fence
     rejects the write; callers must treat an empty mapping as "no update".
+    This unconditional write uses the empty-mapping sentinel — the guarded
+    variants ``update_document_if_status`` / ``update_document_cas`` return
+    ``None`` for the same rejection outcome instead.
     """
     doc_uuid = str(doc_uuid)
 
@@ -488,7 +512,9 @@ def update_document_if_status(
     be overwritten by a stale-snapshot write. Restricted to the reaper's narrow
     field set; views needing a full-payload CAS must use
     ``surreal_db.update_document_cas`` instead.
-    Returns the updated row, or None when the guard rejected the write.
+    Returns the updated row, or None when the guard rejected the write —
+    the ``None`` sentinel used by the guarded variants; the unconditional
+    ``surreal_db.update_document`` returns ``{}`` for the same outcome.
     """
     doc_uuid = str(doc_uuid)
 
@@ -604,7 +630,9 @@ def update_document_cas(
     General-purpose compare-and-swap for view-layer read-check-write flows:
     unlike ``surreal_db.update_document_if_status`` (reaper field whitelist) this accepts
     the full writable field set. Returns the updated row, or None when the
-    status guard rejected the write (the document changed state concurrently).
+    status guard rejected the write (the document changed state concurrently)
+    — the ``None`` sentinel shared with ``update_document_if_status``; the
+    unconditional ``surreal_db.update_document`` returns ``{}`` instead.
     """
     doc_uuid = str(doc_uuid)
 

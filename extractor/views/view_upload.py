@@ -1,3 +1,20 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
 from __future__ import annotations
 
 import logging
@@ -31,6 +48,7 @@ logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 # Aggregate batch cap: Cloud Run rejects requests over ~32MB before Django
 # runs, so an unbounded multi-file POST surfaces as an opaque platform 413.
 MAX_UPLOAD_BATCH_SIZE = 20
+MAX_UPLOAD_FILE_BYTES = 30 * 1024 * 1024
 
 
 def _upload_title_from_filename(orig_name: str) -> str:
@@ -54,7 +72,7 @@ def _validate_upload_file(orig_name: str, size: int) -> dict[str, str] | None:
             "name": orig_name,
             "error": "Filename must include a meaningful title before its extension.",
         }
-    if size > 31457280:
+    if size > MAX_UPLOAD_FILE_BYTES:
         return {"status": "error", "name": orig_name, "error": f"'{orig_name}' exceeds maximum 30MB constraint."}
     return None
 

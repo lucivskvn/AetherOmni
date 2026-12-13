@@ -1,10 +1,28 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
 from __future__ import annotations
 
 import logging
 import uuid
+from typing import Any
 
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.http import HttpResponse, JsonResponse
+from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.views import View
 from django.views.generic import TemplateView as _TemplateView
 
@@ -54,7 +72,7 @@ def _no_verified_crystals_response(body: dict) -> JsonResponse:
 class StrictLibrarianAPIView(LoginRequiredMixin, View):
     """Zero-LLM Strict Librarian Mode returning verbatim anchors + deterministic coordinates."""
 
-    def post(self, request):
+    def post(self, request: HttpRequest):
         from extractor.rag import core as rag
 
         body, err = view_common.parse_json_dict_body(request)
@@ -87,7 +105,7 @@ class QuizStudioView(LoginRequiredMixin, _TemplateView):
 
     template_name = "extractor/quiz_runner.html"
 
-    def get_context_data(self, **kwargs):
+    def get_context_data(self, **kwargs: Any):
         from extractor.documents import quiz_studio
 
         ctx = super().get_context_data(**kwargs)
@@ -108,7 +126,7 @@ class QuizStudioView(LoginRequiredMixin, _TemplateView):
 class QuizGenerateAPIView(LoginRequiredMixin, View):
     """Generate and persist Quiz Studio items grounded in verified crystals."""
 
-    def post(self, request):
+    def post(self, request: HttpRequest):
         from google.genai.errors import APIError
 
         from extractor.documents import quiz_studio
@@ -163,7 +181,7 @@ class QuizGenerateAPIView(LoginRequiredMixin, View):
 class QuizSubmitAPIView(LoginRequiredMixin, View):
     """Grade Mock Exam submission at zero LLM cost and return Cited Review + Tombstone cards."""
 
-    def post(self, request):
+    def post(self, request: HttpRequest):
         from extractor.documents import quiz_studio
 
         body, err = view_common.parse_json_dict_body(request)
@@ -214,7 +232,7 @@ class QuizSubmitAPIView(LoginRequiredMixin, View):
 class QuizRateAPIView(LoginRequiredMixin, View):
     """Update FSRS self-rating (1=Again..4=Easy) for a graded exam item."""
 
-    def post(self, request):
+    def post(self, request: HttpRequest):
 
         body, err = view_common.parse_json_dict_body(request)
         if err is not None or body is None:
@@ -264,7 +282,7 @@ class QuizRateAPIView(LoginRequiredMixin, View):
 class QuizExportMarkdownView(LoginRequiredMixin, View):
     """Export persistent exam items as a Markdown Exam Pack with toggleable Answer Key."""
 
-    def get(self, request):
+    def get(self, request: HttpRequest):
         from extractor.documents import quiz_studio
 
         actor_id = view_common.get_request_actor_id(request)
@@ -307,7 +325,7 @@ def _parse_crystal_synth_payload(body: dict) -> tuple[dict | None, JsonResponse 
 class CrystalSynthesizeAPIView(LoginRequiredMixin, View):
     """Synthesize and persist a verified Crystal grounded in existing Anchors."""
 
-    def post(self, request):
+    def post(self, request: HttpRequest):
         body, err = view_common.parse_json_dict_body(request)
         if err is not None or body is None:
             return err
@@ -360,7 +378,7 @@ def _serve_markdown_download(request, bundles: list[str]) -> HttpResponse:
 class MarkdownCompileAPIView(LoginRequiredMixin, View):
     """Compile verified crystals & verbatim anchors into NotebookLM-optimized Markdown bundles."""
 
-    def get(self, request):
+    def get(self, request: HttpRequest):
         from extractor.documents import compiler
 
         actor_id = view_common.get_request_actor_id(request)

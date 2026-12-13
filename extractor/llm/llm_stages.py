@@ -1,3 +1,20 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
 """Stage wrappers and provider-facing helpers split out of ``llm_gateway``.
 
 Holds the multimodal OCR / editorial-refinement entry points, Vertex content
@@ -41,18 +58,14 @@ def _get_mime_type(file_path: str) -> str:
 
 
 def _is_file_ref(item: Any) -> bool:
-    """Helper to detect if an item represents a Gemini remote File reference."""
-    try:
-        if hasattr(item, "uri") or (hasattr(item, "name") and isinstance(item, types.File)):
-            return True
-    except (AttributeError, TypeError) as exc:
-        logger.debug("[LLM Gateway] Item is not a standard File reference: %s", exc)
-    try:
-        if type(item).__name__ == "File" or hasattr(item, "state"):
-            return True
-    except (AttributeError, TypeError) as exc:
-        logger.debug("[LLM Gateway] Item state check failed: %s", exc)
-    return False
+    """Detect Gemini remote File references: SDK ``types.File``, URI-bearing,
+    state-bearing, or ``File``-named duck-typed objects."""
+    return (
+        hasattr(item, "uri")
+        or (hasattr(item, "name") and isinstance(item, types.File))
+        or type(item).__name__ == "File"
+        or hasattr(item, "state")
+    )
 
 
 def _prepare_vertex_contents(contents: list[Any], file_path_for_vertex: str | None) -> list[Any]:
@@ -153,13 +166,15 @@ class CascadableModelError(Exception):
     """Internal exception to signal that a model failed with a cascadable error."""
 
 
-def _attempt_generate_content(
-    client: Any, attempt_model: str, contents: list[Any], config: Any
-) -> tuple[Any, str] | None:
+class _AiStudioRateLimited(Exception):
+    """AI Studio quota exhausted; the cascade must fall through to Vertex AI."""
+
+
+def _attempt_generate_content(client: Any, attempt_model: str, contents: list[Any], config: Any) -> tuple[Any, str]:
     """
     Attempts to generate content using a single model.
     Returns (response, model) on success.
-    Returns None if rate-limited (stops cascade to trigger Vertex fallback).
+    Raises _AiStudioRateLimited if rate-limited (stops cascade to trigger Vertex fallback).
     Raises CascadableModelError if model failed with a temporary/cascadable error.
     """
     try:
@@ -171,7 +186,7 @@ def _attempt_generate_content(
     except Exception as e:
         if _llm.is_rate_limit_error(e):
             logger.warning(f"[Gateway] AI Studio model '{attempt_model}' rate-limited or exhausted: {e}.")
-            return None
+            raise _AiStudioRateLimited(str(e)) from e
 
         if _llm._is_cascadable_error(e):
             logger.warning(
@@ -210,16 +225,12 @@ def execute_generate_content_with_fallback(
 
     for attempt_model in fallback_list:
         try:
-            result = _attempt_generate_content(client, attempt_model, contents, config)
-            if result is None:
-                ai_studio_rate_limited = True
-                break
-            return result
+            return _attempt_generate_content(client, attempt_model, contents, config)
+        except _AiStudioRateLimited:
+            ai_studio_rate_limited = True
+            break
         except CascadableModelError as exc:
             last_error = exc.__cause__
-        except Exception as exc:
-            last_error = exc
-            raise
     # If AI Studio is rate limited or exhausted, try Vertex AI fallback
     if ai_studio_rate_limited or (isinstance(last_error, Exception) and _llm.is_rate_limit_error(last_error)):
         logger.warning("[Gateway] Attempting Vertex AI fallback due to AI Studio rate limits or resource exhaustion...")

@@ -1,10 +1,27 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
 from __future__ import annotations
 
 import logging
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 from django.contrib.auth.models import User
 from django.contrib.auth.signals import user_logged_in, user_logged_out
@@ -12,9 +29,10 @@ from django.db import models
 from django.db.models import JSONField
 from django.db.models.signals import post_delete, post_save, pre_delete
 from django.dispatch import receiver
+from django.http import HttpRequest
 
-from extractor.request_utils import KEY_CSRF_TRUSTED_ORIGINS
 from extractor.surreal.surreal_offline_store import is_offline
+from extractor.surreal.surreal_settings import SurrealSettings
 from extractor.task_state import (
     STATUS_COMPLETED,
     STATUS_EMBEDDING,
@@ -32,11 +50,11 @@ _RAG_CACHE_INVALIDATION_FAILED = "[Cache] Failed to invalidate RAG cache for %s:
 class SafeVectorField(models.Field):
     """Legacy field stub to prevent Django migration import errors."""
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         kwargs.pop("dimensions", 768)
         super().__init__(*args, **kwargs)
 
-    def db_type(self, connection):
+    def db_type(self, connection: Any) -> str:
         return "TEXT"
 
 
@@ -126,7 +144,7 @@ class SourceDocument(models.Model):
     class Meta:
         ordering = ["-created_at"]
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"{self.title} ({self.language})"
 
 
@@ -147,32 +165,9 @@ class SystemSettings(models.Model):
     )
 
     @classmethod
-    def get_or_create_settings(cls):
-
+    def get_or_create_settings(cls) -> SystemSettings | SurrealSettings:
         if not is_offline():
-            from decimal import Decimal
-
             from extractor import surreal_db
-
-            class SurrealSettings:
-                def __init__(self, raw_data):
-                    self.id = 1
-                    self.pk = 1
-                    self.monthly_budget_usd = Decimal(str(raw_data.get("monthly_budget_usd", 10.0)))
-                    self.selected_model = raw_data.get("selected_model", "auto")
-                    self.currency = raw_data.get("currency", "auto")
-                    self.csrf_trusted_origins = raw_data.get(KEY_CSRF_TRUSTED_ORIGINS, "")
-
-                def save(self, *args, **kwargs):
-                    raise RuntimeError("SurrealSettings is a read-only proxy; persist settings via SaveSettingsView.")
-
-                def delete(self, *args, **kwargs):
-                    raise RuntimeError(
-                        "SurrealSettings is a read-only proxy; deletion is unsupported for remote settings."
-                    )
-
-                def __str__(self):
-                    return f"SystemSettings(Budget=${self.monthly_budget_usd}, Model={self.selected_model})"
 
             try:
                 raw = surreal_db.get_system_settings()
@@ -189,15 +184,14 @@ class SystemSettings(models.Model):
                     # A malformed remote payload must not silently degrade to
                     # Django defaults (e.g. the $10 budget fallback) in prod.
                     logger.exception("[SystemSettings] Malformed SurrealDB settings payload: %s", e)
-                    if not is_offline():
-                        raise RuntimeError(
-                            "System settings payload is malformed; refusing to fall back to local defaults."
-                        ) from e
+                    raise RuntimeError(
+                        "System settings payload is malformed; refusing to fall back to local defaults."
+                    ) from e
 
         obj, _ = cls.objects.get_or_create(id=1)
-        return obj
+        return cast(SystemSettings, obj)
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"SystemSettings(Budget=${self.monthly_budget_usd}, Model={self.selected_model})"
 
 
@@ -237,10 +231,10 @@ class AuditLog(models.Model):
     # audit_log_to_dict() serialising key "timestamp" does not cause AttributeError
     # in consumers. The underlying DB column remains `created_at`.
     @property
-    def timestamp(self):
-        return self.created_at
+    def timestamp(self) -> datetime:
+        return cast(datetime, self.created_at)
 
-    def save(self, *args, **kwargs):
+    def save(self, *args: Any, **kwargs: Any) -> None:
         update_fields = kwargs.get("update_fields")
         # SET_NULL cascades on user/document deletion arrive as update_fields
         # subsets; every other mutation path is rejected.
@@ -249,10 +243,10 @@ class AuditLog(models.Model):
             raise PermissionError("AuditLog records are immutable append-only ledgers and cannot be modified.")
         super().save(*args, **kwargs)
 
-    def delete(self, *args, **kwargs):
+    def delete(self, *args: Any, **kwargs: Any) -> None:
         raise PermissionError("AuditLog records are immutable append-only ledgers and cannot be deleted.")
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"{self.created_at} - {self.user} - {self.action}"
 
 
@@ -265,7 +259,7 @@ class UserMemory(models.Model):
     class Meta:
         ordering = ["-created_at"]
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"{self.user.username} - {self.memory_text[:30]}"
 
 
@@ -408,51 +402,37 @@ class MonthlySpendLog(models.Model):
 # ── Signal Receivers for Auth Event Auditing ──────────────────────────────────
 
 
-@receiver(user_logged_in)
-def log_user_login(sender, request, user, **kwargs):
-    ip = None
-    if request:
-        from extractor.request_utils import get_client_ip
+def _resolve_audit_context(request: HttpRequest | None) -> tuple[str | None, str | None]:
+    """Resolve (client_ip, supabase actor id) for an auth audit event."""
+    if not request:
+        return None, None
+    from extractor.request_utils import get_client_ip
 
-        ip = get_client_ip(request)
+    return get_client_ip(request), getattr(request, "session", {}).get("supabase_user_id")
+
+
+def _emit_auth_audit(action: str, user: User, request: HttpRequest | None, details: str) -> None:
     from extractor.utils import AuditEvent, log_audit_event
 
-    log_audit_event(
-        AuditEvent(
-            action=AuditAction.LOGIN,
-            user=user,
-            actor_id=getattr(request, "session", {}).get("supabase_user_id") if request else None,
-            details=f"User '{user.username}' authenticated successfully.",
-            ip_address=ip,
-        )
-    )
+    ip_address, actor_id = _resolve_audit_context(request)
+    log_audit_event(AuditEvent(action=action, user=user, actor_id=actor_id, details=details, ip_address=ip_address))
+
+
+@receiver(user_logged_in)
+def log_user_login(sender: type[models.Model], request: HttpRequest | None, user: User, **kwargs: Any) -> None:
+    _emit_auth_audit(AuditAction.LOGIN, user, request, f"User '{user.username}' authenticated successfully.")
 
 
 @receiver(user_logged_out)
-def log_user_logout(sender, request, user, **kwargs):
+def log_user_logout(sender: type[models.Model], request: HttpRequest | None, user: User, **kwargs: Any) -> None:
     if user:
-        ip = None
-        if request:
-            from extractor.request_utils import get_client_ip
-
-            ip = get_client_ip(request)
-        from extractor.utils import AuditEvent, log_audit_event
-
-        log_audit_event(
-            AuditEvent(
-                action=AuditAction.LOGOUT,
-                user=user,
-                actor_id=getattr(request, "session", {}).get("supabase_user_id") if request else None,
-                details=f"User '{user.username}' logged out.",
-                ip_address=ip,
-            )
-        )
+        _emit_auth_audit(AuditAction.LOGOUT, user, request, f"User '{user.username}' logged out.")
 
 
 # ── Signal Receivers for SurrealDB RAG Cache Invalidation ────────────────────
 
 
-def purge_rag_cache():
+def purge_rag_cache() -> None:
     """
     Purges all cached query/answer pairs from the SurrealDB rag_cache table
     and wipes exact-match KV cache entries with the 'rag_search_cache:' prefix.
@@ -470,7 +450,7 @@ def purge_rag_cache():
 
 
 @receiver(pre_delete, sender=SourceDocument)
-def flush_cost_to_monthly_log(sender, instance, **kwargs):
+def flush_cost_to_monthly_log(sender: type[models.Model], instance: SourceDocument, **kwargs: Any) -> None:
     """
     Persist offline-mode document spend before its Django row is removed.
 
@@ -497,7 +477,7 @@ def flush_cost_to_monthly_log(sender, instance, **kwargs):
             logger.warning("[MonthlyLog] Failed to flush cost before delete: %s", exc)
 
 
-def _delete_orphaned_document_blob(instance) -> None:
+def _delete_orphaned_document_blob(instance: SourceDocument) -> None:
     """Remove the backing storage object when no surviving document shares it.
 
     Dedup clones reference the same blob, so deletion is refcounted on
@@ -522,7 +502,7 @@ def _delete_orphaned_document_blob(instance) -> None:
 
 
 @receiver(post_save, sender=SourceDocument)
-def invalidate_rag_cache_on_save(sender, instance, **kwargs):
+def invalidate_rag_cache_on_save(sender: type[models.Model], instance: SourceDocument, **kwargs: Any) -> None:
     """Invalidate only the semantic-cache rows derived from this document.
 
     The previous implementation purged the entire multi-tenant rag_cache and
@@ -552,7 +532,7 @@ def invalidate_rag_cache_on_save(sender, instance, **kwargs):
 
 
 @receiver(post_delete, sender=SourceDocument)
-def invalidate_rag_cache_on_delete(sender, instance, **kwargs):
+def invalidate_rag_cache_on_delete(sender: type[models.Model], instance: SourceDocument, **kwargs: Any) -> None:
 
     if is_offline():
         return

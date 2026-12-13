@@ -1,3 +1,20 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
 """Admin settings persistence view (SaveSettingsView)."""
 
 from __future__ import annotations
@@ -8,6 +25,7 @@ from urllib.parse import urlparse
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
+from django.http import HttpRequest
 from django.shortcuts import redirect
 from django.views import View
 
@@ -15,10 +33,11 @@ import extractor.views.view_common as view_common
 from core.settings import is_shared_service_wildcard
 from extractor import surreal_db
 from extractor.models import AuditAction
-from extractor.request_utils import is_superuser_only
-from extractor.utils import KEY_CSRF_TRUSTED_ORIGINS
+from extractor.request_utils import KEY_CSRF_TRUSTED_ORIGINS, is_superuser_only
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
+
+MAX_MONTHLY_BUDGET_USD = Decimal("100000.00")
 
 
 class SaveSettingsView(LoginRequiredMixin, UserPassesTestMixin, View):
@@ -74,7 +93,7 @@ class SaveSettingsView(LoginRequiredMixin, UserPassesTestMixin, View):
                 bad.append(origin)
         return bad
 
-    def post(self, request):
+    def post(self, request: HttpRequest):
         monthly_budget_usd = request.POST.get("monthly_budget_usd", "10.00").strip()
         selected_model = request.POST.get("selected_model", "auto").strip()
         currency = request.POST.get("currency", "auto").strip()
@@ -92,7 +111,7 @@ class SaveSettingsView(LoginRequiredMixin, UserPassesTestMixin, View):
             budget_val = Decimal(monthly_budget_usd)
             if budget_val < 0:
                 raise ValueError("Budget cannot be negative.")
-            if budget_val > 100000.00:
+            if budget_val > MAX_MONTHLY_BUDGET_USD:
                 raise ValueError("Budget cannot exceed $100,000.00.")
         except ValueError, ArithmeticError:
             messages.error(request, "Invalid budget value provided. Must be a valid positive number up to $100,000.00.")

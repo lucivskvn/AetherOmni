@@ -1,3 +1,20 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
 """Shared view helpers: logger name, route/doc constants, cache invalidation,
 and the view audit recorder.
 
@@ -11,6 +28,10 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from django.contrib import messages
+from django.http import HttpRequest, HttpResponse, JsonResponse
+from django.shortcuts import redirect
+
 from extractor import surreal_db
 from extractor.currency import format_localized_cost
 from extractor.documents.document_projection import (  # noqa: F401
@@ -23,8 +44,13 @@ from extractor.documents.document_projection import (  # noqa: F401
     render_sanitized_markdown,
     wrap_surreal_doc,
 )
-from extractor.request_utils import get_client_ip
-from extractor.utils import ISO_8601_FORMAT as ISO_8601_FORMAT, format_datetime as format_datetime
+from extractor.request_utils import APPLICATION_JSON, get_client_ip
+from extractor.utils import (
+    HEADER_X_REQUESTED_WITH,
+    ISO_8601_FORMAT as ISO_8601_FORMAT,
+    VALUE_XML_HTTP_REQUEST,
+    format_datetime as format_datetime,
+)
 from extractor.views.view_authz import (  # noqa: F401
     get_authorized_wrapped_doc,
     get_request_actor_id,
@@ -78,6 +104,26 @@ def invalidate_doc_rag_caches(doc_uuid: str, actor_id: str | None = None) -> Non
             logger.warning("[RAGCache] Actor cache purge failed for %s: %s", actor_id, exc)
 
 
+def is_ajax_request(request: HttpRequest) -> bool:
+    """True when the client expects a JSON response (XHR header or JSON Accept)."""
+    x_requested_with: str | None = request.headers.get(HEADER_X_REQUESTED_WITH)
+    accept: str | None = request.headers.get("accept")
+    return x_requested_with == VALUE_XML_HTTP_REQUEST or accept == APPLICATION_JSON
+
+
+def error_redirect_response(request: HttpRequest, message: str, *, status: int, is_ajax: bool) -> HttpResponse:
+    """Return a JsonResponse for AJAX clients, else queue an error message and redirect to the dashboard."""
+    if is_ajax:
+        return JsonResponse({"error": message}, status=status)
+    messages.error(request, message)
+    return redirect("dashboard")
+
+
+def document_not_found_response(request: HttpRequest, *, is_ajax: bool) -> HttpResponse:
+    """Standard missing-document outcome: JSON 404 for AJAX, message + redirect otherwise."""
+    return error_redirect_response(request, DOCUMENT_NOT_FOUND_MSG, status=404, is_ajax=is_ajax)
+
+
 def document_row_display_fields(document: Any, currency_details: dict[str, Any]) -> dict[str, Any]:
     """Shared display fields for document list/status rows.
 
@@ -90,7 +136,9 @@ def document_row_display_fields(document: Any, currency_details: dict[str, Any])
     }
 
 
-def record_view_audit(request, action, details: str, document=None, ip: str | None = None) -> None:
+def record_view_audit(
+    request: HttpRequest, action: str, details: str, document: Any = None, ip: str | None = None
+) -> None:
     """Helper to record standardized view-level audit trail events without repetitive boilerplate."""
     from extractor.utils import AuditEvent, log_audit_event
 

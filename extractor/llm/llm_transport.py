@@ -517,15 +517,13 @@ def extract_retry_delay(exception: Exception) -> float | None:
     """Parses the exception string to find a suggested retry delay in seconds."""
     err_str = str(exception)
 
-    # Check "Please retry in X.XXs" pattern
-    match = re.search(r"retry in (\d+(?:\.\d*)?)s", err_str, re.IGNORECASE)
-    if match:
-        return min(60.0, max(0.5, float(match.group(1))))
-
-    # Check "retryDelay": "XXs" pattern
-    match_json = re.search(r"['\"]retryDelay['\"]\s*:\s*['\"](\d+(?:\.\d*)?)s?['\"]", err_str, re.IGNORECASE)
-    if match_json:
-        return min(60.0, max(0.5, float(match_json.group(1))))
+    for pattern in (
+        r"retry in (\d+(?:\.\d*)?)s",
+        r"['\"]retryDelay['\"]\s*:\s*['\"](\d+(?:\.\d*)?)s?['\"]",
+    ):
+        match = re.search(pattern, err_str, re.IGNORECASE)
+        if match:
+            return min(60.0, max(0.5, float(match.group(1))))
 
     return None
 

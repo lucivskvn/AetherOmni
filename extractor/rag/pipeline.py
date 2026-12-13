@@ -31,12 +31,14 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from extractor.rag import rag_memory
 from extractor.rag.rag_record import RagAnswerRecord, RagSourceRecord
 
 logger = logging.getLogger(__name__)
+
+RagPlanStatus = Literal["ready", "cache_hit", "embedding_failed", "unavailable", "no_context"]
 
 
 @dataclass
@@ -51,7 +53,7 @@ class RagPlan:
       - ``"ready"``: all inputs for answer generation are populated
     """
 
-    status: str = "ready"
+    status: RagPlanStatus = "ready"
     result: RagAnswerRecord | None = None
     error: Exception | None = None
     query_cleaned: str = ""

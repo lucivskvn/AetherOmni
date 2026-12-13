@@ -1,3 +1,20 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
 from __future__ import annotations
 
 import hashlib
@@ -11,10 +28,12 @@ from typing import Any, cast
 from django.conf import settings
 from django.contrib.auth.backends import ModelBackend
 from django.contrib.auth.models import User
+from django.db import IntegrityError, transaction
 from django.http import HttpRequest
 
 from extractor.request_utils import APPLICATION_JSON
 from extractor.surreal.surreal_offline_store import is_offline
+from extractor.utils import validate_url_scheme
 
 logger = logging.getLogger(__name__)
 
@@ -49,8 +68,6 @@ def generate_unique_username(user_email: str) -> str:
 
 
 def _get_or_create_django_user(user_email: str, django_username: str) -> tuple[User, bool]:
-    from django.db import IntegrityError, transaction
-
     # Deterministic binding: order by pk so duplicate-email rows always resolve
     # to the same account, and warn so operators can deduplicate (AUD-295).
     email_matches = User.objects.filter(email__iexact=user_email).order_by("pk")
@@ -89,8 +106,6 @@ def _get_or_create_django_user(user_email: str, django_username: str) -> tuple[U
 
 
 def _evaluate_admin_claim(user_email: str, user_info: dict) -> bool:
-    from django.conf import settings
-
     admin_email = getattr(settings, "ADMIN_EMAIL", "").strip()
     # SEC-04: Only ADMIN_EMAIL server-side env var grants Django superuser.
     # app_metadata.is_admin is NOT trusted — any Supabase service-role holder
@@ -125,8 +140,6 @@ def sync_supabase_user(
     Promotes to superuser/staff if the email matches the ADMIN_EMAIL.
     Stores the Supabase user_id in the session.
     """
-    from django.db import transaction
-
     user_info = resp_data.get("user", {})
     user_email = str(user_info.get("email") or username or "").strip()
     if not user_email:
@@ -279,8 +292,6 @@ def _request_supabase_token(
     }
     payload = json.dumps(body).encode()
     try:
-        from extractor.utils import validate_url_scheme
-
         validate_url_scheme(url)
         req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=5) as response:  # nosec B310 nosemgrep

@@ -6,6 +6,14 @@ from django.test import TestCase
 
 from scripts import init_surreal
 
+_TEST_CONFIG = init_surreal.SurrealInitConfig(
+    url="",
+    user="root",
+    password="test-only",
+    namespace="korda",
+    database="extractor",
+)
+
 
 class InitSurrealTestCase(TestCase):
     """Direct unit tests for scripts/init_surreal.py functions."""
@@ -58,7 +66,7 @@ class InitSurrealTestCase(TestCase):
         mock_resp.json.return_value = [{"status": "OK"}]
         mock_client.post.return_value = mock_resp
 
-        init_surreal.apply_schema(mock_client)
+        init_surreal.apply_schema(mock_client, _TEST_CONFIG)
         # Should be called 3 times now: 1 for Namespace, 1 for DB, 1 for schema SQL
         self.assertEqual(mock_client.post.call_count, 3)
 
@@ -77,7 +85,7 @@ class InitSurrealTestCase(TestCase):
         mock_client.post.return_value = mock_resp
 
         with self.assertRaisesRegex(RuntimeError, "schema application failed"):
-            init_surreal.apply_schema(mock_client)
+            init_surreal.apply_schema(mock_client, _TEST_CONFIG)
         self.assertEqual(mock_client.post.call_count, 3)
 
     @patch.dict(os.environ, {"SURREALDB_OFFLINE": "True"})

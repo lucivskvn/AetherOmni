@@ -1,3 +1,20 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
 """TypedDict models for SurrealDB rows and document-facing read models.
 
 ``schema.surql`` is the authoritative field list; the row TypedDicts mirror
@@ -128,23 +145,31 @@ class DocumentAggregatesRecord(TypedDict):
 
 
 class AuditLogRecord(TypedDict, total=False):
-    """An ``audit_logs`` row (actor, action, target doc, metadata JSON, ip, timestamp)."""
+    """An ``audit_logs`` row (actor, action, target doc, metadata JSON, ip, timestamp).
+
+    ``details`` is a legacy free-text field present on historical rows and
+    on the offline ``audit_log_to_dict`` projection; current writes carry
+    the JSON ``metadata`` blob instead. Readers must check ``details``
+    before falling back to ``metadata``.
+    """
 
     id: Any
     action: str
     user_id: str
     doc_uuid: str | None
     metadata: str
+    details: str
     ip_address: str
     timestamp: Any
 
 
 class SystemSettingsRecord(TypedDict, total=False):
-    """The ``system_settings`` singleton row (monthly_budget_usd, selected_model, currency)."""
+    """The ``system_settings`` singleton row (monthly_budget_usd, selected_model, currency, csrf_trusted_origins)."""
 
     monthly_budget_usd: float
     selected_model: str
     currency: str
+    csrf_trusted_origins: str
 
 
 class SourceRecord(TypedDict, total=False):

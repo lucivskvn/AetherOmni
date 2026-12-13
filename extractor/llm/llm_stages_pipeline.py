@@ -1,3 +1,20 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
 """Document-processing LLM stage wrappers split out of ``llm_stages``.
 
 Holds the multimodal OCR (stage 1) and editorial-refinement (stage 2)
@@ -22,30 +39,34 @@ from extractor.documents.file_ingest import VIDEO_FILE_EXTENSIONS
 from extractor.llm import llm_gateway as _llm
 from extractor.llm.llm_pricing import calculate_gemini_cost, usage_token_counts
 from extractor.llm.llm_response_parsing import parse_refinement_output
+from extractor.llm.llm_results import OcrResult, RefinementResult
 
 logger = logging.getLogger(__name__)
 
 
-def _init_ocr_client() -> tuple[Any, bool]:
+def _init_llm_client(stage_label: str) -> tuple[Any, bool]:
+    """Bootstrap the stage LLM client: Vertex ADC on Cloud Run, else AI Studio key, else Vertex."""
     if os.getenv("K_SERVICE"):
-        logger.info("[OCR Stage 1] Running on GCP Cloud Run. Initializing Vertex AI via ADC.")
+        logger.info(f"[{stage_label}] Running on GCP Cloud Run. Initializing Vertex AI via ADC.")
         client = _llm.get_vertex_client()
         if client:
             return client, True
 
     api_key = settings.GEMINI_API_KEY
-    client = None
     if api_key:
         try:
-            client = genai.Client(api_key=api_key)
-            return client, False
+            return genai.Client(api_key=api_key), False
         except Exception as ce:
-            logger.warning(f"[OCR Stage 1] Failed to initialize AI Studio client: {ce}. Trying Vertex directly.")
+            logger.warning(f"[{stage_label}] Failed to initialize AI Studio client: {ce}. Trying Vertex.")
 
     client = _llm.get_vertex_client()
     if not client:
         raise ValueError(_llm.VAL_ERROR_UNAVAILABLE)
     return client, True
+
+
+def _init_ocr_client() -> tuple[Any, bool]:
+    return _init_llm_client("OCR Stage 1")
 
 
 def _run_ocr_vertex(client: Any, file_path: str, model_name: str, ocr_prompt: str) -> tuple[Any, str]:
@@ -122,7 +143,7 @@ def _run_ocr_with_upload(client: Any, file_path: str, model_name: str, ocr_promp
                 logger.warning("[OCR Stage 1] Failed to delete remote file %s: %s", file_ref.name, cleanup_err)
 
 
-def run_stage1_multimodal_ocr(file_path: str, model_name: str = _llm.MODEL_GEMINI_FLASH_LITE) -> dict[str, Any]:
+def run_stage1_multimodal_ocr(file_path: str, model_name: str = _llm.MODEL_GEMINI_FLASH_LITE) -> OcrResult:
     """
     Pass 1 Multimodal OCR. Uploads the target PDF/Image using Gemini Files API
     to handle heavy payloads (up to 170+ pages) without timeouts or memory crashes,
@@ -185,30 +206,14 @@ def run_stage1_multimodal_ocr(file_path: str, model_name: str = _llm.MODEL_GEMIN
     if not raw_markdown:
         logger.warning("[OCR Stage 1] LLM returned empty/None text. Document may have no extractable content.")
 
-    return {"raw_markdown": raw_markdown, "input_tokens": input_toks, "output_tokens": output_toks, "cost_usd": cost}
+    return OcrResult(raw_markdown=raw_markdown, input_tokens=input_toks, output_tokens=output_toks, cost_usd=cost)
 
 
 def _init_refinement_client() -> Any:
-    if os.getenv("K_SERVICE"):
-        logger.info("[Refinement Pass 2] Running on GCP Cloud Run. Initializing Vertex AI via ADC.")
-        client = _llm.get_vertex_client()
-        if client:
-            return client
-
-    api_key = settings.GEMINI_API_KEY
-    if api_key:
-        try:
-            return genai.Client(api_key=api_key)
-        except Exception as ce:
-            logger.warning(f"[Refinement Pass 2] Failed to initialize AI Studio client: {ce}. Trying Vertex.")
-
-    client = _llm.get_vertex_client()
-    if not client:
-        raise ValueError(_llm.VAL_ERROR_UNAVAILABLE)
-    return client
+    return _init_llm_client("Refinement Pass 2")[0]
 
 
-def run_stage2_editorial_refinement(raw_markdown: str, model_name: str = _llm.MODEL_GEMINI_FLASH) -> dict[str, Any]:
+def run_stage2_editorial_refinement(raw_markdown: str, model_name: str = _llm.MODEL_GEMINI_FLASH) -> RefinementResult:
     """
     Pass 2 Reasoning Curation Engine. Removes headers, footers, page numbering,
     re-joins sentences, structures metadata YAML Front-matter block, and
@@ -266,14 +271,14 @@ def run_stage2_editorial_refinement(raw_markdown: str, model_name: str = _llm.MO
 
     refined_markdown, yaml_metadata, qa_dataset = parse_refinement_output(response.text)
 
-    return {
-        "refined_markdown": refined_markdown,
-        "yaml_metadata": yaml_metadata,
-        "qa_dataset": qa_dataset,
-        "input_tokens": input_toks,
-        "output_tokens": output_toks,
-        "cost_usd": cost,
-    }
+    return RefinementResult(
+        refined_markdown=refined_markdown,
+        yaml_metadata=yaml_metadata,
+        qa_dataset=qa_dataset,
+        input_tokens=input_toks,
+        output_tokens=output_toks,
+        cost_usd=cost,
+    )
 
 
 def get_ocr_vertex_client():

@@ -1,3 +1,20 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
 """Anchor-extraction and query-embedding helpers split out of ``llm_stages``.
 
 Holds verbatim anchor extraction from generation-pinned GCS URIs, anchor
@@ -20,6 +37,7 @@ from google.genai import types
 
 from extractor.llm import llm_gateway as _llm
 from extractor.llm.llm_pricing import usage_token_counts
+from extractor.llm.llm_results import AnchorResult
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +77,7 @@ def _parse_anchor_extraction_response(
     model_name: str,
     doc_slug: str,
     gcs_uri: str,
-) -> dict[str, Any]:
+) -> AnchorResult:
     try:
         parsed = json.loads(response.text or "{}")
     except json.JSONDecodeError as exc:
@@ -84,13 +102,13 @@ def _parse_anchor_extraction_response(
             doc_slug or gcs_uri,
         )
     usage = getattr(response, "usage_metadata", None)
-    return {
-        "title": str(parsed.get("title") or doc_slug or "Untitled"),
-        "anchors": anchors,
-        "model_used": model_name,
-        "input_tokens": usage_token_counts(usage)[0],
-        "output_tokens": usage_token_counts(usage)[1],
-    }
+    return AnchorResult(
+        title=str(parsed.get("title") or doc_slug or "Untitled"),
+        anchors=anchors,
+        model_used=model_name,
+        input_tokens=usage_token_counts(usage)[0],
+        output_tokens=usage_token_counts(usage)[1],
+    )
 
 
 def extract_anchors_from_gcs_uri(
@@ -100,7 +118,7 @@ def extract_anchors_from_gcs_uri(
     dense_mode: bool = False,
     doc_slug: str = "",
     access_uri: str | None = None,
-) -> dict[str, Any]:
+) -> AnchorResult:
     """Zero-copy GCS URI extraction returning verbatim anchors with deterministic coordinates."""
     from extractor.llm import llm_stages
 

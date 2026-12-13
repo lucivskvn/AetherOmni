@@ -1,3 +1,20 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
 """
 KORDA SurrealDB Audit & Spend-Ledger Adapter
 
@@ -12,7 +29,7 @@ import json
 import logging
 from datetime import datetime
 from decimal import Decimal
-from typing import cast
+from typing import NamedTuple, cast
 
 from extractor.documents.document_record import AuditLogRecord
 from extractor.surreal.surreal_offline_store import is_offline
@@ -251,3 +268,57 @@ def log_audit(
         surreal_db.check_surreal_error(res)
     except Exception as exc:
         logger.exception("[SurrealDB] Failed to write audit log for action=%s user=%s: %s", action, user_id, exc)
+
+
+class MonthlyBudgetEvaluation(NamedTuple):
+    """Resolved monthly-budget legs for the spend-cap check."""
+
+    live_spent: Decimal
+    deleted_spent: Decimal
+    cap: Decimal
+
+
+def monthly_budget_evaluation(*, first_of_month: datetime, year: int, month: int) -> MonthlyBudgetEvaluation:
+    """Atomic monthly spend legs plus the configured cap, in one transaction.
+
+    EDGE-03 / Q2: a single SurrealQL transaction keeps the live, deleted,
+    and settings reads consistent. Reconciliation rows for still-live
+    documents are excluded so their spend is not double-counted alongside
+    the live leg — mirrors ``deleted_document_spend_total``. A configured
+    cap of 0 is preserved (halts spend); only a missing value defaults to
+    10.0. Raises ``RuntimeError`` on a malformed result shape — callers
+    must fail closed rather than undercount spend.
+    """
+    from extractor import surreal_db
+    from extractor.utils import format_datetime
+
+    # Reconciliation rows for still-live documents (flush committed but the
+    # delete rolled back) are excluded so their spend is not double-counted
+    # alongside the live leg — mirrors deleted_document_spend_total.
+    transaction_sql = """
+    BEGIN TRANSACTION;
+    LET $live = (SELECT math::sum(cost_usd) AS total FROM documents WHERE updated_at >= <datetime> $first_of_month GROUP ALL);
+    LET $spent = IF array::len($live) > 0 AND $live[0].total != NONE THEN $live[0].total ELSE 0.0 END;
+    LET $live_doc_uuids = (SELECT VALUE doc_uuid FROM documents);
+    LET $deleted = (SELECT math::sum(cost_usd) AS total FROM document_spend_reconciliations WHERE year = $year AND month = $month AND doc_uuid NOTINSIDE $live_doc_uuids GROUP ALL);
+    LET $deleted_spent = IF array::len($deleted) > 0 AND $deleted[0].total != NONE THEN $deleted[0].total ELSE 0.0 END;
+    LET $settings = (SELECT monthly_budget_usd FROM system_settings:1);
+    LET $cap = IF array::len($settings) > 0 AND $settings[0].monthly_budget_usd != NONE THEN $settings[0].monthly_budget_usd ELSE 10.0 END;
+    RETURN { live_spent: $spent, deleted_spent: $deleted_spent, cap: $cap };
+    COMMIT TRANSACTION;
+    """
+    res = surreal_db.last_non_null_result(
+        surreal_db.run(
+            transaction_sql,
+            {"first_of_month": format_datetime(first_of_month), "year": year, "month": month},
+        )
+    )
+    # Fail closed: a malformed result must not silently zero out spend.
+    if not isinstance(res, dict) or not {"live_spent", "deleted_spent", "cap"}.issubset(res):
+        raise RuntimeError("SurrealDB budget evaluation returned an unexpected result; failing closed.")
+    cap_value = res.get("cap")
+    return MonthlyBudgetEvaluation(
+        live_spent=Decimal(str(res.get("live_spent") or 0.0)),
+        deleted_spent=Decimal(str(res.get("deleted_spent") or 0.0)),
+        cap=Decimal(str(10.0 if cap_value is None else cap_value)),
+    )

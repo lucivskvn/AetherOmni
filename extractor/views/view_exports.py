@@ -1,3 +1,20 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
 from __future__ import annotations
 
 import logging
@@ -7,7 +24,7 @@ import threading
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.http import HttpResponse, JsonResponse
+from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import redirect
 from django.utils import timezone
 from django.views import View
@@ -181,7 +198,7 @@ class ExportZipView(LoginRequiredMixin, View):
     bundling metadata manifests and a single 'master_archival_source.md' document.
     """
 
-    def post(self, request):
+    def post(self, request: HttpRequest):
 
         document_ids = [d.strip() for d in request.POST.getlist("selected_documents") if d.strip()][:1000]
         if not document_ids:
@@ -235,7 +252,7 @@ def _check_sft_preview_rate_limit(actor_id: str) -> JsonResponse | None:
 class SFTDatasetPreviewView(LoginRequiredMixin, View):
     """Returns a JSON payload with SFT prompt-completion dataset preview pairs for a document."""
 
-    def get(self, request, doc_uuid):
+    def get(self, request: HttpRequest, doc_uuid: str):
         doc_uuid_str = str(doc_uuid) if doc_uuid else ""
         if not doc_uuid_str or len(doc_uuid_str) > 64:
             return JsonResponse({"status": "error", "message": "Invalid document identifier."}, status=400)
@@ -279,7 +296,7 @@ class SFTDatasetPreviewView(LoginRequiredMixin, View):
 class ExportSftJsonlView(LoginRequiredMixin, View):
     """Exports structured instruction fine-tuning dataset in Hugging Face / OpenAI JSONL format."""
 
-    def post(self, request):
+    def post(self, request: HttpRequest):
 
         document_ids = [d.strip() for d in request.POST.getlist("selected_documents") if d.strip()][:1000]
         if not document_ids:
@@ -325,7 +342,7 @@ class ExportSftJsonlView(LoginRequiredMixin, View):
 class ExportSqliteView(LoginRequiredMixin, View):
     """Exports standalone SQLite database with FTS5 search index for offline mobile/desktop integration."""
 
-    def post(self, request):
+    def post(self, request: HttpRequest):
 
         document_ids = [d.strip() for d in request.POST.getlist("selected_documents") if d.strip()][:1000]
         if not document_ids:
@@ -371,7 +388,7 @@ class ExportSqliteView(LoginRequiredMixin, View):
 class ExportCsvView(LoginRequiredMixin, View):
     """Exports structured tabular CSV summary of document metadata, copyright, and content excerpts."""
 
-    def post(self, request):
+    def post(self, request: HttpRequest):
 
         document_ids = [d.strip() for d in request.POST.getlist("selected_documents") if d.strip()][:1000]
         if not document_ids:

@@ -1,9 +1,26 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
 from __future__ import annotations
 
 import logging
 
 from django.conf import settings
-from django.http import HttpResponse, JsonResponse
+from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.views.decorators.http import require_http_methods
 
 import extractor.views.view_common as view_common
@@ -35,7 +52,7 @@ def release_metadata_view(_request):
 
 
 @require_http_methods(["GET"])
-def sentry_debug_view(request):
+def sentry_debug_view(request: HttpRequest):
     """Verification endpoint for testing Sentry exception and trace ingestion during development."""
     is_super = is_superuser_only(getattr(request, "user", None))
     if not settings.DEBUG and not is_super:

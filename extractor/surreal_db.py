@@ -1,3 +1,20 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
 """
 KORDA SurrealDB Knowledge Engine Adapter
 
@@ -36,12 +53,12 @@ from surrealdb.connections.async_ws import AsyncWsSurrealConnection
 # parameters with the union, not the factory function.
 _SurrealConnection = AsyncEmbeddedSurrealConnection | AsyncWsSurrealConnection | AsyncHttpSurrealConnection
 
-from extractor.documents.document_record import DocumentRecord, SystemSettingsRecord
+from extractor.documents.document_record import AuditLogRecord, DocumentRecord, SystemSettingsRecord
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, document_task_name as document_task_name
 
 if TYPE_CHECKING:
-    from extractor.models import SourceDocument
+    from extractor.models import AuditLog, SourceDocument
 
 logger = logging.getLogger(__name__)
 
@@ -118,19 +135,28 @@ def settings_to_dict(settings_obj) -> SystemSettingsRecord:
     }
 
 
-def audit_log_to_dict(log) -> dict[str, Any]:
+def audit_log_to_dict(log: AuditLog | None) -> AuditLogRecord:
+    """Project a Django ``AuditLog`` row onto the ``audit_logs`` record shape.
+
+    Offline/legacy projection only — production audit reads come from
+    ``surreal_audit.list_audit_logs``. ``details`` is the Django-side
+    free-text field; SurrealDB rows carry the JSON ``metadata`` blob.
+    """
     if not log:
         return {}
     from extractor.utils import format_datetime
 
-    return {
-        "user_id": str(log.user.id) if log.user else None,
-        "doc_uuid": str(log.document.uuid) if log.document else None,
-        "action": log.action,
-        "details": log.details,
-        "ip_address": log.ip_address,
-        "timestamp": format_datetime(log.timestamp),
-    }
+    return cast(
+        AuditLogRecord,
+        {
+            "user_id": str(log.user.id) if log.user else None,
+            "doc_uuid": str(log.document.uuid) if log.document else None,
+            "action": log.action,
+            "details": log.details,
+            "ip_address": log.ip_address,
+            "timestamp": format_datetime(log.timestamp),
+        },
+    )
 
 
 _detected_url: str | None = None
@@ -461,6 +487,8 @@ def _connection_is_open(db: _SurrealConnection) -> bool:
     if socket is None:
         return False
     try:
+        # Semi-private import; the websockets<17 ceiling in pyproject.toml
+        # exists for this symbol — re-verify before relaxing the pin.
         from websockets.protocol import State
     except Exception:
         return True
@@ -587,6 +615,16 @@ async def _async_run(sql: str, params: dict[str, Any] | None = None) -> list[dic
 
 
 def run(sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Execute SurrealQL and return per-statement result envelopes.
+
+    Error contract: statement-level failures are returned as
+    ``{"status": "ERR", "detail": ...}`` entries — ``run`` itself does not
+    raise for query errors (transport/connection failures do raise).
+    Callers must surface errors via ``check_surreal_error``, ``first_result``,
+    ``last_non_null_result``, or ``execute_write_transaction``; reading
+    ``result`` payloads without one of those helpers silently swallows
+    server-side rejections. Offline mode returns a single OK envelope.
+    """
 
     if is_offline():
         return [{"status": "OK", "result": []}]
@@ -708,9 +746,11 @@ def check_health() -> bool:
 
 from extractor.data_lifecycle import purge_all  # noqa: F401
 from extractor.surreal.surreal_audit import (  # noqa: F401
+    MonthlyBudgetEvaluation,
     deleted_document_spend_total,
     list_audit_logs,
     log_audit,
+    monthly_budget_evaluation,
     monthly_spend_ledger_add,
     monthly_spend_ledger_total,
 )

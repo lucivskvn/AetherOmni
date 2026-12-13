@@ -1,10 +1,30 @@
-APPLICATION_JSON = "application/json"
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
 import logging
 import os
+import re
 import sys
 import time
+from dataclasses import dataclass
 
 import httpx
+
+APPLICATION_JSON = "application/json"
 
 DJANGO_DEBUG = os.getenv("DJANGO_DEBUG", "False").lower() in ("true", "1", "yes")
 LOG_LEVEL = logging.INFO if DJANGO_DEBUG else logging.WARNING
@@ -12,22 +32,48 @@ LOG_LEVEL = logging.INFO if DJANGO_DEBUG else logging.WARNING
 logging.basicConfig(level=LOG_LEVEL, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("init_surreal")
 
-SURREAL_URL = os.getenv("SURREAL_URL", "")
-SURREAL_USER = os.getenv("SURREAL_USER", "root")
-SURREAL_PASS = os.getenv("SURREAL_PASS", "")
-SURREAL_NS = os.getenv("SURREAL_NS", "korda")
-SURREAL_DB = os.getenv("SURREAL_DB", "extractor")
 
-if not SURREAL_PASS and DJANGO_DEBUG:
-    SURREAL_PASS = "root"  # nosec B105
+@dataclass(frozen=True)
+class SurrealInitConfig:
+    """Resolved SurrealDB bootstrap settings.
 
-if (
-    not DJANGO_DEBUG
-    and SURREAL_PASS in ("", "root")
-    and os.getenv("SURREALDB_OFFLINE", "False").lower() not in ("true", "1", "t")
-):
-    logger.error("SURREAL_PASS is using the default 'root' or empty credential in production. Aborting.")
-    raise ValueError("Production deployments require an explicit, strong password for SurrealDB.")
+    Environment reads and credential validation live in ``_load_config``
+    so importing this module never aborts on deployment configuration.
+    """
+
+    url: str
+    user: str
+    password: str
+    namespace: str
+    database: str
+
+
+def _load_config() -> SurrealInitConfig:
+    surreal_pass = os.getenv("SURREAL_PASS", "")
+    if not surreal_pass and DJANGO_DEBUG:
+        surreal_pass = "root"  # nosec B105
+
+    if (
+        not DJANGO_DEBUG
+        and surreal_pass in ("", "root")
+        and os.getenv("SURREALDB_OFFLINE", "False").lower() not in ("true", "1", "t")
+    ):
+        logger.error("SURREAL_PASS is using the default 'root' or empty credential in production. Aborting.")
+        raise ValueError("Production deployments require an explicit, strong password for SurrealDB.")
+
+    namespace = os.getenv("SURREAL_NS", "korda")
+    database = os.getenv("SURREAL_DB", "extractor")
+    ident_re = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$")
+    if not ident_re.match(namespace) or not ident_re.match(database):
+        raise ValueError("Invalid SURREAL_NS or SURREAL_DB identifier.")
+
+    return SurrealInitConfig(
+        url=os.getenv("SURREAL_URL", ""),
+        user=os.getenv("SURREAL_USER", "root"),
+        password=surreal_pass,
+        namespace=namespace,
+        database=database,
+    )
 
 
 def wait_for_surreal(client: httpx.Client, max_retries: int | None = None) -> bool:
@@ -48,7 +94,7 @@ def wait_for_surreal(client: httpx.Client, max_retries: int | None = None) -> bo
     return False
 
 
-def apply_schema(client: httpx.Client) -> None:
+def apply_schema(client: httpx.Client, config: SurrealInitConfig) -> None:
     schema_path = "/app/schema.surql"
     if not os.path.exists(schema_path):
         schema_path = "schema.surql"  # fallback for local execution outside docker
@@ -61,29 +107,27 @@ def apply_schema(client: httpx.Client) -> None:
     with open(schema_path, encoding="utf-8") as f:
         schema_sql = f.read()
 
-    import re
-
-    ident_re = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$")
-    if not ident_re.match(SURREAL_NS) or not ident_re.match(SURREAL_DB):
-        raise ValueError("Invalid SURREAL_NS or SURREAL_DB identifier.")
-
     # Pre-define namespace and database for SurrealDB 3.x compatibility
-    logger.info("Ensuring namespace '%s' and database '%s' exist...", SURREAL_NS, SURREAL_DB)
+    logger.info("Ensuring namespace '%s' and database '%s' exist...", config.namespace, config.database)
     try:
-        client.post("/sql", content=f"DEFINE NAMESPACE `{SURREAL_NS}`;".encode(), headers={"Accept": APPLICATION_JSON})
         client.post(
             "/sql",
-            content=f"DEFINE DATABASE `{SURREAL_DB}`;".encode(),
-            headers={"surreal-ns": SURREAL_NS, "Accept": APPLICATION_JSON},
+            content=f"DEFINE NAMESPACE `{config.namespace}`;".encode(),
+            headers={"Accept": APPLICATION_JSON},
+        )
+        client.post(
+            "/sql",
+            content=f"DEFINE DATABASE `{config.database}`;".encode(),
+            headers={"surreal-ns": config.namespace, "Accept": APPLICATION_JSON},
         )
     except Exception as exc:
         logger.warning("Namespace/database pre-definition warning: %s", exc)
 
     headers = {
-        "NS": SURREAL_NS,
-        "DB": SURREAL_DB,
-        "surreal-ns": SURREAL_NS,
-        "surreal-db": SURREAL_DB,
+        "NS": config.namespace,
+        "DB": config.database,
+        "surreal-ns": config.namespace,
+        "surreal-db": config.database,
         "Accept": APPLICATION_JSON,
         "Content-Type": "text/plain",
     }
@@ -292,8 +336,9 @@ def main():
         logger.info("SURREALDB_OFFLINE is True. Skipping initialization.")
         return
 
+    config = _load_config()
     try:
-        http_url = _rest_endpoint(SURREAL_URL)
+        http_url = _rest_endpoint(config.url)
     except ValueError:
         logger.exception("SurrealDB initialization aborted")
         return
@@ -304,7 +349,7 @@ def main():
     max_rounds = max(1, int(os.getenv("SURREAL_INIT_MAX_ROUNDS", "3")))
     with httpx.Client(
         base_url=http_url,
-        auth=(SURREAL_USER, SURREAL_PASS),
+        auth=(config.user, config.password),
         timeout=10.0,
         verify=True,
     ) as client:
@@ -317,7 +362,7 @@ def main():
                         max_rounds,
                     )
                     continue
-                apply_schema(client)
+                apply_schema(client, config)
                 return
             except Exception:
                 logger.exception("SurrealDB initialization round %d/%d failed", round_num, max_rounds)

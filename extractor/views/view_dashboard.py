@@ -1,3 +1,20 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
 from __future__ import annotations
 
 import logging
@@ -6,7 +23,7 @@ from decimal import Decimal
 from typing import Any, cast
 
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.http import JsonResponse
+from django.http import HttpRequest, JsonResponse
 from django.shortcuts import render
 from django.utils import timezone
 from django.utils.decorators import method_decorator
@@ -48,14 +65,9 @@ def _global_monthly_live_spend(since: datetime) -> Decimal:
     globally against the single system cap; an actor-scoped figure would
     under-report and show ``budget_exceeded=False`` while enforcement
     rejects work — the same divergence view_guards fixed in AUD-402.
+    ``get_user_total_spend(None, ...)`` is the store-level aggregate for
+    both backends (its offline leg runs the same ORM Sum).
     """
-    if is_offline():
-        from django.db.models import Sum
-
-        from extractor.models import SourceDocument
-
-        agg = SourceDocument.objects.filter(updated_at__gte=since).aggregate(total=Sum("cost_usd"))
-        return Decimal(str(agg["total"] or 0))
     return surreal_db.get_user_total_spend(None, since=since)
 
 
@@ -243,7 +255,7 @@ class DashboardView(LoginRequiredMixin, View):
     to interact with the SurrealDB HNSW semantic memory.
     """
 
-    def get(self, request):
+    def get(self, request: HttpRequest):
         # Probe with limit+1 rows so "exactly at the cap" is not misreported
         # as truncated (AUD-343).
         snapshot_limit = 502
@@ -289,7 +301,7 @@ class DocumentStatusAPIView(LoginRequiredMixin, View):
     to enable live dynamic updates without full-page reloads.
     """
 
-    def get(self, request):
+    def get(self, request: HttpRequest):
         try:
             stats = _get_dashboard_stats(request)
         except RuntimeError:

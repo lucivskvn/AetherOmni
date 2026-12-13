@@ -1,3 +1,20 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
 from __future__ import annotations
 
 import json
@@ -8,7 +25,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.core.exceptions import ValidationError
 from django.core.validators import EmailValidator
-from django.http import JsonResponse
+from django.http import HttpRequest, JsonResponse
 from django.shortcuts import redirect, render
 from django.utils.decorators import method_decorator
 from django.views import View
@@ -171,7 +188,7 @@ def _auth_post_rate_limited(request, scope: str, max_requests: int = 5) -> bool:
 
 
 @require_http_methods(["GET", "POST"])
-def register_view(request):
+def register_view(request: HttpRequest):
     """
     Handles new user signups via Supabase Auth.
     """
@@ -247,7 +264,7 @@ def _report_recovery_failure(request, error_msg: str | None) -> None:
 
 
 @require_http_methods(["GET", "POST"])
-def forgot_password_view(request):
+def forgot_password_view(request: HttpRequest):
     """
     Dispatches a password recovery email via Supabase Auth.
     """
@@ -290,7 +307,7 @@ def forgot_password_view(request):
 
 @require_http_methods(["GET", "HEAD"])
 @never_cache
-def reset_password_confirm_view(request):
+def reset_password_confirm_view(request: HttpRequest):
     """
     Renders the password update confirmation view.
     Actual update is handled via client-side Javascript using the saved recovery token.
@@ -353,7 +370,7 @@ class SupabaseSessionExchangeView(View):
         key = f"supabase_session_exchange:{get_client_ip(request)}"
         return not view_common.enforce_distributed_rate_limit(key, key, max_requests=10, window_seconds=60)
 
-    def post(self, request):
+    def post(self, request: HttpRequest):
         import urllib.request
 
         from django.contrib.auth import login

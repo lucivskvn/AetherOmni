@@ -1,3 +1,20 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
 """
 KORDA Cloud Tasks Webhook Receivers
 
@@ -32,7 +49,7 @@ from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
 from extractor.documents.document_record import DocumentRecord
-from extractor.json_security import json_nesting_within_budget
+from extractor.json_security import loads_json_within_budget
 from extractor.oidc import verify_oidc_token
 from extractor.task_state import (
     CANCEL_REQUESTED,
@@ -44,7 +61,9 @@ from extractor.task_state import (
     REAP_STALE_TASKS_TASK,
     REEMBED_DOCUMENT_TASK,
     STORE_USER_MEMORY_TASK,
+    TaskPayload,
     document_task_name,
+    payload_document_ref,
 )
 
 logger = logging.getLogger(__name__)
@@ -105,7 +124,7 @@ def get_task_registry() -> dict[str, Callable]:
     return _TASK_REGISTRY
 
 
-def _document_task_identity(task_name: str, payload: dict) -> str:
+def _document_task_identity(task_name: str, payload: TaskPayload) -> str:
     """Return a write-fence identity only for a task that owns one document."""
     if task_name in DOCUMENT_TASK_NAMES:
         return cast(str, payload.get(CLOUD_TASK_NAME, ""))
@@ -141,15 +160,15 @@ def _has_active_document_claim(doc: DocumentRecord, claimed_before=None) -> bool
     return not (updated_at <= stale_cutoff or (claimed_before is not None and updated_at > claimed_before))
 
 
-def _confirm_document_outcome(task_name: str, payload: dict, delivery_started=None) -> None:
+def _confirm_document_outcome(task_name: str, payload: TaskPayload, delivery_started=None) -> None:
     """Do not acknowledge an unfinished delivery after a worker/storage failure."""
     if task_name not in DOCUMENT_TASK_NAMES:
         return
     from extractor import surreal_db
     from extractor.models import DocumentStatus
 
-    doc_uuid = payload.get("document_uuid") or payload.get("document_id")
-    doc = surreal_db.get_document(doc_uuid) if doc_uuid else None
+    doc_uuid = payload_document_ref(payload)
+    doc = surreal_db.get_document(str(doc_uuid)) if doc_uuid else None
     if not doc or doc.get("status") in {DocumentStatus.COMPLETED, DocumentStatus.FAILED} or doc.get(CANCEL_REQUESTED):
         return
     # Deliveries enqueued before task-identity enforcement lack the payload
@@ -287,14 +306,14 @@ class CloudTaskHandlerView(View):
             return JsonResponse({"error": "Payload exceeds 1MB limit"}, status=400)
 
         try:
-            if body and not json_nesting_within_budget(body):
-                raise json.JSONDecodeError("JSON nesting depth exceeded", body.decode("utf-8", errors="replace"), 0)
-            payload = json.loads(body) if body else {}
+            payload = loads_json_within_budget(body)
         except UnicodeDecodeError, json.JSONDecodeError, RecursionError:
             return JsonResponse({"error": "Invalid JSON payload"}, status=400)
 
         if not isinstance(payload, dict):
             return JsonResponse({"error": "Task payload must be a JSON object"}, status=400)
+
+        payload = cast(TaskPayload, payload)
 
         logger.info("[CloudTasksHandler] Dispatching task '%s' with payload keys: %s", task_name, list(payload.keys()))
 

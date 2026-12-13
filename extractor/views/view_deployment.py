@@ -1,3 +1,20 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
 """Deployment controller view and GCP console read cache."""
 
 from __future__ import annotations
@@ -8,7 +25,7 @@ from typing import Any
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
-from django.http import JsonResponse
+from django.http import HttpRequest, JsonResponse
 from django.shortcuts import redirect, render
 from django.utils.decorators import method_decorator
 from django.views import View
@@ -91,7 +108,7 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
             return redirect("dashboard")
         return super().handle_no_permission()
 
-    def get(self, request):
+    def get(self, request: HttpRequest):
 
         from extractor.deployment import (
             extract_knative_scaling,
@@ -186,7 +203,7 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
         }
         return render(request, "extractor/deployment_controller.html", context)
 
-    def post(self, request):
+    def post(self, request: HttpRequest):
 
         from extractor.deployment import (
             check_service_dependencies_health,

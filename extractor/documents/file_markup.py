@@ -137,7 +137,7 @@ def apply_arabic_layout(html_content: str) -> str:
     arabic_chars = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]")
     latin_chars = re.compile(r"[A-Za-z]")
 
-    def replacer(match):
+    def replacer(match: re.Match[str]) -> str:
         tag_name = match.group(1)
         attrs = match.group(2)
         content = match.group(3)
