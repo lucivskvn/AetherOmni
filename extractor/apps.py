@@ -26,6 +26,8 @@ logger = logging.getLogger(__name__)
 
 
 class ExtractorConfig(AppConfig):
+    # The 'extractor' app name predates the broader KORDA scope
+    # (deployment/auth/RAG/quiz) and is kept for migration/import stability.
     default_auto_field = "django.db.models.BigAutoField"
     name = "extractor"
 
