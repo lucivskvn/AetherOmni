@@ -33,11 +33,11 @@ _RAG_CACHE_INVALIDATION_FAILED = "[Cache] Failed to invalidate RAG cache for %s:
 class SafeVectorField(models.Field):
     """Legacy field stub to prevent Django migration import errors."""
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         kwargs.pop("dimensions", 768)
         super().__init__(*args, **kwargs)
 
-    def db_type(self, connection):
+    def db_type(self, connection: Any) -> str:
         return "TEXT"
 
 
@@ -127,7 +127,7 @@ class SourceDocument(models.Model):
     class Meta:
         ordering = ["-created_at"]
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"{self.title} ({self.language})"
 
 
@@ -174,7 +174,7 @@ class SystemSettings(models.Model):
         obj, _ = cls.objects.get_or_create(id=1)
         return cast(SystemSettings, obj)
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"SystemSettings(Budget=${self.monthly_budget_usd}, Model={self.selected_model})"
 
 
@@ -214,10 +214,10 @@ class AuditLog(models.Model):
     # audit_log_to_dict() serialising key "timestamp" does not cause AttributeError
     # in consumers. The underlying DB column remains `created_at`.
     @property
-    def timestamp(self):
-        return self.created_at
+    def timestamp(self) -> datetime:
+        return cast(datetime, self.created_at)
 
-    def save(self, *args, **kwargs):
+    def save(self, *args: Any, **kwargs: Any) -> None:
         update_fields = kwargs.get("update_fields")
         # SET_NULL cascades on user/document deletion arrive as update_fields
         # subsets; every other mutation path is rejected.
@@ -226,10 +226,10 @@ class AuditLog(models.Model):
             raise PermissionError("AuditLog records are immutable append-only ledgers and cannot be modified.")
         super().save(*args, **kwargs)
 
-    def delete(self, *args, **kwargs):
+    def delete(self, *args: Any, **kwargs: Any) -> None:
         raise PermissionError("AuditLog records are immutable append-only ledgers and cannot be deleted.")
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"{self.created_at} - {self.user} - {self.action}"
 
 
@@ -242,7 +242,7 @@ class UserMemory(models.Model):
     class Meta:
         ordering = ["-created_at"]
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"{self.user.username} - {self.memory_text[:30]}"
 
 

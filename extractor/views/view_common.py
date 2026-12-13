@@ -119,7 +119,9 @@ def document_row_display_fields(document: Any, currency_details: dict[str, Any])
     }
 
 
-def record_view_audit(request, action, details: str, document=None, ip: str | None = None) -> None:
+def record_view_audit(
+    request: HttpRequest, action: str, details: str, document: Any = None, ip: str | None = None
+) -> None:
     """Helper to record standardized view-level audit trail events without repetitive boilerplate."""
     from extractor.utils import AuditEvent, log_audit_event
 

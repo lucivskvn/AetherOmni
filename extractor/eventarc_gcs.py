@@ -49,7 +49,7 @@ def _decode_pubsub_message_data(raw_data: str) -> dict:
     return unwrapped
 
 
-def _unwrap_eventarc_envelope(request, payload: dict) -> tuple[dict | None, str]:
+def _unwrap_eventarc_envelope(request: HttpRequest, payload: dict) -> tuple[dict | None, str]:
     """Unwrap direct GCS object, Structured CloudEvent (`data`), or Pub/Sub (`message.data`) envelopes."""
     event_type = str(request.headers.get("ce-type") or payload.get("type") or "")
     if isinstance(payload.get("data"), dict):
@@ -60,7 +60,7 @@ def _unwrap_eventarc_envelope(request, payload: dict) -> tuple[dict | None, str]
     return payload, event_type
 
 
-def _parse_eventarc_payload(request) -> tuple[dict | None, str, JsonResponse | None]:
+def _parse_eventarc_payload(request: HttpRequest) -> tuple[dict | None, str, JsonResponse | None]:
     """Validate Eventarc request size, parse JSON, and unwrap CloudEvent/PubSub envelopes."""
     if request.body and len(request.body) > 1024 * 1024:
         return None, "", JsonResponse({"error": "Eventarc payload exceeds 1MB limit"}, status=413)
@@ -390,7 +390,7 @@ class EventarcGCSRawView(View):
 
     http_method_names = ["post"]
 
-    def post(self, request: HttpRequest):
+    def post(self, request: HttpRequest) -> JsonResponse:
         if not settings.DEBUG and not verify_oidc_token(
             request,
             _build_eventarc_audiences(request),

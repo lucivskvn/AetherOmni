@@ -32,7 +32,7 @@ from django.conf import settings
 logger = logging.getLogger(__name__)
 
 
-def get_gcs_bucket():
+def get_gcs_bucket() -> Any:
     from django.core.exceptions import ImproperlyConfigured
     from google.cloud import storage  # type: ignore[attr-defined]
 
@@ -50,7 +50,7 @@ def get_gcs_bucket():
 _STORAGE_CLIENT_CACHE: dict[str, Any] = {}
 
 
-def get_storage_client():
+def get_storage_client() -> Any:
     if "client" not in _STORAGE_CLIENT_CACHE:
         from google.cloud import storage  # type: ignore[attr-defined]
 
