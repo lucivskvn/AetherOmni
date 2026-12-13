@@ -73,16 +73,10 @@ class DocumentPurgeAllView(LoginRequiredMixin, UserPassesTestMixin, View):
     @staticmethod
     def _abort_inflight_docs(raw_docs):
         """Broadcast FAILED to any in-flight workers before wiping SurrealDB."""
-        _IN_FLIGHT = set(IN_FLIGHT_STATUSES)
         for doc in raw_docs:
-            if doc.get("status", "") not in _IN_FLIGHT:
-                continue
-            doc_uuid = doc.get("doc_uuid") or doc.get("id")
-            if not doc_uuid:
-                continue
-            from extractor.tasks.cloud_tasks import abort_inflight_document
-
-            abort_inflight_document(doc_uuid, doc, owner_id=doc.get("uploaded_by_id"))
+            doc_uuid = view_common.extract_clean_doc_uuid(doc)
+            if doc_uuid:
+                _abort_inflight_processing(doc, doc_uuid, document=doc)
 
     def post(self, request: HttpRequest) -> HttpResponse:
         # The RESET confirmation is enforced server-side; the template gate is
@@ -256,14 +250,29 @@ def _cleanup_file_storage(file_rel_path, shared_references: int, default_storage
             raise RuntimeError("Stored file could not be deleted. The document was retained; retry deletion.") from e
 
 
-def _abort_inflight_processing(doc, doc_uuid) -> None:
-    if getattr(doc, "status", None) in IN_FLIGHT_STATUSES:
-        try:
-            from extractor.tasks.cloud_tasks import abort_inflight_document
+def _abort_inflight_processing(doc, doc_uuid, *, document=None) -> None:
+    """Cancel queued work and broadcast FAILED for an in-flight document.
 
-            abort_inflight_document(doc_uuid, owner_id=view_common.doc_owner_id(doc), db=surreal_db)
-        except Exception as abort_err:
-            logger.debug("[Bulk Delete] Could not cancel in-flight doc %s: %s", doc_uuid, abort_err)
+    Single abort contract for bulk delete and purge-all: ``doc`` may be an ORM
+    row or mapping and supplies the status gate plus broadcast owner, while
+    ``document`` is an optional mapping forwarded to ``abort_inflight_document``
+    as the fetch fallback. Abort failures are logged and swallowed — the
+    record is being destroyed either way and late worker writes are fenced on
+    document existence, so one bad abort must not fail a batch or a RESET.
+    """
+    if view_common.doc_field(doc, "status") not in IN_FLIGHT_STATUSES:
+        return
+    try:
+        from extractor.tasks.cloud_tasks import abort_inflight_document
+
+        abort_inflight_document(
+            doc_uuid,
+            document,
+            owner_id=view_common.doc_owner_id(doc),
+            db=surreal_db,
+        )
+    except Exception as abort_err:
+        logger.warning("Could not cancel in-flight document %s before deletion: %s", doc_uuid, abort_err)
 
 
 def _delete_db_record(doc, doc_uuid) -> None:

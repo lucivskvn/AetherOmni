@@ -261,9 +261,9 @@ class ViewsTestCase(TestCase):
     def test_sft_dataset_preview_error(self, mock_pairs):
         mock_pairs.side_effect = ValueError("Document chunk not found")
         response = self.client.get(reverse("sft_dataset_preview", args=[self.doc.uuid]))
-        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.status_code, 503)
         data = response.json()
-        self.assertEqual(data["status"], "error")
+        self.assertEqual(data["error"], "Service temporarily unavailable.")
 
     def test_sft_dataset_preview_permission_denied(self):
         other_user = User.objects.create_user(username="other_sft_user", password="Password123!")

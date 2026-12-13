@@ -284,13 +284,7 @@ class SFTDatasetPreviewView(LoginRequiredMixin, View):
             )
         except Exception as exc:
             logger.warning("[SFTPreview] Failed to generate dataset preview: %s", exc)
-            return JsonResponse(
-                {
-                    "status": "error",
-                    "message": "Failed to generate dataset preview.",
-                },
-                status=400,
-            )
+            return JsonResponse({"error": view_common.ERR_SERVICE_UNAVAILABLE}, status=503)
 
 
 class ExportSftJsonlView(LoginRequiredMixin, View):
