@@ -289,10 +289,10 @@ def parse_yaml_mapping(raw: str) -> dict[str, Any] | None:
 def parse_yaml_metadata(
     yaml_metadata_block: str,
     *,
-    default_title: str | None = None,
-    default_author: str | None = None,
-    default_lang: str | None = None,
-    default_doc_type: str | None = None,
+    default_title: str | None,
+    default_author: str | None,
+    default_lang: str | None,
+    default_doc_type: str | None,
 ) -> dict[str, str | None]:
     """Parse YAML metadata block, fallback to defaults on error."""
     parsed = {
