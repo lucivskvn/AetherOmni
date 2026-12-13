@@ -470,6 +470,8 @@ def _connection_is_open(db: _SurrealConnection) -> bool:
     if socket is None:
         return False
     try:
+        # Semi-private import; the websockets<17 ceiling in pyproject.toml
+        # exists for this symbol — re-verify before relaxing the pin.
         from websockets.protocol import State
     except Exception:
         return True

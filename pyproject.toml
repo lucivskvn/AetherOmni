@@ -19,11 +19,12 @@ dependencies = [
     "psycopg[binary]>=3.3.4",
     "python-dotenv>=1.2.3",
     "pyyaml>=6.0.3",
-    "sqlparse>=0.5.5",
     "surrealdb>=2.0.0,<3.0.0",
+    # <17 ceiling: extractor/surreal_db.py imports the semi-private
+    # websockets.protocol.State for the connection liveness probe.
     "websockets>=16,<17",
     "whitenoise>=6.12.0",
-    "sentry-sdk==3.0.2",
+    "sentry-sdk>=3.0.2,<4",
 ]
 
 [project.optional-dependencies]
