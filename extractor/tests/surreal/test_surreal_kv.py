@@ -21,9 +21,12 @@ class KvCacheGetTests(SimpleTestCase):
 
     @patch("extractor.surreal_db.first_result")
     @patch("extractor.surreal_db.run")
-    def test_hit_passthrough_non_json_value(self, mock_run, mock_first):
+    def test_unparseable_value_reads_as_clean_miss(self, mock_run, mock_first):
+        # kv_cache_set always JSON-encodes, so a non-JSON cache_value is a
+        # corrupt/legacy entry: it must read as a miss, not leak a truthy
+        # wrong-typed string to callers (13efdd7 contract).
         mock_first.return_value = [{"cache_value": "plain-string"}]
-        self.assertEqual(surreal_kv.kv_cache_get("k"), "plain-string")
+        self.assertIsNone(surreal_kv.kv_cache_get("k"))
 
     @patch("extractor.surreal_db.first_result")
     @patch("extractor.surreal_db.run")
