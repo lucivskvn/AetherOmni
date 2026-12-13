@@ -89,56 +89,16 @@ from extractor.utils import AuditEvent, broadcast_status_change, log_audit_event
 
 logger = logging.getLogger(__name__)
 
-# Explicit star-export surface for ``extractor.tasks``: the task entry points
-# plus the dependency names that package consumers and ``mock.patch`` targets
-# (e.g. ``extractor.tasks.surreal_db``) resolve through the re-export.
+# Explicit star-export surface for ``extractor.tasks``: only the names with
+# demonstrated package-level consumers — the two task entry points used by
+# the task_handlers registry and tests, ``fallback_doc_type`` (test import),
+# and ``surreal_db`` (mock.patch target ``extractor.tasks.surreal_db.*``).
+# Everything else is imported from ``tasks_core`` or its satellites directly.
 __all__ = [
-    "IN_FLIGHT_STATUSES",
-    "PENDING_OPERATION",
-    "Any",
-    "AuditAction",
-    "AuditEvent",
-    "Decimal",
-    "DocumentRecord",
-    "DocumentStatus",
-    "Stage1Result",
-    "TaskPayload",
-    "annotations",
-    "broadcast_status_change",
-    "build_chunk_payload",
-    "cast",
-    "check_pipeline_active",
-    "chunk_document_semantically",
-    "chunk_size_for_language",
-    "convert_csv_local_to_markdown",
-    "convert_excel_local_to_markdown",
-    "convert_json_local_to_markdown",
-    "convert_pdf_local_to_markdown",
-    "convert_txt_local_to_markdown",
-    "determine_actual_page_count",
-    "document_task_name",
-    "enforce_monthly_budget",
-    "extract_cached_ocr",
     "fallback_doc_type",
-    "generate_surreal_embeddings",
-    "is_offline",
-    "log_audit_event",
-    "logger",
-    "logging",
-    "ocr_cache_key",
-    "os",
     "process_document_task",
     "reembed_edited_document_task",
-    "resolve_user_by_id",
-    "run_chunking_stage",
-    "run_refinement_stage",
-    "run_stage1_multimodal_ocr",
-    "settings",
-    "start_pipeline_heartbeat",
     "surreal_db",
-    "tempfile",
-    "timezone",
-    "traceback",
 ]
 
 
