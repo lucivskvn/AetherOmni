@@ -5,6 +5,7 @@ from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
 
 from extractor.models import AuditAction
+from extractor.tests.http_fixtures import json_response, ok_response, status_error, transport_error
 from extractor.utils import AuditEvent, log_audit_event
 from extractor.views import get_request_actor_id
 from extractor.views.view_audit import _parse_surreal_audit_details, _parse_surreal_audit_log
@@ -120,33 +121,29 @@ class StableSupabaseIdentityTestCase(TestCase):
 
 class TurnstileDispatchContractTests(TestCase):
     @override_settings(CF_TURNSTILE_SITE_KEY="site-key", CF_TURNSTILE_SECRET_KEY="secret")
-    @patch("urllib.request.urlopen")
-    def test_view_precheck_does_not_redeem_single_use_token(self, mock_urlopen):
+    @patch("extractor.http_utils.request")
+    def test_view_precheck_does_not_redeem_single_use_token(self, mock_request):
         from extractor.views.view_auth import _turnstile_token_error
 
         request = MagicMock(POST={"cf-turnstile-response": "single-use-token"})
 
         self.assertIsNone(_turnstile_token_error(request))
-        mock_urlopen.assert_not_called()
+        mock_request.assert_not_called()
 
 
 class SecurityAuthTestCase(TestCase):
     """Verifies that various authentication, registration, recovery, and settings input checks are secure."""
 
-    def assert_supabase_captcha_payload(self, mock_urlopen):
-        import json
-
-        request_body = json.loads(mock_urlopen.call_args.args[0].data.decode("utf-8"))
+    def assert_supabase_captcha_payload(self, mock_request):
+        request_body = mock_request.call_args.kwargs["json_body"]
         self.assertNotIn("captcha_token", request_body)
         self.assertEqual(request_body["gotrue_meta_security"], {"captcha_token": "valid-captcha-token"})
 
-    @patch("urllib.request.urlopen")
-    def test_registration_sends_captcha_in_gotrue_security_metadata(self, mock_urlopen):
+    @patch("extractor.http_utils.request")
+    def test_registration_sends_captcha_in_gotrue_security_metadata(self, mock_request):
         from extractor.views.view_auth import _register_supabase_user
 
-        mock_response = MagicMock()
-        mock_response.__enter__.return_value = mock_response
-        mock_urlopen.return_value = mock_response
+        mock_request.return_value = ok_response()
 
         success, error_message = _register_supabase_user(
             "https://project.supabase.co",
@@ -159,15 +156,13 @@ class SecurityAuthTestCase(TestCase):
 
         self.assertTrue(success)
         self.assertIsNone(error_message)
-        self.assert_supabase_captcha_payload(mock_urlopen)
+        self.assert_supabase_captcha_payload(mock_request)
 
-    @patch("urllib.request.urlopen")
-    def test_recovery_sends_captcha_in_gotrue_security_metadata(self, mock_urlopen):
+    @patch("extractor.http_utils.request")
+    def test_recovery_sends_captcha_in_gotrue_security_metadata(self, mock_request):
         from extractor.views.view_auth import _send_supabase_recovery
 
-        mock_response = MagicMock()
-        mock_response.__enter__.return_value = mock_response
-        mock_urlopen.return_value = mock_response
+        mock_request.return_value = ok_response()
 
         success, error_message = _send_supabase_recovery(
             "test@example.com",
@@ -179,7 +174,7 @@ class SecurityAuthTestCase(TestCase):
 
         self.assertTrue(success)
         self.assertIsNone(error_message)
-        self.assert_supabase_captcha_payload(mock_urlopen)
+        self.assert_supabase_captcha_payload(mock_request)
 
     def test_login_requires_turnstile_token_when_configured(self):
         with self.settings(CF_TURNSTILE_SITE_KEY="test-site-key"):
@@ -233,8 +228,8 @@ class SecurityAuthTestCase(TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertContains(response, "Invalid email format.")
 
-    @patch("urllib.request.urlopen")
-    def test_register_view_scheme_validation(self, mock_urlopen):
+    @patch("extractor.http_utils.request")
+    def test_register_view_scheme_validation(self, mock_request):
         # Attempt to register when SUPABASE_URL has an insecure HTTP scheme in production (DEBUG=False)
         with self.settings(
             SUPABASE_URL="http://insecure-supabase.co", SUPABASE_PUBLIC_KEY="mock-public-key", DEBUG=False
@@ -246,11 +241,9 @@ class SecurityAuthTestCase(TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertContains(response, "the authentication service rejected the request")
 
-    @patch("urllib.request.urlopen")
-    def test_forgot_password_success_uses_enumeration_safe_wording(self, mock_urlopen):
-        mock_response = MagicMock()
-        mock_response.__enter__.return_value = mock_response
-        mock_urlopen.return_value = mock_response
+    @patch("extractor.http_utils.request")
+    def test_forgot_password_success_uses_enumeration_safe_wording(self, mock_request):
+        mock_request.return_value = ok_response()
 
         with self.settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="mock-public-key"):
             response = self.client.post(reverse("forgot_password"), {"email": "test@example.com"}, follow=True)
@@ -259,18 +252,9 @@ class SecurityAuthTestCase(TestCase):
         self.assertContains(response, "If an account exists for that address")
         self.assertNotContains(response, "Password recovery link has been sent!")
 
-    @patch("urllib.request.urlopen")
-    def test_forgot_password_provider_outage_does_not_claim_recovery_link(self, mock_urlopen):
-        import io
-        import urllib.error
-
-        mock_urlopen.side_effect = urllib.error.HTTPError(
-            "https://project.supabase.co/auth/v1/recover",
-            503,
-            "Service Unavailable",
-            {},
-            io.BytesIO(b'{"message":"upstream down"}'),
-        )
+    @patch("extractor.http_utils.request")
+    def test_forgot_password_provider_outage_does_not_claim_recovery_link(self, mock_request):
+        mock_request.side_effect = status_error(503, body='{"message":"upstream down"}')
         with self.settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="mock-public-key"):
             response = self.client.post(reverse("forgot_password"), {"email": "test@example.com"})
 
@@ -279,18 +263,9 @@ class SecurityAuthTestCase(TestCase):
         self.assertNotContains(response, "If an account exists for that address")
         self.assertNotContains(response, "upstream down")
 
-    @patch("urllib.request.urlopen")
-    def test_forgot_password_credential_error_remains_enumeration_safe(self, mock_urlopen):
-        import io
-        import urllib.error
-
-        mock_urlopen.side_effect = urllib.error.HTTPError(
-            "https://project.supabase.co/auth/v1/recover",
-            400,
-            "Bad Request",
-            {},
-            io.BytesIO(b'{"message":"user not found"}'),
-        )
+    @patch("extractor.http_utils.request")
+    def test_forgot_password_credential_error_remains_enumeration_safe(self, mock_request):
+        mock_request.side_effect = status_error(400, body='{"message":"user not found"}')
         with self.settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="mock-public-key"):
             response = self.client.post(reverse("forgot_password"), {"email": "test@example.com"})
 
@@ -298,8 +273,8 @@ class SecurityAuthTestCase(TestCase):
         self.assertContains(response, "If an account exists for that address")
         self.assertNotContains(response, "user not found")
 
-    @patch("urllib.request.urlopen")
-    def test_forgot_password_scheme_validation(self, mock_urlopen):
+    @patch("extractor.http_utils.request")
+    def test_forgot_password_scheme_validation(self, mock_request):
         # Attempt recovery with insecure HTTP URL when DEBUG=False
         with self.settings(
             SUPABASE_URL="http://insecure-supabase.co", SUPABASE_PUBLIC_KEY="mock-public-key", DEBUG=False
@@ -324,22 +299,17 @@ class SecurityAuthTestCase(TestCase):
             self.assertContains(response, "https://challenges.cloudflare.com/turnstile/v0/api.js")
             self.assertContains(response, 'data-sitekey="test-site-key"')
 
-    @patch("urllib.request.urlopen")
-    def test_supabase_app_metadata_admin_promotion(self, mock_urlopen):
+    @patch("extractor.http_utils.request")
+    def test_supabase_app_metadata_admin_promotion(self, mock_request):
         """SEC-04: app_metadata.is_admin must NOT grant Django superuser.
         Only ADMIN_EMAIL environment variable grants admin privileges.
         Verifies the privilege escalation vector is closed."""
-        import json
-
         from extractor.auth import SupabaseAuthBackend
 
         # User has app_metadata.is_admin = True — this must be IGNORED
-        mock_resp = MagicMock()
-        mock_resp.__enter__.return_value = mock_resp
-        mock_resp.read.return_value = json.dumps(
+        mock_request.return_value = json_response(
             {"user": {"id": "mock-uuid-2", "email": "promoted_user@example.com", "app_metadata": {"is_admin": True}}}
-        ).encode("utf-8")
-        mock_urlopen.return_value = mock_resp
+        )
 
         backend = SupabaseAuthBackend()
         with self.settings(
@@ -356,10 +326,8 @@ class SecurityAuthTestCase(TestCase):
             self.assertFalse(user.is_superuser, "app_metadata.is_admin must not grant Django superuser (SEC-04)")
             self.assertFalse(user.is_staff, "app_metadata.is_admin must not grant Django staff (SEC-04)")
 
-    @patch("urllib.request.urlopen")
-    def test_first_user_is_not_automatically_promoted(self, mock_urlopen):
-        import json
-
+    @patch("extractor.http_utils.request")
+    def test_first_user_is_not_automatically_promoted(self, mock_request):
         from django.contrib.auth.models import User
 
         from extractor.auth import SupabaseAuthBackend
@@ -367,12 +335,7 @@ class SecurityAuthTestCase(TestCase):
         # An empty local database must not turn the first public signup into an administrator.
         User.objects.all().delete()
 
-        mock_resp = MagicMock()
-        mock_resp.__enter__.return_value = mock_resp
-        mock_resp.read.return_value = json.dumps(
-            {"user": {"id": "mock-uuid-3", "email": "first_user@example.com"}}
-        ).encode("utf-8")
-        mock_urlopen.return_value = mock_resp
+        mock_request.return_value = json_response({"user": {"id": "mock-uuid-3", "email": "first_user@example.com"}})
 
         backend = SupabaseAuthBackend()
         with self.settings(
@@ -427,11 +390,9 @@ class SecurityAuthTestCase(TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertContains(response, "CAPTCHA verification is required")
 
-    @patch("urllib.request.urlopen")
-    def test_supabase_admin_promotion_security(self, mock_urlopen):
+    @patch("extractor.http_utils.request")
+    def test_supabase_admin_promotion_security(self, mock_request):
         # Mock successful login response from Supabase for a normal user email but trying to log in as "admin"
-        import json
-
         from django.contrib.auth.models import User
 
         from extractor.auth import SupabaseAuthBackend
@@ -440,12 +401,7 @@ class SecurityAuthTestCase(TestCase):
         User.objects.create_superuser(username="existing_admin", email="existing_admin@example.com", password="pwd")
 
         # User email is not admin@<domain>
-        mock_resp = MagicMock()
-        mock_resp.__enter__.return_value = mock_resp
-        mock_resp.read.return_value = json.dumps(
-            {"user": {"id": "mock-uuid-1", "email": "normal_user@example.com"}}
-        ).encode("utf-8")
-        mock_urlopen.return_value = mock_resp
+        mock_request.return_value = json_response({"user": {"id": "mock-uuid-1", "email": "normal_user@example.com"}})
 
         backend = SupabaseAuthBackend()
         with self.settings(
@@ -504,16 +460,11 @@ class SupabaseSessionExchangeTestCase(TestCase):
             )
             self.assertEqual(response.status_code, 503)
 
-    @patch("urllib.request.urlopen")
-    def test_successful_session_exchange(self, mock_urlopen):
+    @patch("extractor.http_utils.request")
+    def test_successful_session_exchange(self, mock_request):
         import json
 
-        mock_resp = MagicMock()
-        mock_resp.__enter__.return_value = mock_resp
-        mock_resp.read.return_value = json.dumps({"id": "oauth-uuid-123", "email": "oauth.user@example.com"}).encode(
-            "utf-8"
-        )
-        mock_urlopen.return_value = mock_resp
+        mock_request.return_value = json_response({"id": "oauth-uuid-123", "email": "oauth.user@example.com"})
 
         with self.settings(
             SUPABASE_URL="https://project.supabase.co",
@@ -531,17 +482,14 @@ class SupabaseSessionExchangeTestCase(TestCase):
             self.assertEqual(data["user"], "oauth.user")
             self.assertEqual(self.client.session.get("supabase_user_id"), "oauth-uuid-123")
 
-    @patch("urllib.request.urlopen")
-    def test_supabase_session_exchange_unconfirmed_email(self, mock_urlopen):
+    @patch("extractor.http_utils.request")
+    def test_supabase_session_exchange_unconfirmed_email(self, mock_request):
         """Verify SupabaseSessionExchangeView rejects unconfirmed email when SUPABASE_CONFIRM_EMAIL_REQUIRED is set."""
         import json
 
-        mock_resp = MagicMock()
-        mock_resp.__enter__.return_value = mock_resp
-        mock_resp.read.return_value = json.dumps(
+        mock_request.return_value = json_response(
             {"id": "unconfirmed-uuid-123", "email": "unconfirmed@example.com", "email_confirmed_at": None}
-        ).encode("utf-8")
-        mock_urlopen.return_value = mock_resp
+        )
 
         with self.settings(
             SUPABASE_URL="https://project.supabase.co",
@@ -610,12 +558,11 @@ class SupabaseSessionExchangeTestCase(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json().get("error"), "Missing access token.")
 
-    @patch("urllib.request.urlopen")
-    def test_session_exchange_network_error_returns_503(self, mock_urlopen):
+    @patch("extractor.http_utils.request")
+    def test_session_exchange_network_error_returns_503(self, mock_request):
         import json
-        import urllib.error
 
-        mock_urlopen.side_effect = urllib.error.URLError("network unreachable")
+        mock_request.side_effect = transport_error("network unreachable")
 
         with self.settings(
             SUPABASE_URL="https://project.supabase.co",
@@ -631,20 +578,12 @@ class SupabaseSessionExchangeTestCase(TestCase):
             self.assertEqual(response.status_code, 503)
             self.assertEqual(response.json().get("error"), "Authentication service unavailable.")
 
-    @patch("urllib.request.urlopen")
-    def test_session_exchange_provider_outage_returns_503(self, mock_urlopen):
+    @patch("extractor.http_utils.request")
+    def test_session_exchange_provider_outage_returns_503(self, mock_request):
         """Supabase 429/5xx during token validation must not masquerade as a 401 bad token."""
-        import io
         import json
-        import urllib.error
 
-        mock_urlopen.side_effect = urllib.error.HTTPError(
-            url="https://project.supabase.co/auth/v1/user",
-            code=503,
-            msg="Service Unavailable",
-            hdrs=None,
-            fp=io.BytesIO(b'{"message":"upstream unavailable"}'),
-        )
+        mock_request.side_effect = status_error(503, body='{"message":"upstream unavailable"}')
 
         with self.settings(
             SUPABASE_URL="https://project.supabase.co",
@@ -659,20 +598,12 @@ class SupabaseSessionExchangeTestCase(TestCase):
             self.assertEqual(response.status_code, 503)
             self.assertEqual(response.json().get("error"), "Authentication service unavailable.")
 
-    @patch("urllib.request.urlopen")
-    def test_session_exchange_bad_token_still_returns_401(self, mock_urlopen):
+    @patch("extractor.http_utils.request")
+    def test_session_exchange_bad_token_still_returns_401(self, mock_request):
         """Genuine 4xx rejections still surface as authentication failures."""
-        import io
         import json
-        import urllib.error
 
-        mock_urlopen.side_effect = urllib.error.HTTPError(
-            url="https://project.supabase.co/auth/v1/user",
-            code=401,
-            msg="Unauthorized",
-            hdrs=None,
-            fp=io.BytesIO(b'{"message":"invalid JWT"}'),
-        )
+        mock_request.side_effect = status_error(401, body='{"message":"invalid JWT"}')
 
         with self.settings(
             SUPABASE_URL="https://project.supabase.co",

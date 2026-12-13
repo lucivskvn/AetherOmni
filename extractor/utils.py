@@ -228,8 +228,7 @@ def broadcast_status_change(doc_uuid: str, status: str, owner_id: str | None = N
         return
 
     try:
-        import json
-        import urllib.request
+        from extractor import http_utils
 
         # Use Supabase Realtime HTTP broadcast REST endpoint. The channel is
         # public (anon key), so scope the topic per owner — a shared topic would
@@ -238,8 +237,18 @@ def broadcast_status_change(doc_uuid: str, status: str, owner_id: str | None = N
         owner_topic = (str(owner_id).strip() if owner_id else "") or "shared"
         broadcast_url = f"{supabase_url.rstrip('/')}/realtime/v1/api/broadcast"
         validate_url_scheme(broadcast_url)
-        payload = json.dumps(
-            {
+
+        app_ver = getattr(settings, "APP_VERSION", "unknown")
+        response = http_utils.request(
+            "POST",
+            broadcast_url,
+            headers={
+                "apikey": supabase_key,
+                "Authorization": f"Bearer {supabase_key}",
+                "Content-Type": APPLICATION_JSON,
+                "User-Agent": f"AetherOmni-RealtimeClient/{app_ver}",
+            },
+            json_body={
                 "messages": [
                     {
                         "topic": f"document-updates:{owner_topic}",
@@ -254,23 +263,10 @@ def broadcast_status_change(doc_uuid: str, status: str, owner_id: str | None = N
                         "payload": {"status": status},
                     }
                 ]
-            }
-        ).encode("utf-8")
-
-        app_ver = getattr(settings, "APP_VERSION", "unknown")
-        req = urllib.request.Request(
-            broadcast_url,
-            data=payload,
-            headers={
-                "apikey": supabase_key,
-                "Authorization": f"Bearer {supabase_key}",
-                "Content-Type": APPLICATION_JSON,
-                "User-Agent": f"AetherOmni-RealtimeClient/{app_ver}",
             },
-            method="POST",
+            timeout=3,
         )
-        with urllib.request.urlopen(req, timeout=3) as response:  # nosec B310 nosemgrep
-            logger.debug("[Broadcast] Status '%s' sent for doc %s: %s", status, doc_uuid, response.status)
+        logger.debug("[Broadcast] Status '%s' sent for doc %s: %s", status, doc_uuid, response.status_code)
     except Exception as exc:
         # Never crash a task because Supabase is unavailable
         logger.warning("[Broadcast] Failed to broadcast status '%s' for doc %s: %s", status, doc_uuid, exc)

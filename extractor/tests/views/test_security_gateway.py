@@ -75,23 +75,19 @@ class SecurityGatewayAndAuthTestCase(TestCase):
         response = self.client.get(reverse("password_change"))
         self.assertEqual(response.status_code, 200)
 
-    @patch("urllib.request.urlopen")
-    def test_supabase_idp_auth_success(self, mock_urlopen):
+    @patch("extractor.http_utils.request")
+    def test_supabase_idp_auth_success(self, mock_request):
         """Verify successful Supabase Auth response establishment and sync session backend."""
-        import json
-
         from extractor.auth import SupabaseAuthBackend
+        from extractor.tests.http_fixtures import json_response
 
         # Mock GoTrue login response JSON
-        mock_response_data = {
-            "user": {"id": "supabase-uuid-456", "email": "supabase.test@example.com"},
-            "access_token": "mock-jwt-token-123",
-        }
-
-        mock_resp = MagicMock()
-        mock_resp.read.return_value = json.dumps(mock_response_data).encode("utf-8")
-        mock_resp.__enter__.return_value = mock_resp
-        mock_urlopen.return_value = mock_resp
+        mock_request.return_value = json_response(
+            {
+                "user": {"id": "supabase-uuid-456", "email": "supabase.test@example.com"},
+                "access_token": "mock-jwt-token-123",
+            }
+        )
 
         # Execute Supabase auth flow with mock credentials
         backend = SupabaseAuthBackend()
@@ -103,23 +99,18 @@ class SecurityGatewayAndAuthTestCase(TestCase):
         self.assertIsNotNone(user)
         self.assertEqual(user.email, "supabase.test@example.com")
         self.assertEqual(user.username, "supabase.test")
-        request_body = json.loads(mock_urlopen.call_args.args[0].data.decode("utf-8"))
+        request_body = mock_request.call_args.kwargs["json_body"]
         self.assertNotIn("captcha_token", request_body)
         self.assertEqual(request_body["gotrue_meta_security"], {"captcha_token": "valid-captcha-token"})
 
-    @patch("urllib.request.urlopen")
-    def test_supabase_idp_auth_rejected_credential(self, mock_urlopen):
+    @patch("extractor.http_utils.request")
+    def test_supabase_idp_auth_rejected_credential(self, mock_request):
         """Verify rejected GoTrue credentials never fall back to local Django authentication."""
-        import urllib.error
-
         from extractor.auth import SupabaseAuthBackend
+        from extractor.tests.http_fixtures import status_error
 
-        # Mock HTTPError 400 Bad Request
-        mock_err = urllib.error.HTTPError(
-            url="https://project.supabase.co/auth/v1/token", code=400, msg="Bad Request", hdrs={}, fp=MagicMock()
-        )
-        mock_err.read = MagicMock(return_value=b'{"error": "invalid_credentials"}')
-        mock_urlopen.side_effect = mock_err
+        # Mock HTTP 400 Bad Request
+        mock_request.side_effect = status_error(400, body='{"error": "invalid_credentials"}')
 
         backend = SupabaseAuthBackend()
         with self.settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="mock-public-key"):
@@ -127,18 +118,13 @@ class SecurityGatewayAndAuthTestCase(TestCase):
 
         self.assertIsNone(authenticated)
 
-    @patch("urllib.request.urlopen")
-    def test_turnstile_protected_supabase_rejection_does_not_fallback_locally(self, mock_urlopen):
+    @patch("extractor.http_utils.request")
+    def test_turnstile_protected_supabase_rejection_does_not_fallback_locally(self, mock_request):
         """A rejected protected GoTrue request must not bypass CAPTCHA via local auth."""
-        import urllib.error
-
         from extractor.auth import SupabaseAuthBackend
+        from extractor.tests.http_fixtures import status_error
 
-        mock_err = urllib.error.HTTPError(
-            url="https://project.supabase.co/auth/v1/token", code=400, msg="Bad Request", hdrs={}, fp=MagicMock()
-        )
-        mock_err.read = MagicMock(return_value=b'{"error": "captcha_failed"}')
-        mock_urlopen.side_effect = mock_err
+        mock_request.side_effect = status_error(400, body='{"error": "captcha_failed"}')
         request = MagicMock()
         request.POST = {"cf-turnstile-response": "invalid-captcha-token"}
 
@@ -151,23 +137,20 @@ class SecurityGatewayAndAuthTestCase(TestCase):
 
         self.assertIsNone(user)
 
-    @patch("urllib.request.urlopen")
-    def test_supabase_email_prefix_collision(self, mock_urlopen):
+    @patch("extractor.http_utils.request")
+    def test_supabase_email_prefix_collision(self, mock_request):
         """Verify that when registering two users with the same email prefix but different domains, no IntegrityError occurs."""
-        import json
-
         from extractor.auth import SupabaseAuthBackend
+        from extractor.tests.http_fixtures import json_response
 
         # User 1 is already in DB (username='scholar.test', email='scholar.test@example.com')
         # Let's try to authenticate 'scholar.test@different-domain.com'
-        mock_response_data = {
-            "user": {"id": "supabase-uuid-999", "email": "scholar.test@different-domain.com"},
-            "access_token": "mock-jwt-token-999",
-        }
-        mock_resp = MagicMock()
-        mock_resp.read.return_value = json.dumps(mock_response_data).encode("utf-8")
-        mock_resp.__enter__.return_value = mock_resp
-        mock_urlopen.return_value = mock_resp
+        mock_request.return_value = json_response(
+            {
+                "user": {"id": "supabase-uuid-999", "email": "scholar.test@different-domain.com"},
+                "access_token": "mock-jwt-token-999",
+            }
+        )
 
         backend = SupabaseAuthBackend()
         with self.settings(
@@ -183,28 +166,26 @@ class SecurityGatewayAndAuthTestCase(TestCase):
         self.assertNotEqual(user2.username, "scholar.test")
         self.assertTrue(user2.username.startswith("scholar.test_"))
 
-    @patch("urllib.request.urlopen")
-    def test_supabase_email_prefix_collision_multiple(self, mock_urlopen):
+    @patch("extractor.http_utils.request")
+    def test_supabase_email_prefix_collision_multiple(self, mock_request):
         """Verify that multiple colliding email prefixes/usernames are handled sequentially via the loop."""
         import hashlib
-        import json
 
         from django.contrib.auth.models import User
 
         from extractor.auth import SupabaseAuthBackend
+        from extractor.tests.http_fixtures import json_response
 
         # pre-create user with conflicting hash suffix
         email_hash = hashlib.sha256(b"scholar.test@different-domain.com").hexdigest()[:8]
         User.objects.create_user(username=f"scholar.test_{email_hash}", email="st_hash@other.com")
 
-        mock_response_data = {
-            "user": {"id": "supabase-uuid-collision-multi", "email": "scholar.test@different-domain.com"},
-            "access_token": "mock-jwt-token-collision-multi",
-        }
-        mock_resp = MagicMock()
-        mock_resp.read.return_value = json.dumps(mock_response_data).encode("utf-8")
-        mock_resp.__enter__.return_value = mock_resp
-        mock_urlopen.return_value = mock_resp
+        mock_request.return_value = json_response(
+            {
+                "user": {"id": "supabase-uuid-collision-multi", "email": "scholar.test@different-domain.com"},
+                "access_token": "mock-jwt-token-collision-multi",
+            }
+        )
 
         backend = SupabaseAuthBackend()
         with self.settings(

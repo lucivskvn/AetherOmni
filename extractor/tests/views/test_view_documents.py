@@ -353,17 +353,16 @@ class ViewsExceptionPathsTestCase(TestCase):
         self.assertIsNone(parse_datetime("invalid-date-string-xyz"))
 
     def test_supabase_register_error_handling(self):
-        import io
-        import json
-        import urllib.error
         from unittest.mock import patch
 
+        from extractor.tests.http_fixtures import status_error
         from extractor.views.view_auth import _register_supabase_user
 
         # Test HTTPError with JSON error body
-        err_json = json.dumps({"msg": "User already registered"}).encode("utf-8")
-        http_err = urllib.error.HTTPError("http://supabase", 400, "Bad Request", {}, io.BytesIO(err_json))
-        with patch("urllib.request.urlopen", side_effect=http_err):
+        with patch(
+            "extractor.http_utils.request",
+            side_effect=status_error(400, body='{"msg": "User already registered"}'),
+        ):
             success, msg = _register_supabase_user(
                 "https://sub.supabase.co", "key", "test@example.com", "pass", "http://app", ""
             )
@@ -372,10 +371,10 @@ class ViewsExceptionPathsTestCase(TestCase):
 
         # Test HTTPError 5xx: IdP outage must not masquerade as a credential error
         # or leak the raw upstream body (matches session-exchange 503 contract).
-        outage_err = urllib.error.HTTPError(
-            "http://supabase", 503, "Service Unavailable", {}, io.BytesIO(b'{"message":"upstream down"}')
-        )
-        with patch("urllib.request.urlopen", side_effect=outage_err):
+        with patch(
+            "extractor.http_utils.request",
+            side_effect=status_error(503, body='{"message":"upstream down"}'),
+        ):
             success, msg = _register_supabase_user(
                 "https://sub.supabase.co", "key", "test@example.com", "pass", "http://app", ""
             )
@@ -384,7 +383,7 @@ class ViewsExceptionPathsTestCase(TestCase):
             self.assertNotIn("upstream down", msg)
 
         # Test generic Exception (Finding 11: network error sanitized to prevent leaking internals)
-        with patch("urllib.request.urlopen", side_effect=ConnectionResetError("Connection lost")):
+        with patch("extractor.http_utils.request", side_effect=ConnectionResetError("Connection lost")):
             success, msg = _register_supabase_user(
                 "https://sub.supabase.co", "key", "test@example.com", "pass", "http://app", ""
             )
@@ -392,17 +391,16 @@ class ViewsExceptionPathsTestCase(TestCase):
             self.assertIn("A network error occurred", msg)
 
     def test_supabase_recovery_error_handling(self):
-        import io
-        import json
-        import urllib.error
         from unittest.mock import patch
 
+        from extractor.tests.http_fixtures import status_error
         from extractor.views.view_auth import _send_supabase_recovery
 
         # Test HTTPError with JSON error body
-        err_json = json.dumps({"error_description": "Rate limit exceeded"}).encode("utf-8")
-        http_err = urllib.error.HTTPError("http://supabase", 429, "Too Many Requests", {}, io.BytesIO(err_json))
-        with patch("urllib.request.urlopen", side_effect=http_err):
+        with patch(
+            "extractor.http_utils.request",
+            side_effect=status_error(429, body='{"error_description": "Rate limit exceeded"}'),
+        ):
             success, msg = _send_supabase_recovery(
                 "test@example.com", "https://sub.supabase.co", "key", "http://app", ""
             )
@@ -411,7 +409,7 @@ class ViewsExceptionPathsTestCase(TestCase):
             self.assertNotIn("Rate limit exceeded", msg)
 
         # Test generic Exception (Finding 11: network error sanitized to prevent leaking internals)
-        with patch("urllib.request.urlopen", side_effect=TimeoutError("Request timed out")):
+        with patch("extractor.http_utils.request", side_effect=TimeoutError("Request timed out")):
             success, msg = _send_supabase_recovery(
                 "test@example.com", "https://sub.supabase.co", "key", "http://app", ""
             )

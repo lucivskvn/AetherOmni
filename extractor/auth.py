@@ -18,19 +18,19 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import re
-import urllib.request
 import uuid
 from typing import Any, cast
 
+import httpx
 from django.conf import settings
 from django.contrib.auth.backends import ModelBackend
 from django.contrib.auth.models import User
 from django.db import IntegrityError, transaction
 from django.http import HttpRequest
 
+from extractor import http_utils
 from extractor.request_utils import APPLICATION_JSON
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.utils import validate_url_scheme
@@ -290,15 +290,16 @@ def _request_supabase_token(
         "Content-Type": APPLICATION_JSON,
         "User-Agent": f"AetherOmni-AuthClient/{app_ver}",
     }
-    payload = json.dumps(body).encode()
     try:
         validate_url_scheme(url)
-        req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=5) as response:  # nosec B310 nosemgrep
-            return cast(dict[str, Any] | None, json.loads(response.read().decode("utf-8")))
-    except urllib.error.HTTPError as e:
-        logger.warning("[Auth] Supabase authentication rejected: HTTP %s", e.code)
-        if e.code == 429 or e.code >= 500:
+        return cast(
+            dict[str, Any] | None,
+            http_utils.request_json("POST", url, headers=headers, json_body=body, timeout=5),
+        )
+    except httpx.HTTPStatusError as e:
+        status_code = e.response.status_code
+        logger.warning("[Auth] Supabase authentication rejected: HTTP %s", status_code)
+        if status_code == 429 or status_code >= 500:
             # Rate limiting and upstream outages are transient, not bad
             # credentials — surface them as unavailable (AUD-417).
             _mark_auth_unavailable(request)

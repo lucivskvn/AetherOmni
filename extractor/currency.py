@@ -24,12 +24,14 @@ price formatting. Import via ``extractor.currency``.
 
 from __future__ import annotations
 
-import json
 import logging
 import re
-import urllib.request
 from decimal import Decimal
 from typing import Any, TypedDict, cast
+
+import httpx
+
+from extractor import http_utils
 
 logger = logging.getLogger(__name__)
 
@@ -139,22 +141,21 @@ def _resolve_currency_and_symbol(accept_language: str) -> tuple[str, str]:
 def _fetch_live_rates_with_fallback() -> dict[str, float] | None:
     rates: dict[str, float] | None = None
     try:
-        with urllib.request.urlopen("https://open.er-api.com/v6/latest/USD", timeout=5) as response:  # nosec B310 # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- fixed HTTPS exchange-rate endpoint; no user-controlled URL.
-            data = json.loads(response.read().decode())
-            if data.get("result") == "success":
-                rates = cast(dict[str, float], data.get("rates", {}))
-                # A malformed upstream payload (rates as list/string) would be
-                # cached for 24h and then crash rates.get() on every rendered
-                # page — treat it as a fetch failure and use fallbacks (AUD-421).
-                if not isinstance(rates, dict):
-                    raise ValueError("Exchange-rate payload 'rates' is not an object.")
-                try:
-                    from extractor import surreal_db
+        data = http_utils.request_json("GET", "https://open.er-api.com/v6/latest/USD", timeout=5)
+        if data.get("result") == "success":
+            rates = cast(dict[str, float], data.get("rates", {}))
+            # A malformed upstream payload (rates as list/string) would be
+            # cached for 24h and then crash rates.get() on every rendered
+            # page — treat it as a fetch failure and use fallbacks (AUD-421).
+            if not isinstance(rates, dict):
+                raise ValueError("Exchange-rate payload 'rates' is not an object.")
+            try:
+                from extractor import surreal_db
 
-                    surreal_db.kv_cache_set("usd_exchange_rates", rates, ttl_seconds=86400)
-                except (RuntimeError, ValueError, KeyError, AttributeError) as exc:
-                    logger.debug("[Exchange Rates] Failed to cache rates: %s", exc)
-    except (urllib.error.URLError, ValueError, TypeError, KeyError, OSError) as exc:
+                surreal_db.kv_cache_set("usd_exchange_rates", rates, ttl_seconds=86400)
+            except (RuntimeError, ValueError, KeyError, AttributeError) as exc:
+                logger.debug("[Exchange Rates] Failed to cache rates: %s", exc)
+    except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
         logger.exception("[Exchange Rates] Error fetching live rates: %s — using fallback.", exc)
         rates = _FALLBACK_RATES.copy()
         try:

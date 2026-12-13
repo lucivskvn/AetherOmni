@@ -1,11 +1,10 @@
-import json
-import urllib.error
 from unittest.mock import MagicMock, patch
 
 from django.contrib.auth.models import User
 from django.test import TestCase, override_settings
 
 from extractor.auth import SupabaseAuthBackend
+from extractor.tests.http_fixtures import json_response, transport_error
 
 
 class SupabaseAuthBackendSecurityTests(TestCase):
@@ -14,27 +13,22 @@ class SupabaseAuthBackendSecurityTests(TestCase):
         self.password = "Strong-password-123"
         self.user = User.objects.create_user(username="member", email=self.email, password=self.password)
 
-    def _successful_response(self, is_admin):
-        response = MagicMock()
-        response.read.return_value = json.dumps(
-            {
-                "user": {
-                    "id": "supabase-user-id",
-                    "email": self.email,
-                    "app_metadata": {"is_admin": is_admin},
-                }
+    def _successful_payload(self, is_admin):
+        return {
+            "user": {
+                "id": "supabase-user-id",
+                "email": self.email,
+                "app_metadata": {"is_admin": is_admin},
             }
-        ).encode("utf-8")
-        response.__enter__.return_value = response
-        return response
+        }
 
     @override_settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="public-key")
-    @patch("urllib.request.urlopen")
-    def test_supabase_role_demotion_clears_django_admin_flags(self, mock_urlopen):
+    @patch("extractor.http_utils.request")
+    def test_supabase_role_demotion_clears_django_admin_flags(self, mock_request):
         self.user.is_superuser = True
         self.user.is_staff = True
         self.user.save()
-        mock_urlopen.return_value = self._successful_response(is_admin=False)
+        mock_request.return_value = json_response(self._successful_payload(is_admin=False))
 
         authenticated = SupabaseAuthBackend().authenticate(
             MagicMock(POST={}), username=self.email, password=self.password
@@ -46,14 +40,14 @@ class SupabaseAuthBackendSecurityTests(TestCase):
         self.assertFalse(self.user.is_staff)
 
     @override_settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="public-key")
-    @patch("urllib.request.urlopen")
-    def test_staff_only_demotion_is_logged(self, mock_urlopen):
+    @patch("extractor.http_utils.request")
+    def test_staff_only_demotion_is_logged(self, mock_request):
         # A staff-but-not-superuser account losing privileges must still emit
         # the demotion warning — privilege removal is never silent.
         self.user.is_staff = True
         self.user.is_superuser = False
         self.user.save()
-        mock_urlopen.return_value = self._successful_response(is_admin=False)
+        mock_request.return_value = json_response(self._successful_payload(is_admin=False))
 
         with self.assertLogs("extractor.auth", level="WARNING") as logs:
             authenticated = SupabaseAuthBackend().authenticate(
@@ -71,22 +65,22 @@ class SupabaseAuthBackendSecurityTests(TestCase):
         CF_TURNSTILE_SITE_KEY="site-key",
         CF_TURNSTILE_SECRET_KEY="secret",
     )
-    @patch("urllib.request.urlopen")
-    def test_turnstile_token_is_not_redeemed_before_supabase_dispatch(self, mock_urlopen):
-        mock_urlopen.return_value = self._successful_response(is_admin=False)
+    @patch("extractor.http_utils.request")
+    def test_turnstile_token_is_not_redeemed_before_supabase_dispatch(self, mock_request):
+        mock_request.return_value = json_response(self._successful_payload(is_admin=False))
         request = MagicMock(POST={"cf-turnstile-response": "single-use-token"})
 
         authenticated = SupabaseAuthBackend().authenticate(request, username=self.email, password=self.password)
 
         self.assertEqual(authenticated.pk, self.user.pk)
-        requested_urls = [call.args[0].full_url for call in mock_urlopen.call_args_list]
+        requested_urls = [call.args[1] for call in mock_request.call_args_list]
         self.assertFalse(any("challenges.cloudflare.com" in url for url in requested_urls))
         self.assertTrue(any("supabase" in url for url in requested_urls))
 
     @override_settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="public-key")
-    @patch("urllib.request.urlopen")
-    def test_configured_supabase_failure_never_falls_back_to_local_password(self, mock_urlopen):
-        mock_urlopen.side_effect = urllib.error.URLError("Supabase unavailable")
+    @patch("extractor.http_utils.request")
+    def test_configured_supabase_failure_never_falls_back_to_local_password(self, mock_request):
+        mock_request.side_effect = transport_error("Supabase unavailable")
 
         authenticated = SupabaseAuthBackend().authenticate(
             MagicMock(POST={}), username=self.email, password=self.password

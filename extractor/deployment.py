@@ -34,6 +34,9 @@ import sys
 import urllib.request
 from typing import Any, NamedTuple, TypedDict, cast
 
+import httpx
+
+from extractor import http_utils
 from extractor.request_utils import APPLICATION_JSON
 from extractor.utils import KNATIVE_MIN_SCALE, validate_url_scheme
 
@@ -115,6 +118,11 @@ def extract_knative_scaling(config: dict | None, default_min: int, default_max: 
     )
 
 
+# The Google metadata-server probes below (_query_metadata_server and
+# get_gcp_access_token) intentionally remain on urllib.request: they are the
+# documented exception to the shared httpx helper in extractor/http_utils —
+# a link-local HTTP bootstrap path that must not depend on the HTTP client
+# stack used for authenticated API calls.
 def _query_metadata_server(path):
     import urllib.request
 
@@ -326,14 +334,22 @@ def get_service_config(service_name: str) -> dict[str, Any] | None:
         # GCP REST API (Knative v1)
         url = f"https://{ctx.region}-run.googleapis.com/apis/serving.knative.dev/v1/namespaces/{ctx.project_namespace}/services/{ctx.service}"
         try:
-            req = urllib.request.Request(
-                url, headers={"Authorization": f"Bearer {ctx.token}", "Accept": APPLICATION_JSON}
+            return cast(
+                dict[str, Any] | None,
+                http_utils.request_json(
+                    "GET",
+                    url,
+                    headers={"Authorization": f"Bearer {ctx.token}", "Accept": APPLICATION_JSON},
+                    timeout=5,
+                ),
             )
-            with urllib.request.urlopen(req, timeout=5) as response:  # nosec B310 # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- Cloud Run HTTPS API URL built from validated service and region identifiers.
-                return cast(dict[str, Any] | None, json.loads(response.read().decode("utf-8")))
-        except urllib.error.HTTPError as he:
-            body = he.read().decode("utf-8") if he.fp else ""
-            logger.debug("GCP REST API describe HTTPError %d: %s for %s", he.code, body, ctx.service)
+        except httpx.HTTPStatusError as he:
+            logger.debug(
+                "GCP REST API describe returned HTTP %d: %s for %s",
+                he.response.status_code,
+                he.response.text,
+                ctx.service,
+            )
             raise
     else:
         # Local development fallback using gcloud CLI
@@ -416,22 +432,27 @@ def update_service_scale(service_name: str, min_scale: int, max_scale: int) -> d
         # GCP REST API (Knative PUT update)
         url = f"https://{ctx.region}-run.googleapis.com/apis/serving.knative.dev/v1/namespaces/{ctx.project_namespace}/services/{ctx.service}"
         try:
-            data = json.dumps(service_json).encode("utf-8")
-            req = urllib.request.Request(
-                url,
-                data=data,
-                headers={
-                    "Authorization": f"Bearer {ctx.token}",
-                    "Content-Type": APPLICATION_JSON,
-                    "Accept": APPLICATION_JSON,
-                },
-                method="PUT",
+            return cast(
+                dict[str, Any] | None,
+                http_utils.request_json(
+                    "PUT",
+                    url,
+                    headers={
+                        "Authorization": f"Bearer {ctx.token}",
+                        "Content-Type": APPLICATION_JSON,
+                        "Accept": APPLICATION_JSON,
+                    },
+                    json_body=service_json,
+                    timeout=10,
+                ),
             )
-            with urllib.request.urlopen(req, timeout=10) as response:  # nosec B310 nosemgrep
-                return cast(dict[str, Any] | None, json.loads(response.read().decode("utf-8")))
-        except urllib.error.HTTPError as he:
-            body = he.read().decode("utf-8") if he.fp else ""
-            logger.debug("GCP REST API update HTTPError %d: %s for %s", he.code, body, ctx.service)
+        except httpx.HTTPStatusError as he:
+            logger.debug(
+                "GCP REST API update returned HTTP %d: %s for %s",
+                he.response.status_code,
+                he.response.text,
+                ctx.service,
+            )
             raise
     else:
         # Local development fallback using gcloud CLI
@@ -546,16 +567,14 @@ def _get_service_logs_gcp(service_name, project_id, region, limit, token) -> lis
         "pageSize": int(limit),
     }
     try:
-        data = json.dumps(body).encode("utf-8")
-        req = urllib.request.Request(
+        response_data = http_utils.request_json(
+            "POST",
             url,
-            data=data,
             headers={"Authorization": f"Bearer {token}", "Content-Type": APPLICATION_JSON},
-            method="POST",
+            json_body=body,
+            timeout=5,
         )
-        with urllib.request.urlopen(req, timeout=5) as response:  # nosec B310 # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- Fixed Google Logging HTTPS endpoint; filters are JSON request data.
-            response_data = json.loads(response.read().decode("utf-8"))
-            return _parse_log_entries(response_data.get("entries", []))
+        return _parse_log_entries(response_data.get("entries", []))
     except Exception as e:
         logger.warning(
             "[Deployment] Failed to fetch logs via Logging REST API: %s. Falling back to local gcloud log retrieval.", e
@@ -669,12 +688,8 @@ def check_service_dependencies_health() -> dict[str, bool]:
         try:
             health_url = f"{supabase_url.rstrip('/')}/auth/v1/health"
             validate_url_scheme(health_url)
-            req = urllib.request.Request(
-                health_url,
-                headers={"apikey": supabase_key},
-            )
-            with urllib.request.urlopen(req, timeout=3) as resp:  # nosec B310 nosemgrep
-                supabase_ok = bool(resp.status in (200, 204))
+            resp = http_utils.request("GET", health_url, headers={"apikey": supabase_key}, timeout=3)
+            supabase_ok = resp.status_code in (200, 204)
         except Exception as exc:
             logger.warning("[Deployment] Supabase health probe failed: %s", exc)
             supabase_ok = False

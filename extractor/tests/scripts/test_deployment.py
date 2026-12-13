@@ -15,6 +15,7 @@ from extractor.deployment import (
     run_qa_checks,
     update_service_scale,
 )
+from extractor.tests.http_fixtures import json_response, transport_error
 
 
 class DeploymentFunctionsTestCase(TestCase):
@@ -27,13 +28,13 @@ class DeploymentFunctionsTestCase(TestCase):
         super().setUp()
 
     @patch.dict("os.environ", {"SUPABASE_URL": "file:///tmp", "SUPABASE_PUBLIC_KEY": "test-key"})
-    @patch("urllib.request.urlopen")
-    def test_dependency_health_rejects_non_http_supabase_url(self, mock_urlopen):
+    @patch("extractor.http_utils.request")
+    def test_dependency_health_rejects_non_http_supabase_url(self, mock_request):
         with patch("extractor.surreal_db.check_health", return_value=True):
             status = check_service_dependencies_health()
 
         self.assertEqual(status, {"surrealdb": True, "supabase": False})
-        mock_urlopen.assert_not_called()
+        mock_request.assert_not_called()
 
     @patch("os.getenv")
     def test_get_gcp_project_details_env(self, mock_getenv):
@@ -104,14 +105,11 @@ class DeploymentFunctionsTestCase(TestCase):
 
     @patch("extractor.deployment.get_gcp_project_details")
     @patch("extractor.deployment.get_gcp_access_token")
-    @patch("urllib.request.urlopen")
-    def test_get_service_config_api(self, mock_urlopen, mock_get_token, mock_get_details):
+    @patch("extractor.http_utils.request")
+    def test_get_service_config_api(self, mock_request, mock_get_token, mock_get_details):
         mock_get_details.return_value = {"project_id": "test-project", "region": "asia-southeast1"}
         mock_get_token.return_value = "mock-token"
-        mock_resp = MagicMock()
-        mock_resp.read.return_value = b'{"kind": "Service", "metadata": {"name": "test-service"}}'
-        mock_resp.__enter__.return_value = mock_resp
-        mock_urlopen.return_value = mock_resp
+        mock_request.return_value = json_response({"kind": "Service", "metadata": {"name": "test-service"}})
 
         config = get_service_config("test-service")
         self.assertEqual(config["metadata"]["name"], "test-service")
@@ -134,8 +132,8 @@ class DeploymentFunctionsTestCase(TestCase):
     @patch("extractor.deployment.get_gcp_project_details")
     @patch("extractor.deployment.get_gcp_access_token")
     @patch("extractor.deployment.get_service_config")
-    @patch("urllib.request.urlopen")
-    def test_update_service_scale_api(self, mock_urlopen, mock_get_config, mock_get_token, mock_get_details):
+    @patch("extractor.http_utils.request")
+    def test_update_service_scale_api(self, mock_request, mock_get_config, mock_get_token, mock_get_details):
         mock_get_details.return_value = {"project_id": "test-project", "region": "asia-southeast1"}
         mock_get_token.return_value = "mock-token"
         mock_get_config.return_value = {
@@ -143,20 +141,13 @@ class DeploymentFunctionsTestCase(TestCase):
             "spec": {"template": {"metadata": {"annotations": {}}}},
             "status": {"ready": True},
         }
-        mock_resp = MagicMock()
-        mock_resp.read.return_value = b'{"status": "success"}'
-        mock_resp.__enter__.return_value = mock_resp
-        mock_urlopen.return_value = mock_resp
+        mock_request.return_value = json_response({"status": "success"})
 
         res = update_service_scale("worker", 1, 5)
         self.assertEqual(res, {"status": "success"})
 
         # Verify PUT body removed restricted fields
-        req = mock_urlopen.call_args[0][0]
-        data_sent = req.data.decode("utf-8")
-        import json
-
-        config_sent = json.loads(data_sent)
+        config_sent = mock_request.call_args.kwargs["json_body"]
         self.assertNotIn("status", config_sent)
         self.assertNotIn("uid", config_sent["metadata"])
         self.assertEqual(
@@ -190,16 +181,13 @@ class DeploymentFunctionsTestCase(TestCase):
 
     @patch("extractor.deployment.get_gcp_project_details")
     @patch("extractor.deployment.get_gcp_access_token")
-    @patch("urllib.request.urlopen")
-    def test_get_service_logs_api(self, mock_urlopen, mock_get_token, mock_get_details):
+    @patch("extractor.http_utils.request")
+    def test_get_service_logs_api(self, mock_request, mock_get_token, mock_get_details):
         mock_get_details.return_value = {"project_id": "test-project", "region": "asia-southeast1"}
         mock_get_token.return_value = "mock-token"
-        mock_resp = MagicMock()
-        mock_resp.read.return_value = (
-            b'{"entries": [{"timestamp": "2026", "textPayload": "Hello Log", "severity": "INFO"}]}'
+        mock_request.return_value = json_response(
+            {"entries": [{"timestamp": "2026", "textPayload": "Hello Log", "severity": "INFO"}]}
         )
-        mock_resp.__enter__.return_value = mock_resp
-        mock_urlopen.return_value = mock_resp
 
         logs = get_service_logs("worker")
         self.assertEqual(len(logs), 1)
@@ -207,19 +195,20 @@ class DeploymentFunctionsTestCase(TestCase):
 
     @patch("extractor.deployment.get_gcp_project_details")
     @patch("extractor.deployment.get_gcp_access_token")
-    @patch("urllib.request.urlopen")
+    @patch("extractor.http_utils.request")
     def test_get_service_logs_orders_the_latest_entry_at_the_bottom(
-        self, mock_urlopen, mock_get_token, mock_get_details
+        self, mock_request, mock_get_token, mock_get_details
     ):
         mock_get_details.return_value = {"project_id": "test-project", "region": "asia-southeast1"}
         mock_get_token.return_value = "mock-token"
-        mock_resp = MagicMock()
-        mock_resp.read.return_value = (
-            b'{"entries": [{"timestamp": "2026-08-12T02:00:01Z", "textPayload": "latest"}, '
-            b'{"timestamp": "2026-08-12T02:00:00Z", "textPayload": "earlier"}]}'
+        mock_request.return_value = json_response(
+            {
+                "entries": [
+                    {"timestamp": "2026-08-12T02:00:01Z", "textPayload": "latest"},
+                    {"timestamp": "2026-08-12T02:00:00Z", "textPayload": "earlier"},
+                ]
+            }
         )
-        mock_resp.__enter__.return_value = mock_resp
-        mock_urlopen.return_value = mock_resp
 
         logs = get_service_logs("worker")
 
@@ -228,13 +217,13 @@ class DeploymentFunctionsTestCase(TestCase):
     @patch("extractor.deployment._get_service_logs_local")
     @patch("extractor.deployment.get_gcp_project_details")
     @patch("extractor.deployment.get_gcp_access_token")
-    @patch("urllib.request.urlopen")
+    @patch("extractor.http_utils.request")
     def test_get_service_logs_gcp_failure_uses_configured_region(
-        self, mock_urlopen, mock_get_token, mock_get_details, mock_local_logs
+        self, mock_request, mock_get_token, mock_get_details, mock_local_logs
     ):
         mock_get_details.return_value = {"project_id": "test-project", "region": "europe-west1"}
         mock_get_token.return_value = "mock-token"
-        mock_urlopen.side_effect = Exception("logging api down")
+        mock_request.side_effect = Exception("logging api down")
         mock_local_logs.return_value = []
 
         get_service_logs("worker")
@@ -244,9 +233,9 @@ class DeploymentFunctionsTestCase(TestCase):
     @patch("extractor.deployment.get_gcp_project_details")
     @patch("extractor.deployment.get_gcp_access_token")
     @patch("extractor.deployment._get_service_logs_local")
-    @patch("urllib.request.urlopen", side_effect=OSError("logging api down"))
+    @patch("extractor.http_utils.request", side_effect=transport_error("logging api down"))
     def test_get_service_logs_gcp_fallback_uses_configured_region(
-        self, _urlopen, mock_local, mock_get_token, mock_get_details
+        self, _request, mock_local, mock_get_token, mock_get_details
     ):
         mock_get_details.return_value = {"project_id": "test-project", "region": "europe-west1"}
         mock_get_token.return_value = "mock-token"

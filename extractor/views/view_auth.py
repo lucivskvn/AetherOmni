@@ -116,8 +116,10 @@ def _call_supabase_auth_endpoint(
 ) -> tuple[bool, str | None]:
     """POST a CAPTCHA-protected Supabase Auth request and normalize its errors."""
     import urllib.parse
-    import urllib.request
 
+    import httpx
+
+    from extractor import http_utils
     from extractor.utils import validate_url_scheme
 
     redirect_url = urllib.parse.quote(app_url.rstrip("/") + redirect_path)
@@ -131,20 +133,19 @@ def _call_supabase_auth_endpoint(
         }
         if captcha_token:
             request_body["gotrue_meta_security"] = {"captcha_token": captcha_token}
-        payload = json.dumps(request_body).encode("utf-8")
-        req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=5):  # nosec B310 nosemgrep
-            return True, None
-    except urllib.error.HTTPError as e:
-        if e.code == 429 or e.code >= 500:
+        http_utils.request("POST", url, headers=headers, json_body=request_body, timeout=5)
+        return True, None
+    except httpx.HTTPStatusError as e:
+        status_code = e.response.status_code
+        if status_code == 429 or status_code >= 500:
             # IdP outage, not a credential problem: do not surface raw upstream
             # error bodies to users (AGENTS.md auth-failure contract).
-            logger.warning("[Supabase Auth] %s upstream outage (HTTP %s)", endpoint, e.code)
+            logger.warning("[Supabase Auth] %s upstream outage (HTTP %s)", endpoint, status_code)
             return (
                 False,
                 f"{failure_prefix}: {AUTH_PROVIDER_UNAVAILABLE_DETAIL}",
             )
-        body_bytes = e.read().decode("utf-8", errors="replace")
+        body_bytes = e.response.content.decode("utf-8", errors="replace")
         try:
             err_data = json.loads(body_bytes)
             error_fields = ("msg", "message", "error_description", "error")
@@ -330,9 +331,9 @@ def _fetch_supabase_user_info(supabase_url: str, supabase_key: str, access_token
     outages are not misreported as credential failures (AUD-417 parity).
     Other failures propagate to the caller's 500 handler.
     """
-    import urllib.error
-    import urllib.request
+    import httpx
 
+    from extractor import http_utils
     from extractor.utils import validate_url_scheme
 
     url = f"{supabase_url.rstrip('/')}/auth/v1/user"
@@ -342,17 +343,16 @@ def _fetch_supabase_user_info(supabase_url: str, supabase_key: str, access_token
         "Authorization": f"Bearer {access_token}",
         "Content-Type": APPLICATION_JSON,
     }
-    req = urllib.request.Request(url, headers=headers, method="GET")
     try:
-        with urllib.request.urlopen(req, timeout=5) as response:  # nosec B310 nosemgrep
-            return json.loads(response.read().decode("utf-8")), None
-    except urllib.error.HTTPError as exc:
-        if exc.code == 429 or exc.code >= 500:
-            logger.warning("[Auth] Session exchange hit provider outage: HTTP %s", exc.code)
+        return http_utils.request_json("GET", url, headers=headers, timeout=5), None
+    except httpx.HTTPStatusError as exc:
+        status_code = exc.response.status_code
+        if status_code == 429 or status_code >= 500:
+            logger.warning("[Auth] Session exchange hit provider outage: HTTP %s", status_code)
             return None, JsonResponse({"error": AUTHENTICATION_SERVICE_UNAVAILABLE_MESSAGE}, status=503)
-        logger.info("[Auth] Session exchange rejected by provider: HTTP %s", exc.code)
+        logger.info("[Auth] Session exchange rejected by provider: HTTP %s", status_code)
         return None, JsonResponse({"error": AUTHENTICATION_FAILED_MESSAGE}, status=401)
-    except OSError as exc:
+    except httpx.RequestError as exc:
         logger.warning("[Auth] Session exchange transport failure: %s", exc)
         return None, JsonResponse({"error": AUTHENTICATION_SERVICE_UNAVAILABLE_MESSAGE}, status=503)
 
@@ -371,8 +371,6 @@ class SupabaseSessionExchangeView(View):
         return not view_common.enforce_distributed_rate_limit(key, key, max_requests=10, window_seconds=60)
 
     def post(self, request: HttpRequest) -> JsonResponse:
-        import urllib.request
-
         from django.contrib.auth import login
 
         from extractor.auth import sync_supabase_user
@@ -411,9 +409,6 @@ class SupabaseSessionExchangeView(View):
             user.backend = "extractor.auth.SupabaseAuthBackend"
             login(request, user)
             return JsonResponse({"status": "ok", "user": user.username})
-        except urllib.error.HTTPError as exc:
-            logger.info("[Auth] Session exchange rejected by provider: HTTP %s", exc.code)
-            return JsonResponse({"error": AUTHENTICATION_FAILED_MESSAGE}, status=401)
         except Exception as exc:
             logger.exception("[Auth] Supabase session exchange failed: %s", exc)
             return JsonResponse({"error": AUTHENTICATION_SERVICE_UNAVAILABLE_MESSAGE}, status=500)

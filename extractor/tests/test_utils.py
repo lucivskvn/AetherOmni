@@ -23,6 +23,7 @@ from extractor.documents.file_ingest import (
 )
 from extractor.llm.llm_gateway import calculate_gemini_cost
 from extractor.models import SourceDocument
+from extractor.tests.http_fixtures import ok_response
 from extractor.utils import validate_url_scheme
 
 
@@ -959,17 +960,14 @@ class BroadcastTopicTestCase(TestCase):
     (anon key), so a shared topic would leak every tenant's document metadata."""
 
     @override_settings(SUPABASE_URL="https://example.supabase.co", SUPABASE_PUBLIC_KEY="anon-key")
-    @patch("urllib.request.urlopen")
-    def test_broadcast_topic_scoped_per_owner(self, mock_urlopen):
-        import json
-
+    @patch("extractor.http_utils.request")
+    def test_broadcast_topic_scoped_per_owner(self, mock_request):
         from extractor.utils import broadcast_status_change
 
-        mock_urlopen.return_value.__enter__.return_value.status = 200
+        mock_request.return_value = ok_response()
         broadcast_status_change("doc-uuid-1", "COMPLETED", owner_id="owner-uuid-1")
 
-        req = mock_urlopen.call_args[0][0]
-        payload = json.loads(req.data.decode("utf-8"))
+        payload = mock_request.call_args.kwargs["json_body"]
         self.assertEqual(payload["messages"][0]["topic"], "document-updates:owner-uuid-1")
         # The channel is public: the payload must stay a content-free hint and
         # never carry doc UUIDs or owner identifiers to arbitrary subscribers.
@@ -978,17 +976,13 @@ class BroadcastTopicTestCase(TestCase):
         self.assertNotIn("owner_id", inner)
 
     @override_settings(SUPABASE_URL="https://example.supabase.co", SUPABASE_PUBLIC_KEY="anon-key")
-    @patch("urllib.request.urlopen")
-    def test_broadcast_unowned_doc_uses_shared_topic(self, mock_urlopen):
-        import json
-
+    @patch("extractor.http_utils.request")
+    def test_broadcast_unowned_doc_uses_shared_topic(self, mock_request):
         from extractor.utils import broadcast_status_change
 
-        mock_urlopen.return_value.__enter__.return_value.status = 200
+        mock_request.return_value = ok_response()
         broadcast_status_change("doc-uuid-2", "COMPLETED", owner_id=None)
         broadcast_status_change("doc-uuid-3", "COMPLETED", owner_id="   ")
 
-        topics = []
-        for call in mock_urlopen.call_args_list:
-            topics.append(json.loads(call[0][0].data.decode("utf-8"))["messages"][0]["topic"])
+        topics = [call.kwargs["json_body"]["messages"][0]["topic"] for call in mock_request.call_args_list]
         self.assertEqual(topics, ["document-updates:shared", "document-updates:shared"])
