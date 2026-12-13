@@ -152,6 +152,11 @@ omit = [
 branch = false
 
 [tool.coverage.report]
+# Repo-wide statement-coverage floor enforced by `coverage report` in
+# run_checks.sh after `coverage combine`. Deliberately below the SonarCloud
+# new-code gate (which applies to changed lines only) so ordinary churn does
+# not trip it; it exists to catch catastrophic coverage regressions locally.
+fail_under = 70
 skip_empty = true
 exclude_lines = [
     "pragma: no cover",

@@ -52,13 +52,10 @@ class InitSurrealTestCase(TestCase):
         self.assertFalse(ready)
         self.assertEqual(mock_client.get.call_count, 3)
 
-    @patch("scripts.init_surreal.os.path.exists")
-    @patch("builtins.open")
-    def test_apply_schema_success(self, mock_open, mock_exists):
-        mock_exists.return_value = True
-        mock_file = MagicMock()
-        mock_file.read.return_value = "DEFINE TABLE test;"
-        mock_open.return_value.__enter__.return_value = mock_file
+    @patch("pathlib.Path.read_text")
+    @patch("pathlib.Path.exists", return_value=True)
+    def test_apply_schema_success(self, mock_exists, mock_read_text):
+        mock_read_text.return_value = "DEFINE TABLE test;"
 
         mock_client = MagicMock(spec=httpx.Client)
         mock_resp = MagicMock(spec=httpx.Response)
@@ -70,13 +67,10 @@ class InitSurrealTestCase(TestCase):
         # Should be called 3 times now: 1 for Namespace, 1 for DB, 1 for schema SQL
         self.assertEqual(mock_client.post.call_count, 3)
 
-    @patch("scripts.init_surreal.os.path.exists")
-    @patch("builtins.open")
-    def test_apply_schema_with_errors(self, mock_open, mock_exists):
-        mock_exists.return_value = True
-        mock_file = MagicMock()
-        mock_file.read.return_value = "DEFINE TABLE test; DEFINR TABLE error;"
-        mock_open.return_value.__enter__.return_value = mock_file
+    @patch("pathlib.Path.read_text")
+    @patch("pathlib.Path.exists", return_value=True)
+    def test_apply_schema_with_errors(self, mock_exists, mock_read_text):
+        mock_read_text.return_value = "DEFINE TABLE test; DEFINR TABLE error;"
 
         mock_client = MagicMock(spec=httpx.Client)
         mock_resp = MagicMock(spec=httpx.Response)
@@ -96,29 +90,34 @@ class InitSurrealTestCase(TestCase):
         mock_httpx_client.assert_not_called()
 
     def test_rest_endpoint_requires_tls(self):
-        self.assertEqual(init_surreal._rest_endpoint("wss://surreal.example.test/rpc"), "https://surreal.example.test")
-        self.assertEqual(init_surreal._rest_endpoint("wss://surreal.example.test/rpc/"), "https://surreal.example.test")
-        with patch.object(init_surreal, "DJANGO_DEBUG", False), self.assertRaises(ValueError):
-            init_surreal._rest_endpoint("ws://localhost:8001/rpc")
+        self.assertEqual(
+            init_surreal._rest_endpoint("wss://surreal.example.test/rpc", debug=False),
+            "https://surreal.example.test",
+        )
+        self.assertEqual(
+            init_surreal._rest_endpoint("wss://surreal.example.test/rpc/", debug=False),
+            "https://surreal.example.test",
+        )
+        with self.assertRaises(ValueError):
+            init_surreal._rest_endpoint("ws://localhost:8001/rpc", debug=False)
 
     def test_rest_endpoint_allows_plaintext_only_in_debug(self):
         # docker-compose serves SurrealDB over http://surrealdb:8000; the
         # bootstrap must still reach it when DJANGO_DEBUG is enabled.
-        with patch.object(init_surreal, "DJANGO_DEBUG", True):
-            self.assertEqual(init_surreal._rest_endpoint("http://surrealdb:8000"), "http://surrealdb:8000")
-            self.assertEqual(
-                init_surreal._rest_endpoint(
-                    "ws://surrealdb:8000/rpc"  # nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket -- Test fixture for the DEBUG-gated ws->http REST conversion; no socket is opened.
-                ),
-                "http://surrealdb:8000",
-            )
-        with patch.object(init_surreal, "DJANGO_DEBUG", False):
-            for url in (
-                "http://surrealdb:8000",
-                "ws://surrealdb:8000/rpc",  # nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket -- Fixture asserts plaintext ws:// is rejected outside DEBUG.
-            ):
-                with self.assertRaises(ValueError):
-                    init_surreal._rest_endpoint(url)
+        self.assertEqual(init_surreal._rest_endpoint("http://surrealdb:8000", debug=True), "http://surrealdb:8000")
+        self.assertEqual(
+            init_surreal._rest_endpoint(
+                "ws://surrealdb:8000/rpc",  # nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket -- Test fixture for the DEBUG-gated ws->http REST conversion; no socket is opened.
+                debug=True,
+            ),
+            "http://surrealdb:8000",
+        )
+        for url in (
+            "http://surrealdb:8000",
+            "ws://surrealdb:8000/rpc",  # nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket -- Fixture asserts plaintext ws:// is rejected outside DEBUG.
+        ):
+            with self.assertRaises(ValueError):
+                init_surreal._rest_endpoint(url, debug=False)
 
     def test_local_superuser_bootstrap_does_not_log_email(self):
         admin_email = "bootstrap-admin@example.com"

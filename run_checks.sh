@@ -634,6 +634,9 @@ if [[ "$TESTS_FAILED" = true ]]; then
 fi
 
 "$PYTHON_BIN" -m coverage combine 2>/dev/null
+# Enforce the repo-wide coverage floor ([tool.coverage.report] fail_under);
+# coverage report exits non-zero below the threshold.
+"$PYTHON_BIN" -m coverage report --format=total
 "$PYTHON_BIN" -m coverage xml -o coverage.xml 2>/dev/null
 TEST_COUNT=$(grep -oP '(?<=Ran )\d+' "$TMPDIR_AET/test_output.txt" 2>/dev/null | awk '{s+=$1} END {print s}')
 if [[ -n "$TEST_COUNT" ]]; then echo "$TEST_COUNT" > .test_count; fi

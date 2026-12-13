@@ -15,21 +15,30 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Bootstrap SurrealDB schema and the local admin for container init.
+
+Runs as a background process alongside Gunicorn: waits for SurrealDB health,
+applies ``schema.surql`` idempotently with bounded retries, and provisions
+the local Django admin. SurrealDB environment reads are confined to
+``_load_config`` so importing this module never freezes deployment
+configuration at import time.
+"""
+
+from __future__ import annotations
+
 import logging
 import os
 import re
 import sys
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 
 APPLICATION_JSON = "application/json"
 
-DJANGO_DEBUG = os.getenv("DJANGO_DEBUG", "False").lower() in ("true", "1", "yes")
-LOG_LEVEL = logging.INFO if DJANGO_DEBUG else logging.WARNING
-
-logging.basicConfig(level=LOG_LEVEL, format="%(asctime)s [%(levelname)s] %(message)s")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("init_surreal")
 
 
@@ -46,15 +55,17 @@ class SurrealInitConfig:
     password: str
     namespace: str
     database: str
+    debug: bool = False
 
 
 def _load_config() -> SurrealInitConfig:
+    django_debug = os.getenv("DJANGO_DEBUG", "False").lower() in ("true", "1", "yes")
     surreal_pass = os.getenv("SURREAL_PASS", "")
-    if not surreal_pass and DJANGO_DEBUG:
+    if not surreal_pass and django_debug:
         surreal_pass = "root"  # nosec B105
 
     if (
-        not DJANGO_DEBUG
+        not django_debug
         and surreal_pass in ("", "root")
         and os.getenv("SURREALDB_OFFLINE", "False").lower() not in ("true", "1", "t")
     ):
@@ -73,6 +84,7 @@ def _load_config() -> SurrealInitConfig:
         password=surreal_pass,
         namespace=namespace,
         database=database,
+        debug=django_debug,
     )
 
 
@@ -95,17 +107,16 @@ def wait_for_surreal(client: httpx.Client, max_retries: int | None = None) -> bo
 
 
 def apply_schema(client: httpx.Client, config: SurrealInitConfig) -> None:
-    schema_path = "/app/schema.surql"
-    if not os.path.exists(schema_path):
-        schema_path = "schema.surql"  # fallback for local execution outside docker
+    schema_path = Path("/app/schema.surql")
+    if not schema_path.exists():
+        schema_path = Path("schema.surql")  # fallback for local execution outside docker
 
-    if not os.path.exists(schema_path):
+    if not schema_path.exists():
         logger.error("Schema file not found at: %s", schema_path)
         return
 
     logger.info("Reading schema from %s...", schema_path)
-    with open(schema_path, encoding="utf-8") as f:
-        schema_sql = f.read()
+    schema_sql = schema_path.read_text(encoding="utf-8")
 
     # Pre-define namespace and database for SurrealDB 3.x compatibility
     logger.info("Ensuring namespace '%s' and database '%s' exist...", config.namespace, config.database)
@@ -152,7 +163,7 @@ def apply_schema(client: httpx.Client, config: SurrealInitConfig) -> None:
         raise RuntimeError(f"SurrealDB schema application failed with {errors} statement error(s).")
 
 
-def _rest_endpoint(surreal_url: str) -> str:
+def _rest_endpoint(surreal_url: str, *, debug: bool) -> str:
     """Convert a SurrealDB RPC URL to its REST endpoint.
 
     Plaintext ws/http is accepted only in debug mode, mirroring the runtime
@@ -164,7 +175,7 @@ def _rest_endpoint(surreal_url: str) -> str:
         return "https://" + normalized.removeprefix("wss://")
     if normalized.startswith("https://"):
         return normalized
-    if DJANGO_DEBUG:
+    if debug:
         ws_scheme = "ws://"  # nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket -- DEBUG-gated plaintext REST scheme literal; no WebSocket is opened.
         http_scheme = (
             "http://"  # NOSONAR python:S5332 -- DEBUG-gated local SurrealDB plaintext REST endpoint normalization.
@@ -287,8 +298,6 @@ def _migrate_system_settings():
 def init_django_admin() -> None:
     logger.info("Initializing Django administrative superuser...")
     try:
-        from pathlib import Path
-
         repo_root = str(Path(__file__).resolve().parents[1])
         if repo_root not in sys.path:
             sys.path.insert(0, repo_root)
@@ -338,7 +347,7 @@ def main() -> None:
 
     config = _load_config()
     try:
-        http_url = _rest_endpoint(config.url)
+        http_url = _rest_endpoint(config.url, debug=config.debug)
     except ValueError:
         logger.exception("SurrealDB initialization aborted")
         return

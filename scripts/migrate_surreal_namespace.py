@@ -28,6 +28,8 @@ Features:
 - Safe dry-run mode (--dry-run).
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import logging
@@ -35,6 +37,7 @@ import os
 import re
 import sys
 from datetime import datetime
+from pathlib import Path
 from typing import Any, cast
 
 import httpx
@@ -187,16 +190,17 @@ class SurrealNamespaceMigrator:
     def apply_schema_to_target(self, schema_file: str) -> bool:
         logger.info("[Migration] Applying schema definitions to target namespace '%s'...", self.target_ns)
         # Whitelist and sanitize schema file path to prevent CWE-22 path traversal
-        filename = os.path.basename(schema_file)
+        filename = Path(schema_file).name
         if filename != SCHEMA_FILENAME:
             raise ValueError(f"Unauthorized schema file '{filename}'. Only '{SCHEMA_FILENAME}' is allowed.")
 
-        root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        safe_schema_path = os.path.join(root_dir, SCHEMA_FILENAME)
-        if not os.path.exists(safe_schema_path) and os.path.exists(f"/app/{SCHEMA_FILENAME}"):
-            safe_schema_path = f"/app/{SCHEMA_FILENAME}"
+        root_dir = Path(__file__).resolve().parents[1]
+        safe_schema_path = root_dir / SCHEMA_FILENAME
+        app_schema_path = Path("/app") / SCHEMA_FILENAME
+        if not safe_schema_path.exists() and app_schema_path.exists():
+            safe_schema_path = app_schema_path
 
-        if not os.path.exists(safe_schema_path):
+        if not safe_schema_path.exists():
             raise FileNotFoundError(f"Schema file '{safe_schema_path}' does not exist.")
 
         # The /sql endpoint does not auto-create databases; the first
@@ -210,8 +214,7 @@ class SurrealNamespaceMigrator:
         if db_errors:
             raise RuntimeError(f"Target database setup failed: {db_errors[0]}")
 
-        with open(safe_schema_path, encoding="utf-8") as f:
-            schema_sql = f.read()
+        schema_sql = safe_schema_path.read_text(encoding="utf-8")
 
         result = self._execute_sql(self.target_ns, schema_sql)
         errors = sum(1 for item in result if item.get("status") == "ERR")
