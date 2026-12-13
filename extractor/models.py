@@ -167,10 +167,9 @@ class SystemSettings(models.Model):
                     # A malformed remote payload must not silently degrade to
                     # Django defaults (e.g. the $10 budget fallback) in prod.
                     logger.exception("[SystemSettings] Malformed SurrealDB settings payload: %s", e)
-                    if not is_offline():
-                        raise RuntimeError(
-                            "System settings payload is malformed; refusing to fall back to local defaults."
-                        ) from e
+                    raise RuntimeError(
+                        "System settings payload is malformed; refusing to fall back to local defaults."
+                    ) from e
 
         obj, _ = cls.objects.get_or_create(id=1)
         return cast(SystemSettings, obj)
@@ -386,45 +385,31 @@ class MonthlySpendLog(models.Model):
 # ── Signal Receivers for Auth Event Auditing ──────────────────────────────────
 
 
-@receiver(user_logged_in)
-def log_user_login(sender: type[models.Model], request: HttpRequest | None, user: User, **kwargs: Any) -> None:
-    ip = None
-    if request:
-        from extractor.request_utils import get_client_ip
+def _resolve_audit_context(request: HttpRequest | None) -> tuple[str | None, str | None]:
+    """Resolve (client_ip, supabase actor id) for an auth audit event."""
+    if not request:
+        return None, None
+    from extractor.request_utils import get_client_ip
 
-        ip = get_client_ip(request)
+    return get_client_ip(request), getattr(request, "session", {}).get("supabase_user_id")
+
+
+def _emit_auth_audit(action: str, user: User, request: HttpRequest | None, details: str) -> None:
     from extractor.utils import AuditEvent, log_audit_event
 
-    log_audit_event(
-        AuditEvent(
-            action=AuditAction.LOGIN,
-            user=user,
-            actor_id=getattr(request, "session", {}).get("supabase_user_id") if request else None,
-            details=f"User '{user.username}' authenticated successfully.",
-            ip_address=ip,
-        )
-    )
+    ip_address, actor_id = _resolve_audit_context(request)
+    log_audit_event(AuditEvent(action=action, user=user, actor_id=actor_id, details=details, ip_address=ip_address))
+
+
+@receiver(user_logged_in)
+def log_user_login(sender: type[models.Model], request: HttpRequest | None, user: User, **kwargs: Any) -> None:
+    _emit_auth_audit(AuditAction.LOGIN, user, request, f"User '{user.username}' authenticated successfully.")
 
 
 @receiver(user_logged_out)
 def log_user_logout(sender: type[models.Model], request: HttpRequest | None, user: User, **kwargs: Any) -> None:
     if user:
-        ip = None
-        if request:
-            from extractor.request_utils import get_client_ip
-
-            ip = get_client_ip(request)
-        from extractor.utils import AuditEvent, log_audit_event
-
-        log_audit_event(
-            AuditEvent(
-                action=AuditAction.LOGOUT,
-                user=user,
-                actor_id=getattr(request, "session", {}).get("supabase_user_id") if request else None,
-                details=f"User '{user.username}' logged out.",
-                ip_address=ip,
-            )
-        )
+        _emit_auth_audit(AuditAction.LOGOUT, user, request, f"User '{user.username}' logged out.")
 
 
 # ── Signal Receivers for SurrealDB RAG Cache Invalidation ────────────────────
