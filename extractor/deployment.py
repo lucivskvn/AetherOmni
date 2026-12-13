@@ -317,10 +317,7 @@ def get_service_config(service_name: str) -> dict[str, Any] | None:
                 return cast(dict[str, Any] | None, json.loads(response.read().decode("utf-8")))
         except urllib.error.HTTPError as he:
             body = he.read().decode("utf-8") if he.fp else ""
-            logger.exception("GCP REST API describe HTTPError %d: %s for %s", he.code, body, ctx.service)
-            raise he
-        except Exception:
-            logger.exception("GCP REST API describe failed for %s.", ctx.service)
+            logger.debug("GCP REST API describe HTTPError %d: %s for %s", he.code, body, ctx.service)
             raise
     else:
         # Local development fallback using gcloud CLI
@@ -341,7 +338,7 @@ def get_service_config(service_name: str) -> dict[str, Any] | None:
             output = subprocess.check_output(cmd, stderr=subprocess.STDOUT, env=_get_subprocess_env(), timeout=30)  # nosec B603
             return cast(dict[str, Any] | None, json.loads(output.decode("utf-8")))
         except Exception as e:
-            logger.warning("Local gcloud describe failed for %s: %s", ctx.service, e)
+            logger.debug("Local gcloud describe failed for %s: %s", ctx.service, e)
             raise
 
 
@@ -386,6 +383,8 @@ def update_service_scale(service_name: str, min_scale: int, max_scale: int) -> d
 
     # 1. Fetch current service config first (required for Knative PUT updates)
     service_json = get_service_config(ctx.service)
+    if not service_json:
+        raise RuntimeError("service configuration unavailable")
 
     # Clean read-only status and metadata fields GCP rejects on PUT
     _clean_read_only_metadata(service_json)
@@ -417,10 +416,7 @@ def update_service_scale(service_name: str, min_scale: int, max_scale: int) -> d
                 return cast(dict[str, Any] | None, json.loads(response.read().decode("utf-8")))
         except urllib.error.HTTPError as he:
             body = he.read().decode("utf-8") if he.fp else ""
-            logger.exception("GCP REST API update HTTPError %d: %s for %s", he.code, body, ctx.service)
-            raise he
-        except Exception:
-            logger.exception("GCP REST API update failed for %s.", ctx.service)
+            logger.debug("GCP REST API update HTTPError %d: %s for %s", he.code, body, ctx.service)
             raise
     else:
         # Local development fallback using gcloud CLI
@@ -443,8 +439,8 @@ def update_service_scale(service_name: str, min_scale: int, max_scale: int) -> d
             ]
             output = subprocess.check_output(cmd, stderr=subprocess.STDOUT, env=_get_subprocess_env(), timeout=30)  # nosec B603
             return {"status": "success", "output": output.decode("utf-8")}
-        except Exception:
-            logger.exception("Local gcloud update failed for %s.", ctx.service)
+        except Exception as e:
+            logger.debug("Local gcloud update failed for %s: %s", ctx.service, e)
             raise
 
 
@@ -479,6 +475,22 @@ def _parse_text_payload(entry):
         or (proto_payload.get("resourceName", "") if isinstance(proto_payload, dict) else None)
         or ""
     )
+
+
+def _parse_log_entries(entries) -> list[dict[Any, Any]]:
+    """Project raw Cloud Logging entries to the view's log-row shape.
+
+    Cloud Logging returns newest-first; render chronological order so the
+    bottom of the terminal panel is the most recent entry.
+    """
+    logs_parsed = []
+    for entry in entries:
+        timestamp = entry.get("timestamp", "")
+        severity = entry.get("severity", "INFO")
+        payload = _parse_http_request_payload(entry) or _parse_text_payload(entry)
+        if payload:
+            logs_parsed.append({"timestamp": timestamp, "message": payload, "severity": severity})
+    return list(reversed(logs_parsed))
 
 
 def _fallback_local_run_logs(service_name, region, project_id, limit) -> list[dict[Any, Any]]:
@@ -528,17 +540,7 @@ def _get_service_logs_gcp(service_name, project_id, region, limit, token) -> lis
         )
         with urllib.request.urlopen(req, timeout=5) as response:  # nosec B310 # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- Fixed Google Logging HTTPS endpoint; filters are JSON request data.
             response_data = json.loads(response.read().decode("utf-8"))
-            entries = response_data.get("entries", [])
-            logs_parsed = []
-            for entry in entries:
-                timestamp = entry.get("timestamp", "")
-                severity = entry.get("severity", "INFO")
-                payload = _parse_http_request_payload(entry) or _parse_text_payload(entry)
-                if payload:
-                    logs_parsed.append({"timestamp": timestamp, "message": payload, "severity": severity})
-            # Cloud Logging returns newest-first. Render chronological order so
-            # the bottom of the terminal panel is the most recent entry.
-            return list(reversed(logs_parsed))
+            return _parse_log_entries(response_data.get("entries", []))
     except Exception as e:
         logger.warning(
             "[Deployment] Failed to fetch logs via Logging REST API: %s. Falling back to local gcloud log retrieval.", e
@@ -563,15 +565,8 @@ def _get_service_logs_local(service_name, project_id, region, limit) -> list[dic
         ]
         output = subprocess.check_output(cmd, stderr=subprocess.STDOUT, env=_get_subprocess_env(), timeout=30)  # nosec B603
         entries = json.loads(output.decode("utf-8"))
-        logs_parsed = []
-        for entry in entries:
-            timestamp = entry.get("timestamp", "")
-            severity = entry.get("severity", "INFO")
-            payload = _parse_http_request_payload(entry) or _parse_text_payload(entry)
-            if payload:
-                logs_parsed.append({"timestamp": timestamp, "message": payload, "severity": severity})
         # Keep the local gcloud fallback consistent with the Cloud Logging API.
-        return list(reversed(logs_parsed))
+        return _parse_log_entries(entries)
 
     except Exception:
         return _fallback_local_run_logs(ids.service, ids.region, ids.project, limit)
@@ -610,43 +605,35 @@ def run_qa_checks() -> str:
     """
     # Find base directory
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    # (label, command, missing-tool name or None when the interpreter is
+    # guaranteed present, success detail, failure detail)
+    checks = (
+        ("Ruff Linter", ["ruff", "check", "."], "Ruff", "Passed. No issues found.", "Found Issues:"),
+        (
+            "Ruff Formatter",
+            ["ruff", "format", "--check", "."],
+            "Ruff",
+            "Passed. Code formatting is consistent.",
+            "Code has formatting inconsistencies:",
+        ),
+        ("Django System Check", [sys.executable, "manage.py", "check"], None, "Passed successfully.", "Failed:"),
+    )
+
     results = []
-
-    # 1. Ruff check
-    try:
-        # Legitimate QA subprocess invocation (untrusted input is not accepted)
-        subprocess.check_output(["ruff", "check", "."], cwd=base_dir, stderr=subprocess.STDOUT, timeout=30)  # nosec B603 B607
-        results.append("✓ [Ruff Linter] Passed. No issues found.\n")
-    except subprocess.CalledProcessError as e:
-        results.append(f"✗ [Ruff Linter] Found Issues:\n{e.output.decode('utf-8')}\n")
-    except subprocess.TimeoutExpired:
-        results.append("⚠️ [Ruff Linter] Timed out after 30s; result inconclusive.\n")
-    except FileNotFoundError:
-        results.append("⚠️ [Ruff Linter] Ruff not installed in host/container.\n")
-
-    # 2. Ruff format check
-    try:
-        # Legitimate QA subprocess invocation (untrusted input is not accepted)
-        subprocess.check_output(["ruff", "format", "--check", "."], cwd=base_dir, stderr=subprocess.STDOUT, timeout=30)  # nosec B603 B607
-        results.append("✓ [Ruff Formatter] Passed. Code formatting is consistent.\n")
-    except subprocess.CalledProcessError as e:
-        results.append(f"✗ [Ruff Formatter] Code has formatting inconsistencies:\n{e.output.decode('utf-8')}\n")
-    except subprocess.TimeoutExpired:
-        results.append("⚠️ [Ruff Formatter] Timed out after 30s; result inconclusive.\n")
-    except FileNotFoundError:
-        results.append("⚠️ [Ruff Formatter] Ruff not installed in host/container.\n")
-
-    # 3. Django system check
-    try:
-        # Legitimate Django CLI invocation (untrusted input is not accepted)
-        subprocess.check_output(
-            [sys.executable, "manage.py", "check"], cwd=base_dir, stderr=subprocess.STDOUT, timeout=30
-        )  # nosec B603
-        results.append("✓ [Django System Check] Passed successfully.\n")
-    except subprocess.CalledProcessError as e:
-        results.append(f"✗ [Django System Check] Failed:\n{e.output.decode('utf-8')}\n")
-    except subprocess.TimeoutExpired:
-        results.append("⚠️ [Django System Check] Timed out after 30s; result inconclusive.\n")
+    for label, cmd, missing_tool, ok_detail, fail_detail in checks:
+        try:
+            # Legitimate QA subprocess invocation (untrusted input is not accepted)
+            subprocess.check_output(cmd, cwd=base_dir, stderr=subprocess.STDOUT, timeout=30)  # nosec B603 B607
+            results.append(f"✓ [{label}] {ok_detail}\n")
+        except subprocess.CalledProcessError as e:
+            results.append(f"✗ [{label}] {fail_detail}\n{e.output.decode('utf-8')}\n")
+        except subprocess.TimeoutExpired:
+            results.append(f"⚠️ [{label}] Timed out after 30s; result inconclusive.\n")
+        except FileNotFoundError:
+            if missing_tool is None:
+                raise
+            results.append(f"⚠️ [{label}] {missing_tool} not installed in host/container.\n")
 
     return "".join(results)
 
