@@ -22,10 +22,13 @@ import logging
 import time
 import urllib.parse
 from collections import defaultdict
+from collections.abc import Callable
+from typing import Any
 
 from django.conf import settings
 from django.core.exceptions import DisallowedHost
 from django.db import DatabaseError
+from django.http import HttpRequest, HttpResponse
 from django.http.request import split_domain_port, validate_host
 from django.middleware.csrf import CsrfViewMiddleware
 
@@ -98,7 +101,13 @@ class KordaCsrfViewMiddleware(CsrfViewMiddleware):
             allowed_origin_subdomains[parsed.scheme].append(parsed.netloc.lstrip("*"))
         return allowed_origin_subdomains
 
-    def process_view(self, request, callback, callback_args, callback_kwargs):
+    def process_view(
+        self,
+        request: HttpRequest,
+        callback: Callable[..., Any],
+        callback_args: tuple[Any, ...],
+        callback_kwargs: dict[str, Any],
+    ) -> HttpResponse | None:
         token = _EXTRA_TRUSTED_ORIGINS.set(tuple(getattr(request, "_korda_csrf_trusted_origins", ())))
         try:
             # Bypass the HTTPS referer check for loopback referers in DEBUG
