@@ -46,7 +46,7 @@ from django.views.decorators.csrf import csrf_exempt
 
 from extractor.gcp.oidc import verify_oidc_token
 from extractor.json_security import json_nesting_within_budget, loads_json_within_budget
-from extractor.task_state import DIGITALIZE_GCS_OBJECT_TASK, ENV_CLOUD_TASKS_SA
+from extractor.task_state import DIGITALIZE_GCS_OBJECT_TASK, ENV_CLOUD_TASKS_SA, TaskPayload
 
 logger = logging.getLogger(__name__)
 
@@ -350,7 +350,7 @@ def _defer_digitalization(payload: dict, bucket_name: str, object_name: str) -> 
     _enqueue_digitalization_retry(bucket_name, object_name, payload)
 
 
-def digitalize_gcs_object_task(task_payload: dict) -> None:
+def digitalize_gcs_object_task(task_payload: TaskPayload) -> None:
     """Cloud Tasks handler that retries a budget-deferred GCS digitalization."""
     from extractor.llm import llm_gateway
 
