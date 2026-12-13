@@ -41,7 +41,11 @@ without renaming the underlying schema fields.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from django.contrib.auth.models import AbstractBaseUser, AnonymousUser
+    from django.db.models import Q
 
 
 def document_visibility_q(user_id: Any):
@@ -58,7 +62,7 @@ def anonymous_document_visibility_q():
     return Q(is_public=True)
 
 
-def offline_document_visibility_q(user: Any):
+def offline_document_visibility_q(user: AbstractBaseUser | AnonymousUser | None) -> Q | None:
     """Django ORM ``Q`` scoped to ``user``'s full visibility, or ``None``.
 
     Anonymous users see only the public corpus; staff/superusers are
