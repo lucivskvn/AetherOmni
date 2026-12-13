@@ -33,7 +33,7 @@ from extractor.surreal.surreal_offline_store import is_offline
 logger = logging.getLogger(__name__)
 
 
-def check_rate_limit_atomic(key: str, max_requests: int, *, window_seconds: int = 3600) -> bool:
+def check_rate_limit_atomic(key: str, max_requests: int, *, window_seconds: int) -> bool:
     """
     Atomic fixed-window rate limit checker in SurrealDB (window anchored at
     first request, not sliding). Every call records/consumes one request slot
@@ -107,7 +107,7 @@ def check_rate_limit_pair_atomic(
     key2: str,
     max_requests2: int,
     *,
-    window_seconds: int = 60,
+    window_seconds: int,
 ) -> bool:
     """
     Atomic two-key fixed-window rate limit check in SurrealDB.
@@ -176,7 +176,7 @@ def check_rate_limit_pair_atomic(
         for _attempt in range(2):
             try:
                 res = surreal_db.run(sql, params)
-                decision = _parse_rate_limit_transaction_result(res, max(params["max1"], params["max2"]))
+                decision = _parse_rate_limit_transaction_result(res, min(params["max1"], params["max2"]))
                 break
             except Exception as exc:
                 last_exc = exc

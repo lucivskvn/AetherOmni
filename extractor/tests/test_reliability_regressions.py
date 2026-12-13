@@ -46,7 +46,7 @@ class OfflineAtomicWriteTests(TransactionTestCase):
 
         result = self._separate_connection(lambda: surreal_db.update_document(str(doc.uuid), {"status": "REFINING"}))
 
-        self.assertEqual(result, {})
+        self.assertIsNone(result)
         doc.refresh_from_db()
         self.assertEqual(doc.status, "EXTRACTING")
 
@@ -508,7 +508,7 @@ class DashboardReliabilityTests(TestCase):
         )
         token = surreal_db.document_task_name.set("stale")
         try:
-            self.assertEqual(surreal_db.update_document(str(doc.uuid), {"status": "REFINING"}), {})
+            self.assertIsNone(surreal_db.update_document(str(doc.uuid), {"status": "REFINING"}))
         finally:
             surreal_db.document_task_name.reset(token)
 
@@ -521,7 +521,7 @@ class DashboardReliabilityTests(TestCase):
             original_filename="cancelled-legacy.txt", status="EXTRACTING", cancel_requested=True
         )
 
-        self.assertEqual(surreal_db.update_document(str(doc.uuid), {"status": "REFINING"}), {})
+        self.assertIsNone(surreal_db.update_document(str(doc.uuid), {"status": "REFINING"}))
 
         doc.refresh_from_db()
         self.assertEqual(doc.status, "EXTRACTING")

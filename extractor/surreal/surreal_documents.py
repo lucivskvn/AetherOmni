@@ -88,6 +88,8 @@ VALID_DOCUMENT_FIELDS = {
 
 _DATETIME_FIELDS = frozenset({"created_at", "updated_at", "expires_at"})
 
+_DOC_UUID_CONDITION = "doc_uuid = $doc_uuid"
+
 
 _IDENTIFIER_REGEX = re.compile(r"^[a-zA-Z_]\w*$")
 
@@ -106,56 +108,16 @@ def create_document(data: dict) -> DocumentRecord:
     if is_offline():
         from django.contrib.auth import get_user_model
 
-        from extractor.models import DocumentStatus, SourceDocument
+        from extractor import surreal_db
+        from extractor.models import SourceDocument
 
-        user_model = get_user_model()
-
-        uploaded_by = None
-        uid = data.get("uploaded_by_id")
-        if uid:
-            try:
-                uploaded_by = user_model.objects.get(id=uid)
-            except user_model.DoesNotExist, TypeError, ValueError:
-                uploaded_by = None
-
-        # Mirror the Surreal leg's writable vocabulary: fields omitted here
-        # (legal metadata, token counters, task/marker flags) would be silently
-        # dropped on clone/create in offline mode while online persists them.
-        doc = SourceDocument.objects.create(
-            uuid=data.get("doc_uuid"),
-            file=data.get("file"),
-            original_filename=data.get("original_filename", ""),
-            file_hash=data.get("file_hash", ""),
-            status=data.get("status", DocumentStatus.PENDING),
-            error_message=data.get("error_message", ""),
-            cloud_task_name=data.get(CLOUD_TASK_NAME, ""),
-            cancel_requested=bool(data.get(CANCEL_REQUESTED, False)),
-            uploaded_by=uploaded_by,
-            language=data.get("language", ""),
-            author=data.get("author", ""),
-            title=data.get("title", ""),
-            document_type=data.get("document_type", ""),
-            page_count=data.get("page_count", 0),
-            raw_markdown=data.get("raw_markdown", ""),
-            refined_markdown=data.get("refined_markdown", ""),
-            yaml_metadata=data.get("yaml_metadata", ""),
-            qa_dataset=data.get("qa_dataset") or [],
-            cost_usd=data.get("cost_usd", 0.0),
-            input_tokens=data.get("input_tokens", 0),
-            output_tokens=data.get("output_tokens", 0),
-            publisher=data.get("publisher", "Unknown"),
-            publication_year=data.get("publication_year", ""),
-            license_type=data.get("license_type", "Unknown"),
-            doi=data.get("doi", ""),
-            semantic_signature=data.get("semantic_signature", ""),
-            retry_count=data.get("retry_count", 0),
-            pending_operation=data.get(PENDING_OPERATION, ""),
-        )
-        if data.get("expires_at"):
-            from django.utils.dateparse import parse_datetime as django_parse
-
-            doc.expires_at = django_parse(data["expires_at"])
-            doc.save()
+        # Route creation through the shared update mapper so the writable
+        # vocabulary, owner resolution, and expires_at parsing cannot drift
+        # from the update paths (the silent-drop class fixed for updates).
+        values = _offline_update_values(data, get_user_model())
+        # doc_uuid is the Surreal field name; the ORM column is uuid.
+        values["uuid"] = data.get("doc_uuid")
+        doc = SourceDocument.objects.create(**values)
         return surreal_db.model_to_dict(doc)
 
     payload = {k: v for k, v in data.items() if v is not None and k in VALID_DOCUMENT_FIELDS}
@@ -191,6 +153,35 @@ def _apply_expires_update(doc, v):
         doc.expires_at = None
 
 
+def _offline_clear_value(field_name: str) -> Any:
+    """Map ``CLEAR_FIELD`` to the field's empty value on the Django mirror.
+
+    SurrealDB ``NONE`` clears any column, but non-nullable Django columns
+    need a type-appropriate empty instead: ``""`` for text/file fields,
+    ``0`` for numerics, ``False`` for booleans, and the field default for
+    JSON. Nullable fields and unresolvable attnames take ``None``.
+    """
+    from django.db import models
+
+    from extractor.models import SourceDocument
+
+    try:
+        field = SourceDocument._meta.get_field(field_name)
+    except Exception:
+        return None
+    if field.null:
+        return None
+    if isinstance(field, models.BooleanField):
+        return False
+    if isinstance(field, (models.IntegerField, models.FloatField, models.DecimalField)):
+        return field.get_default() if field.has_default() else 0
+    if isinstance(field, models.JSONField):
+        return field.get_default() if field.has_default() else []
+    if isinstance(field, (models.CharField, models.TextField, models.FileField)):
+        return ""
+    return None
+
+
 def _apply_offline_doc_update(doc, data, user_model):
     for k, v in data.items():
         # Match the Surreal leg's writable vocabulary: keys outside
@@ -202,7 +193,7 @@ def _apply_offline_doc_update(doc, data, user_model):
         # is the explicit null marker.
         if v is CLEAR_FIELD:
             if hasattr(doc, k):
-                setattr(doc, k, None)
+                setattr(doc, k, _offline_clear_value(k))
         elif v is None:
             continue
         elif k == "uploaded_by_id":
@@ -272,10 +263,10 @@ def _offline_update_values(data, user_model):
         # ignored on both backends; CLEAR_FIELD is the explicit null marker.
         if key not in valid_fields or value is None:
             continue
-        if key == "uploaded_by_id":
+        if value is CLEAR_FIELD:
+            values[key] = _offline_clear_value(key)
+        elif key == "uploaded_by_id":
             values[key] = _resolve_offline_owner_id(value, user_model)
-        elif value is CLEAR_FIELD:
-            values[key] = None
         elif key == "expires_at":
             from django.utils.dateparse import parse_datetime
 
@@ -285,12 +276,12 @@ def _offline_update_values(data, user_model):
     return values
 
 
-def _update_document_worker_offline(source_document, lookup, data, user_model, expected_task) -> DocumentRecord:
+def _update_document_worker_offline(source_document, lookup, data, user_model, expected_task) -> DocumentRecord | None:
     from extractor import surreal_db
 
     values = _offline_update_values(data, user_model)
 
-    def conditional_update() -> DocumentRecord | dict[str, Any]:
+    def conditional_update() -> DocumentRecord | None:
         from django.utils import timezone
 
         query = source_document.objects.filter(**lookup, cancel_requested=False)
@@ -298,15 +289,15 @@ def _update_document_worker_offline(source_document, lookup, data, user_model, e
             query = query.filter(cloud_task_name=expected_task)
         if not values:
             doc = query.first()
-            return surreal_db.model_to_dict(doc) if doc else {}
+            return surreal_db.model_to_dict(doc) if doc else None
         if query.update(**values, updated_at=timezone.now()) != 1:
-            return {}
+            return None
         return surreal_db.model_to_dict(source_document.objects.get(**lookup))
 
-    return cast(DocumentRecord, retry_sqlite_lock(conditional_update))
+    return cast(DocumentRecord | None, retry_sqlite_lock(conditional_update))
 
 
-def _update_document_offline(doc_uuid, data) -> DocumentRecord:
+def _update_document_offline(doc_uuid, data) -> DocumentRecord | None:
     from django.contrib.auth import get_user_model
     from django.db import transaction
 
@@ -317,7 +308,7 @@ def _update_document_offline(doc_uuid, data) -> DocumentRecord:
     try:
         lookup = offline_document_lookup(doc_uuid)
     except ValueError:
-        return {}
+        return None
 
     expected_task = surreal_db.document_task_name.get()
     if CANCEL_REQUESTED not in data:
@@ -327,25 +318,25 @@ def _update_document_offline(doc_uuid, data) -> DocumentRecord:
         try:
             doc = SourceDocument.objects.select_for_update().get(**lookup)
         except SourceDocument.DoesNotExist:
-            return {}
+            return None
 
         _apply_offline_doc_update(doc, data, user_model)
         doc.save()
         return surreal_db.model_to_dict(doc)
 
 
-def _update_document_surreal(doc_uuid, data) -> DocumentRecord:
-    from extractor import surreal_db
+def _document_update_payload(data: dict) -> dict:
+    """Writable payload shared by the unconditional and CAS update variants."""
+    return {k: v for k, v in data.items() if v is not None and k in VALID_DOCUMENT_FIELDS and k != "doc_uuid"}
 
-    # doc_uuid is the record identity used by the WHERE clause and $doc_uuid
-    # param; letting payload rewrite it would silently re-key or no-op the
-    # update. Identity changes are not a supported operation.
-    payload = {k: v for k, v in data.items() if v is not None and k in VALID_DOCUMENT_FIELDS and k != "doc_uuid"}
-    if not payload:
-        return surreal_db.get_document(doc_uuid) or {}
 
+def _surreal_set_parts(payload: dict, params: dict[str, Any]) -> list[str]:
+    """SET fragments plus bound params for a ``documents`` UPDATE payload.
+
+    Shared by the unconditional, status-guarded, and CAS variants so
+    ``CLEAR_FIELD``/datetime/param binding cannot drift between them.
+    """
     set_parts = []
-    params = {"doc_uuid": doc_uuid}
     for k, v in payload.items():
         _validate_field_name(k)
         if v is CLEAR_FIELD:
@@ -356,27 +347,62 @@ def _update_document_surreal(doc_uuid, data) -> DocumentRecord:
         else:
             set_parts.append(f"{k} = ${k}")
             params[k] = v
+    return set_parts
 
+
+def _surreal_task_fence(params: dict[str, Any], *, include_cancel: bool = True) -> str:
+    """Worker task-identity fence fragment; ``""`` when no task context is set."""
+    from extractor import surreal_db
+
+    if task_name := surreal_db.document_task_name.get():
+        params["expected_task"] = task_name
+        return "cloud_task_name = $expected_task" + (" AND cancel_requested != true" if include_cancel else "")
+    return ""
+
+
+def _surreal_pending_ops_condition(allowed_pending_operations, params: dict[str, Any]) -> str | None:
+    """``pending_operation`` guard fragment shared by the conditional and CAS variants."""
+    if allowed_pending_operations is None:
+        return None
+    # Rows predating the field hold NONE (DEFAULT applies on create only);
+    # treat NONE as the empty marker so legacy docs remain retryable.
+    params["allowed_pending_operations"] = list(allowed_pending_operations)
+    return (
+        "(pending_operation IN $allowed_pending_operations "
+        "OR (pending_operation = NONE AND '' IN $allowed_pending_operations))"
+    )
+
+
+def _update_document_surreal(doc_uuid, data) -> DocumentRecord | None:
+    from extractor import surreal_db
+
+    # doc_uuid is the record identity used by the WHERE clause and $doc_uuid
+    # param; letting payload rewrite it would silently re-key or no-op the
+    # update. Identity changes are not a supported operation.
+    payload = _document_update_payload(data)
+    if not payload:
+        return surreal_db.get_document(doc_uuid)
+
+    params: dict[str, Any] = {"doc_uuid": doc_uuid}
+    set_parts = _surreal_set_parts(payload, params)
     if "updated_at" not in payload:
         set_parts.append(_UPDATED_AT_NOW_SQL)
 
-    condition = ""
-    if task_name := surreal_db.document_task_name.get():
-        condition = " AND cloud_task_name = $expected_task AND cancel_requested != true"
-        params["expected_task"] = task_name
-    sql = f"UPDATE documents SET {', '.join(set_parts)} WHERE doc_uuid = $doc_uuid{condition} RETURN AFTER;"  # nosec B608 # noqa: S608
+    condition = _surreal_task_fence(params)
+    where = f"{_DOC_UUID_CONDITION}{' AND ' + condition if condition else ''}"
+    sql = f"UPDATE documents SET {', '.join(set_parts)} WHERE {where} RETURN AFTER;"  # nosec B608 # noqa: S608
     rows = surreal_db.first_result(surreal_db.run(sql, params))
-    return cast(DocumentRecord, rows[0]) if rows else {}
+    return cast(DocumentRecord, rows[0]) if rows else None
 
 
-def update_document(doc_uuid: str, data: dict) -> DocumentRecord:
+def update_document(doc_uuid: str, data: dict) -> DocumentRecord | None:
     """Update fields on a document record in SurrealDB.
 
-    Returns ``{}`` when the document is missing or the task-identity fence
-    rejects the write; callers must treat an empty mapping as "no update".
-    This unconditional write uses the empty-mapping sentinel — the guarded
-    variants ``update_document_if_status`` / ``update_document_cas`` return
-    ``None`` for the same rejection outcome instead.
+    Returns ``None`` when the document is missing or the task-identity fence
+    rejects the write — the same ``None`` sentinel the guarded variants
+    ``update_document_if_status`` / ``update_document_cas`` use; callers must
+    treat ``None`` as "no update". ``touch_document`` keeps its ``bool``
+    heartbeat contract.
     """
     doc_uuid = str(doc_uuid)
 
@@ -432,7 +458,7 @@ def _conditional_update_document_offline(
         return None
 
     payload = {
-        k: (None if v is CLEAR_FIELD else v)
+        k: (_offline_clear_value(k) if v is CLEAR_FIELD else v)
         for k, v in data.items()
         if k in {"status", "retry_count", "error_message", CANCEL_REQUESTED} and v is not None
     }
@@ -465,31 +491,17 @@ def _conditional_update_document_surreal(
     if not payload:
         return None
 
-    set_parts = []
     params: dict[str, Any] = {"doc_uuid": doc_uuid, "allowed_statuses": list(allowed_statuses)}
-    for k, v in payload.items():
-        _validate_field_name(k)
-        if v is CLEAR_FIELD:
-            set_parts.append(f"{k} = NONE")
-        else:
-            set_parts.append(f"{k} = ${k}")
-            params[k] = v
+    set_parts = _surreal_set_parts(payload, params)
     set_parts.append(_UPDATED_AT_NOW_SQL)
 
-    conditions = ["doc_uuid = $doc_uuid", "status IN $allowed_statuses", "cancel_requested != true"]
-    if allowed_pending_operations is not None:
-        # Same NONE-as-empty semantics as the full-payload CAS: rows predating
-        # the field hold NONE and must match an empty-string guard entry.
-        conditions.append(
-            "(pending_operation IN $allowed_pending_operations "
-            "OR (pending_operation = NONE AND '' IN $allowed_pending_operations))"
-        )
-        params["allowed_pending_operations"] = list(allowed_pending_operations)
-    if task_name := surreal_db.document_task_name.get():
+    conditions = [_DOC_UUID_CONDITION, "status IN $allowed_statuses", "cancel_requested != true"]
+    if pending := _surreal_pending_ops_condition(allowed_pending_operations, params):
+        conditions.append(pending)
+    if fence := _surreal_task_fence(params, include_cancel=False):
         # Worker task-name fencing: a superseded worker must not mark FAILED a
         # document now claimed by the replacement task.
-        conditions.append("cloud_task_name = $expected_task")
-        params["expected_task"] = task_name
+        conditions.append(fence)
     sql = f"UPDATE documents SET {', '.join(set_parts)} WHERE {' AND '.join(conditions)} RETURN AFTER;"  # nosec B608 # noqa: S608
     rows = surreal_db.first_result(surreal_db.run(sql, params))
     return cast(DocumentRecord, rows[0]) if rows else None
@@ -513,8 +525,7 @@ def update_document_if_status(
     field set; views needing a full-payload CAS must use
     ``surreal_db.update_document_cas`` instead.
     Returns the updated row, or None when the guard rejected the write —
-    the ``None`` sentinel used by the guarded variants; the unconditional
-    ``surreal_db.update_document`` returns ``{}`` for the same outcome.
+    the shared ``None`` rejection sentinel used across the update family.
     """
     doc_uuid = str(doc_uuid)
 
@@ -581,38 +592,20 @@ def _cas_update_document_surreal(
     task-name fencing is preserved when the ContextVar is set."""
     from extractor import surreal_db
 
-    payload = {k: v for k, v in data.items() if v is not None and k in VALID_DOCUMENT_FIELDS and k != "doc_uuid"}
+    payload = _document_update_payload(data)
     if not payload:
         return surreal_db.get_document(doc_uuid)
 
-    set_parts = []
     params: dict[str, Any] = {"doc_uuid": doc_uuid, "allowed_statuses": list(allowed_statuses)}
-    for k, v in payload.items():
-        _validate_field_name(k)
-        if v is CLEAR_FIELD:
-            set_parts.append(f"{k} = NONE")
-        elif k in ("created_at", "updated_at", "expires_at"):
-            set_parts.append(f"{k} = <datetime> ${k}")
-            params[k] = v
-        else:
-            set_parts.append(f"{k} = ${k}")
-            params[k] = v
-
+    set_parts = _surreal_set_parts(payload, params)
     if "updated_at" not in payload:
         set_parts.append(_UPDATED_AT_NOW_SQL)
 
-    conditions = ["doc_uuid = $doc_uuid", "status IN $allowed_statuses"]
-    if allowed_pending_operations is not None:
-        # Rows predating the field hold NONE (DEFAULT applies on create only);
-        # treat NONE as the empty marker so legacy docs remain retryable.
-        conditions.append(
-            "(pending_operation IN $allowed_pending_operations "
-            "OR (pending_operation = NONE AND '' IN $allowed_pending_operations))"
-        )
-        params["allowed_pending_operations"] = list(allowed_pending_operations)
-    if task_name := surreal_db.document_task_name.get():
-        conditions.append("cloud_task_name = $expected_task AND cancel_requested != true")
-        params["expected_task"] = task_name
+    conditions = [_DOC_UUID_CONDITION, "status IN $allowed_statuses"]
+    if pending := _surreal_pending_ops_condition(allowed_pending_operations, params):
+        conditions.append(pending)
+    if fence := _surreal_task_fence(params):
+        conditions.append(fence)
     sql = f"UPDATE documents SET {', '.join(set_parts)} WHERE {' AND '.join(conditions)} RETURN AFTER;"  # nosec B608 # noqa: S608
     rows = surreal_db.first_result(surreal_db.run(sql, params))
     return cast(DocumentRecord, rows[0]) if rows else None
@@ -631,8 +624,7 @@ def update_document_cas(
     unlike ``surreal_db.update_document_if_status`` (reaper field whitelist) this accepts
     the full writable field set. Returns the updated row, or None when the
     status guard rejected the write (the document changed state concurrently)
-    — the ``None`` sentinel shared with ``update_document_if_status``; the
-    unconditional ``surreal_db.update_document`` returns ``{}`` instead.
+    — the shared ``None`` rejection sentinel across the update family.
     """
     doc_uuid = str(doc_uuid)
 
@@ -651,19 +643,12 @@ def claim_document_for_processing(doc_uuid: str) -> DocumentRecord | None:
         from extractor.models import DocumentStatus, SourceDocument
 
         try:
-            import uuid
-
-            try:
-                document_id = (
-                    SourceDocument.objects.filter(uuid=uuid.UUID(doc_uuid), status=DocumentStatus.PENDING)
-                    .values_list("id", flat=True)
-                    .first()
-                )
-            except ValueError:
-                pending_docs = SourceDocument.objects.filter(id=int(doc_uuid), status=DocumentStatus.PENDING)
-                document_id = pending_docs.values_list("id", flat=True).first()
+            lookup = offline_document_lookup(doc_uuid)
         except TypeError, ValueError:
             return None
+        document_id = (
+            SourceDocument.objects.filter(**lookup, status=DocumentStatus.PENDING).values_list("id", flat=True).first()
+        )
         if document_id is None:
             return None
         claim = SourceDocument.objects.filter(id=document_id, status=DocumentStatus.PENDING, cancel_requested=False)
@@ -678,18 +663,11 @@ def claim_document_for_processing(doc_uuid: str) -> DocumentRecord | None:
         except SourceDocument.DoesNotExist:
             return None
 
-    params = {"doc_uuid": doc_uuid}
-    sql = (
-        "UPDATE documents SET status = 'EXTRACTING', updated_at = time::now(), pending_operation = '' "
-        "WHERE doc_uuid = $doc_uuid AND status = 'PENDING' AND cancel_requested != true RETURN AFTER;"
-    )
-    if task_name := surreal_db.document_task_name.get():
-        params["expected_task"] = task_name
-        sql = (
-            "UPDATE documents SET status = 'EXTRACTING', updated_at = time::now(), pending_operation = '' "
-            "WHERE doc_uuid = $doc_uuid AND status = 'PENDING' "
-            "AND cloud_task_name = $expected_task AND cancel_requested != true RETURN AFTER;"
-        )
+    params: dict[str, Any] = {"doc_uuid": doc_uuid}
+    conditions = [_DOC_UUID_CONDITION, "status = 'PENDING'", "cancel_requested != true"]
+    if fence := _surreal_task_fence(params, include_cancel=False):
+        conditions.append(fence)
+    sql = f"UPDATE documents SET status = 'EXTRACTING', updated_at = time::now(), pending_operation = '' WHERE {' AND '.join(conditions)} RETURN AFTER;"  # nosec B608 # noqa: S608
     rows = surreal_db.first_result(surreal_db.run(sql, params))
     return cast(DocumentRecord, rows[0]) if rows else None
 
@@ -723,21 +701,16 @@ def claim_document_for_reembedding(doc_uuid: str) -> DocumentRecord | None:
     # pending_operation="reembed" is the durable "re-embed owed" marker: it is
     # set before enqueue and cleared on success, so a duplicate at-least-once
     # delivery arriving after completion finds no marker and cannot re-claim.
-    if task_name:
-        sql = (
-            "UPDATE documents SET status = 'EMBEDDING', updated_at = time::now() "
-            "WHERE doc_uuid = $doc_uuid AND status IN $statuses "
-            "AND pending_operation = 'reembed' AND cancel_requested != true "
-            "AND cloud_task_name = $expected_task RETURN AFTER;"
-        )
-        params: dict[str, Any] = {"doc_uuid": doc_uuid, "statuses": statuses, "expected_task": task_name}
-    else:
-        sql = (
-            "UPDATE documents SET status = 'EMBEDDING', updated_at = time::now() "
-            "WHERE doc_uuid = $doc_uuid AND status IN $statuses "
-            "AND pending_operation = 'reembed' AND cancel_requested != true RETURN AFTER;"
-        )
-        params = {"doc_uuid": doc_uuid, "statuses": statuses}
+    params: dict[str, Any] = {"doc_uuid": doc_uuid, "statuses": statuses}
+    conditions = [
+        _DOC_UUID_CONDITION,
+        "status IN $statuses",
+        "pending_operation = 'reembed'",
+        "cancel_requested != true",
+    ]
+    if fence := _surreal_task_fence(params, include_cancel=False):
+        conditions.append(fence)
+    sql = f"UPDATE documents SET status = 'EMBEDDING', updated_at = time::now() WHERE {' AND '.join(conditions)} RETURN AFTER;"  # nosec B608 # noqa: S608
     rows = surreal_db.first_result(surreal_db.run(sql, params))
     return cast(DocumentRecord, rows[0]) if rows else None
 
@@ -752,13 +725,7 @@ def get_document(doc_uuid: str) -> DocumentRecord | None:
         from extractor.models import SourceDocument
 
         try:
-            import uuid
-
-            try:
-                uuid.UUID(str(doc_uuid))
-                doc = SourceDocument.objects.get(uuid=doc_uuid)
-            except ValueError:
-                doc = SourceDocument.objects.get(id=int(doc_uuid))
+            doc = SourceDocument.objects.get(**offline_document_lookup(doc_uuid))
             return surreal_db.model_to_dict(doc)
         except SourceDocument.DoesNotExist, ValueError:
             return None
@@ -1329,11 +1296,7 @@ def _delete_offline_document(doc_uuid: str) -> None:
 
     surreal_offline_store.offline_chunks.pop(str(doc_uuid), None)
     try:
-        try:
-            uuid.UUID(str(doc_uuid))
-            doc = SourceDocument.objects.get(uuid=doc_uuid)
-        except ValueError:
-            doc = SourceDocument.objects.get(id=int(doc_uuid))
+        doc = SourceDocument.objects.get(**offline_document_lookup(doc_uuid))
         if doc and hasattr(doc, "uuid"):
             surreal_offline_store.offline_chunks.pop(str(doc.uuid), None)
         if doc and hasattr(doc, "id"):

@@ -616,7 +616,7 @@ def _run_extraction_stage(working_path: str, document_id: str | int) -> Any:
     # Return the post-write view: ``doc`` was fetched before Stage 1 and still
     # carries the upload-time (empty) raw_markdown, but Stage 2 consumes
     # ``doc["raw_markdown"]`` — handing it the stale dict would refine "".
-    # A fenced-out write yields {} and falls back to the merged view; the
+    # A fenced-out write yields None and falls back to the merged view; the
     # pipeline's next check_pipeline_active fence still aborts cancelled work.
     merged: dict[str, Any] = dict(doc)
     merged.update(updated_data)

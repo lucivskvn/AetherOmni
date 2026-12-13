@@ -280,7 +280,7 @@ def _persist_document_task(task_name: str, payload: TaskPayload) -> None:
 
     doc_uuid = payload_document_ref(payload)
     updated = surreal_db.update_document(str(doc_uuid), {CLOUD_TASK_NAME: payload[CLOUD_TASK_NAME]})
-    if updated.get(CLOUD_TASK_NAME) != payload[CLOUD_TASK_NAME]:
+    if updated is None or updated.get(CLOUD_TASK_NAME) != payload[CLOUD_TASK_NAME]:
         raise RuntimeError("Could not persist the task identity; dispatch was not attempted.")
 
 

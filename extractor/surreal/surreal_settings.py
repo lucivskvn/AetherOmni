@@ -120,7 +120,13 @@ ALLOWED_SETTINGS_KEYS = frozenset(
 
 
 def save_system_settings(data: Mapping[str, Any]) -> SystemSettingsRecord:
-    """Upsert system settings record in SurrealDB."""
+    """Upsert system settings record in SurrealDB.
+
+    Returns the persisted settings row on both backends. If the SurrealDB
+    ``UPSERT ... MERGE`` response carries no row (backend dropped the
+    statement output), the record is re-read so callers never receive an
+    empty dict masquerading as a ``SystemSettingsRecord``.
+    """
 
     from extractor import surreal_db
 
@@ -142,4 +148,7 @@ def save_system_settings(data: Mapping[str, Any]) -> SystemSettingsRecord:
     from django.core.cache import cache
 
     cache.delete(_SYSTEM_SETTINGS_CACHE_KEY)
-    return cast(SystemSettingsRecord, rows[0]) if rows else {}
+    if rows:
+        return cast(SystemSettingsRecord, rows[0])
+    logger.warning("[Settings] UPSERT returned no row; re-reading system_settings:1.")
+    return get_system_settings()

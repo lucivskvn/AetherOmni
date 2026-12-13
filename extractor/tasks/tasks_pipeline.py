@@ -33,7 +33,7 @@ import re
 import threading
 import time
 from datetime import timedelta
-from typing import Any
+from typing import Any, cast
 
 from django.conf import settings
 from django.utils import timezone
@@ -295,33 +295,35 @@ def _persist_stage2_results(
     output_tokens = get_field_value(doc_ref, "output_tokens", 0) + stage2_result.output_tokens
     cost_usd = float(get_field_value(doc_ref, "cost_usd", 0.0)) + stage2_result.cost_usd
 
-    updated = surreal_db.update_document(
-        doc_uuid,
-        {
-            "refined_markdown": stage2_result.refined_markdown,
-            "yaml_metadata": stage2_result.yaml_metadata,
-            "qa_dataset": stage2_result.qa_dataset,
-            "title": get_field_value(doc_ref, "title"),
-            "author": get_field_value(doc_ref, "author"),
-            "language": get_field_value(doc_ref, "language"),
-            "document_type": get_field_value(doc_ref, "document_type"),
-            "semantic_signature": get_field_value(doc_ref, "semantic_signature"),
-            "publisher": get_field_value(doc_ref, "publisher"),
-            "publication_year": get_field_value(doc_ref, "publication_year"),
-            "license_type": get_field_value(doc_ref, "license_type"),
-            "doi": get_field_value(doc_ref, "doi"),
-            "input_tokens": input_tokens,
-            "output_tokens": output_tokens,
-            "cost_usd": cost_usd,
-            "status": DocumentStatus.EMBEDDING,
-        },
-    )
+    updated_data = {
+        "refined_markdown": stage2_result.refined_markdown,
+        "yaml_metadata": stage2_result.yaml_metadata,
+        "qa_dataset": stage2_result.qa_dataset,
+        "title": get_field_value(doc_ref, "title"),
+        "author": get_field_value(doc_ref, "author"),
+        "language": get_field_value(doc_ref, "language"),
+        "document_type": get_field_value(doc_ref, "document_type"),
+        "semantic_signature": get_field_value(doc_ref, "semantic_signature"),
+        "publisher": get_field_value(doc_ref, "publisher"),
+        "publication_year": get_field_value(doc_ref, "publication_year"),
+        "license_type": get_field_value(doc_ref, "license_type"),
+        "doi": get_field_value(doc_ref, "doi"),
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cost_usd": cost_usd,
+        "status": DocumentStatus.EMBEDDING,
+    }
+    updated = surreal_db.update_document(doc_uuid, updated_data)
 
-    # A fenced-out update returns {} — do not broadcast a status the write
-    # never applied.
+    # A fenced-out write yields None — do not broadcast a status the write
+    # never applied; fall back to the merged view like tasks_core does. The
+    # pipeline's next check_pipeline_active fence still aborts cancelled work.
     if updated:
         broadcast_status_change(doc_uuid, DocumentStatus.EMBEDDING, owner_id=doc.get("uploaded_by_id"))
-    return updated
+        return updated
+    merged: dict[str, Any] = dict(doc_ref)
+    merged.update(updated_data)
+    return cast(DocumentRecord, merged)
 
 
 def _complete_stage3_empty_chunks(doc: DocumentRecord, doc_uuid: str, retention_days: int) -> DocumentRecord | None:
