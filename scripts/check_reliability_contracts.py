@@ -262,7 +262,7 @@ def _check_runtime_config_contracts(errors: list[str], sources: dict[str, str]) 
     _require(
         errors,
         json_security,
-        ("MAX_JSON_NESTING_DEPTH", "json_nesting_within_budget", "_next_lexer_state"),
+        ("MAX_JSON_NESTING_DEPTH", "json_nesting_within_budget", "loads_json_within_budget", "_next_lexer_state"),
         "JSON request parsing must enforce a deterministic nesting-depth budget independent of the process C stack.",
     )
     for boundary_name, boundary_source in (
@@ -270,7 +270,7 @@ def _check_runtime_config_contracts(errors: list[str], sources: dict[str, str]) 
         ("Cloud Tasks", tasks_source),
         ("Eventarc", eventarc),
     ):
-        if "json_nesting_within_budget" not in boundary_source:
+        if "json_nesting_within_budget" not in boundary_source and "loads_json_within_budget" not in boundary_source:
             errors.append(f"{boundary_name} must apply the shared JSON nesting-depth budget before json.loads.")
 
 

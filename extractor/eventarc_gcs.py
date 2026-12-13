@@ -27,7 +27,7 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
-from extractor.json_security import json_nesting_within_budget
+from extractor.json_security import json_nesting_within_budget, loads_json_within_budget
 from extractor.oidc import verify_oidc_token
 from extractor.task_state import DIGITALIZE_GCS_OBJECT_TASK, ENV_CLOUD_TASKS_SA
 
@@ -65,9 +65,7 @@ def _parse_eventarc_payload(request) -> tuple[dict | None, str, JsonResponse | N
     if request.body and len(request.body) > 1024 * 1024:
         return None, "", JsonResponse({"error": "Eventarc payload exceeds 1MB limit"}, status=413)
     try:
-        if request.body and not json_nesting_within_budget(request.body):
-            raise json.JSONDecodeError("JSON nesting depth exceeded", request.body.decode("utf-8", errors="replace"), 0)
-        payload = json.loads(request.body) if request.body else {}
+        payload = loads_json_within_budget(request.body)
     except UnicodeDecodeError, json.JSONDecodeError, RecursionError:
         return None, "", JsonResponse({"error": "Invalid Eventarc JSON payload"}, status=400)
     if not isinstance(payload, dict):

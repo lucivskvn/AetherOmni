@@ -3,7 +3,7 @@ from __future__ import annotations
 from django.contrib import admin
 
 from extractor.models import AuditLog, MonthlySpendLog, SourceDocument, SystemSettings
-from extractor.utils import KEY_CSRF_TRUSTED_ORIGINS
+from extractor.request_utils import KEY_CSRF_TRUSTED_ORIGINS
 
 
 @admin.register(SourceDocument)

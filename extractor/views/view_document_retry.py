@@ -37,19 +37,19 @@ class DocumentRetryView(LoginRequiredMixin, View):
     """
 
     def _handle_retry_status_limits(self, doc):
+        is_restart = doc.status in [DocumentStatus.COMPLETED, DocumentStatus.PENDING]
+        retry_cnt = doc.retry_count
+
         # Refuse to re-queue a document that is actively in mid-flight (EXTRACTING, REFINING, EMBEDDING)
         # to prevent two concurrent workers on the same document from racing.
         _ACTIVE_PROCESSING = {DocumentStatus.EXTRACTING, DocumentStatus.REFINING, DocumentStatus.EMBEDDING}
         if doc.status in _ACTIVE_PROCESSING:
-            return "Document is currently being processed. Stop it first before retrying.", 409
-
-        is_restart = doc.status in [DocumentStatus.COMPLETED, DocumentStatus.PENDING]
-        retry_cnt = doc.retry_count
+            return "Document is currently being processed. Stop it first before retrying.", 409, is_restart, retry_cnt
 
         if not is_restart and retry_cnt >= 3:
-            return "Maximum retry limit of 3 exceeded for this document.", 400
+            return "Maximum retry limit of 3 exceeded for this document.", 400, is_restart, retry_cnt
 
-        return None, None
+        return None, None, is_restart, retry_cnt
 
     def _requeue_document_task(self, doc_wrapped, doc_uuid, request, *, reembed_only: bool = False):
         from extractor.tasks import cloud_tasks
@@ -92,8 +92,9 @@ class DocumentRetryView(LoginRequiredMixin, View):
 
         if not is_authorized:
             err_msg, status_code = "Permission denied to retry this document.", 403
+            is_restart = retry_cnt = None
         else:
-            err_msg, status_code = self._handle_retry_status_limits(doc)
+            err_msg, status_code, is_restart, retry_cnt = self._handle_retry_status_limits(doc)
         if err_msg:
             return view_common.error_redirect_response(request, err_msg, status=status_code, is_ajax=is_ajax)
 
@@ -103,8 +104,6 @@ class DocumentRetryView(LoginRequiredMixin, View):
         if gate_response is not None:
             return gate_response
 
-        is_restart = doc.status in [DocumentStatus.COMPLETED, DocumentStatus.PENDING]
-        retry_cnt = doc.retry_count
         return self._apply_retry_requeue(request, doc_uuid, raw_doc, doc, users_map, is_ajax, is_restart, retry_cnt)
 
     def _apply_retry_requeue(self, request, doc_uuid, raw_doc, doc, users_map, is_ajax, is_restart, retry_cnt):

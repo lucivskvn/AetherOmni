@@ -407,8 +407,8 @@ class BulkDocumentActionView(LoginRequiredMixin, View):
         if not document_ids:
             messages.error(request, "No documents selected.")
             return redirect("dashboard")
+        actor_id = view_common.get_request_actor_id(request)
         if action == "restart":
-            actor_id = view_common.get_request_actor_id(request)
             if view_common.is_budget_exceeded(request.user):
                 messages.error(request, view_common.ERR_BUDGET_EXCEEDED)
                 return redirect("dashboard")
@@ -418,6 +418,10 @@ class BulkDocumentActionView(LoginRequiredMixin, View):
                 return redirect("dashboard")
             _handle_bulk_restart(request, document_ids)
         elif action == "delete":
+            rl_key = f"bulk_delete:{actor_id}"
+            if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=5, window_seconds=300):
+                messages.error(request, view_common.ERR_RATE_LIMIT)
+                return redirect("dashboard")
             _handle_bulk_delete(request, document_ids)
         else:
             messages.error(request, "Invalid bulk action requested.")

@@ -16,8 +16,7 @@ import extractor.views.view_common as view_common
 from core.settings import is_shared_service_wildcard
 from extractor import surreal_db
 from extractor.models import AuditAction
-from extractor.request_utils import is_superuser_only
-from extractor.utils import KEY_CSRF_TRUSTED_ORIGINS
+from extractor.request_utils import KEY_CSRF_TRUSTED_ORIGINS, is_superuser_only
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 

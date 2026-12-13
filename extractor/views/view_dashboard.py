@@ -48,14 +48,9 @@ def _global_monthly_live_spend(since: datetime) -> Decimal:
     globally against the single system cap; an actor-scoped figure would
     under-report and show ``budget_exceeded=False`` while enforcement
     rejects work — the same divergence view_guards fixed in AUD-402.
+    ``get_user_total_spend(None, ...)`` is the store-level aggregate for
+    both backends (its offline leg runs the same ORM Sum).
     """
-    if is_offline():
-        from django.db.models import Sum
-
-        from extractor.models import SourceDocument
-
-        agg = SourceDocument.objects.filter(updated_at__gte=since).aggregate(total=Sum("cost_usd"))
-        return Decimal(str(agg["total"] or 0))
     return surreal_db.get_user_total_spend(None, since=since)
 
 
