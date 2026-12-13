@@ -273,7 +273,14 @@ def upsert_source(source: SourceUpsert) -> SourceRecord:
         },
     )
     row = surreal_db.last_non_null_result(res)
-    return cast(SourceRecord, row) if isinstance(row, dict) else {"source_id": source_id}
+    if not isinstance(row, dict) or row.get("source_id") != source_id:
+        # Fail closed: the committed transaction must return the upserted
+        # source row. Any other shape — a non-record result, or the
+        # source_version counter row when RETURN yields NONE — would
+        # fabricate ordering state (version=1/gcs_generation=0) and defeat
+        # the stale-generation fence; surface it as retryable instead.
+        raise RuntimeError(f"Source upsert returned unexpected result for {source_id}")
+    return cast(SourceRecord, row)
 
 
 def tombstone_source(source_id: str, owner_id: str) -> SourceRecord | None:
