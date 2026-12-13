@@ -26,6 +26,8 @@ This module must stay import-safe without Django so the standalone
 contract checker can load it directly; keep it free of project imports.
 """
 
+from __future__ import annotations
+
 HEALTHCHECK_PATH = "/healthz"
 
 # Path prefixes reachable on every authentication gate: static/media

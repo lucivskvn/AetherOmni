@@ -15,6 +15,8 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+from __future__ import annotations
+
 import re
 import time
 

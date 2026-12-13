@@ -15,6 +15,10 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Management command: backfill missing document metadata fields."""
+
+from __future__ import annotations
+
 import logging
 from typing import Any
 

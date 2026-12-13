@@ -15,6 +15,8 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Local file-to-Markdown ingestion: extension allowlist, hashing, and storage writes."""
+
 from __future__ import annotations
 
 import hashlib

@@ -15,6 +15,9 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Django middleware: Supabase session binding, CSRF origin hydration, CSP, and auth gates."""
+
+from __future__ import annotations
 
 import contextvars
 import ipaddress

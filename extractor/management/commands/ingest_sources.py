@@ -15,6 +15,10 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Management command: ingest external source documents into the pipeline."""
+
+from __future__ import annotations
+
 import os
 from datetime import timedelta
 from decimal import Decimal
