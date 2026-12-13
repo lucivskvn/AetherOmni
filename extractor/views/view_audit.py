@@ -27,7 +27,7 @@ from typing import Any
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.db.models import Q
-from django.http import HttpRequest
+from django.http import HttpRequest, HttpResponse
 from django.shortcuts import render
 from django.views import View
 
@@ -284,7 +284,7 @@ class AuditLogListView(LoginRequiredMixin, View):
     Enables quick action filtering, search index, and complete traceability.
     """
 
-    def get(self, request: HttpRequest):
+    def get(self, request: HttpRequest) -> HttpResponse:
         is_staff_or_superuser = is_staff_or_admin(request.user)
         action_filter = normalize_audit_action(request.GET.get("action", ""))
         if action_filter and action_filter not in dict(AUDIT_ACTION_CHOICES):

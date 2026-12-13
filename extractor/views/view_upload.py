@@ -26,6 +26,7 @@ from typing import Any
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect
 from django.utils import timezone
 from django.views import View
@@ -48,7 +49,7 @@ logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 # Aggregate batch cap: Cloud Run rejects requests over ~32MB before Django
 # runs, so an unbounded multi-file POST surfaces as an opaque platform 413.
 MAX_UPLOAD_BATCH_SIZE = 20
-MAX_UPLOAD_FILE_BYTES = 30 * 1024 * 1024
+MAX_UPLOAD_FILE_BYTES = 30 * 2**20
 
 
 def _upload_title_from_filename(orig_name: str) -> str:
@@ -365,7 +366,7 @@ class UploadView(LoginRequiredMixin, View):
     Supports multi-file batch uploads.
     """
 
-    def post(self, request):
+    def post(self, request: HttpRequest) -> HttpResponse:
         uploaded_files = request.FILES.getlist("file")
         if not uploaded_files:
             messages.error(request, "No file uploaded.")

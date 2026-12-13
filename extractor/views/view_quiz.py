@@ -72,7 +72,7 @@ def _no_verified_crystals_response(body: dict) -> JsonResponse:
 class StrictLibrarianAPIView(LoginRequiredMixin, View):
     """Zero-LLM Strict Librarian Mode returning verbatim anchors + deterministic coordinates."""
 
-    def post(self, request: HttpRequest):
+    def post(self, request: HttpRequest) -> JsonResponse:
         from extractor.rag import core as rag
 
         body, err = view_common.parse_json_dict_body(request)
@@ -105,10 +105,10 @@ class QuizStudioView(LoginRequiredMixin, _TemplateView):
 
     template_name = "extractor/quiz_runner.html"
 
-    def get_context_data(self, **kwargs: Any):
+    def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
         from extractor.documents import quiz_studio
 
-        ctx = super().get_context_data(**kwargs)
+        ctx: dict[str, Any] = super().get_context_data(**kwargs)
         actor_id = view_common.get_request_actor_id(self.request)
         try:
             items = surreal_db.list_exam_items(actor_id, due_only=True, limit=30)
@@ -126,7 +126,7 @@ class QuizStudioView(LoginRequiredMixin, _TemplateView):
 class QuizGenerateAPIView(LoginRequiredMixin, View):
     """Generate and persist Quiz Studio items grounded in verified crystals."""
 
-    def post(self, request: HttpRequest):
+    def post(self, request: HttpRequest) -> JsonResponse:
         from google.genai.errors import APIError
 
         from extractor.documents import quiz_studio
@@ -181,7 +181,7 @@ class QuizGenerateAPIView(LoginRequiredMixin, View):
 class QuizSubmitAPIView(LoginRequiredMixin, View):
     """Grade Mock Exam submission at zero LLM cost and return Cited Review + Tombstone cards."""
 
-    def post(self, request: HttpRequest):
+    def post(self, request: HttpRequest) -> JsonResponse:
         from extractor.documents import quiz_studio
 
         body, err = view_common.parse_json_dict_body(request)
@@ -232,7 +232,7 @@ class QuizSubmitAPIView(LoginRequiredMixin, View):
 class QuizRateAPIView(LoginRequiredMixin, View):
     """Update FSRS self-rating (1=Again..4=Easy) for a graded exam item."""
 
-    def post(self, request: HttpRequest):
+    def post(self, request: HttpRequest) -> JsonResponse:
 
         body, err = view_common.parse_json_dict_body(request)
         if err is not None or body is None:
@@ -282,7 +282,7 @@ class QuizRateAPIView(LoginRequiredMixin, View):
 class QuizExportMarkdownView(LoginRequiredMixin, View):
     """Export persistent exam items as a Markdown Exam Pack with toggleable Answer Key."""
 
-    def get(self, request: HttpRequest):
+    def get(self, request: HttpRequest) -> HttpResponse:
         from extractor.documents import quiz_studio
 
         actor_id = view_common.get_request_actor_id(request)
@@ -325,7 +325,7 @@ def _parse_crystal_synth_payload(body: dict) -> tuple[dict | None, JsonResponse 
 class CrystalSynthesizeAPIView(LoginRequiredMixin, View):
     """Synthesize and persist a verified Crystal grounded in existing Anchors."""
 
-    def post(self, request: HttpRequest):
+    def post(self, request: HttpRequest) -> JsonResponse:
         body, err = view_common.parse_json_dict_body(request)
         if err is not None or body is None:
             return err
@@ -378,7 +378,7 @@ def _serve_markdown_download(request, bundles: list[str]) -> HttpResponse:
 class MarkdownCompileAPIView(LoginRequiredMixin, View):
     """Compile verified crystals & verbatim anchors into NotebookLM-optimized Markdown bundles."""
 
-    def get(self, request: HttpRequest):
+    def get(self, request: HttpRequest) -> HttpResponse:
         from extractor.documents import compiler
 
         actor_id = view_common.get_request_actor_id(request)

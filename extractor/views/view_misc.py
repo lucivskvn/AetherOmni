@@ -52,7 +52,7 @@ def release_metadata_view(_request):
 
 
 @require_http_methods(["GET"])
-def sentry_debug_view(request: HttpRequest):
+def sentry_debug_view(request: HttpRequest) -> HttpResponse:
     """Verification endpoint for testing Sentry exception and trace ingestion during development."""
     is_super = is_superuser_only(getattr(request, "user", None))
     if not settings.DEBUG and not is_super:

@@ -36,7 +36,7 @@ for cache_variable, cache_prefix in (
     os.environ.setdefault(cache_variable, tempfile.mkdtemp(prefix=cache_prefix))
 
 
-def main():
+def main() -> None:
     """Run administrative tasks."""
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "core.settings")
     try:

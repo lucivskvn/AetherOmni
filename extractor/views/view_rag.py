@@ -21,7 +21,7 @@ import logging
 from typing import Any
 
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.http import JsonResponse, StreamingHttpResponse
+from django.http import HttpRequest, HttpResponse, JsonResponse, StreamingHttpResponse
 from django.views import View
 
 import extractor.views.view_common as view_common
@@ -84,7 +84,7 @@ class DocumentRAGSearchView(LoginRequiredMixin, View):
             )
         return None
 
-    def get(self, request):
+    def get(self, request: HttpRequest) -> JsonResponse:
         query = request.GET.get("q", "").strip()[:1000]
         if not query:
             return JsonResponse({"error": "Empty search query."}, status=400)
@@ -151,7 +151,7 @@ class StreamQueryRAGView(LoginRequiredMixin, View):
             )
         return None
 
-    def get(self, request):
+    def get(self, request: HttpRequest) -> HttpResponse:
         from extractor.rag.core import stream_query_rag
 
         query = request.GET.get("q", "").strip()[:1000]

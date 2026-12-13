@@ -22,7 +22,7 @@ from typing import Any
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.http import HttpRequest, JsonResponse
+from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
 from django.utils.decorators import method_decorator
 from django.views import View
@@ -46,6 +46,27 @@ logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 DOCUMENT_DELETE_FAILURE_MSG = "Document deletion could not be completed. Please try again later."
 
 
+def _parse_yaml_metadata(yaml_metadata: str | None) -> dict[str, Any]:
+    if not yaml_metadata:
+        return {}
+    parsed_yaml: dict[str, Any] = {}
+    try:
+        import yaml
+
+        from extractor.tasks.tasks_parsing import sanitise_yaml_block
+
+        try:
+            meta_raw = yaml.safe_load(yaml_metadata)
+        except yaml.YAMLError:
+            meta_raw = yaml.safe_load(sanitise_yaml_block(yaml_metadata))
+        if isinstance(meta_raw, dict):
+            parsed_yaml = {str(k).strip().lower(): v for k, v in meta_raw.items()}
+            parsed_yaml["source_link"] = view_common.safe_metadata_source_link(parsed_yaml.get("source_link"))
+    except Exception as e:
+        logger.debug("[Detail View] Failed to parse document YAML metadata: %s", e)
+    return parsed_yaml
+
+
 @method_decorator(never_cache, name="dispatch")
 class DocumentDetailView(LoginRequiredMixin, View):
     """
@@ -53,7 +74,7 @@ class DocumentDetailView(LoginRequiredMixin, View):
     and interactive Q&A dataset panels.
     """
 
-    def get(self, request: HttpRequest, doc_uuid: str):
+    def get(self, request: HttpRequest, doc_uuid: str) -> HttpResponse:
         if not doc_uuid or len(str(doc_uuid)) > 128:
             from django.http import Http404
 
@@ -66,7 +87,7 @@ class DocumentDetailView(LoginRequiredMixin, View):
         except RuntimeError:
             logger.warning("[Detail View] Knowledge store unreachable for doc %s; rendering 503 page.", doc_uuid)
             return render(request, "extractor/service_unavailable.html", status=503)
-        if not raw_doc:
+        if not raw_doc or doc is None:
             from django.http import Http404
 
             raise Http404(view_common.DOCUMENT_NOT_FOUND_MSG)
@@ -84,22 +105,7 @@ class DocumentDetailView(LoginRequiredMixin, View):
         # Live cost localization formatting
         formatted_cost = format_localized_cost(doc.cost_usd, currency_details)
 
-        parsed_yaml = {}
-        if doc.yaml_metadata:
-            try:
-                import yaml
-
-                from extractor.tasks.tasks_parsing import sanitise_yaml_block
-
-                try:
-                    meta_raw = yaml.safe_load(doc.yaml_metadata)
-                except yaml.YAMLError:
-                    meta_raw = yaml.safe_load(sanitise_yaml_block(doc.yaml_metadata))
-                if isinstance(meta_raw, dict):
-                    parsed_yaml = {str(k).strip().lower(): v for k, v in meta_raw.items()}
-                    parsed_yaml["source_link"] = view_common.safe_metadata_source_link(parsed_yaml.get("source_link"))
-            except Exception as e:
-                logger.debug("[Detail View] Failed to parse document YAML metadata: %s", e)
+        parsed_yaml = _parse_yaml_metadata(doc.yaml_metadata)
 
         context = {
             "document": doc,
@@ -144,7 +150,7 @@ class DocumentSaveView(LoginRequiredMixin, View):
     and refreshes the physical file back to storage.
     """
 
-    def post(self, request: HttpRequest, doc_uuid: str):
+    def post(self, request: HttpRequest, doc_uuid: str) -> HttpResponse:
         if not doc_uuid or len(str(doc_uuid)) > 128:
             messages.error(request, view_common.DOCUMENT_NOT_FOUND_MSG)
             return redirect("dashboard")
@@ -295,10 +301,10 @@ class DocumentDeleteView(LoginRequiredMixin, View):
         cancel_document_task(doc_uuid, surreal_db.get_document(doc_uuid) or {})
         broadcast_status_change(str(doc_uuid), DocumentStatus.FAILED, owner_id=view_common.doc_owner_id(doc))
 
-    def post(self, request: HttpRequest, doc_uuid: str):
+    def post(self, request: HttpRequest, doc_uuid: str) -> HttpResponse:
         is_ajax = view_common.is_ajax_request(request)
         raw_doc, doc, is_authorized, _ = view_common.get_authorized_wrapped_doc(request, doc_uuid)
-        if not raw_doc:
+        if not raw_doc or doc is None:
             return view_common.document_not_found_response(request, is_ajax=is_ajax)
 
         if not is_authorized:

@@ -483,6 +483,21 @@ def _uses_login_required(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     )
 
 
+def _view_authz_violation(node: ast.AST, public_view_names: frozenset[str]) -> str | None:
+    if isinstance(node, ast.ClassDef) and not node.name.startswith("_"):
+        base_names = [ast.unparse(base) for base in node.bases]
+        if (
+            any(name.endswith("View") for name in base_names)
+            and node.name not in public_view_names
+            and "LoginRequiredMixin" not in base_names
+        ):
+            return f"View {node.name} must inherit LoginRequiredMixin or be deliberately allowlisted as public."
+    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.endswith("_view"):
+        if node.name not in public_view_names and not _uses_login_required(node):
+            return f"Function-based view {node.name} must use @login_required or be deliberately allowlisted as public."
+    return None
+
+
 def _check_view_authz_contracts(errors: list[str], sources: dict[str, str]) -> None:
     """Every routed view must require authentication unless explicitly classified public."""
     if str(ROOT) not in sys.path:
@@ -513,21 +528,9 @@ def _check_view_authz_contracts(errors: list[str], sources: dict[str, str]) -> N
         errors.append("View sources must remain parseable Python for authorization contract checks.")
         return
     for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef) and not node.name.startswith("_"):
-            base_names = [ast.unparse(base) for base in node.bases]
-            if (
-                any(name.endswith("View") for name in base_names)
-                and node.name not in public_view_names
-                and "LoginRequiredMixin" not in base_names
-            ):
-                errors.append(
-                    f"View {node.name} must inherit LoginRequiredMixin or be deliberately allowlisted as public."
-                )
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.endswith("_view"):
-            if node.name not in public_view_names and not _uses_login_required(node):
-                errors.append(
-                    f"Function-based view {node.name} must use @login_required or be deliberately allowlisted as public."
-                )
+        violation = _view_authz_violation(node, public_view_names)
+        if violation:
+            errors.append(violation)
 
 
 def _check_settings_write_contracts(errors: list[str], sources: dict[str, str]) -> None:

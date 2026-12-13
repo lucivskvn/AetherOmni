@@ -21,7 +21,7 @@ import logging
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.http import HttpRequest, JsonResponse
+from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import redirect
 from django.views import View
 
@@ -100,7 +100,7 @@ class DocumentRetryView(LoginRequiredMixin, View):
             return view_common.error_redirect_response(request, view_common.ERR_RATE_LIMIT, status=429, is_ajax=is_ajax)
         return None
 
-    def post(self, request: HttpRequest, doc_uuid: str):
+    def post(self, request: HttpRequest, doc_uuid: str) -> HttpResponse:
         is_ajax = view_common.is_ajax_request(request)
 
         raw_doc, doc, is_authorized, users_map = view_common.get_authorized_wrapped_doc(request, doc_uuid)
@@ -184,12 +184,14 @@ class DocumentCancelView(LoginRequiredMixin, View):
     marking its status as FAILED with an explicit cancellation message.
     """
 
-    def post(self, request: HttpRequest, doc_uuid: str):
+    def post(self, request: HttpRequest, doc_uuid: str) -> HttpResponse:
         is_ajax = view_common.is_ajax_request(request)
         raw_doc, doc, is_authorized, _ = view_common.get_authorized_wrapped_doc(request, doc_uuid)
         guard = _cancel_guard_response(request, raw_doc, doc, is_ajax, is_authorized=is_authorized)
         if guard is not None:
             return guard
+        if raw_doc is None or doc is None:
+            return view_common.document_not_found_response(request, is_ajax=is_ajax)
 
         from extractor.tasks.cloud_tasks import cancel_document_task
 

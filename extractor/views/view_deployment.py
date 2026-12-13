@@ -25,7 +25,7 @@ from typing import Any
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
-from django.http import HttpRequest, JsonResponse
+from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
 from django.utils.decorators import method_decorator
 from django.views import View
@@ -108,7 +108,7 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
             return redirect("dashboard")
         return super().handle_no_permission()
 
-    def get(self, request: HttpRequest):
+    def get(self, request: HttpRequest) -> HttpResponse:
 
         from extractor.deployment import (
             extract_knative_scaling,
@@ -203,7 +203,7 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
         }
         return render(request, "extractor/deployment_controller.html", context)
 
-    def post(self, request: HttpRequest):
+    def post(self, request: HttpRequest) -> HttpResponse:
 
         from extractor.deployment import (
             check_service_dependencies_health,

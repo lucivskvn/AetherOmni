@@ -26,6 +26,7 @@ re-exports these names so ``view_common.X`` call and patch sites keep working.
 from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING, Any
 
 from django.http import HttpRequest
 
@@ -33,6 +34,12 @@ from extractor import surreal_db
 from extractor.documents.document_projection import build_users_map, doc_owner_id, wrap_surreal_doc
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
+
+if TYPE_CHECKING:
+    from types import SimpleNamespace
+
+    from extractor.documents.document_record import DocumentRecord
+    from extractor.models import SourceDocument
 
 logger = logging.getLogger(__package__)
 
@@ -78,7 +85,9 @@ def is_doc_owner_or_staff(doc, request: HttpRequest) -> bool:
     return offline and uploaded_by is not None and uploaded_by == request.user
 
 
-def get_authorized_wrapped_doc(request: HttpRequest, doc_uuid: str, allow_unowned: bool = False):
+def get_authorized_wrapped_doc(
+    request: HttpRequest, doc_uuid: str, allow_unowned: bool = False
+) -> tuple[DocumentRecord | None, SourceDocument | SimpleNamespace | None, bool, dict[str, Any]]:
     """
     Fetch a raw SurrealDB document by UUID, wrap it with Django user mappings,
     and verify user ownership / staff authorization.

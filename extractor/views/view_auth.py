@@ -25,7 +25,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.core.exceptions import ValidationError
 from django.core.validators import EmailValidator
-from django.http import HttpRequest, JsonResponse
+from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
 from django.utils.decorators import method_decorator
 from django.views import View
@@ -188,7 +188,7 @@ def _auth_post_rate_limited(request, scope: str, max_requests: int = 5) -> bool:
 
 
 @require_http_methods(["GET", "POST"])
-def register_view(request: HttpRequest):
+def register_view(request: HttpRequest) -> HttpResponse:
     """
     Handles new user signups via Supabase Auth.
     """
@@ -264,7 +264,7 @@ def _report_recovery_failure(request, error_msg: str | None) -> None:
 
 
 @require_http_methods(["GET", "POST"])
-def forgot_password_view(request: HttpRequest):
+def forgot_password_view(request: HttpRequest) -> HttpResponse:
     """
     Dispatches a password recovery email via Supabase Auth.
     """
@@ -307,7 +307,7 @@ def forgot_password_view(request: HttpRequest):
 
 @require_http_methods(["GET", "HEAD"])
 @never_cache
-def reset_password_confirm_view(request: HttpRequest):
+def reset_password_confirm_view(request: HttpRequest) -> HttpResponse:
     """
     Renders the password update confirmation view.
     Actual update is handled via client-side Javascript using the saved recovery token.
@@ -370,7 +370,7 @@ class SupabaseSessionExchangeView(View):
         key = f"supabase_session_exchange:{get_client_ip(request)}"
         return not view_common.enforce_distributed_rate_limit(key, key, max_requests=10, window_seconds=60)
 
-    def post(self, request: HttpRequest):
+    def post(self, request: HttpRequest) -> JsonResponse:
         import urllib.request
 
         from django.contrib.auth import login

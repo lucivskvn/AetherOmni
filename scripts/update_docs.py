@@ -149,7 +149,7 @@ def is_dirty() -> bool:
     return bool(_git("status", "--porcelain"))
 
 
-def compute_version() -> dict:
+def compute_version() -> dict[str, str | bool]:
     """
     Compute all version artefacts from live git state.
 

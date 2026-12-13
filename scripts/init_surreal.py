@@ -284,7 +284,7 @@ def _migrate_system_settings():
         logger.warning("Failed to migrate SystemSettings model: %s", se)
 
 
-def init_django_admin():
+def init_django_admin() -> None:
     logger.info("Initializing Django administrative superuser...")
     try:
         from pathlib import Path
@@ -329,7 +329,7 @@ def init_django_admin():
         logger.exception("Failed to initialize Django superuser")
 
 
-def main():
+def main() -> None:
     init_django_admin()
     # If SURREALDB_OFFLINE is set, skip initialization
     if os.getenv("SURREALDB_OFFLINE", "False").lower() in ("true", "1", "yes"):

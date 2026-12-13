@@ -198,7 +198,7 @@ class ExportZipView(LoginRequiredMixin, View):
     bundling metadata manifests and a single 'master_archival_source.md' document.
     """
 
-    def post(self, request: HttpRequest):
+    def post(self, request: HttpRequest) -> HttpResponse:
 
         document_ids = [d.strip() for d in request.POST.getlist("selected_documents") if d.strip()][:1000]
         if not document_ids:
@@ -252,7 +252,7 @@ def _check_sft_preview_rate_limit(actor_id: str) -> JsonResponse | None:
 class SFTDatasetPreviewView(LoginRequiredMixin, View):
     """Returns a JSON payload with SFT prompt-completion dataset preview pairs for a document."""
 
-    def get(self, request: HttpRequest, doc_uuid: str):
+    def get(self, request: HttpRequest, doc_uuid: str) -> HttpResponse:
         doc_uuid_str = str(doc_uuid) if doc_uuid else ""
         if not doc_uuid_str or len(doc_uuid_str) > 64:
             return JsonResponse({"status": "error", "message": "Invalid document identifier."}, status=400)
@@ -296,7 +296,7 @@ class SFTDatasetPreviewView(LoginRequiredMixin, View):
 class ExportSftJsonlView(LoginRequiredMixin, View):
     """Exports structured instruction fine-tuning dataset in Hugging Face / OpenAI JSONL format."""
 
-    def post(self, request: HttpRequest):
+    def post(self, request: HttpRequest) -> HttpResponse:
 
         document_ids = [d.strip() for d in request.POST.getlist("selected_documents") if d.strip()][:1000]
         if not document_ids:
@@ -342,7 +342,7 @@ class ExportSftJsonlView(LoginRequiredMixin, View):
 class ExportSqliteView(LoginRequiredMixin, View):
     """Exports standalone SQLite database with FTS5 search index for offline mobile/desktop integration."""
 
-    def post(self, request: HttpRequest):
+    def post(self, request: HttpRequest) -> HttpResponse:
 
         document_ids = [d.strip() for d in request.POST.getlist("selected_documents") if d.strip()][:1000]
         if not document_ids:
@@ -388,7 +388,7 @@ class ExportSqliteView(LoginRequiredMixin, View):
 class ExportCsvView(LoginRequiredMixin, View):
     """Exports structured tabular CSV summary of document metadata, copyright, and content excerpts."""
 
-    def post(self, request: HttpRequest):
+    def post(self, request: HttpRequest) -> HttpResponse:
 
         document_ids = [d.strip() for d in request.POST.getlist("selected_documents") if d.strip()][:1000]
         if not document_ids:
