@@ -46,7 +46,7 @@ def _build_anchor_payloads(source_id: str, ver: int, anchors: list[dict[str, Any
             "anchor_id": _resolve_anchor_id(source_id, ver, idx, anc.get("anchor_id"), seen_ids),
             "quote": str(anc.get("quote") or ""),
         }
-        for opt_key in ("page_num", "section_" + "heading", "start_sec", "end_sec", "figure_id", "embedding"):
+        for opt_key in ("page_num", "section_heading", "start_sec", "end_sec", "figure_id", "embedding"):
             if anc.get(opt_key) is not None:
                 item[opt_key] = anc[opt_key]
         payload_anchors.append(item)

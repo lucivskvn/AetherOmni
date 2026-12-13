@@ -357,6 +357,9 @@ def update_document(doc_uuid: str, data: dict) -> DocumentRecord:
 
     Returns ``{}`` when the document is missing or the task-identity fence
     rejects the write; callers must treat an empty mapping as "no update".
+    This unconditional write uses the empty-mapping sentinel — the guarded
+    variants ``update_document_if_status`` / ``update_document_cas`` return
+    ``None`` for the same rejection outcome instead.
     """
     doc_uuid = str(doc_uuid)
 
@@ -492,7 +495,9 @@ def update_document_if_status(
     be overwritten by a stale-snapshot write. Restricted to the reaper's narrow
     field set; views needing a full-payload CAS must use
     ``surreal_db.update_document_cas`` instead.
-    Returns the updated row, or None when the guard rejected the write.
+    Returns the updated row, or None when the guard rejected the write —
+    the ``None`` sentinel used by the guarded variants; the unconditional
+    ``surreal_db.update_document`` returns ``{}`` for the same outcome.
     """
     doc_uuid = str(doc_uuid)
 
@@ -608,7 +613,9 @@ def update_document_cas(
     General-purpose compare-and-swap for view-layer read-check-write flows:
     unlike ``surreal_db.update_document_if_status`` (reaper field whitelist) this accepts
     the full writable field set. Returns the updated row, or None when the
-    status guard rejected the write (the document changed state concurrently).
+    status guard rejected the write (the document changed state concurrently)
+    — the ``None`` sentinel shared with ``update_document_if_status``; the
+    unconditional ``surreal_db.update_document`` returns ``{}`` instead.
     """
     doc_uuid = str(doc_uuid)
 
