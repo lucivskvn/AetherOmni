@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 
 from django.conf import settings
-from django.http import HttpResponse, JsonResponse
+from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.views.decorators.http import require_http_methods
 
 import extractor.views.view_common as view_common
@@ -35,7 +35,7 @@ def release_metadata_view(_request):
 
 
 @require_http_methods(["GET"])
-def sentry_debug_view(request):
+def sentry_debug_view(request: HttpRequest):
     """Verification endpoint for testing Sentry exception and trace ingestion during development."""
     is_super = is_superuser_only(getattr(request, "user", None))
     if not settings.DEBUG and not is_super:

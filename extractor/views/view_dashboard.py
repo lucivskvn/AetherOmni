@@ -6,7 +6,7 @@ from decimal import Decimal
 from typing import Any, cast
 
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.http import JsonResponse
+from django.http import HttpRequest, JsonResponse
 from django.shortcuts import render
 from django.utils import timezone
 from django.utils.decorators import method_decorator
@@ -243,7 +243,7 @@ class DashboardView(LoginRequiredMixin, View):
     to interact with the SurrealDB HNSW semantic memory.
     """
 
-    def get(self, request):
+    def get(self, request: HttpRequest):
         # Probe with limit+1 rows so "exactly at the cap" is not misreported
         # as truncated (AUD-343).
         snapshot_limit = 502
@@ -289,7 +289,7 @@ class DocumentStatusAPIView(LoginRequiredMixin, View):
     to enable live dynamic updates without full-page reloads.
     """
 
-    def get(self, request):
+    def get(self, request: HttpRequest):
         try:
             stats = _get_dashboard_stats(request)
         except RuntimeError:

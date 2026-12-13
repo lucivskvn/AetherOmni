@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import logging
 
+from django.http import HttpRequest
+
 from extractor import surreal_db
 from extractor.documents.document_projection import build_users_map, wrap_surreal_doc
 from extractor.request_utils import is_staff_or_admin
@@ -18,7 +20,7 @@ from extractor.surreal.surreal_offline_store import is_offline
 logger = logging.getLogger(__package__)
 
 
-def get_request_actor_id(request) -> str:
+def get_request_actor_id(request: HttpRequest) -> str:
     """Return the durable Supabase subject in production, not a local Django PK."""
     if not request.user.is_authenticated:
         return ""
@@ -34,7 +36,7 @@ def get_request_actor_id(request) -> str:
     return str(supabase_id)
 
 
-def is_doc_owner_or_staff(doc, request) -> bool:
+def is_doc_owner_or_staff(doc, request: HttpRequest) -> bool:
     """Canonical document-ownership predicate shared by all view paths.
 
     Accepts a raw SurrealDB dict or a wrapped document. Staff/superuser
@@ -63,7 +65,7 @@ def is_doc_owner_or_staff(doc, request) -> bool:
     return offline and uploaded_by is not None and uploaded_by == request.user
 
 
-def get_authorized_wrapped_doc(request, doc_uuid, allow_unowned: bool = False):
+def get_authorized_wrapped_doc(request: HttpRequest, doc_uuid: str, allow_unowned: bool = False):
     """
     Fetch a raw SurrealDB document by UUID, wrap it with Django user mappings,
     and verify user ownership / staff authorization.

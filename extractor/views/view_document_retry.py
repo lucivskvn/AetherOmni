@@ -4,21 +4,20 @@ import logging
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.http import JsonResponse
+from django.http import HttpRequest, JsonResponse
 from django.shortcuts import redirect
 from django.views import View
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
 from extractor.models import AuditAction, DocumentStatus
-from extractor.request_utils import APPLICATION_JSON
 from extractor.task_state import (
     CANCEL_REQUESTED,
     PENDING_OPERATION,
     PROCESS_DOCUMENT_TASK,
     REEMBED_DOCUMENT_TASK,
 )
-from extractor.utils import HEADER_X_REQUESTED_WITH, VALUE_XML_HTTP_REQUEST, broadcast_status_change
+from extractor.utils import broadcast_status_change
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
@@ -76,40 +75,27 @@ class DocumentRetryView(LoginRequiredMixin, View):
         """Budget + rate-limit gate for re-enqueueing the full pipeline."""
         actor_id = view_common.get_request_actor_id(request)
         if view_common.is_budget_exceeded(request.user):
-            if is_ajax:
-                return JsonResponse({"error": view_common.ERR_BUDGET_EXCEEDED}, status=402)
-            messages.error(request, view_common.ERR_BUDGET_EXCEEDED)
-            return redirect("dashboard")
+            return view_common.error_redirect_response(
+                request, view_common.ERR_BUDGET_EXCEEDED, status=402, is_ajax=is_ajax
+            )
         rl_key = f"doc_retry:{actor_id}"
         if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=10, window_seconds=300):
-            if is_ajax:
-                return JsonResponse({"error": view_common.ERR_RATE_LIMIT}, status=429)
-            messages.error(request, view_common.ERR_RATE_LIMIT)
-            return redirect("dashboard")
+            return view_common.error_redirect_response(request, view_common.ERR_RATE_LIMIT, status=429, is_ajax=is_ajax)
         return None
 
-    def post(self, request, doc_uuid):
-        is_ajax = (
-            request.headers.get(HEADER_X_REQUESTED_WITH) == VALUE_XML_HTTP_REQUEST
-            or request.headers.get("accept") == APPLICATION_JSON
-        )
+    def post(self, request: HttpRequest, doc_uuid: str):
+        is_ajax = view_common.is_ajax_request(request)
 
         raw_doc, doc, is_authorized, users_map = view_common.get_authorized_wrapped_doc(request, doc_uuid)
         if not raw_doc:
-            if is_ajax:
-                return JsonResponse({"error": view_common.DOCUMENT_NOT_FOUND_MSG}, status=404)
-            messages.error(request, view_common.DOCUMENT_NOT_FOUND_MSG)
-            return redirect("dashboard")
+            return view_common.document_not_found_response(request, is_ajax=is_ajax)
 
         if not is_authorized:
             err_msg, status_code = "Permission denied to retry this document.", 403
         else:
             err_msg, status_code = self._handle_retry_status_limits(doc)
         if err_msg:
-            if is_ajax:
-                return JsonResponse({"error": err_msg}, status=status_code)
-            messages.error(request, err_msg)
-            return redirect("dashboard")
+            return view_common.error_redirect_response(request, err_msg, status=status_code, is_ajax=is_ajax)
 
         # Retry/restart of terminal-state documents is not bounded by
         # retry_count, so gate re-enqueue spend and task volume explicitly.
@@ -143,11 +129,9 @@ class DocumentRetryView(LoginRequiredMixin, View):
             allowed_pending_operations=[(raw_doc.get(PENDING_OPERATION) or "")],
         )
         if doc_ref is None:
-            err_msg = "Document changed state while retrying. Refresh and try again."
-            if is_ajax:
-                return JsonResponse({"error": err_msg}, status=409)
-            messages.error(request, err_msg)
-            return redirect("dashboard")
+            return view_common.error_redirect_response(
+                request, "Document changed state while retrying. Refresh and try again.", status=409, is_ajax=is_ajax
+            )
         doc_wrapped = view_common.wrap_surreal_doc(doc_ref, users_map)
 
         self._requeue_document_task(doc_wrapped, doc_uuid, request, reembed_only=pending_reembed)
@@ -160,28 +144,20 @@ class DocumentRetryView(LoginRequiredMixin, View):
         return redirect("dashboard")
 
 
-def _cancel_guard_response(request, raw_doc, doc, is_ajax, *, is_authorized: bool):
+def _cancel_guard_response(request: HttpRequest, raw_doc, doc, is_ajax: bool, *, is_authorized: bool):
     """Return an early HttpResponse if the cancel preconditions are not met, else None."""
     if not raw_doc:
-        if is_ajax:
-            return JsonResponse({"error": view_common.DOCUMENT_NOT_FOUND_MSG}, status=404)
-        messages.error(request, view_common.DOCUMENT_NOT_FOUND_MSG)
-        return redirect("dashboard")
+        return view_common.document_not_found_response(request, is_ajax=is_ajax)
 
     if not is_authorized:
-        if is_ajax:
-            return JsonResponse({"error": CANCEL_PERM_DENIED_MSG}, status=403)
-        messages.error(request, CANCEL_PERM_DENIED_MSG)
-        return redirect("dashboard")
+        return view_common.error_redirect_response(request, CANCEL_PERM_DENIED_MSG, status=403, is_ajax=is_ajax)
 
     if doc.status == DocumentStatus.COMPLETED or (
         doc.status == DocumentStatus.FAILED and not raw_doc.get(CANCEL_REQUESTED)
     ):
-        msg = f"Cannot cancel document in terminal state '{doc.status}'."
-        if is_ajax:
-            return JsonResponse({"error": msg}, status=400)
-        messages.error(request, msg)
-        return redirect("dashboard")
+        return view_common.error_redirect_response(
+            request, f"Cannot cancel document in terminal state '{doc.status}'.", status=400, is_ajax=is_ajax
+        )
 
     return None
 
@@ -192,11 +168,8 @@ class DocumentCancelView(LoginRequiredMixin, View):
     marking its status as FAILED with an explicit cancellation message.
     """
 
-    def post(self, request, doc_uuid):
-        is_ajax = (
-            request.headers.get(HEADER_X_REQUESTED_WITH) == VALUE_XML_HTTP_REQUEST
-            or request.headers.get("accept") == APPLICATION_JSON
-        )
+    def post(self, request: HttpRequest, doc_uuid: str):
+        is_ajax = view_common.is_ajax_request(request)
         raw_doc, doc, is_authorized, _ = view_common.get_authorized_wrapped_doc(request, doc_uuid)
         guard = _cancel_guard_response(request, raw_doc, doc, is_ajax, is_authorized=is_authorized)
         if guard is not None:
@@ -208,10 +181,9 @@ class DocumentCancelView(LoginRequiredMixin, View):
             cancelled_doc = cancel_document_task(doc_uuid, raw_doc)
         except RuntimeError:
             logger.exception("Document task cancellation failed for %s", doc_uuid)
-            if is_ajax:
-                return JsonResponse({"error": DOCUMENT_CANCEL_FAILURE_MSG}, status=503)
-            messages.error(request, DOCUMENT_CANCEL_FAILURE_MSG)
-            return redirect("dashboard")
+            return view_common.error_redirect_response(
+                request, DOCUMENT_CANCEL_FAILURE_MSG, status=503, is_ajax=is_ajax
+            )
 
         # The guarded status write may have lost a race to a terminal state
         # (e.g. the pipeline completed first); report the real outcome rather

@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
+from django.http import HttpRequest
 from django.shortcuts import redirect
 from django.views import View
 
@@ -19,6 +20,8 @@ from extractor.request_utils import is_superuser_only
 from extractor.utils import KEY_CSRF_TRUSTED_ORIGINS
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
+
+MAX_MONTHLY_BUDGET_USD = Decimal("100000.00")
 
 
 class SaveSettingsView(LoginRequiredMixin, UserPassesTestMixin, View):
@@ -74,7 +77,7 @@ class SaveSettingsView(LoginRequiredMixin, UserPassesTestMixin, View):
                 bad.append(origin)
         return bad
 
-    def post(self, request):
+    def post(self, request: HttpRequest):
         monthly_budget_usd = request.POST.get("monthly_budget_usd", "10.00").strip()
         selected_model = request.POST.get("selected_model", "auto").strip()
         currency = request.POST.get("currency", "auto").strip()
@@ -92,7 +95,7 @@ class SaveSettingsView(LoginRequiredMixin, UserPassesTestMixin, View):
             budget_val = Decimal(monthly_budget_usd)
             if budget_val < 0:
                 raise ValueError("Budget cannot be negative.")
-            if budget_val > 100000.00:
+            if budget_val > MAX_MONTHLY_BUDGET_USD:
                 raise ValueError("Budget cannot exceed $100,000.00.")
         except ValueError, ArithmeticError:
             messages.error(request, "Invalid budget value provided. Must be a valid positive number up to $100,000.00.")

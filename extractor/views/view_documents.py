@@ -5,7 +5,7 @@ from typing import Any
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.http import JsonResponse
+from django.http import HttpRequest, JsonResponse
 from django.shortcuts import redirect, render
 from django.utils.decorators import method_decorator
 from django.views import View
@@ -15,14 +15,14 @@ import extractor.views.view_common as view_common
 from extractor import surreal_db
 from extractor.currency import format_localized_cost, get_locale_currency_details
 from extractor.models import AuditAction, DocumentStatus
-from extractor.request_utils import APPLICATION_JSON, get_client_ip
+from extractor.request_utils import get_client_ip
 from extractor.task_state import (
     CANCEL_REQUESTED,
     IN_FLIGHT_STATUSES,
     PENDING_OPERATION,
     REEMBED_DOCUMENT_TASK,
 )
-from extractor.utils import HEADER_X_REQUESTED_WITH, VALUE_XML_HTTP_REQUEST, broadcast_status_change
+from extractor.utils import broadcast_status_change
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
@@ -36,7 +36,7 @@ class DocumentDetailView(LoginRequiredMixin, View):
     and interactive Q&A dataset panels.
     """
 
-    def get(self, request, doc_uuid):
+    def get(self, request: HttpRequest, doc_uuid: str):
         if not doc_uuid or len(str(doc_uuid)) > 128:
             from django.http import Http404
 
@@ -127,7 +127,7 @@ class DocumentSaveView(LoginRequiredMixin, View):
     and refreshes the physical file back to storage.
     """
 
-    def post(self, request, doc_uuid):
+    def post(self, request: HttpRequest, doc_uuid: str):
         if not doc_uuid or len(str(doc_uuid)) > 128:
             messages.error(request, view_common.DOCUMENT_NOT_FOUND_MSG)
             return redirect("dashboard")
@@ -278,23 +278,16 @@ class DocumentDeleteView(LoginRequiredMixin, View):
         cancel_document_task(doc_uuid, surreal_db.get_document(doc_uuid) or {})
         broadcast_status_change(str(doc_uuid), DocumentStatus.FAILED, owner_id=view_common.doc_owner_id(doc))
 
-    def post(self, request, doc_uuid):
-        is_ajax = (
-            request.headers.get(HEADER_X_REQUESTED_WITH) == VALUE_XML_HTTP_REQUEST
-            or request.headers.get("accept") == APPLICATION_JSON
-        )
+    def post(self, request: HttpRequest, doc_uuid: str):
+        is_ajax = view_common.is_ajax_request(request)
         raw_doc, doc, is_authorized, _ = view_common.get_authorized_wrapped_doc(request, doc_uuid)
         if not raw_doc:
-            if is_ajax:
-                return JsonResponse({"error": view_common.DOCUMENT_NOT_FOUND_MSG}, status=404)
-            messages.error(request, view_common.DOCUMENT_NOT_FOUND_MSG)
-            return redirect("dashboard")
+            return view_common.document_not_found_response(request, is_ajax=is_ajax)
 
         if not is_authorized:
-            if is_ajax:
-                return JsonResponse({"error": "Permission denied to delete this document."}, status=403)
-            messages.error(request, "Permission denied to delete this document.")
-            return redirect("dashboard")
+            return view_common.error_redirect_response(
+                request, "Permission denied to delete this document.", status=403, is_ajax=is_ajax
+            )
 
         file_hash = doc.file_hash
         orig_name = doc.original_filename
@@ -306,18 +299,16 @@ class DocumentDeleteView(LoginRequiredMixin, View):
             self._purge_physical_file(file_path, file_hash, shared_references)
         except RuntimeError:
             logger.exception("Document deletion failed for %s", doc_uuid)
-            if is_ajax:
-                return JsonResponse({"error": DOCUMENT_DELETE_FAILURE_MSG}, status=503)
-            messages.error(request, DOCUMENT_DELETE_FAILURE_MSG)
-            return redirect("dashboard")
+            return view_common.error_redirect_response(
+                request, DOCUMENT_DELETE_FAILURE_MSG, status=503, is_ajax=is_ajax
+            )
         try:
             surreal_db.delete_document(doc_uuid)
         except Exception:
             logger.exception("SurrealDB record deletion failed for %s", doc_uuid)
-            if is_ajax:
-                return JsonResponse({"error": DOCUMENT_DELETE_FAILURE_MSG}, status=503)
-            messages.error(request, DOCUMENT_DELETE_FAILURE_MSG)
-            return redirect("dashboard")
+            return view_common.error_redirect_response(
+                request, DOCUMENT_DELETE_FAILURE_MSG, status=503, is_ajax=is_ajax
+            )
 
         response = self._post_delete_cleanup(
             request, doc_uuid, doc, raw_doc, file_hash, file_path, shared_references, is_ajax, orig_name

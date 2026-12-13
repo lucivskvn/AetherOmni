@@ -7,6 +7,7 @@ from typing import Any
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 from django.db.models import Q
+from django.http import HttpRequest
 from django.shortcuts import redirect
 from django.utils import timezone
 from django.views import View
@@ -66,7 +67,7 @@ class DocumentPurgeAllView(LoginRequiredMixin, UserPassesTestMixin, View):
 
             abort_inflight_document(doc_uuid, doc, owner_id=doc.get("uploaded_by_id"))
 
-    def post(self, request):
+    def post(self, request: HttpRequest):
         # The RESET confirmation is enforced server-side; the template gate is
         # only a UX affordance and cannot be trusted to protect a global wipe.
         if request.POST.get("confirm") != "RESET":
@@ -399,7 +400,7 @@ class BulkDocumentActionView(LoginRequiredMixin, View):
     def get(self, request):
         return redirect("dashboard")
 
-    def post(self, request):
+    def post(self, request: HttpRequest):
         action = request.POST.get("action")
         raw_ids = [d.strip() for d in request.POST.getlist("selected_documents") if d.strip()]
         document_ids = list(dict.fromkeys(raw_ids))[:100]
