@@ -37,6 +37,7 @@ from extractor.currency import format_localized_cost
 from extractor.documents.document_projection import (  # noqa: F401
     build_synthetic_surreal_doc,
     build_users_map,
+    doc_field,
     doc_owner_id,
     extract_clean_doc_uuid,
     get_offline_surreal_doc,

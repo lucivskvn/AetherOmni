@@ -64,7 +64,9 @@ class OfflineAtomicWriteTests(TransactionTestCase):
             output_tokens=2,
         )
 
-        _, saved = self._separate_connection(lambda: tasks._save_stage1_offline(str(doc.uuid), {}, stage1_result))
+        _, saved = self._separate_connection(
+            lambda: tasks.tasks_core._save_stage1_offline(str(doc.uuid), {}, stage1_result)
+        )
 
         self.assertFalse(saved)
         doc.refresh_from_db()
@@ -555,7 +557,7 @@ class DashboardReliabilityTests(TestCase):
                 ),
                 patch.object(tasks.tasks_core, "broadcast_status_change") as broadcast,
             ):
-                tasks._run_extraction_stage("unused", str(doc.uuid))
+                tasks.tasks_core._run_extraction_stage("unused", str(doc.uuid))
         finally:
             surreal_db.document_task_name.reset(token)
 
@@ -590,7 +592,7 @@ class DashboardReliabilityTests(TestCase):
             ),
             patch.object(tasks.tasks_core, "broadcast_status_change") as broadcast,
         ):
-            tasks._run_extraction_stage("unused", str(doc.uuid))
+            tasks.tasks_core._run_extraction_stage("unused", str(doc.uuid))
 
         doc.refresh_from_db()
         self.assertEqual(doc.status, "EXTRACTING")
@@ -751,7 +753,7 @@ class DurableDeliveryTests(SimpleTestCase):
             patch.object(tasks.tasks_core, "log_audit_event") as audit,
             patch.object(tasks.tasks_core, "_handle_stage_failure") as failure,
         ):
-            self.assertFalse(tasks._run_pipeline_stages({}, "/unused", "doc-1"))
+            self.assertFalse(tasks.tasks_core._run_pipeline_stages({}, "/unused", "doc-1"))
         audit.assert_not_called()
         failure.assert_not_called()
 
@@ -829,6 +831,7 @@ class DurableDeliveryTests(SimpleTestCase):
         mock_doc.status = "EXTRACTING"
         mock_doc.uploaded_by_id = "owner-42"
         mock_get_document.return_value = {"status": "EXTRACTING", "cloud_task_name": "task-abc"}
+        mock_cancel.return_value = {"status": "FAILED"}
 
         with patch("extractor.utils.broadcast_status_change") as mock_broadcast:
             _abort_inflight_processing(mock_doc, "doc-uuid-999")

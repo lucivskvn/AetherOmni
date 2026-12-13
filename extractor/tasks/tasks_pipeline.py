@@ -76,20 +76,6 @@ def _is_unknown_value(val) -> bool:
     return not val or str(val).strip().lower() in ("unknown", "n/a", "none", "null", "undefined", "")
 
 
-def _set_field_value(obj, key, val):
-    if isinstance(obj, dict):
-        obj[key] = val
-    else:
-        setattr(obj, key, val)
-
-
-def get_field_value(obj, key, default=None):
-    if isinstance(obj, dict):
-        return obj.get(key, default)
-    else:
-        return getattr(obj, key, default)
-
-
 def _resolve_doc_title(parsed_title: Any, orig_filename: str) -> str:
 
     title = _truncate(parsed_title, _MAX_TITLE_LEN)
@@ -109,9 +95,9 @@ def _resolve_doc_author(parsed_author: Any, orig_filename: str) -> str:
     return author
 
 
-def _update_doc_metadata(doc_ref, parsed_meta: dict):
-    """Apply parsed YAML metadata values to a SourceDocument instance or dictionary (inside atomic block)."""
-    orig_filename = get_field_value(doc_ref, "original_filename", "")
+def _update_doc_metadata(doc_ref: DocumentRecord, parsed_meta: dict) -> None:
+    """Apply parsed YAML metadata values to the document record dict (inside atomic block)."""
+    orig_filename = doc_ref.get("original_filename", "")
 
     parsed_doc_type = parsed_meta.get("document_type")
     parsed_sig = parsed_meta.get("semantic_signature")
@@ -120,35 +106,35 @@ def _update_doc_metadata(doc_ref, parsed_meta: dict):
     parsed_lic = parsed_meta.get("license_type")
     parsed_doi = parsed_meta.get("doi")
 
-    _set_field_value(doc_ref, "title", _resolve_doc_title(parsed_meta.get("title"), orig_filename))
-    _set_field_value(doc_ref, "author", _resolve_doc_author(parsed_meta.get("author"), orig_filename))
+    doc_ref["title"] = _resolve_doc_title(parsed_meta.get("title"), orig_filename)
+    doc_ref["author"] = _resolve_doc_author(parsed_meta.get("author"), orig_filename)
 
     language = _truncate(parsed_meta.get("language"), _MAX_LANGUAGE_LEN)
     if _is_unknown_value(language):
         language = "English"
-    _set_field_value(doc_ref, "language", language)
+    doc_ref["language"] = language
 
     if parsed_doc_type:
-        _set_field_value(doc_ref, "document_type", _truncate(parsed_doc_type, _MAX_DOCTYPE_LEN))
+        doc_ref["document_type"] = _truncate(parsed_doc_type, _MAX_DOCTYPE_LEN)
     if parsed_sig:
-        _set_field_value(doc_ref, "semantic_signature", _truncate(parsed_sig, _MAX_SIG_LEN))
+        doc_ref["semantic_signature"] = _truncate(parsed_sig, _MAX_SIG_LEN)
 
     if parsed_pub and not _is_unknown_value(parsed_pub):
-        _set_field_value(doc_ref, "publisher", _truncate(parsed_pub, 255))
+        doc_ref["publisher"] = _truncate(parsed_pub, 255)
 
     if parsed_year and not _is_unknown_value(parsed_year):
         year_match = re.search(r"\d{4}", str(parsed_year))
         if year_match:
-            _set_field_value(doc_ref, "publication_year", year_match.group(0))
+            doc_ref["publication_year"] = year_match.group(0)
 
     if parsed_lic and not _is_unknown_value(parsed_lic):
-        _set_field_value(doc_ref, "license_type", _truncate(parsed_lic, 100))
+        doc_ref["license_type"] = _truncate(parsed_lic, 100)
 
     if parsed_doi and not _is_unknown_value(parsed_doi):
         clean_doi = (
             str(parsed_doi).replace("https://doi.org/", "").replace("http://doi.org/", "").strip()
         )  # NOSONAR python:S5332 -- Strip URL scheme from DOI identifier
-        _set_field_value(doc_ref, "doi", _truncate(clean_doi, 255))
+        doc_ref["doi"] = _truncate(clean_doi, 255)
 
 
 def _execute_stage2_chunks_refinement(raw_markdown: str, selected_model: str, refine_cache_key: str) -> Stage2Result:
@@ -291,23 +277,23 @@ def _persist_stage2_results(
 
     _update_doc_metadata(doc_ref, parsed_meta)
 
-    input_tokens = get_field_value(doc_ref, "input_tokens", 0) + stage2_result.input_tokens
-    output_tokens = get_field_value(doc_ref, "output_tokens", 0) + stage2_result.output_tokens
-    cost_usd = float(get_field_value(doc_ref, "cost_usd", 0.0)) + stage2_result.cost_usd
+    input_tokens = doc_ref.get("input_tokens", 0) + stage2_result.input_tokens
+    output_tokens = doc_ref.get("output_tokens", 0) + stage2_result.output_tokens
+    cost_usd = float(doc_ref.get("cost_usd", 0.0)) + stage2_result.cost_usd
 
     updated_data = {
         "refined_markdown": stage2_result.refined_markdown,
         "yaml_metadata": stage2_result.yaml_metadata,
         "qa_dataset": stage2_result.qa_dataset,
-        "title": get_field_value(doc_ref, "title"),
-        "author": get_field_value(doc_ref, "author"),
-        "language": get_field_value(doc_ref, "language"),
-        "document_type": get_field_value(doc_ref, "document_type"),
-        "semantic_signature": get_field_value(doc_ref, "semantic_signature"),
-        "publisher": get_field_value(doc_ref, "publisher"),
-        "publication_year": get_field_value(doc_ref, "publication_year"),
-        "license_type": get_field_value(doc_ref, "license_type"),
-        "doi": get_field_value(doc_ref, "doi"),
+        "title": doc_ref.get("title"),
+        "author": doc_ref.get("author"),
+        "language": doc_ref.get("language"),
+        "document_type": doc_ref.get("document_type"),
+        "semantic_signature": doc_ref.get("semantic_signature"),
+        "publisher": doc_ref.get("publisher"),
+        "publication_year": doc_ref.get("publication_year"),
+        "license_type": doc_ref.get("license_type"),
+        "doi": doc_ref.get("doi"),
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "cost_usd": cost_usd,
@@ -334,7 +320,7 @@ def _complete_stage3_empty_chunks(doc: DocumentRecord, doc_uuid: str, retention_
 
     surreal_db.delete_chunks(doc_uuid)
     expires_at = timezone.now() + timedelta(days=retention_days)
-    existing_page_count = get_field_value(doc, "page_count") or 0
+    existing_page_count = doc.get("page_count") or 0
     final_page_count = max(0, existing_page_count)
     return surreal_db.update_document(
         doc_uuid,
@@ -353,7 +339,7 @@ def _complete_stage3_chunks(
     surreal_db.recreate_chunks(doc_uuid, chunk_payloads)
 
     expires_at = timezone.now() + timedelta(days=retention_days)
-    existing_page_count = get_field_value(doc, "page_count") or 0
+    existing_page_count = doc.get("page_count") or 0
     final_page_count = existing_page_count if existing_page_count > 0 else len(chunks)
     return surreal_db.update_document(
         doc_uuid,

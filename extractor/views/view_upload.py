@@ -21,7 +21,6 @@ import logging
 import os
 import uuid
 from datetime import timedelta
-from typing import Any
 
 from django.conf import settings
 from django.contrib import messages
@@ -85,20 +84,11 @@ def _find_existing_doc_by_hash(file_hash: str, user_id: str | None = None) -> Do
     return surreal_db.get_document_by_hash(file_hash, str(user_id))
 
 
-def _get_dedup_field(existing_doc: Any, field_name: str, default: Any = None) -> Any:
-    """Helper to extract field values from either an ORM model or dict."""
-    if hasattr(existing_doc, field_name):
-        return getattr(existing_doc, field_name)
-    if isinstance(existing_doc, dict):
-        return existing_doc.get(field_name, default)
-    return default
-
-
 def _clone_deduplicated_doc(request, existing_doc, orig_name: str, file_hash: str) -> dict[str, str]:
 
     ip = get_client_ip(request)
     new_uuid = str(uuid.uuid4())
-    file_path = _get_dedup_field(existing_doc, "file")
+    file_path = view_common.doc_field(existing_doc, "file")
 
     data = {
         "doc_uuid": new_uuid,
@@ -107,23 +97,23 @@ def _clone_deduplicated_doc(request, existing_doc, orig_name: str, file_hash: st
         "file_hash": file_hash,
         "status": DocumentStatus.COMPLETED,
         "uploaded_by_id": view_common.get_request_actor_id(request),
-        "language": _get_dedup_field(existing_doc, "language"),
-        "author": _get_dedup_field(existing_doc, "author"),
-        "title": _get_dedup_field(existing_doc, "title"),
-        "publisher": _get_dedup_field(existing_doc, "publisher"),
-        "publication_year": _get_dedup_field(existing_doc, "publication_year"),
-        "license_type": _get_dedup_field(existing_doc, "license_type"),
-        "doi": _get_dedup_field(existing_doc, "doi"),
-        "document_type": _get_dedup_field(existing_doc, "document_type"),
-        "page_count": _get_dedup_field(existing_doc, "page_count", 0),
-        "raw_markdown": _get_dedup_field(existing_doc, "raw_markdown"),
-        "refined_markdown": _get_dedup_field(existing_doc, "refined_markdown"),
-        "yaml_metadata": _get_dedup_field(existing_doc, "yaml_metadata"),
-        "qa_dataset": _get_dedup_field(existing_doc, "qa_dataset"),
+        "language": view_common.doc_field(existing_doc, "language"),
+        "author": view_common.doc_field(existing_doc, "author"),
+        "title": view_common.doc_field(existing_doc, "title"),
+        "publisher": view_common.doc_field(existing_doc, "publisher"),
+        "publication_year": view_common.doc_field(existing_doc, "publication_year"),
+        "license_type": view_common.doc_field(existing_doc, "license_type"),
+        "doi": view_common.doc_field(existing_doc, "doi"),
+        "document_type": view_common.doc_field(existing_doc, "document_type"),
+        "page_count": view_common.doc_field(existing_doc, "page_count", 0),
+        "raw_markdown": view_common.doc_field(existing_doc, "raw_markdown"),
+        "refined_markdown": view_common.doc_field(existing_doc, "refined_markdown"),
+        "yaml_metadata": view_common.doc_field(existing_doc, "yaml_metadata"),
+        "qa_dataset": view_common.doc_field(existing_doc, "qa_dataset"),
         "cost_usd": 0.0,
         "input_tokens": 0,
         "output_tokens": 0,
-        "semantic_signature": _get_dedup_field(existing_doc, "semantic_signature"),
+        "semantic_signature": view_common.doc_field(existing_doc, "semantic_signature"),
         "retry_count": 0,
         "created_at": view_common.format_datetime(timezone.now()),
         "updated_at": view_common.format_datetime(timezone.now()),
@@ -172,11 +162,8 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
 
     ip = get_client_ip(request)
     # Dict-shaped docs can carry retry_count=NONE from rows predating the
-    # schema field; .get's default only covers a missing key.
-    if hasattr(existing_doc, "retry_count"):
-        retry_cnt = existing_doc.retry_count
-    else:
-        retry_cnt = existing_doc.get("retry_count") or 0
+    # schema field; the default only covers a missing key/attribute.
+    retry_cnt = view_common.doc_field(existing_doc, "retry_count") or 0
     if retry_cnt >= 3:
         return {
             "status": "error",
@@ -191,7 +178,7 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
     # them (AUD-355). Keep the marker and re-enqueue only the re-embed,
     # mirroring the documents-view retry path. The marker is also pinned in
     # the CAS so a concurrent state change cannot be clobbered (AUD-433).
-    pending_marker = _get_dedup_field(existing_doc, PENDING_OPERATION) or ""
+    pending_marker = view_common.doc_field(existing_doc, PENDING_OPERATION) or ""
     pending_reembed = pending_marker == "reembed"
     # CAS on FAILED: a concurrent retry/reaper/cancel between the dedup read and
     # this write must not be clobbered back to PENDING. Spend fields are left
@@ -300,8 +287,8 @@ def _create_fresh_uploaded_doc(request, uploaded_file, file_hash: str) -> dict[s
 def _handle_existing_doc_match(
     request, existing_doc, orig_name: str, file_hash: str, actor_id: str
 ) -> dict[str, str] | None:
-    status = existing_doc.get("status")
-    uploaded_by_id = existing_doc.get("uploaded_by_id")
+    status = view_common.doc_field(existing_doc, "status")
+    uploaded_by_id = view_common.doc_owner_id(existing_doc)
     if status == DocumentStatus.COMPLETED:
         if uploaded_by_id == actor_id:
             logger.info(

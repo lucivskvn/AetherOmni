@@ -139,7 +139,7 @@ class ResilienceAndSafetyTestCase(TestCase):
     """
 
     def test_get_working_path_local_missing_fallback(self):
-        from extractor.tasks import _get_working_path
+        from extractor.tasks.tasks_core import _get_working_path
 
         doc = SourceDocument.objects.create(
             original_filename="staged_booklet.pdf",
@@ -178,7 +178,7 @@ class ResilienceAndSafetyTestCase(TestCase):
     def test_run_stage1_offline_broadcasts_refining_without_crashing(self, mock_acquire, mock_bcast):
         """Offline _run_extraction_stage gets a SourceDocument model, not a dict — the
         REFINING broadcast must not call .get() on it (AUD-397)."""
-        from extractor.tasks import _run_extraction_stage
+        from extractor.tasks.tasks_core import _run_extraction_stage
 
         doc = SourceDocument.objects.create(original_filename="paper.txt", status="EXTRACTING")
         from extractor.tasks.stage_results import Stage1Result
@@ -212,8 +212,8 @@ class ResilienceAndSafetyTestCase(TestCase):
         """Stage 2 consumes ``doc["raw_markdown"]``; the dict fetched before
         Stage 1 still holds the upload-time empty value, so the stage must
         return the post-write row (or the merged write) — not the stale doc."""
-        from extractor.tasks import _run_extraction_stage
         from extractor.tasks.stage_results import Stage1Result
+        from extractor.tasks.tasks_core import _run_extraction_stage
 
         stale_doc = {"doc_uuid": "doc-1", "raw_markdown": None, "uploaded_by_id": "u1"}
         mock_info.return_value = (stale_doc, "doc.pdf", "doc-1")
@@ -240,7 +240,7 @@ class ResilienceAndSafetyTestCase(TestCase):
     @patch("extractor.gcs.get_gcs_bucket")
     @patch("extractor.tasks.surreal_db.get_document")
     def test_get_working_path_surreal_accepts_django_storage_object_key(self, mock_get_document, mock_get_bucket):
-        from extractor.tasks import _get_working_path_surreal
+        from extractor.tasks.tasks_core import _get_working_path_surreal
 
         mock_get_document.return_value = {"doc_uuid": "doc-1", "file": "uploads/2026/08/24/document.pdf"}
         bucket = MagicMock()
@@ -430,13 +430,13 @@ class ResilienceAndSafetyTestCase(TestCase):
         self.assertEqual(doc_refreshed.status, "FAILED")
         self.assertIn("Mid-Pipeline Budget Capped Halt", doc_refreshed.error_message)
 
-    def test_sanitise_yaml_block_escapes_backslashes(self):
+    def test_sanitize_yaml_block_escapes_backslashes(self):
         import yaml
 
-        from extractor.tasks.tasks_parsing import sanitise_yaml_block
+        from extractor.tasks.tasks_parsing import sanitize_yaml_block
 
         raw_yaml = "title: Introduction to \\theta calculus\nauthor: Dr. O'Connor\npath: C:\\data\\documents\n"
-        sanitized = sanitise_yaml_block(raw_yaml)
+        sanitized = sanitize_yaml_block(raw_yaml)
         parsed = yaml.safe_load(sanitized)
         self.assertIsInstance(parsed, dict)
         self.assertEqual(parsed.get("title"), "Introduction to \\theta calculus")
@@ -560,7 +560,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
     @patch("extractor.surreal_db.claim_document_for_processing")
     def test_prepare_document_skips_unclaimed_when_budget_exceeded(self, mock_claim, mock_budget):
         from extractor.llm.llm_gateway import BudgetExceededException
-        from extractor.tasks import _prepare_document_for_processing
+        from extractor.tasks.tasks_core import _prepare_document_for_processing
 
         # Simulate document already claimed / running
         mock_claim.return_value = None
@@ -576,7 +576,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
     @patch("extractor.tasks.tasks_core.run_chunking_stage")
     @patch("extractor.surreal_db.get_document")
     def test_pipeline_aborts_when_cancelled_or_deleted(self, mock_get_doc, mock_s3, mock_s2, mock_s1):
-        from extractor.tasks import _run_pipeline_stages
+        from extractor.tasks.tasks_core import _run_pipeline_stages
 
         mock_s1.return_value = {"doc_uuid": "doc-123", "raw_markdown": "# Stage 1 text"}
         # Simulate document was cancelled (status=FAILED) right after Stage 1
@@ -748,6 +748,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
             "uploaded_by_id": "supabase-user-uuid-111",
         }
         path_counts = {"uploads/inflight.pdf": 1}
+        mock_cancel_task.return_value = {"status": "FAILED"}
 
         cleaned = _cleanup_single_expired_doc(doc, path_counts, mock_db)
         self.assertTrue(cleaned)

@@ -20,7 +20,7 @@ reads, YAML metadata extraction, and stage-2 markdown chunk sizing.
 
 Stage-1 support module for ``tasks_core.py``; the package ``__init__``
 facade re-exports these helpers so existing ``extractor.tasks.X``
-references (including ``sanitise_yaml_block`` used by view_documents and
+references (including ``sanitize_yaml_block`` used by view_documents and
 tests) keep working.
 """
 
@@ -190,7 +190,7 @@ def extract_cached_ocr(file_hash: str, working_path: str, lower_name: str, doc: 
     return None
 
 
-def sanitise_yaml_block(raw: str) -> str:
+def sanitize_yaml_block(raw: str) -> str:
     """
     Pre-process LLM-generated YAML before parsing.
 
@@ -208,11 +208,11 @@ def sanitise_yaml_block(raw: str) -> str:
     line_re = re.compile(r"^(\s*\w+\s*:\s)(.+)$")
     for line in raw.splitlines():
         m = line_re.match(line)
-        fixed_lines.append(_sanitise_yaml_line(m, line) if m else line)
+        fixed_lines.append(_sanitize_yaml_line(m, line) if m else line)
     return "\n".join(fixed_lines)
 
 
-def _sanitise_yaml_line(m, line: str) -> str:
+def _sanitize_yaml_line(m, line: str) -> str:
     """Quote one ``key: value`` line's scalar, or return it untouched."""
     prefix, value = m.group(1), m.group(2).strip()
     # Leave values already properly double-quoted as-is
@@ -292,7 +292,7 @@ def parse_yaml_metadata(
     if not yaml_metadata_block:
         return parsed
 
-    for attempt, block in enumerate([yaml_metadata_block, sanitise_yaml_block(yaml_metadata_block)]):
+    for attempt, block in enumerate([yaml_metadata_block, sanitize_yaml_block(yaml_metadata_block)]):
         try:
             meta_raw = yaml.safe_load(block)
             if not isinstance(meta_raw, dict):
@@ -302,7 +302,7 @@ def parse_yaml_metadata(
             break
         except Exception as yaml_err:
             if attempt == 0:
-                logger.debug("[Worker] YAML parse failed on raw block, retrying with sanitiser: %s", yaml_err)
+                logger.debug("[Worker] YAML parse failed on raw block, retrying with sanitizer: %s", yaml_err)
             else:
                 logger.warning("[Worker] Metadata YAML parsing failed (using defaults): %s", yaml_err)
 

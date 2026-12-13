@@ -201,11 +201,16 @@ def resolve_user_by_id(uploaded_by_id: Any) -> Any | None:
     return None
 
 
+def doc_field(doc: Any, attr: str, default: Any = None) -> Any:
+    """Read a field from a raw dict or an attribute-bearing document/ORM row."""
+    if isinstance(doc, dict):
+        return doc.get(attr, default)
+    return getattr(doc, attr, default)
+
+
 def doc_owner_id(doc: Any) -> str | None:
     """Return the uploaded_by_id owner key from a raw dict or wrapped document."""
-    if isinstance(doc, dict):
-        return doc.get("uploaded_by_id")
-    return getattr(doc, "uploaded_by_id", None)
+    return cast("str | None", doc_field(doc, "uploaded_by_id"))
 
 
 def wrap_surreal_doc(

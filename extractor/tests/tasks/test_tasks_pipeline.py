@@ -1,6 +1,5 @@
 """Direct tests for extractor.tasks.tasks_pipeline pure helpers."""
 
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
@@ -28,20 +27,6 @@ class IsUnknownValueTests(SimpleTestCase):
     def test_real_values(self):
         for v in ("Title", "0", "en"):
             self.assertFalse(tp._is_unknown_value(v), v)
-
-
-class GetSetFieldValueTests(SimpleTestCase):
-    def test_dict_roundtrip(self):
-        d = {}
-        tp._set_field_value(d, "k", "v")
-        self.assertEqual(tp.get_field_value(d, "k"), "v")
-        self.assertEqual(tp.get_field_value(d, "missing", "dflt"), "dflt")
-
-    def test_object_roundtrip(self):
-        obj = SimpleNamespace()
-        tp._set_field_value(obj, "k", "v")
-        self.assertEqual(tp.get_field_value(obj, "k"), "v")
-        self.assertEqual(tp.get_field_value(obj, "missing", "dflt"), "dflt")
 
 
 class ResolveDocTitleTests(SimpleTestCase):
@@ -85,11 +70,6 @@ class UpdateDocMetadataTests(SimpleTestCase):
         self.assertEqual(doc["title"], "Parsed Title")
         self.assertEqual(doc["author"], "A")
         self.assertEqual(doc["language"], "en")
-
-    def test_object_target(self):
-        doc = SimpleNamespace(original_filename="report.pdf")
-        tp._update_doc_metadata(doc, self._meta(author="Parsed Author"))
-        self.assertEqual(doc.author, "Parsed Author")
 
     def test_unknown_language_defaults_english(self):
         doc = {"original_filename": "x.pdf"}

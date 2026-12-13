@@ -41,7 +41,6 @@ import logging
 import os
 import tempfile
 import traceback
-import uuid
 from collections.abc import Callable
 from decimal import Decimal
 from typing import Any, cast
@@ -82,7 +81,6 @@ from extractor.tasks.tasks_parsing import (
 )
 from extractor.tasks.tasks_pipeline import (
     check_pipeline_active,
-    get_field_value,
     run_chunking_stage,
     run_refinement_stage,
     start_pipeline_heartbeat,
@@ -123,7 +121,6 @@ __all__ = [
     "extract_cached_ocr",
     "fallback_doc_type",
     "generate_surreal_embeddings",
-    "get_field_value",
     "is_offline",
     "log_audit_event",
     "logger",
@@ -142,7 +139,6 @@ __all__ = [
     "tempfile",
     "timezone",
     "traceback",
-    "uuid",
 ]
 
 
@@ -293,14 +289,12 @@ def _resolve_offline_source_doc(doc_or_id: Any):
         doc_id = doc_or_id.get("doc_uuid") or doc_or_id.get("id")
     else:
         doc_id = doc_or_id
+    from extractor.surreal import surreal_documents
+
     try:
-        try:
-            uuid.UUID(str(doc_id))
-            return SourceDocument.objects.get(uuid=doc_id)
-        except ValueError:
-            target_id_raw = getattr(doc_id, "id", doc_id)
-            return SourceDocument.objects.get(id=int(str(target_id_raw)))
-    except SourceDocument.DoesNotExist, ValueError:
+        lookup = surreal_documents.offline_document_lookup(getattr(doc_id, "id", doc_id))
+        return SourceDocument.objects.get(**lookup)
+    except SourceDocument.DoesNotExist, TypeError, ValueError:
         raise ValueError(f"Document {doc_id} not found in SQLite")
 
 
@@ -403,14 +397,11 @@ def _get_doc_info_stage1(document_id):
 
     if is_offline():
         from extractor.models import SourceDocument
+        from extractor.surreal import surreal_documents
 
         try:
-            try:
-                uuid.UUID(str(document_id))
-                doc = SourceDocument.objects.get(uuid=document_id)
-            except ValueError:
-                doc = SourceDocument.objects.get(id=int(document_id))
-        except SourceDocument.DoesNotExist, ValueError:
+            doc = SourceDocument.objects.get(**surreal_documents.offline_document_lookup(document_id))
+        except SourceDocument.DoesNotExist, TypeError, ValueError:
             logger.exception("[Worker] Document ID/UUID %s not found in SQLite", document_id)
             raise
         return doc, doc.original_filename.lower(), doc.id
@@ -839,7 +830,7 @@ def reembed_edited_document_task(payload: TaskPayload) -> None:
         chunk_size = chunk_size_for_language(doc.get("language") or "")
         chunks = chunk_document_semantically(text_for_chunks, max_chunk_size=chunk_size)
 
-        existing_pages = get_field_value(doc, "page_count") or 0
+        existing_pages = doc.get("page_count") or 0
         try:
             final_page_count = _recreate_and_embed_chunks(doc_uuid, doc, chunks, existing_pages)
         except _ChunkWriteFailedError:

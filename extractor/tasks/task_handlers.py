@@ -51,6 +51,7 @@ from django.views.decorators.csrf import csrf_exempt
 from extractor.documents.document_record import DocumentRecord
 from extractor.json_security import loads_json_within_budget
 from extractor.oidc import verify_oidc_token
+from extractor.request_utils import is_ip_in_networks, parse_forwarded_for
 from extractor.task_state import (
     CANCEL_REQUESTED,
     CLEANUP_EXPIRED_DOCUMENTS_TASK,
@@ -83,6 +84,8 @@ GOOGLE_TASKS_IP_CIDRS = [
     "130.211.0.0/22",  # NOSONAR python:S1313 -- Google Cloud Load Balancers and internal egress
     "35.191.0.0/16",  # NOSONAR python:S1313 -- Google Cloud health check probes and internal CIDR
 ]
+
+_GOOGLE_TASKS_NETWORKS = tuple(ipaddress.ip_network(cidr, strict=False) for cidr in GOOGLE_TASKS_IP_CIDRS)
 
 _TASK_REGISTRY: dict[str, Callable] = {}
 TASK_REGISTRY = _TASK_REGISTRY
@@ -183,29 +186,22 @@ def _confirm_document_outcome(task_name: str, payload: TaskPayload, delivery_sta
 
 
 def _is_ip_in_google_cidrs(ip_str: str) -> bool:
-    try:
-        ip = ipaddress.ip_address(ip_str)
-        for cidr in GOOGLE_TASKS_IP_CIDRS:
-            if ip in ipaddress.ip_network(cidr, strict=False):
-                return True
-    except ValueError:
-        pass
-    return False
+    return is_ip_in_networks(ip_str, _GOOGLE_TASKS_NETWORKS)
 
 
 def _forwarded_client_ip(x_forwarded_for: str) -> str:
-    """Return the rightmost non-private valid forwarded IP, mirroring proxy client resolution."""
-    valid: list[tuple[str, bool]] = []
-    for raw in x_forwarded_for.split(","):
-        try:
-            parsed = ipaddress.ip_address(raw.strip())
-        except ValueError:
-            continue
-        valid.append((str(parsed), parsed.is_private))
-    for ip_str, private in reversed(valid):
-        if not private:
-            return ip_str
-    return valid[-1][0] if valid else ""
+    """Return the rightmost non-private valid forwarded IP, mirroring proxy client resolution.
+
+    Unlike ``request_utils.get_client_ip`` this trusts XFF from any private
+    peer rather than only configured TRUSTED_PROXY_CIDRS: the check verifies
+    Google Cloud Tasks infrastructure provenance, where the platform ingress
+    always presents a private address and appends the true client hop.
+    """
+    valid = parse_forwarded_for(x_forwarded_for)
+    for addr in reversed(valid):
+        if not addr.is_private:
+            return str(addr)
+    return str(valid[-1]) if valid else ""
 
 
 def _extract_candidate_ips(request: HttpRequest) -> list[str]:

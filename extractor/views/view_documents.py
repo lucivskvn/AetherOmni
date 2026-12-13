@@ -53,12 +53,12 @@ def _parse_yaml_metadata(yaml_metadata: str | None) -> dict[str, Any]:
     try:
         import yaml
 
-        from extractor.tasks.tasks_parsing import sanitise_yaml_block
+        from extractor.tasks.tasks_parsing import sanitize_yaml_block
 
         try:
             meta_raw = yaml.safe_load(yaml_metadata)
         except yaml.YAMLError:
-            meta_raw = yaml.safe_load(sanitise_yaml_block(yaml_metadata))
+            meta_raw = yaml.safe_load(sanitize_yaml_block(yaml_metadata))
         if isinstance(meta_raw, dict):
             parsed_yaml = {str(k).strip().lower(): v for k, v in meta_raw.items()}
             parsed_yaml["source_link"] = view_common.safe_metadata_source_link(parsed_yaml.get("source_link"))
@@ -164,7 +164,7 @@ class DocumentSaveView(LoginRequiredMixin, View):
             messages.error(request, "Permission denied to modify this document.")
             return redirect("dashboard")
 
-        doc_status = raw_doc.get("status") if isinstance(raw_doc, dict) else getattr(raw_doc, "status", "")
+        doc_status = raw_doc.get("status", "")
         if doc_status in IN_FLIGHT_STATUSES:
             messages.error(
                 request,

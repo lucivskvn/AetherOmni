@@ -36,7 +36,7 @@ import logging
 import threading
 import uuid
 from collections.abc import Mapping
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from django.conf import settings
 from google.cloud import tasks_v2
@@ -53,6 +53,9 @@ from extractor.task_state import (
     document_task_name,
     payload_document_ref,
 )
+
+if TYPE_CHECKING:
+    from extractor.models import SourceDocument
 
 logger = logging.getLogger(__name__)
 _LOG_FORMAT = "[CloudTasks] %s"
@@ -85,7 +88,9 @@ def enqueue(task_name: str, payload: TaskPayload, *, countdown: int = 0) -> None
     Args:
         task_name: Name registered in task_handlers.TASK_REGISTRY
                    (e.g. "process_document", "cleanup_expired_documents").
-        payload:   JSON-serialisable dict forwarded verbatim to the handler.
+        payload:   JSON-serialisable dict forwarded to the handler; document
+                   tasks additionally receive a ``cloud_task_name`` fencing
+                   token before dispatch (see DOCUMENT_TASK_NAMES).
         countdown: Seconds to delay before delivery (production only).
     """
     # BUG-14: Validate document tasks have a usable identifier before dispatch.
@@ -107,12 +112,15 @@ def enqueue(task_name: str, payload: TaskPayload, *, countdown: int = 0) -> None
         _enqueue_cloud(task_name, payload, safe_countdown)
 
 
-def enqueue_document_task(task_name: str, doc: Any, doc_uuid: str, *, countdown: int = 0) -> None:
+def enqueue_document_task(
+    task_name: str, doc: DocumentRecord | SourceDocument, doc_uuid: str, *, countdown: int = 0
+) -> None:
     """Enqueue a document pipeline task with the backend-appropriate payload key.
 
-    Offline mode keys deliveries by the Django row id; SurrealDB mode keys
-    them by document uuid. Centralizing the branch keeps the offline flag
-    out of view/task call sites.
+    Offline mode keys deliveries by the Django row id (``doc["id"]`` on a
+    ``DocumentRecord`` or ``doc.id`` on a ``SourceDocument``); SurrealDB mode
+    keys them by document uuid. Centralizing the branch keeps the offline
+    flag out of view/task call sites.
     """
     if is_offline():
         doc_id = doc.get("id") if isinstance(doc, dict) else getattr(doc, "id", None)
@@ -344,5 +352,5 @@ def abort_inflight_document(
     store = db if db is not None else surreal_db
     raw_document = store.get_document(doc_uuid) or dict(document or {})
     cancelled = cancel_document_task(doc_uuid, raw_document)
-    cancelled_status = cancelled.get("status") if isinstance(cancelled, dict) else None
+    cancelled_status = cancelled.get("status")
     broadcast_status_change(str(doc_uuid), cancelled_status or DocumentStatus.FAILED, owner_id=owner_id)

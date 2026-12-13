@@ -59,23 +59,30 @@ def _configured_proxy_networks() -> tuple[ipaddress.IPv4Network | ipaddress.IPv6
     return tuple(networks)
 
 
-def _is_ip_in_networks(ip_str: str, networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]) -> bool:
-    try:
-        addr = ipaddress.ip_address(ip_str)
-    except ValueError:
-        return False
-    return any(addr in network for network in networks)
-
-
-def _parse_valid_ip(raw_token: str) -> str | None:
-
+def _parse_ip_address(raw_token: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     candidate = raw_token.strip()
     if not candidate:
         return None
     try:
-        return str(ipaddress.ip_address(candidate))
+        return ipaddress.ip_address(candidate)
     except ValueError:
         return None
+
+
+def parse_forwarded_for(x_forwarded_for: str) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    """Parse an ``X-Forwarded-For`` header into valid IP addresses in wire order.
+
+    Shared tokenizer for forwarded-header consumers: invalid tokens are
+    dropped rather than rejected so one malformed hop cannot hide the rest
+    of the chain.
+    """
+    return [addr for part in str(x_forwarded_for).split(",") if (addr := _parse_ip_address(part)) is not None]
+
+
+def is_ip_in_networks(ip_str: str, networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]) -> bool:
+    """True when ``ip_str`` parses and falls inside any of ``networks``."""
+    addr = _parse_ip_address(ip_str)
+    return addr is not None and any(addr in network for network in networks)
 
 
 def get_client_ip(request: Any) -> str:
@@ -83,10 +90,10 @@ def get_client_ip(request: Any) -> str:
     remote_addr = str(request.META.get("REMOTE_ADDR", "127.0.0.1")).strip() or "127.0.0.1"
     x_forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR")
     trusted_networks = _configured_proxy_networks()
-    if not x_forwarded_for or not _is_ip_in_networks(remote_addr, trusted_networks):
+    if not x_forwarded_for or not is_ip_in_networks(remote_addr, trusted_networks):
         return remote_addr
 
-    parsed = [res for part in str(x_forwarded_for).split(",") if (res := _parse_valid_ip(part)) is not None]
+    parsed = [str(addr) for addr in parse_forwarded_for(str(x_forwarded_for))]
     if not parsed:
         return remote_addr
 
@@ -94,7 +101,7 @@ def get_client_ip(request: Any) -> str:
     # entries are not inherently trusted: outside Cloud Run they may be direct
     # clients capable of spoofing the chain.
     for ip_str in reversed(parsed):
-        if not _is_ip_in_networks(ip_str, trusted_networks):
+        if not is_ip_in_networks(ip_str, trusted_networks):
             return ip_str
     return parsed[-1]
 

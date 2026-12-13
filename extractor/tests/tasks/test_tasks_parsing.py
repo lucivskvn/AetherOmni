@@ -50,42 +50,42 @@ class OcrCacheKeyTests(SimpleTestCase):
         self.assertEqual(tp.ocr_cache_key("h1", None), "ocr:unowned:h1")
 
 
-class SanitiseYamlBlockTests(SimpleTestCase):
+class SanitizeYamlBlockTests(SimpleTestCase):
     def test_plain_scalar_gets_quoted(self):
-        out = tp.sanitise_yaml_block("title: My Book")
+        out = tp.sanitize_yaml_block("title: My Book")
         self.assertEqual(out, 'title: "My Book"')
 
     def test_double_quoted_value_untouched(self):
-        out = tp.sanitise_yaml_block('title: "Already Quoted"')
+        out = tp.sanitize_yaml_block('title: "Already Quoted"')
         self.assertEqual(out, 'title: "Already Quoted"')
 
     def test_single_quoted_value_unwrapped_then_quoted(self):
-        out = tp.sanitise_yaml_block("author: 'Ibn Baz'")
+        out = tp.sanitize_yaml_block("author: 'Ibn Baz'")
         self.assertEqual(out, 'author: "Ibn Baz"')
 
     def test_single_quoted_hash_preserved(self):
         # '#' inside single quotes is literal — must not be stripped.
-        out = tp.sanitise_yaml_block("title: 'Book #1'")
+        out = tp.sanitize_yaml_block("title: 'Book #1'")
         self.assertEqual(out, 'title: "Book #1"')
 
     def test_trailing_comment_stripped_from_plain_scalar(self):
-        out = tp.sanitise_yaml_block("title: Real Title # a comment")
+        out = tp.sanitize_yaml_block("title: Real Title # a comment")
         self.assertEqual(out, 'title: "Real Title"')
 
     def test_embedded_quotes_and_backslashes_escaped(self):
-        out = tp.sanitise_yaml_block('title: Say "hi" \\ path')
+        out = tp.sanitize_yaml_block('title: Say "hi" \\ path')
         self.assertIn('\\"hi\\"', out)
         self.assertIn("\\\\", out)
 
     def test_non_scalar_lines_untouched(self):
         raw = "- list item\n  nested: value\n# comment"
-        out = tp.sanitise_yaml_block(raw)
+        out = tp.sanitize_yaml_block(raw)
         self.assertIn("- list item", out)
         self.assertIn("# comment", out)
 
     def test_multiline_block(self):
         raw = "title: T\nauthor: A\nlanguage: en"
-        lines = tp.sanitise_yaml_block(raw).splitlines()
+        lines = tp.sanitize_yaml_block(raw).splitlines()
         self.assertEqual(len(lines), 3)
         self.assertTrue(all('"' in line for line in lines))
 
@@ -117,9 +117,9 @@ class ParseYamlMetadataTests(SimpleTestCase):
         parsed = tp.parse_yaml_metadata("- just\n- a\n- list\n", *self._defaults())
         self.assertEqual(parsed["title"], "DefTitle")
 
-    def test_unparseable_yaml_falls_back_after_sanitise(self):
+    def test_unparseable_yaml_falls_back_after_sanitize(self):
         # Tab-indented block scalar is a YAML scanner error that the
-        # sanitiser cannot repair, so both attempts fail -> defaults.
+        # sanitizer cannot repair, so both attempts fail -> defaults.
         parsed = tp.parse_yaml_metadata("title: ok\n\t- bad indent\n", *self._defaults())
         self.assertEqual(parsed["title"], "DefTitle")
 
