@@ -21,7 +21,7 @@ class SurrealDBClientTestCase(TestCase):
         from django.conf import settings
 
         settings.SURREALDB_OFFLINE = self.original_offline
-        surreal_db._detected_url = None
+        surreal_db._reset_detected_config()
         surreal_db._RPC_DB = None
         surreal_db._RPC_DB_NS = None
         surreal_db._RPC_DB_NAME = None
@@ -41,15 +41,15 @@ class SurrealDBClientTestCase(TestCase):
         SURREAL_URL="ws:" + "//surreal.example.test:8000",
     )
     def test_get_surreal_url_rejects_unencrypted_production_transport(self):
-        surreal_db._detected_url = None
+        surreal_db._reset_detected_config()
         with self.assertRaisesRegex(ValueError, "encrypted wss transport"):
             surreal_db._get_surreal_url()
 
     @override_settings(DEBUG=False, SURREAL_URL="https://surreal.example.test")
     def test_get_surreal_url_normalizes_secure_http_transport(self):
-        surreal_db._detected_url = None
+        surreal_db._reset_detected_config()
         self.assertEqual(surreal_db._get_surreal_url(), "wss://surreal.example.test/rpc")
-        surreal_db._detected_url = None
+        surreal_db._reset_detected_config()
 
     @override_settings(DEBUG=True, SURREALDB_OFFLINE=False)
     @patch("extractor.surreal_db.AsyncSurreal")
@@ -205,7 +205,7 @@ class SurrealDBClientTestCase(TestCase):
     @override_settings(DEBUG=True)
     @patch("extractor.surreal_db.AsyncSurreal")
     def test_kv_cache_set_and_get(self, mock_surreal):
-        query_res = [{"result": [{"val": {"answer": "cached response"}}]}]
+        query_res = [{"result": [{"cache_value": {"answer": "cached response"}}]}]
         mock_db = self._create_mock_db(query_res)
         mock_surreal.return_value = mock_db
 

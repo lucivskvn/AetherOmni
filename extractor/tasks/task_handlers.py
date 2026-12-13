@@ -87,7 +87,7 @@ GOOGLE_TASKS_IP_CIDRS = [
 
 _GOOGLE_TASKS_NETWORKS = tuple(ipaddress.ip_network(cidr, strict=False) for cidr in GOOGLE_TASKS_IP_CIDRS)
 
-_TASK_REGISTRY: dict[str, Callable] = {}
+_TASK_REGISTRY: dict[str, Callable[[TaskPayload], object]] = {}
 TASK_REGISTRY = _TASK_REGISTRY
 _REGISTRY_LOCK = threading.Lock()
 
@@ -115,7 +115,7 @@ def _register():
                 )
 
 
-def get_task_registry() -> dict[str, Callable]:
+def get_task_registry() -> dict[str, Callable[[TaskPayload], object]]:
     """Return the populated task registry, lazily registering handlers on first call.
 
     Despite the ``get`` prefix this mutates module state (populates

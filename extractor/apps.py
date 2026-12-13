@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import atexit
 import logging
 import threading
 
@@ -64,6 +65,9 @@ class ExtractorConfig(AppConfig):
 
         self._start_periodic_reaper()
         self._start_periodic_cleanup()
+        # Let the daemon loops exit promptly on interpreter shutdown instead of
+        # dying mid-iteration; the Event also serves as the cancellable sleep.
+        atexit.register(self._shutdown_event.set)
 
     _maintenance_lock_fd: int | None = None
 

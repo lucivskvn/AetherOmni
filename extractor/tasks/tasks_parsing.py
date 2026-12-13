@@ -38,9 +38,8 @@ from extractor.tasks.stage_results import Stage1Result
 logger = logging.getLogger(__name__)
 
 
-def _count_pages_pass1(working_path, chunk_size, overlap, pages_pattern, parent_pattern) -> tuple[int, int]:
+def _count_pages_pass1(working_path, chunk_size, overlap, pages_pattern) -> int:
     pages_count = 0
-    parent_count = 0
     with open(working_path, "rb") as f:
         buffer = b""
         while True:
@@ -49,12 +48,11 @@ def _count_pages_pass1(working_path, chunk_size, overlap, pages_pattern, parent_
                 break
             content = buffer + chunk
             pages_count += len(pages_pattern.findall(content))
-            parent_count += len(parent_pattern.findall(content))
             if len(content) > overlap:
                 buffer = content[-overlap:]
             else:
                 buffer = content
-    return pages_count, parent_count
+    return pages_count
 
 
 def _extract_count_from_pages_node(content: bytes, pages_idx: int) -> int | None:
@@ -123,16 +121,13 @@ def determine_actual_page_count(working_path: str, doc_type: str) -> int:
         overlap = 1024
 
         pages_pattern = re.compile(rb"/Type\s*/Page\b")
-        parent_pattern = re.compile(rb"/Parent\s+\d+\s+\d+\s+R")
 
         with open(working_path, "rb") as f:
             header = f.read(1024)
             if b"Dummy PDF Content" in header:
                 return 1
 
-        pages_count, _parent_count = _count_pages_pass1(
-            working_path, chunk_size, overlap, pages_pattern, parent_pattern
-        )
+        pages_count = _count_pages_pass1(working_path, chunk_size, overlap, pages_pattern)
 
         if pages_count > 0:
             return pages_count
@@ -359,7 +354,6 @@ def split_markdown_into_chunks(text: str, max_chars: int = _STAGE2_CHUNK_CHARS) 
     chunks = []
     remaining = text
     while len(remaining) > max_chars:
-        # Try to break on a heading line within the last 20% of the chunk window
         window = remaining[:max_chars]
         search_start = int(max_chars * 0.80)
 

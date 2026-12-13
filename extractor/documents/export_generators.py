@@ -269,13 +269,13 @@ def _get_export_docs(document_ids, user, actor_id: str | None = None):
     return _get_surreal_docs(document_ids, user, actor_id=actor_id)
 
 
+def _doc_export_markdown(doc: Any) -> str:
+    """Markdown used for export content: refined output preferred over raw."""
+    return getattr(doc, "refined_markdown", None) or getattr(doc, "raw_markdown", None) or ""
+
+
 def _doc_export_content_bytes(doc: Any) -> int:
-    content = (
-        getattr(doc, "refined_markdown", None)
-        or getattr(doc, "cleaned_markdown", None)
-        or getattr(doc, "raw_markdown", None)
-        or ""
-    )
+    content = _doc_export_markdown(doc)
     return len(str(content).encode("utf-8"))
 
 
@@ -464,12 +464,7 @@ def _offline_doc_chunks(doc: Any) -> list[ChunkRecord]:
     """Re-chunk an offline document's markdown into export payloads (unbounded)."""
     from extractor.documents.document_chunking import build_chunk_payload, chunk_document_semantically
 
-    content = (
-        getattr(doc, "refined_markdown", None)
-        or getattr(doc, "cleaned_markdown", None)
-        or getattr(doc, "raw_markdown", None)
-        or ""
-    )
+    content = _doc_export_markdown(doc)
     raw_chunks = chunk_document_semantically(content)
     lang = str(getattr(doc, "language", None) or "en")
     return [build_chunk_payload(idx, raw_text, None, lang) for idx, raw_text in enumerate(raw_chunks)]
@@ -790,12 +785,7 @@ def _sanitize_csv_cell(val: Any) -> Any:
 
 
 def _extract_doc_excerpt(doc: Any) -> str:
-    raw_content = (
-        getattr(doc, "refined_markdown", None)
-        or getattr(doc, "cleaned_markdown", None)
-        or getattr(doc, "raw_markdown", None)
-        or ""
-    )
+    raw_content = _doc_export_markdown(doc)
     excerpt = (raw_content[:500] + "...") if len(raw_content) > 500 else raw_content
     return " ".join(excerpt.split())
 

@@ -106,7 +106,6 @@ def generate_llm_content_unified(
 
     if use_openrouter:
         if not openrouter_api_key:
-            # Try to run via direct Gemini fallback if key is missing
             logger.warning(
                 "[Gateway] OpenRouter model selected but OPENROUTER_API_KEY is missing. Falling back to Gemini."
             )

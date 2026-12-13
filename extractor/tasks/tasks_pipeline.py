@@ -33,6 +33,7 @@ import re
 import threading
 import time
 from datetime import timedelta
+from decimal import Decimal
 from typing import Any, cast
 
 from django.conf import settings
@@ -146,7 +147,7 @@ def _execute_stage2_chunks_refinement(raw_markdown: str, selected_model: str, re
     refined_parts: list[str] = []
     yaml_metadata_block = ""
     qa_dataset: list = []
-    stage2_cost = 0.0
+    stage2_cost = Decimal("0.0")
     stage2_input_tokens = 0
     stage2_output_tokens = 0
 
@@ -186,7 +187,7 @@ def _execute_stage2_chunks_refinement(raw_markdown: str, selected_model: str, re
             if len(qa_dataset) < 20:
                 qa_dataset.append(qa)
 
-        stage2_cost += float(chunk_results["cost_usd"])
+        stage2_cost += Decimal(str(chunk_results["cost_usd"]))
         stage2_input_tokens += chunk_results["input_tokens"]
         stage2_output_tokens += chunk_results["output_tokens"]
 
@@ -245,7 +246,7 @@ def run_refinement_stage(raw_markdown: str, doc_uuid: str) -> DocumentRecord:
             refined_markdown=cached_refine["refined_markdown"],
             yaml_metadata=cached_refine.get("yaml_metadata", ""),
             qa_dataset=cached_refine.get("qa_dataset", []),
-            cost_usd=0.0,
+            cost_usd=Decimal("0.0"),
             input_tokens=0,
             output_tokens=0,
         )
@@ -279,7 +280,7 @@ def _persist_stage2_results(
 
     input_tokens = doc_ref.get("input_tokens", 0) + stage2_result.input_tokens
     output_tokens = doc_ref.get("output_tokens", 0) + stage2_result.output_tokens
-    cost_usd = float(doc_ref.get("cost_usd", 0.0)) + stage2_result.cost_usd
+    cost_usd = float(Decimal(str(doc_ref.get("cost_usd", 0.0))) + stage2_result.cost_usd)
 
     updated_data: DocumentWritePayload = {
         "refined_markdown": stage2_result.refined_markdown,

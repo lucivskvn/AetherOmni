@@ -41,10 +41,21 @@ class OfflineAtomicWriteTests(TransactionTestCase):
             return executor.submit(run).result()
 
     def test_worker_update_skips_cancelled_row_from_separate_connection(self):
-        doc = SourceDocument.objects.create(original_filename="cancelled.txt", status="EXTRACTING")
+        doc = SourceDocument.objects.create(
+            original_filename="cancelled.txt", status="EXTRACTING", cloud_task_name="task-1"
+        )
         SourceDocument.objects.filter(pk=doc.pk).update(cancel_requested=True)
 
-        result = self._separate_connection(lambda: surreal_db.update_document(str(doc.uuid), {"status": "REFINING"}))
+        # ContextVars do not cross threads, so the worker task identity must be
+        # set inside the connection that performs the fenced write.
+        def fenced_update():
+            token = surreal_db.document_task_name.set("task-1")
+            try:
+                return surreal_db.update_document(str(doc.uuid), {"status": "REFINING"})
+            finally:
+                surreal_db.document_task_name.reset(token)
+
+        result = self._separate_connection(fenced_update)
 
         self.assertIsNone(result)
         doc.refresh_from_db()
@@ -542,13 +553,29 @@ class DashboardReliabilityTests(TestCase):
         self.assertEqual(doc.status, "EXTRACTING")
 
     @override_settings(SURREALDB_OFFLINE=True)
-    def test_offline_worker_update_skips_cancelled_legacy_delivery(self):
+    def test_offline_update_fence_matches_surreal_task_context_semantics(self):
+        # Parity with the Surreal leg: cancel/identity guards apply only under a
+        # worker task context. A legacy (task-name-less) write applies offline
+        # exactly as it does online; a fenced worker write on a cancelled doc
+        # is rejected on both backends.
         doc = SourceDocument.objects.create(
             original_filename="cancelled-legacy.txt", status="EXTRACTING", cancel_requested=True
         )
 
-        self.assertIsNone(surreal_db.update_document(str(doc.uuid), {"status": "REFINING"}))
+        updated = surreal_db.update_document(str(doc.uuid), {"status": "REFINING"})
+        self.assertIsNotNone(updated)
+        doc.refresh_from_db()
+        self.assertEqual(doc.status, "REFINING")
 
+        doc.status = "EXTRACTING"
+        doc.cancel_requested = True
+        doc.cloud_task_name = "current"
+        doc.save()
+        token = surreal_db.document_task_name.set("current")
+        try:
+            self.assertIsNone(surreal_db.update_document(str(doc.uuid), {"status": "REFINING"}))
+        finally:
+            surreal_db.document_task_name.reset(token)
         doc.refresh_from_db()
         self.assertEqual(doc.status, "EXTRACTING")
 

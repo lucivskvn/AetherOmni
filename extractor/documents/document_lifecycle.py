@@ -32,7 +32,7 @@ from collections.abc import Mapping
 from typing import Any, NamedTuple
 
 from extractor.documents.document_record import DocumentRecord
-from extractor.task_state import CANCEL_REQUESTED, PENDING_OPERATION
+from extractor.task_state import CANCEL_REQUESTED, PENDING_OP_REEMBED, PENDING_OPERATION
 
 
 class RequeueOutcome(NamedTuple):
@@ -70,13 +70,13 @@ def requeue_document_for_reprocessing(
     from extractor.models import DocumentStatus
     from extractor.utils import format_datetime
 
-    pending_reembed = (raw_doc.get(PENDING_OPERATION) or "") == "reembed"
+    pending_reembed = (raw_doc.get(PENDING_OPERATION) or "") == PENDING_OP_REEMBED
 
     doc_ref = surreal_db.update_document_cas(
         doc_uuid,
         {
             "status": DocumentStatus.PENDING,
-            PENDING_OPERATION: "reembed" if pending_reembed else "",
+            PENDING_OPERATION: PENDING_OP_REEMBED if pending_reembed else "",
             "error_message": "",
             "retry_count": 0 if is_restart else retry_count + 1,
             CANCEL_REQUESTED: False,

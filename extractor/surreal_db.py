@@ -139,10 +139,16 @@ def settings_to_dict(settings_obj) -> SystemSettingsRecord:
 
 _detected_url: str | None = None
 # Input snapshots the memoized values were resolved from; a changed
-# SURREAL_URL/SURREAL_NS/settings value recomputes instead of serving a
-# stale detection (e.g. Django override_settings in tests).
-_detected_url_key: str = ""
+# SURREAL_URL/settings.DEBUG/SURREAL_NS value recomputes instead of serving a
+# stale detection (e.g. Django override_settings in tests). When SURREAL_URL is
+# empty the result also depends on the local-probe outcome, which is sticky
+# until _reset_detected_config() — a probe that failed once is not retried
+# while the memoized fallback URL stands.
+_detected_url_key: tuple[str, bool] | None = None
 _detected_ns: str | None = None
+# Namespace detection is once-per-process in the _async_run path: the gate only
+# calls _detect_active_namespace while _detected_ns is unset, so this key check
+# serves direct callers and tests rather than invalidating live detection.
 _detected_ns_key: tuple[str, str, str] | None = None
 
 
@@ -155,7 +161,7 @@ def _reset_detected_config() -> None:
     """
     global _detected_url, _detected_url_key, _detected_ns, _detected_ns_key
     _detected_url = None
-    _detected_url_key = ""
+    _detected_url_key = None
     _detected_ns = None
     _detected_ns_key = None
 
@@ -177,7 +183,8 @@ def _probe_local_surreal_urls(local_urls: list[str]) -> str | None:
 def _get_surreal_url() -> str:
     global _detected_url, _detected_url_key
     raw_url = getattr(settings, "SURREAL_URL", None) or os.getenv("SURREAL_URL") or ""
-    if _detected_url is not None and _detected_url_key == raw_url:
+    url_key = (raw_url, bool(getattr(settings, "DEBUG", True)))
+    if _detected_url is not None and _detected_url_key == url_key:
         return _detected_url
 
     url = raw_url
@@ -212,7 +219,7 @@ def _get_surreal_url() -> str:
     if not url.endswith("/rpc"):
         url = url.rstrip("/") + "/rpc"
 
-    _detected_url_key = raw_url
+    _detected_url_key = url_key
     _detected_url = url
     logger.info("[SurrealDB] Using WebSocket RPC URL: %s", _detected_url)
     return _detected_url

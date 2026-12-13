@@ -16,14 +16,7 @@ from extractor.surreal import surreal_offline_store
 
 class OfflineSatelliteStoreTests(SimpleTestCase):
     def setUp(self):
-        for store in (
-            surreal_offline_store.offline_korda_sources,
-            surreal_offline_store.offline_korda_anchors,
-            surreal_offline_store.offline_korda_crystals,
-            surreal_offline_store.offline_korda_exam_items,
-        ):
-            store.clear()
-        surreal_offline_store.offline_korda_attempts.clear()
+        surreal_offline_store.clear_all()
 
     def tearDown(self):
         self.setUp()

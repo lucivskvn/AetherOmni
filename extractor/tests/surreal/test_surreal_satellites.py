@@ -216,10 +216,10 @@ class ExamItemPayloadTests(SimpleTestCase):
 
 class OfflineExamStoreTests(SimpleTestCase):
     def setUp(self):
-        surreal_offline_store.offline_korda_exam_items.clear()
+        surreal_offline_store.clear_all()
 
     def tearDown(self):
-        surreal_offline_store.offline_korda_exam_items.clear()
+        surreal_offline_store.clear_all()
 
     @override_settings(SURREALDB_OFFLINE=True)
     def test_save_exam_items_offline_merges_existing(self):

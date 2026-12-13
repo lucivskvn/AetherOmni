@@ -28,7 +28,7 @@ import logging
 import uuid
 from typing import Any
 
-from extractor.task_state import PENDING_OPERATION, REEMBED_DOCUMENT_TASK
+from extractor.task_state import PENDING_OP_REEMBED, PENDING_OPERATION, REEMBED_DOCUMENT_TASK
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +50,7 @@ def _regenerate_chunks_for_doc(doc: dict, doc_uuid_str: str, surreal_db) -> None
     if doc.get("status") != DocumentStatus.COMPLETED or not (doc.get("refined_markdown") or "").strip():
         logger.warning(f"[Surreal Sync] Document {doc_uuid_str} is status {doc.get('status')}, skipping sync.")
         return
-    if doc.get(PENDING_OPERATION) == "reembed":
+    if doc.get(PENDING_OPERATION) == PENDING_OP_REEMBED:
         return  # A re-embed is already queued or in flight for this document.
     try:
         if surreal_db.kv_cache_get(_regen_marker_key(doc_uuid_str)):
@@ -65,7 +65,7 @@ def _regenerate_chunks_for_doc(doc: dict, doc_uuid_str: str, surreal_db) -> None
         # reaped as reembed (never full pipeline, which would destroy edits).
         # CAS on COMPLETED: if the doc changed state, skip the enqueue.
         marked = surreal_db.update_document_cas(
-            doc_uuid_str, {PENDING_OPERATION: "reembed"}, allowed_statuses=[DocumentStatus.COMPLETED]
+            doc_uuid_str, {PENDING_OPERATION: PENDING_OP_REEMBED}, allowed_statuses=[DocumentStatus.COMPLETED]
         )
         if marked is None:
             return

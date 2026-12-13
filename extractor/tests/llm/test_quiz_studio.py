@@ -375,7 +375,7 @@ class QuizStudioTests(SimpleTestCase):
 
         with (
             patch.object(view_common, "is_budget_exceeded", return_value=False),
-            patch.object(view_common, "enforce_distributed_rate_limit", return_value=False),
+            patch.object(view_common, "check_distributed_rate_limit", return_value=False),
         ):
             resp2 = views.QuizGenerateAPIView.as_view()(req)
         self.assertEqual(resp2.status_code, 429)
@@ -400,7 +400,7 @@ class QuizStudioTests(SimpleTestCase):
         bad_req.user = user
         with (
             patch.object(view_common, "is_budget_exceeded", return_value=False),
-            patch.object(view_common, "enforce_distributed_rate_limit", return_value=True),
+            patch.object(view_common, "check_distributed_rate_limit", return_value=True),
         ):
             bad_resp = views.QuizGenerateAPIView.as_view()(bad_req)
         self.assertEqual(bad_resp.status_code, 400)
@@ -426,7 +426,7 @@ class QuizStudioTests(SimpleTestCase):
         unavail_req.user = user
         with (
             patch.object(view_common, "is_budget_exceeded", return_value=False),
-            patch.object(view_common, "enforce_distributed_rate_limit", return_value=True),
+            patch.object(view_common, "check_distributed_rate_limit", return_value=True),
             patch(
                 "extractor.documents.quiz_studio.generate_and_persist_quiz",
                 side_effect=ValueError("Vertex unavailable"),
@@ -466,7 +466,7 @@ class QuizStudioTests(SimpleTestCase):
         with (
             patch.object(view_common, "get_request_actor_id", return_value="u11"),
             patch.object(view_common, "is_budget_exceeded", return_value=False),
-            patch.object(view_common, "enforce_distributed_rate_limit", return_value=True),
+            patch.object(view_common, "check_distributed_rate_limit", return_value=True),
             patch("extractor.surreal_db.list_crystals_for_user", return_value=[{"crystal_id": "cry-1"}]),
             patch("extractor.documents.quiz_studio.generate_and_persist_quiz") as mock_gen,
         ):
@@ -488,7 +488,7 @@ class QuizStudioTests(SimpleTestCase):
         user = SimpleNamespace(is_authenticated=True, id=12, username="u12")
         with (
             patch.object(view_common, "get_request_actor_id", return_value="u12"),
-            patch.object(view_common, "enforce_distributed_rate_limit", return_value=True),
+            patch.object(view_common, "check_distributed_rate_limit", return_value=True),
             patch("extractor.surreal_db.update_attempt_rating") as mock_update,
         ):
             for rating in (0, 5, "4", 2.5, True, None):
@@ -511,8 +511,7 @@ class QuizStudioTests(SimpleTestCase):
         from extractor import surreal_db, views
         from extractor.views import view_common
 
-        surreal_offline_store.offline_korda_exam_items.clear()
-        surreal_offline_store.offline_korda_attempts.clear()
+        surreal_offline_store.clear_all()
         rf = RequestFactory()
         user = SimpleNamespace(is_authenticated=True, id=9, username="u9")
         with override_settings(SURREALDB_OFFLINE=True):
@@ -550,7 +549,7 @@ class QuizStudioTests(SimpleTestCase):
                 content_type="application/json",
             )
             rate_req.user = user
-            with patch.object(view_common, "enforce_distributed_rate_limit", return_value=True):
+            with patch.object(view_common, "check_distributed_rate_limit", return_value=True):
                 resp = views.QuizRateAPIView.as_view()(rate_req)
             self.assertEqual(resp.status_code, 409)
             self.assertIn("newer attempt", json.loads(resp.content)["error"].lower())
@@ -561,7 +560,7 @@ class QuizStudioTests(SimpleTestCase):
                 content_type="application/json",
             )
             latest_req.user = user
-            with patch.object(view_common, "enforce_distributed_rate_limit", return_value=True):
+            with patch.object(view_common, "check_distributed_rate_limit", return_value=True):
                 latest_resp = views.QuizRateAPIView.as_view()(latest_req)
             self.assertEqual(latest_resp.status_code, 200)
 
@@ -574,7 +573,7 @@ class QuizStudioTests(SimpleTestCase):
         from extractor import surreal_db, views
         from extractor.views import view_common
 
-        surreal_offline_store.offline_korda_attempts.clear()
+        surreal_offline_store.clear_all()
         rf = RequestFactory()
         user = SimpleNamespace(is_authenticated=True, id=10, username="u10")
         with override_settings(SURREALDB_OFFLINE=True):
@@ -584,7 +583,7 @@ class QuizStudioTests(SimpleTestCase):
                 content_type="application/json",
             )
             rate_req.user = user
-            with patch.object(view_common, "enforce_distributed_rate_limit", return_value=True):
+            with patch.object(view_common, "check_distributed_rate_limit", return_value=True):
                 resp = views.QuizRateAPIView.as_view()(rate_req)
             self.assertEqual(resp.status_code, 404)
             self.assertFalse(surreal_db.attempt_session_exists(session_id="sess-x", item_id="item-x", owner_id="10"))
@@ -598,7 +597,7 @@ class QuizStudioTests(SimpleTestCase):
         from extractor import surreal_db, views
         from extractor.views import view_common
 
-        surreal_offline_store.offline_korda_exam_items.clear()
+        surreal_offline_store.clear_all()
         rf = RequestFactory()
         user = SimpleNamespace(is_authenticated=True, id=7, username="u7")
         with override_settings(SURREALDB_OFFLINE=True):
@@ -625,7 +624,7 @@ class QuizStudioTests(SimpleTestCase):
                 content_type="application/json",
             )
             req.user = user
-            with patch.object(view_common, "enforce_distributed_rate_limit", return_value=True):
+            with patch.object(view_common, "check_distributed_rate_limit", return_value=True):
                 resp = views.QuizSubmitAPIView.as_view()(req)
         self.assertEqual(resp.status_code, 200)
         data = json.loads(resp.content)
@@ -641,8 +640,7 @@ class QuizStudioTests(SimpleTestCase):
         from extractor import surreal_db, views
         from extractor.views import view_common
 
-        surreal_offline_store.offline_korda_exam_items.clear()
-        surreal_offline_store.offline_korda_attempts.clear()
+        surreal_offline_store.clear_all()
         rf = RequestFactory()
         user = SimpleNamespace(is_authenticated=True, id=8, username="u8")
         with override_settings(SURREALDB_OFFLINE=True):
@@ -663,7 +661,7 @@ class QuizStudioTests(SimpleTestCase):
                     }
                 ],
             )
-            with patch.object(view_common, "enforce_distributed_rate_limit", return_value=True):
+            with patch.object(view_common, "check_distributed_rate_limit", return_value=True):
                 req1 = rf.post(
                     "/api/v1/quiz/submit/",
                     data=json.dumps(

@@ -56,6 +56,10 @@ CLOUD_TASK_NAME: Literal["cloud_task_name"] = "cloud_task_name"
 CANCEL_REQUESTED: Literal["cancel_requested"] = "cancel_requested"
 PENDING_OPERATION: Literal["pending_operation"] = "pending_operation"
 
+# pending_operation marker values: "reembed" is the durable re-embed-owed
+# marker; "" clears it. Single source for Python guards and embedded SurrealQL.
+PENDING_OP_REEMBED = "reembed"
+
 # Document statuses that indicate pipeline work is still in flight; used by
 # failure paths and stale-task reaping to fence status-guarded updates.
 # Canonical document lifecycle status values. models.DocumentStatus reuses

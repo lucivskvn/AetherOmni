@@ -46,6 +46,7 @@ from extractor.task_state import (
     CANCEL_REQUESTED,
     CLOUD_TASK_NAME,
     IN_FLIGHT_STATUSES,
+    PENDING_OP_REEMBED,
     PENDING_OPERATION,
     PROCESS_DOCUMENT_TASK,
     REEMBED_DOCUMENT_TASK,
@@ -60,16 +61,13 @@ def _resolve_local_doc_obj(doc_uuid):
 
     if is_offline():
         from extractor.models import SourceDocument
+        from extractor.surreal.surreal_documents import offline_document_lookup
 
+        if not doc_uuid:
+            return None
         try:
-            import uuid
-
-            try:
-                uuid.UUID(str(doc_uuid))
-                return SourceDocument.objects.get(uuid=doc_uuid)
-            except ValueError:
-                return SourceDocument.objects.get(id=int(doc_uuid or 0))
-        except (ValueError, SourceDocument.DoesNotExist) as lookup_err:
+            return SourceDocument.objects.get(**offline_document_lookup(doc_uuid))
+        except (ValueError, TypeError, SourceDocument.DoesNotExist) as lookup_err:
             logger.debug("[Cron] Could not resolve doc_uuid %s: %s", doc_uuid, lookup_err)
     return None
 
@@ -276,8 +274,8 @@ def _reap_single_stale_doc(doc: DocumentRecord) -> bool:
     # re-run; re-enqueue the matching task type so a lost delivery cannot
     # overwrite user edits with fresh extraction (AUD-318).
     pending_operation = doc.get(PENDING_OPERATION) or ""
-    task_name = REEMBED_DOCUMENT_TASK if pending_operation == "reembed" else PROCESS_DOCUMENT_TASK
-    owes_reembed = pending_operation == "reembed"
+    task_name = REEMBED_DOCUMENT_TASK if pending_operation == PENDING_OP_REEMBED else PROCESS_DOCUMENT_TASK
+    owes_reembed = pending_operation == PENDING_OP_REEMBED
 
     # A PENDING document whose recorded Cloud Task still exists is genuinely
     # queued behind a busy worker, not dead — reaping it would burn retry
@@ -304,7 +302,7 @@ def _reap_allowed_statuses(doc: DocumentRecord, current_status: str) -> list[str
     # _fetch_stale_docs precisely because they owe re-embed work; the CAS
     # must be allowed to move them back to PENDING/FAILED like any other
     # stuck document. Marker-less COMPLETED docs are never scanned.
-    if current_status == DocumentStatus.COMPLETED and (doc.get(PENDING_OPERATION) or "") == "reembed":
+    if current_status == DocumentStatus.COMPLETED and (doc.get(PENDING_OPERATION) or "") == PENDING_OP_REEMBED:
         allowed.append(DocumentStatus.COMPLETED)
     return allowed
 

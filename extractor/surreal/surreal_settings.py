@@ -47,10 +47,10 @@ class SurrealSettings:
 
         self.id = 1
         self.pk = 1
-        self.monthly_budget_usd = Decimal(str(raw_data.get("monthly_budget_usd", 10.0)))
-        self.selected_model = raw_data.get("selected_model", "auto")
-        self.currency = raw_data.get("currency", "auto")
-        self.csrf_trusted_origins = raw_data.get(KEY_CSRF_TRUSTED_ORIGINS, "")
+        self.monthly_budget_usd: Decimal = Decimal(str(raw_data.get("monthly_budget_usd", 10.0)))
+        self.selected_model: str = raw_data.get("selected_model", "auto")
+        self.currency: str = raw_data.get("currency", "auto")
+        self.csrf_trusted_origins: str = raw_data.get(KEY_CSRF_TRUSTED_ORIGINS, "")
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         raise RuntimeError("SurrealSettings is a read-only proxy; persist settings via SaveSettingsView.")

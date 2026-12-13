@@ -82,10 +82,10 @@ class ValidEmbeddingDimTests(SimpleTestCase):
 @override_settings(SURREALDB_OFFLINE=True)
 class OfflineChunkStoreTests(SimpleTestCase):
     def setUp(self):
-        surreal_offline_store.offline_chunks.clear()
+        surreal_offline_store.clear_all()
 
     def tearDown(self):
-        surreal_offline_store.offline_chunks.clear()
+        surreal_offline_store.clear_all()
 
     def test_offline_chunk_roundtrip(self):
         payloads = [{"doc_uuid": "d1", "chunk_index": 0, "content": "hello"}]

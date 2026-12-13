@@ -272,7 +272,7 @@ def _call_direct_gemini(
     if res:
         return res
 
-    raise ValueError("Generation failed: both Vertex AI and AI Studio pathways are exhausted.")
+    raise RuntimeError("Generation failed: both Vertex AI and AI Studio pathways are exhausted.")
 
 
 # Status codes worth cascading to the next model/region/provider: the failure
@@ -606,7 +606,7 @@ def execute_embed_content_with_fallback(
         except Exception as e:
             logger.warning(f"[Embed Gateway] AI Studio embedding failed: {e}.")
 
-    raise ValueError("Embeddings generation failed: both Vertex AI and AI Studio pathways are exhausted.")
+    raise RuntimeError("Embeddings generation failed: both Vertex AI and AI Studio pathways are exhausted.")
 
 
 _T = TypeVar("_T")
@@ -631,7 +631,7 @@ def execute_with_backoff(  # noqa: UP047  # semgrep cannot parse PEP 695 generic
             is_rate_limit = is_rate_limit_error(e)
             if attempt == max_retries or not is_rate_limit:
                 raise
-            # Try to extract the exact retry delay from the API error response
+            # Prefer the provider-suggested delay over the fixed backoff
             suggested_delay = extract_retry_delay(e)
             if suggested_delay is not None:
                 # Add a 1.5 second safety margin

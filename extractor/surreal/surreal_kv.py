@@ -46,7 +46,7 @@ def kv_cache_get(key: str) -> Any | None:
     )
     rows = surreal_db.first_result(surreal_db.run(sql, {"cache_key": key}))
     if rows:
-        val_data = rows[0].get("cache_value") if "cache_value" in rows[0] else rows[0].get("val")
+        val_data = rows[0].get("cache_value")
         if val_data is not None:
             try:
                 if isinstance(val_data, str):

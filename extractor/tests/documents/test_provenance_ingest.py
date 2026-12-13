@@ -331,9 +331,7 @@ class ProvenanceIngestTests(TestCase):
         from extractor import surreal_db, views
         from extractor.views import view_common
 
-        surreal_offline_store.offline_korda_sources.clear()
-        surreal_offline_store.offline_korda_anchors.clear()
-        surreal_offline_store.offline_korda_crystals.clear()
+        surreal_offline_store.clear_all()
 
         rf = RequestFactory()
         user = SimpleNamespace(is_authenticated=True, id=42, username="u42")
@@ -357,7 +355,7 @@ class ProvenanceIngestTests(TestCase):
                     anchors=[{"anchor_id": "a1", "quote": "Zero-copy GCS URI extraction", "page_num": 2}],
                 )
             )
-            with patch.object(view_common, "enforce_distributed_rate_limit", return_value=True):
+            with patch.object(view_common, "check_distributed_rate_limit", return_value=True):
                 req_lib = rf.post(
                     "/api/v1/librarian/",
                     data=json.dumps({"query": "Zero-copy GCS"}),
@@ -445,8 +443,7 @@ class ProvenanceIngestTests(TestCase):
     def test_eventarc_digitalize_increments_version_and_records_spend(self):
         from django.test import override_settings
 
-        surreal_offline_store.offline_korda_sources.clear()
-        surreal_offline_store.offline_korda_anchors.clear()
+        surreal_offline_store.clear_all()
         payload = {
             "bucket": "test-bucket",
             "name": "raw/latest/u99/spec/doc.pdf",
@@ -483,8 +480,7 @@ class ProvenanceIngestTests(TestCase):
 
         from extractor import surreal_db
 
-        surreal_offline_store.offline_korda_sources.clear()
-        surreal_offline_store.offline_korda_anchors.clear()
+        surreal_offline_store.clear_all()
         payload = {
             "bucket": "test-bucket",
             "name": "raw/latest/u99/spec/doc.pdf",

@@ -45,6 +45,6 @@ class Stage2Result(NamedTuple):
     refined_markdown: str
     yaml_metadata: str
     qa_dataset: list
-    cost_usd: float
+    cost_usd: Decimal
     input_tokens: int
     output_tokens: int

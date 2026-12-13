@@ -43,12 +43,11 @@ def count_path_references(file_path: str, *, excluding_doc_uuid: str | None = No
     uploads by different tenants occupy distinct blobs, so a hash-wide
     count would pin files no surviving document references.
     """
-    surreal = store
-    if surreal is None:
-        from extractor import surreal_db as surreal
+    if store is None:
+        from extractor import surreal_db as store
     if excluding_doc_uuid is not None:
-        return int(surreal.count_documents_with_path_excluding(file_path, str(excluding_doc_uuid)))
-    return int(surreal.count_documents_by_file_path([file_path]).get(file_path, 0))
+        return int(store.count_documents_with_path_excluding(file_path, str(excluding_doc_uuid)))
+    return int(store.count_documents_by_file_path([file_path]).get(file_path, 0))
 
 
 def shared_references(total_including_self: int) -> int:
@@ -111,10 +110,9 @@ def sweep_orphaned_blob(
     deletes of sibling documents can leave a blob with zero referrers.
     """
     try:
-        surreal = store
-        if surreal is None:
-            from extractor import surreal_db as surreal
-        remaining = surreal.count_documents_by_file_path([file_path]).get(file_path, 0)
+        if store is None:
+            from extractor import surreal_db as store
+        remaining = store.count_documents_by_file_path([file_path]).get(file_path, 0)
         if remaining == 0:
             purge_document_blob(
                 file_path, file_hash=file_hash, shared_references=0, storage=storage, log_prefix=log_prefix
@@ -170,13 +168,12 @@ def delete_document_record(doc_uuid: str, *, doc: Any = None, store: Any = None)
     the same best-effort leg. Omit it for record-only deletion when the
     caller performs mirror cleanup itself.
     """
-    surreal = store
-    if surreal is None:
-        from extractor import surreal_db as surreal
+    if store is None:
+        from extractor import surreal_db as store
     if doc is not None:
-        surreal.delete_document_with_mirror(doc, doc_uuid)
+        store.delete_document_with_mirror(doc, doc_uuid)
     else:
-        surreal.delete_document(doc_uuid)
+        store.delete_document(doc_uuid)
 
 
 def broadcast_document_deleted(doc_uuid: str, owner_id: Any = None, *, swallow_errors: bool = False) -> None:

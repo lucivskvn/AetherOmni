@@ -261,7 +261,6 @@ def run_stage2_editorial_refinement(raw_markdown: str, model_name: str = _llm.MO
     Input Text:
     """
 
-    # We wrap models call with robust model-fallback chain
     response, actual_model = llm_stages.execute_generate_content_with_fallback(
         client, model_name, contents=[refinement_prompt, raw_markdown]
     )

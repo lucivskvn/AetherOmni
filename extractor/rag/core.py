@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import uuid
 from collections.abc import Iterator
 from typing import Any, Literal, TypedDict, cast
 
@@ -537,23 +536,6 @@ def stream_query_rag(
         yield f"data: {json.dumps({'error': 'Search is temporarily unavailable. Please try again.'})}\n\n"
 
 
-def _parse_offline_document_ids(document_ids):
-
-    uuids = []
-    ids_int = []
-
-    for x in document_ids:
-        x_str = str(x).strip()
-        if x_str:
-            try:
-                uuid.UUID(x_str)
-                uuids.append(x_str)
-            except ValueError:
-                if x_str.isdigit():
-                    ids_int.append(int(x_str))
-    return uuids, ids_int
-
-
 def _offline_document_id_filter(document_ids):
     """Build a Q filter for explicit document_ids, or None when none resolve.
 
@@ -562,14 +544,14 @@ def _offline_document_id_filter(document_ids):
     """
     from django.db.models import Q
 
-    uuids, ids_int = _parse_offline_document_ids(document_ids)
-    if not uuids and not ids_int:
+    uuid_strs, int_ids, _unparsed = split_document_ids(document_ids)
+    if not uuid_strs and not int_ids:
         return Q(pk__in=[])
     q_filter = Q()
-    if uuids:
-        q_filter |= Q(uuid__in=uuids)
-    if ids_int:
-        q_filter |= Q(id__in=ids_int)
+    if uuid_strs:
+        q_filter |= Q(uuid__in=uuid_strs)
+    if int_ids:
+        q_filter |= Q(id__in=int_ids)
     return q_filter
 
 

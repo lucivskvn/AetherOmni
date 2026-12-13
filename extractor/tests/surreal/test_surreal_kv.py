@@ -30,8 +30,8 @@ class KvCacheGetTests(SimpleTestCase):
 
     @patch("extractor.surreal_db.first_result")
     @patch("extractor.surreal_db.run")
-    def test_val_fallback_key(self, mock_run, mock_first):
-        mock_first.return_value = [{"val": 42}]
+    def test_cache_value_key(self, mock_run, mock_first):
+        mock_first.return_value = [{"cache_value": 42}]
         self.assertEqual(surreal_kv.kv_cache_get("k"), 42)
 
     @patch("extractor.surreal_db.first_result", return_value=[])

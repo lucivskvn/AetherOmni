@@ -1,5 +1,6 @@
 """Direct tests for extractor.tasks.tasks_pipeline pure helpers."""
 
+from decimal import Decimal
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
@@ -168,7 +169,7 @@ class RefinementCacheKeyTests(SimpleTestCase):
             captured["key"] = key
             return None
 
-        stage2_result = tp.Stage2Result("", "", [], 0.0, 0, 0)
+        stage2_result = tp.Stage2Result("", "", [], Decimal("0.0"), 0, 0)
         with (
             patch.object(surreal_db, "get_document", return_value=doc),
             patch.object(surreal_db, "get_system_settings", return_value={"selected_model": "auto"}),
