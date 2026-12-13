@@ -262,10 +262,10 @@ class SFTDatasetPreviewView(LoginRequiredMixin, View):
         if rl_res:
             return rl_res
 
-        raw_doc, _doc, is_authorized, _ = view_common.get_authorized_wrapped_doc(request, doc_uuid_str)
-        if not raw_doc:
+        authorized = view_common.get_authorized_wrapped_doc(request, doc_uuid_str)
+        if not authorized.raw_doc:
             return JsonResponse({"status": "error", "message": view_common.DOCUMENT_NOT_FOUND_MSG}, status=404)
-        if not is_authorized:
+        if not authorized.is_authorized:
             return JsonResponse({"status": "error", "message": "Permission denied."}, status=403)
 
         try:

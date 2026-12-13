@@ -52,7 +52,9 @@ from extractor.utils import (
     VALUE_XML_HTTP_REQUEST,
     format_datetime as format_datetime,
 )
+from extractor.views import VIEWS_LOGGER_NAME
 from extractor.views.view_authz import (  # noqa: F401
+    AuthorizedDocument,
     get_authorized_wrapped_doc,
     get_request_actor_id,
     is_doc_owner_or_staff,
@@ -74,7 +76,6 @@ from extractor.views.view_json import (  # noqa: F401
     parse_positive_int,
 )
 
-VIEWS_LOGGER_NAME = "extractor.views"
 logger = logging.getLogger(VIEWS_LOGGER_NAME)
 
 DOCUMENT_NOT_FOUND_MSG = "Document not found."

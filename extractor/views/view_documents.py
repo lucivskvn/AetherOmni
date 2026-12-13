@@ -81,20 +81,20 @@ class DocumentDetailView(LoginRequiredMixin, View):
             raise Http404(view_common.DOCUMENT_NOT_FOUND_MSG)
 
         try:
-            raw_doc, doc, is_authorized, _ = view_common.get_authorized_wrapped_doc(
-                request, doc_uuid, allow_unowned=True
-            )
+            authorized = view_common.get_authorized_wrapped_doc(request, doc_uuid, allow_unowned=True)
         except RuntimeError:
             logger.warning("[Detail View] Knowledge store unreachable for doc %s; rendering 503 page.", doc_uuid)
             return render(request, "extractor/service_unavailable.html", status=503)
-        if not raw_doc or doc is None:
+        if not authorized.raw_doc or authorized.doc is None:
             from django.http import Http404
 
             raise Http404(view_common.DOCUMENT_NOT_FOUND_MSG)
 
-        if not is_authorized:
+        if not authorized.is_authorized:
             messages.error(request, "Permission denied to view this document.")
             return redirect("dashboard")
+
+        doc = authorized.doc
 
         currency_details = get_locale_currency_details(request)
 
@@ -155,14 +155,16 @@ class DocumentSaveView(LoginRequiredMixin, View):
             messages.error(request, view_common.DOCUMENT_NOT_FOUND_MSG)
             return redirect("dashboard")
 
-        raw_doc, _doc, is_authorized, users_map = view_common.get_authorized_wrapped_doc(request, doc_uuid)
-        if not raw_doc:
+        authorized = view_common.get_authorized_wrapped_doc(request, doc_uuid)
+        if not authorized.raw_doc:
             messages.error(request, view_common.DOCUMENT_NOT_FOUND_MSG)
             return redirect("dashboard")
 
-        if not is_authorized:
+        if not authorized.is_authorized:
             messages.error(request, "Permission denied to modify this document.")
             return redirect("dashboard")
+
+        raw_doc = authorized.raw_doc
 
         doc_status = raw_doc.get("status", "")
         if doc_status in IN_FLIGHT_STATUSES:
@@ -210,7 +212,7 @@ class DocumentSaveView(LoginRequiredMixin, View):
                     "Document state changed while saving (it may be processing now). Please retry.",
                 )
             return redirect(view_common.ROUTE_DOCUMENT_DETAIL, doc_uuid=doc_uuid)
-        doc_wrapped = view_common.wrap_surreal_doc(doc_ref, users_map)
+        doc_wrapped = view_common.wrap_surreal_doc(doc_ref, authorized.users_map)
         _finalize_document_save(request, doc_uuid, doc_wrapped)
         return redirect(view_common.ROUTE_DOCUMENT_DETAIL, doc_uuid=doc_uuid)
 
@@ -303,14 +305,17 @@ class DocumentDeleteView(LoginRequiredMixin, View):
 
     def post(self, request: HttpRequest, doc_uuid: str) -> HttpResponse:
         is_ajax = view_common.is_ajax_request(request)
-        raw_doc, doc, is_authorized, _ = view_common.get_authorized_wrapped_doc(request, doc_uuid)
-        if not raw_doc or doc is None:
+        authorized = view_common.get_authorized_wrapped_doc(request, doc_uuid)
+        if not authorized.raw_doc or authorized.doc is None:
             return view_common.document_not_found_response(request, is_ajax=is_ajax)
 
-        if not is_authorized:
+        if not authorized.is_authorized:
             return view_common.error_redirect_response(
                 request, "Permission denied to delete this document.", status=403, is_ajax=is_ajax
             )
+
+        doc = authorized.doc
+        raw_doc = authorized.raw_doc
 
         file_hash = doc.file_hash
         orig_name = doc.original_filename

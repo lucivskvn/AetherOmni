@@ -103,15 +103,15 @@ class DocumentRetryView(LoginRequiredMixin, View):
     def post(self, request: HttpRequest, doc_uuid: str) -> HttpResponse:
         is_ajax = view_common.is_ajax_request(request)
 
-        raw_doc, doc, is_authorized, users_map = view_common.get_authorized_wrapped_doc(request, doc_uuid)
-        if not raw_doc:
+        authorized = view_common.get_authorized_wrapped_doc(request, doc_uuid)
+        if not authorized.raw_doc:
             return view_common.document_not_found_response(request, is_ajax=is_ajax)
 
-        if not is_authorized:
+        if not authorized.is_authorized:
             err_msg, status_code = "Permission denied to retry this document.", 403
             is_restart = retry_cnt = None
         else:
-            err_msg, status_code, is_restart, retry_cnt = self._handle_retry_status_limits(doc)
+            err_msg, status_code, is_restart, retry_cnt = self._handle_retry_status_limits(authorized.doc)
         if err_msg:
             return view_common.error_redirect_response(request, err_msg, status=status_code, is_ajax=is_ajax)
 
@@ -121,7 +121,9 @@ class DocumentRetryView(LoginRequiredMixin, View):
         if gate_response is not None:
             return gate_response
 
-        return self._apply_retry_requeue(request, doc_uuid, raw_doc, doc, users_map, is_ajax, is_restart, retry_cnt)
+        return self._apply_retry_requeue(
+            request, doc_uuid, authorized.raw_doc, authorized.doc, authorized.users_map, is_ajax, is_restart, retry_cnt
+        )
 
     def _apply_retry_requeue(self, request, doc_uuid, raw_doc, doc, users_map, is_ajax, is_restart, retry_cnt):
         # Preserve a pending re-embed marker: clearing it and running full
@@ -186,10 +188,14 @@ class DocumentCancelView(LoginRequiredMixin, View):
 
     def post(self, request: HttpRequest, doc_uuid: str) -> HttpResponse:
         is_ajax = view_common.is_ajax_request(request)
-        raw_doc, doc, is_authorized, _ = view_common.get_authorized_wrapped_doc(request, doc_uuid)
-        guard = _cancel_guard_response(request, raw_doc, doc, is_ajax, is_authorized=is_authorized)
+        authorized = view_common.get_authorized_wrapped_doc(request, doc_uuid)
+        guard = _cancel_guard_response(
+            request, authorized.raw_doc, authorized.doc, is_ajax, is_authorized=authorized.is_authorized
+        )
         if guard is not None:
             return guard
+        raw_doc = authorized.raw_doc
+        doc = authorized.doc
         if raw_doc is None or doc is None:
             return view_common.document_not_found_response(request, is_ajax=is_ajax)
 

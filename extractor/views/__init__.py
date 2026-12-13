@@ -10,6 +10,11 @@ import path.
 
 from __future__ import annotations
 
+# Shared logger name for the whole view layer. Defined here (not in
+# view_common) because view_authz/view_guards are imported BY view_common —
+# they cannot reference view_common attributes without a circular import.
+VIEWS_LOGGER_NAME = "extractor.views"
+
 from extractor.views.view_admin import SaveSettingsView
 from extractor.views.view_audit import (
     AUDIT_ACTION_ALIASES,

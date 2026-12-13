@@ -26,7 +26,7 @@ re-exports these names so ``view_common.X`` call and patch sites keep working.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from django.http import HttpRequest
 
@@ -34,6 +34,7 @@ from extractor import surreal_db
 from extractor.documents.document_projection import build_users_map, doc_owner_id, wrap_surreal_doc
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
+from extractor.views import VIEWS_LOGGER_NAME
 
 if TYPE_CHECKING:
     from types import SimpleNamespace
@@ -41,7 +42,7 @@ if TYPE_CHECKING:
     from extractor.documents.document_record import DocumentRecord
     from extractor.models import SourceDocument
 
-logger = logging.getLogger(__package__)
+logger = logging.getLogger(VIEWS_LOGGER_NAME)
 
 
 def get_request_actor_id(request: HttpRequest) -> str:
@@ -60,7 +61,7 @@ def get_request_actor_id(request: HttpRequest) -> str:
     return str(supabase_id)
 
 
-def is_doc_owner_or_staff(doc, request: HttpRequest) -> bool:
+def is_doc_owner_or_staff(request: HttpRequest, doc) -> bool:
     """Canonical document-ownership predicate shared by all view paths.
 
     Accepts a raw SurrealDB dict or a wrapped document. Staff/superuser
@@ -85,17 +86,29 @@ def is_doc_owner_or_staff(doc, request: HttpRequest) -> bool:
     return offline and uploaded_by is not None and uploaded_by == request.user
 
 
-def get_authorized_wrapped_doc(
-    request: HttpRequest, doc_uuid: str, allow_unowned: bool = False
-) -> tuple[DocumentRecord | None, SourceDocument | SimpleNamespace | None, bool, dict[str, Any]]:
+class AuthorizedDocument(NamedTuple):
+    """Result of ``get_authorized_wrapped_doc``.
+
+    ``raw_doc`` is the SurrealDB record dict (field reads via ``.get``);
+    ``doc`` is the wrapped view object (attribute access for templates and
+    helpers). ``users_map`` resolves owner ids to Django users for re-wrapping
+    post-write documents.
+    """
+
+    raw_doc: DocumentRecord | None
+    doc: SourceDocument | SimpleNamespace | None
+    is_authorized: bool
+    users_map: dict[str, Any]
+
+
+def get_authorized_wrapped_doc(request: HttpRequest, doc_uuid: str, allow_unowned: bool = False) -> AuthorizedDocument:
     """
     Fetch a raw SurrealDB document by UUID, wrap it with Django user mappings,
     and verify user ownership / staff authorization.
-    Returns (raw_doc, doc_wrapped, is_authorized, users_map).
     """
     raw_doc = surreal_db.get_document(doc_uuid)
     if not raw_doc:
-        return None, None, False, {}
+        return AuthorizedDocument(None, None, False, {})
 
     uid = raw_doc.get("uploaded_by_id")
     users_map = build_users_map([uid], fallback_user=request.user)
@@ -106,5 +119,5 @@ def get_authorized_wrapped_doc(
     # user (e.g. another tenant's Supabase subject), which would otherwise
     # make allow_unowned=True grant access to every other user's document.
     is_unowned = not raw_doc.get("uploaded_by_id")
-    is_authorized = is_doc_owner_or_staff(doc, request) or (allow_unowned and is_unowned)
-    return raw_doc, doc, is_authorized, users_map
+    is_authorized = is_doc_owner_or_staff(request, doc) or (allow_unowned and is_unowned)
+    return AuthorizedDocument(raw_doc, doc, is_authorized, users_map)

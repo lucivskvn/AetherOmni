@@ -32,8 +32,9 @@ from django.conf import settings
 
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
+from extractor.views import VIEWS_LOGGER_NAME
 
-logger = logging.getLogger(__package__)
+logger = logging.getLogger(VIEWS_LOGGER_NAME)
 
 
 def is_budget_exceeded(user) -> bool:

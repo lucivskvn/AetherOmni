@@ -158,7 +158,7 @@ def _enqueue_restarted_document(doc: dict, doc_uuid: str, cloud_tasks: Any, *, r
 
 def _restart_single_document(doc, request, cloud_tasks):
     doc_uuid = view_common.extract_clean_doc_uuid(doc)
-    if not doc_uuid or not view_common.is_doc_owner_or_staff(doc, request):
+    if not doc_uuid or not view_common.is_doc_owner_or_staff(request, doc):
         return False
 
     status = doc.get("status")
@@ -354,7 +354,7 @@ def _get_surreal_docs_for_delete(request, document_ids, users_map=None):
         users_map = view_common.build_users_map(user_ids, fallback_user=request.user)
     docs = []
     for raw_doc in raw_docs:
-        if not view_common.is_doc_owner_or_staff(raw_doc, request):
+        if not view_common.is_doc_owner_or_staff(request, raw_doc):
             continue
         docs.append(view_common.wrap_surreal_doc(raw_doc, users_map))
     return docs
