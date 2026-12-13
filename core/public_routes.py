@@ -66,6 +66,7 @@ PASSWORD_CHANGE_EXEMPT_URL_NAMES = (
 # routable views.
 PUBLIC_VIEW_NAMES = frozenset(
     {
+        "KordaLoginView",
         "SupabaseSessionExchangeView",
         "favicon_view",
         "healthz_view",

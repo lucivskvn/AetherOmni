@@ -26,6 +26,7 @@ of ``surreal_cache.py``; infrastructure resolves through
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from typing import Any
 
 from extractor.surreal.surreal_offline_store import is_offline
@@ -80,8 +81,6 @@ def consume_rate_limit_slot_atomic(key: str, max_requests: int, *, window_second
         return True
 
     try:
-        from datetime import timedelta
-
         from django.utils import timezone as tz
 
         window_sec = max(1, int(window_seconds))
@@ -139,8 +138,6 @@ def consume_rate_limit_slot_pair_atomic(
         return consume_rate_limit_slot_atomic(key1, min(max_requests1, max_requests2), window_seconds=window_seconds)
 
     try:
-        from datetime import timedelta
-
         from django.utils import timezone as tz
 
         window_sec = max(1, int(window_seconds))

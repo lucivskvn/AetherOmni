@@ -23,11 +23,16 @@ Provides:
   - HNSW 768 cosine vector similarity search via SurrealDB
   - Dynamic reranking and context-aware citation synthesis
   - Semantic query caching and token-budget aware context assembly
+
+Error contract: raises for query-contract failures (embedding provider down,
+SurrealDB retrieval unavailable); returns ``None`` only for opportunistic
+cache hits/misses and optional enrichment paths.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 from collections.abc import Iterator
 from typing import Any, Literal, TypedDict, cast
@@ -234,6 +239,13 @@ def _retrieve_matching_chunks(
 
 
 def get_query_embedding(query_cleaned: str) -> list[float]:
+    """Embed the query for dense retrieval.
+
+    Raises on provider failure in production — deterministic pseudo-embeddings
+    live in a different vector space and would return meaningless neighbours;
+    the deterministic fallback applies only in offline mode where the whole
+    corpus shares that space.
+    """
 
     from extractor.llm.llm_gateway import GeminiProcessingError, execute_embed_content_with_fallback
 
@@ -257,6 +269,7 @@ def get_query_embedding(query_cleaned: str) -> list[float]:
 
 
 def get_selected_rag_model() -> str:
+    """Return the configured RAG model, degrading to ``"auto"`` on settings failure."""
     from extractor.models import SystemSettings
 
     try:
@@ -460,7 +473,6 @@ def _stream_query_rag_events(
     Streams grounded RAG answers as Server-Sent Events (SSE).
     Yields initial JSON metadata event with sources, followed by incremental tokens, and a final done event.
     """
-    import json
 
     from extractor.rag import pipeline
 
@@ -525,7 +537,6 @@ def stream_query_rag(
     actor_id: str | None = None,
 ) -> Iterator[str]:
     """SSE wrapper that converts pre-stream failures into a client-visible error event."""
-    import json
 
     try:
         yield from _stream_query_rag_events(

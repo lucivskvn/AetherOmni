@@ -48,6 +48,7 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
+from extractor import surreal_db
 from extractor.documents.document_record import DocumentRecord
 from extractor.gcp.oidc import verify_oidc_token
 from extractor.json_security import loads_json_within_budget
@@ -169,7 +170,6 @@ def _confirm_document_outcome(task_name: str, payload: TaskPayload, delivery_sta
     """Do not acknowledge an unfinished delivery after a worker/storage failure."""
     if task_name not in DOCUMENT_TASK_NAMES:
         return
-    from extractor import surreal_db
     from extractor.models import DocumentStatus
 
     doc_uuid = payload_document_ref(payload)
@@ -230,7 +230,7 @@ def _extract_candidate_ips(request: HttpRequest) -> list[str]:
     return candidate_ips
 
 
-def _verify_source_ip(request: HttpRequest) -> bool:
+def verify_source_ip(request: HttpRequest) -> bool:
     """
     Verify the request source IP is within known Google Cloud Tasks CIDRs.
     Always returns True in DEBUG mode.
@@ -274,7 +274,7 @@ class CloudTaskHandlerView(View):
         if not verify_oidc_token(request, [worker_url]):
             return HttpResponse("Unauthorized", status=401)
 
-        if not _verify_source_ip(request):
+        if not verify_source_ip(request):
             # WARNING: Do NOT return 4xx/5xx here — Cloud Tasks retries on non-2xx,
             # causing a retry storm. The OIDC token check above is the real security
             # gate. Log the unrecognized IP for monitoring and proceed.

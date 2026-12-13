@@ -18,13 +18,17 @@
 import logging
 import logging.config
 import os
+import secrets
 import sys
 import tempfile
 import urllib.parse
 from pathlib import Path
+from urllib.parse import urlparse
 
 from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
+
+from core.url_security import is_shared_service_wildcard
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -135,7 +139,6 @@ if not _raw_secret:
         raise ImproperlyConfigured(
             "DJANGO_SECRET_KEY environment variable is not set. Production deployments require an explicit secret key."
         )
-    import secrets
 
     _raw_secret = secrets.token_urlsafe(50)
 
@@ -157,42 +160,6 @@ for host in django_allowed_hosts.split(","):
             host_clean = host_clean[1:]  # *.run.app -> .run.app
         ALLOWED_HOSTS.append(host_clean)
 
-# Registerable shared-service suffixes: a wildcard over these extends trust
-# to every tenant of the platform — any Cloudflare Zero Trust team can claim
-# <team>.cloudflareaccess.com and every GCP customer shares *.run.app — so
-# they must never appear in host or CSRF origin allowlists. Exact
-# deployment-owned hosts (e.g. team.cloudflareaccess.com) remain allowed.
-_SHARED_WILDCARD_SUFFIXES = ("cloudflareaccess.com", "run.app")
-
-
-def _normalized_wildcard_host(value: str) -> tuple[bool, str]:
-    """Return (is_wildcard, bare_host) for host-or-origin strings."""
-    normalized = value.strip().lower().rstrip(".")
-    if "://" in normalized:
-        normalized = urllib.parse.urlparse(normalized).hostname or ""
-    is_wildcard = normalized.startswith(("*.", "."))
-    return is_wildcard, normalized.removeprefix("*.").removeprefix(".")
-
-
-def _is_wildcard_over_suffix(value: str, suffixes: tuple[str, ...]) -> bool:
-    is_wildcard, bare = _normalized_wildcard_host(value)
-    return is_wildcard and any(bare == suffix or bare.endswith("." + suffix) for suffix in suffixes)
-
-
-def is_cloudflare_access_wildcard(value: str) -> bool:
-    """True for the registerable Cloudflare Access wildcard, not exact team hosts."""
-    return _is_wildcard_over_suffix(value, ("cloudflareaccess.com",))
-
-
-def is_shared_service_wildcard(value: str) -> bool:
-    """True for wildcards over registerable shared-service suffixes.
-
-    Covers every suffix in ``_SHARED_WILDCARD_SUFFIXES`` at any subdomain
-    depth; non-wildcard hosts and exact deployment-owned origins are unaffected.
-    """
-    return _is_wildcard_over_suffix(value, _SHARED_WILDCARD_SUFFIXES)
-
-
 custom_domain = os.getenv("CUSTOM_DOMAIN")
 if custom_domain:
     if is_shared_service_wildcard(custom_domain):
@@ -202,8 +169,6 @@ if custom_domain:
 
 app_url = os.getenv("APP_URL")
 if app_url:
-    from urllib.parse import urlparse
-
     # .hostname strips port and any userinfo — netloc would leak
     # "user:pass@host:port" verbatim into ALLOWED_HOSTS (AUD-430).
     parsed = urlparse(app_url)
@@ -393,7 +358,7 @@ if GS_BUCKET_NAME:
     GS_EXPIRATION = 900  # 15-minute signed URLs
     MEDIA_URL = "/media/"
     MEDIA_ROOT = os.path.join(BASE_DIR, "media")
-    logger.info(f"[Storage] Using Google Cloud Storage private bucket: {GS_BUCKET_NAME}")
+    logger.info("[Storage] Using Google Cloud Storage private bucket: %s", GS_BUCKET_NAME)
 else:
     MEDIA_URL = "/media/"
     MEDIA_ROOT = os.path.join(BASE_DIR, "media")
@@ -620,8 +585,6 @@ if not DEBUG:
             CSRF_TRUSTED_ORIGINS.append(origin_https)
 
     if app_url:
-        from urllib.parse import urlparse
-
         u = urlparse(app_url)
         # startswith("http") also matches junk like "httpxyz"; require a real
         # scheme+authority or a malformed "://" string lands in trusted origins.

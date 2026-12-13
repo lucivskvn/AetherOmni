@@ -42,7 +42,7 @@ from core.public_routes import (
     PUBLIC_PATH_PREFIXES,
     PUBLIC_SESSION_REPAIR_URL_NAMES,
 )
-from core.settings import is_shared_service_wildcard
+from core.url_security import is_shared_service_wildcard
 
 logger = logging.getLogger(__name__)
 

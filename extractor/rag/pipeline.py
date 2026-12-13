@@ -103,7 +103,7 @@ def prepare_rag_plan(
 
     # 3. User preference memory enqueue (async, fire-and-forget). Runs on the
     #    streaming path too — SSE is the primary dashboard path.
-    rag_memory.enqueue_user_preference_memory(user, actor_id, plan.query_cleaned)
+    rag_memory.enqueue_user_preference_memory(user, plan.query_cleaned, actor_id)
 
     # 4. Semantic cache lookup (SurrealDB HNSW)
     semantic_hit = core.lookup_semantic_cache(

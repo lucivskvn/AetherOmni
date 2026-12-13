@@ -205,7 +205,7 @@ class LLMGatewayTestCase(TestCase):
         self.assertIn("SELECT VALUE doc_uuid FROM documents", sql)
         self.assertIn("doc_uuid NOTINSIDE $live_doc_uuids", sql)
 
-    @patch("extractor.llm.llm_pricing._get_cached_realtime_pricing", return_value=None)
+    @patch("extractor.llm.llm_pricing.get_cached_realtime_pricing", return_value=None)
     @patch("extractor.http_utils.request")
     def test_fetch_realtime_model_pricing_success(self, mock_request, mock_get_cached):
         mock_response = MagicMock()
@@ -232,7 +232,7 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(pricing["google/gemini-2.5-flash"]["prompt"], Decimal("0.00000015"))
         self.assertEqual(pricing["google/gemini-2.5-flash"]["completion"], Decimal("0.00000060"))
 
-    @patch("extractor.llm.llm_pricing._get_cached_realtime_pricing")
+    @patch("extractor.llm.llm_pricing.get_cached_realtime_pricing")
     @patch("extractor.http_utils.request")
     def test_fetch_realtime_model_pricing_cached(self, mock_request, mock_get_cached):
         cached_data = {"test-model": {"prompt": Decimal("0.001"), "completion": Decimal("0.002")}}
@@ -244,7 +244,7 @@ class LLMGatewayTestCase(TestCase):
         mock_request.assert_not_called()
         self.assertEqual(pricing, cached_data)
 
-    @patch("extractor.llm.llm_pricing._get_cached_realtime_pricing", return_value=None)
+    @patch("extractor.llm.llm_pricing.get_cached_realtime_pricing", return_value=None)
     @patch("extractor.http_utils.request", side_effect=httpx.HTTPError("Request failed"))
     def test_fetch_realtime_model_pricing_http_error(self, mock_request, mock_get_cached):
         pricing = fetch_realtime_model_pricing()
@@ -257,7 +257,7 @@ class LLMGatewayTestCase(TestCase):
         )
         self.assertIsNone(pricing)
 
-    @patch("extractor.llm.llm_pricing._get_cached_realtime_pricing", return_value=None)
+    @patch("extractor.llm.llm_pricing.get_cached_realtime_pricing", return_value=None)
     @patch("extractor.http_utils.request")
     def test_fetch_realtime_model_pricing_non200_arms_negative_cache(self, mock_request, mock_get_cached):
         """HTTP error statuses must arm the same negative cache as transport
@@ -270,7 +270,7 @@ class LLMGatewayTestCase(TestCase):
         self.assertIsNone(fetch_realtime_model_pricing())
         mock_request.assert_called_once()
 
-    @patch("extractor.llm.llm_pricing._get_cached_realtime_pricing", return_value=None)
+    @patch("extractor.llm.llm_pricing.get_cached_realtime_pricing", return_value=None)
     @patch("extractor.http_utils.request")
     def test_fetch_realtime_model_pricing_empty_map_arms_negative_cache(self, mock_request, mock_get_cached):
         """A 200 payload with zero usable rates must arm the negative cache:
@@ -284,11 +284,11 @@ class LLMGatewayTestCase(TestCase):
         self.assertIsNone(fetch_realtime_model_pricing())
         mock_request.assert_called_once()
 
-    def test_get_cached_realtime_pricing_clears_malformed_entry(self):
+    def testget_cached_realtime_pricing_clears_malformed_entry(self):
         """A cached payload that fails Decimal coercion must be evicted from
         both legs; otherwise it re-logs an exception on every cost call for
         the rest of its 24h TTL."""
-        from extractor.llm.llm_pricing import _get_cached_realtime_pricing
+        from extractor.llm.llm_pricing import get_cached_realtime_pricing
 
         fake_cache = MagicMock()
         fake_cache.get.return_value = {"m": {"prompt": "not-a-number", "completion": "0"}}
@@ -296,12 +296,12 @@ class LLMGatewayTestCase(TestCase):
             patch("extractor.surreal_db.kv_cache_get", return_value=None),
             patch("extractor.surreal_db.kv_cache_delete") as mock_kv_delete,
         ):
-            self.assertIsNone(_get_cached_realtime_pricing(fake_cache))
+            self.assertIsNone(get_cached_realtime_pricing(fake_cache))
         fake_cache.delete.assert_called_once_with("realtime_model_pricing")
         mock_kv_delete.assert_called_once_with("realtime_model_pricing")
 
     @patch("extractor.http_utils.request")
-    @patch("extractor.llm.llm_transport._get_openrouter_api_key", return_value="test-key-123")
+    @patch("extractor.llm.llm_transport.get_openrouter_api_key", return_value="test-key-123")
     def test_call_openrouter_uses_shared_http_boundary(self, mock_key, mock_request):
         """OpenRouter calls route through the shared http_utils boundary, which
         enforces TLS verification and raises on non-2xx responses."""
@@ -325,7 +325,7 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(res.output_tokens, 20)
 
     @patch("extractor.http_utils.request", side_effect=Exception("Connection reset"))
-    @patch("extractor.llm.llm_transport._get_openrouter_api_key", return_value="test-key-123")
+    @patch("extractor.llm.llm_transport.get_openrouter_api_key", return_value="test-key-123")
     def test_call_openrouter_handles_exception(self, mock_key, mock_request):
         with self.assertRaises(GeminiProcessingError):
             _call_openrouter("Hello prompt", None, "openrouter/free")
@@ -334,7 +334,7 @@ class LLMGatewayTestCase(TestCase):
     @patch("extractor.llm.llm_transport._stream_gemini_direct")
     @patch("extractor.llm.llm_routing._determine_api_routing", return_value=("gemini-2.5-flash", False))
     @patch("extractor.llm.llm_routing.resolve_model_name", return_value="gemini-2.5-flash")
-    @patch("extractor.llm.llm_transport._get_openrouter_api_key", return_value="")
+    @patch("extractor.llm.llm_transport.get_openrouter_api_key", return_value="")
     def test_stream_unified_records_provider_usage_spend(
         self, mock_or_key, mock_resolve, mock_routing, mock_stream, mock_add_cost
     ):
@@ -367,7 +367,7 @@ class LLMGatewayTestCase(TestCase):
     @patch("extractor.llm.llm_transport._stream_gemini_direct")
     @patch("extractor.llm.llm_routing._determine_api_routing", return_value=("gemini-2.5-flash", False))
     @patch("extractor.llm.llm_routing.resolve_model_name", return_value="gemini-2.5-flash")
-    @patch("extractor.llm.llm_transport._get_openrouter_api_key", return_value="")
+    @patch("extractor.llm.llm_transport.get_openrouter_api_key", return_value="")
     def test_stream_unified_skips_spend_when_no_usage_metadata(
         self, mock_or_key, mock_resolve, mock_routing, mock_stream, mock_add_cost
     ):

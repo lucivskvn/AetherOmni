@@ -68,6 +68,11 @@ logger = logging.getLogger(__name__)
 # stores live in extractor.surreal.* and are re-exported here so consumers and
 # mock.patch("extractor.surreal_db.X") targets stay stable. Offline-mode
 # backing stores live in extractor.surreal.surreal_offline_store.
+#
+# Import-order contract: satellites reach this facade exclusively through
+# function-local ``from extractor import surreal_db`` imports. A top-level
+# facade import inside extractor/surreal/ is an order-dependent circular
+# ImportError — enforced by scripts/check_reliability_contracts.py.
 
 
 def parse_datetime_field(value: Any) -> Any:
@@ -89,6 +94,11 @@ def parse_datetime_field(value: Any) -> Any:
 
 
 def model_to_dict(doc: SourceDocument | None) -> DocumentRecord:
+    """Project an offline ORM ``SourceDocument`` row into a ``DocumentRecord``.
+
+    Returns ``{}`` for ``None``; datetime fields pass through as objects
+    because SurrealDB 2.x requires them for datetime-typed schema fields.
+    """
     if not doc:
         return {}
     return cast(
@@ -128,6 +138,7 @@ def model_to_dict(doc: SourceDocument | None) -> DocumentRecord:
 
 
 def settings_to_dict(settings_obj) -> SystemSettingsRecord:
+    """Project a settings row into ``SystemSettingsRecord``; ``{}`` when absent."""
     if not settings_obj:
         return {}
     return {
@@ -636,6 +647,12 @@ def run(sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
 
 
 def check_surreal_error(obj: Any) -> None:
+    """Raise ``RuntimeError`` when a SurrealDB response envelope carries ``status == "ERR"``.
+
+    Recurses through statement lists; ``None`` for clean envelopes. This is
+    the surfacing half of ``run()``'s error contract — call it (or a sibling
+    result helper) before reading payloads.
+    """
     if isinstance(obj, list):
         for item in obj:
             check_surreal_error(item)
@@ -694,6 +711,12 @@ def _as_result_list(val: Any) -> list[Any]:
 
 
 def first_result(results: Any) -> list[dict[str, Any]]:
+    """Extract the first statement's row payload from a ``run()`` response.
+
+    Raises ``RuntimeError`` via ``check_surreal_error`` on ERR envelopes.
+    Precondition: pass only row-returning statements — scalar payloads can
+    yield non-dict elements even though the annotation promises dict rows.
+    """
     if not results:
         return []
     check_surreal_error(results)
@@ -757,6 +780,11 @@ atexit.register(_shutdown_rpc_loop)
 
 
 def check_health() -> bool:
+    """Return whether SurrealDB answers a health probe; never raises.
+
+    ``False`` in offline mode or on any transport/timeout failure — callers
+    treat ``False`` as backend-unavailable, not as an exception path.
+    """
 
     if is_offline():
         return False
@@ -803,7 +831,6 @@ from extractor.surreal.surreal_documents import (  # noqa: F401
     claim_document_for_processing,
     claim_document_for_reembedding,
     count_documents_by_file_path,
-    count_documents_with_hash_excluding,
     count_documents_with_path_excluding,
     create_document,
     delete_document,
@@ -819,6 +846,8 @@ from extractor.surreal.surreal_documents import (  # noqa: F401
     list_documents,
     list_expired_documents,
     list_stale_documents,
+    offline_document_lookup_kwargs,
+    retry_sqlite_lock,
     touch_document,
     update_document,
     update_document_cas,

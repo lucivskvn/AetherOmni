@@ -125,7 +125,7 @@ def is_preference_signal(query: str) -> bool:
     return bool(PREFERENCE_RE.search(query))
 
 
-def enqueue_user_preference_memory(user: Any, actor_id: str | None, query_cleaned: str) -> None:
+def enqueue_user_preference_memory(user: Any, query_cleaned: str, actor_id: str | None = None) -> None:
     from extractor.tasks import cloud_tasks
 
     user_auth = bool(user and getattr(user, "is_authenticated", False))

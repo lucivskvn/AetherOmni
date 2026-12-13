@@ -32,6 +32,7 @@ through Cloud Tasks; transient failures propagate so Eventarc retries.
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -55,7 +56,6 @@ _EVENTARC_MAX_PAYLOAD_BYTES = 1024 * 1024
 
 def _decode_pubsub_message_data(raw_data: str) -> dict:
     """Decode a base64 Pub/Sub ``message.data`` payload under size/depth budgets."""
-    import base64
 
     raw_bytes = base64.b64decode(raw_data, validate=True)
     if len(raw_bytes) > _EVENTARC_MAX_PAYLOAD_BYTES:

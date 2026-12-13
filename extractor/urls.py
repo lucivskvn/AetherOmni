@@ -32,7 +32,7 @@ urlpatterns = [
     path("release/", views.release_metadata_view, name="release_metadata"),
     path(
         "login/",
-        auth_views.LoginView.as_view(
+        views.KordaLoginView.as_view(
             template_name="extractor/login.html", authentication_form=TurnstileAuthenticationForm
         ),
         name="login",

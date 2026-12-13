@@ -29,7 +29,7 @@ KV cache lives in ``surreal_kv``, atomic rate limiting in
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from extractor.documents.document_record import RagCacheRecord
@@ -53,7 +53,6 @@ def upsert_rag_cache(
 
     All parameters are keyword-only: query_text/answer_text are adjacent
     same-type strings that positional callers could silently swap."""
-    from datetime import timedelta
 
     from extractor import surreal_db
 

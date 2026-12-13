@@ -28,8 +28,7 @@ intentionally left untouched because they record already-incurred spend
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 from extractor.documents.document_record import DocumentRecord
 from extractor.task_state import CANCEL_REQUESTED, PENDING_OP_REEMBED, PENDING_OPERATION
@@ -48,7 +47,7 @@ class RequeueOutcome(NamedTuple):
 
 def requeue_document_for_reprocessing(
     doc_uuid: str,
-    raw_doc: Mapping[str, Any],
+    raw_doc: DocumentRecord,
     *,
     retry_count: int,
     is_restart: bool,

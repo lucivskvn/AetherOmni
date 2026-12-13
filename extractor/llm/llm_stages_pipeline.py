@@ -65,11 +65,11 @@ def _init_llm_client(stage_label: str) -> tuple[Any, bool]:
     return client, True
 
 
-def _init_ocr_client() -> tuple[Any, bool]:
+def init_ocr_client() -> tuple[Any, bool]:
     return _init_llm_client("OCR Stage 1")
 
 
-def _run_ocr_vertex(client: Any, file_path: str, model_name: str, ocr_prompt: str) -> tuple[Any, str]:
+def run_ocr_vertex(client: Any, file_path: str, model_name: str, ocr_prompt: str) -> tuple[Any, str]:
     from extractor.llm import llm_stages
 
     mime_type = llm_stages.get_mime_type(file_path)
@@ -130,7 +130,7 @@ def _run_ocr_with_upload(client: Any, file_path: str, model_name: str, ocr_promp
         try:
             vertex_client = _llm.get_vertex_client()
             if vertex_client:
-                return _run_ocr_vertex(vertex_client, file_path, model_name, ocr_prompt)
+                return run_ocr_vertex(vertex_client, file_path, model_name, ocr_prompt)
         except Exception as v_err:
             logger.warning("[OCR Stage 1] Vertex AI direct fallback also encountered: %s", v_err)
         raise
@@ -156,7 +156,7 @@ def run_stage1_multimodal_ocr(file_path: str, model_name: str = _llm.MODEL_GEMIN
     if model_name == "auto":
         model_name = _llm.MODEL_GEMINI_FLASH_LITE
 
-    client, use_vertex_directly = _init_ocr_client()
+    client, use_vertex_directly = init_ocr_client()
 
     if file_path.lower().endswith(VIDEO_FILE_EXTENSIONS):
         ocr_prompt = """
@@ -195,7 +195,7 @@ def run_stage1_multimodal_ocr(file_path: str, model_name: str = _llm.MODEL_GEMIN
 
     if use_vertex_directly:
         logger.info("[OCR Stage 1/Vertex] Running OCR via Vertex AI (inline bytes)...")
-        response, actual_model = _run_ocr_vertex(client, file_path, model_name, ocr_prompt)
+        response, actual_model = run_ocr_vertex(client, file_path, model_name, ocr_prompt)
     else:
         response, actual_model = _run_ocr_with_upload(client, file_path, model_name, ocr_prompt)
 
@@ -282,7 +282,7 @@ def run_stage2_editorial_refinement(raw_markdown: str, model_name: str = _llm.MO
 
 def get_ocr_vertex_client() -> Any | None:
     """Return the Vertex-backed OCR client, or None for non-Vertex OCR backends."""
-    client, is_vertex = _init_ocr_client()
+    client, is_vertex = init_ocr_client()
     if not is_vertex:
         return None
     return client

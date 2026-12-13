@@ -602,8 +602,37 @@ def _check_settings_write_contracts(errors: list[str], sources: dict[str, str]) 
     )
 
 
+def _check_surreal_facade_import_order(errors: list[str]) -> None:
+    """Surreal satellites must reach the facade through function-local imports only.
+
+    ``extractor.surreal_db`` eagerly re-exports every satellite at module
+    bottom, so a satellite that top-imports the facade creates an
+    order-dependent circular ImportError. Top-level imports of the facade
+    (or ``from extractor import surreal_db``) inside ``extractor/surreal/``
+    are therefore contract violations; function-local imports stay required.
+    """
+    satellite_dir = ROOT / "extractor" / "surreal"
+    for path in sorted(satellite_dir.glob("surreal_*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in tree.body:
+            if isinstance(node, ast.ImportFrom):
+                hits_facade = node.module == "extractor.surreal_db" or (
+                    node.module == "extractor" and any(alias.name == "surreal_db" for alias in node.names)
+                )
+            elif isinstance(node, ast.Import):
+                hits_facade = any(alias.name == "extractor.surreal_db" for alias in node.names)
+            else:
+                continue
+            if hits_facade:
+                errors.append(
+                    f"{path.relative_to(ROOT)} must not top-level import the surreal_db facade; "
+                    "use a function-local 'from extractor import surreal_db' instead."
+                )
+
+
 def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> None:
     """Run all application-level reliability contract checks in stable order."""
+    _check_surreal_facade_import_order(errors)
     _check_runtime_config_contracts(errors, sources)
     _check_task_lifecycle_contracts(errors, sources)
     _check_export_contracts(errors, sources)

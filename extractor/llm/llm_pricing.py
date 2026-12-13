@@ -22,6 +22,10 @@ Realtime pricing fetch/resolve and token-cost calculation split out of
 ``llm_gateway.py`` which re-exports this module's public pricing API.
 Pricing helpers call each other directly; provider transport modules
 (httpx/os/time) are shared imports.
+
+Error contract: raises ``ValueError`` on malformed persisted pricing data;
+returns ``Decimal`` costs and ``None`` only for absent optional pricing
+lookups that fall back to static tiers.
 """
 
 from __future__ import annotations
@@ -43,7 +47,7 @@ OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 OPENROUTER_REFERER = "https://korda.app"
 
 
-def _get_cached_realtime_pricing(cache) -> dict[str, dict[str, Decimal]] | None:
+def get_cached_realtime_pricing(cache) -> dict[str, dict[str, Decimal]] | None:
     """Helper to check SurrealDB or Django cache for realtime pricing."""
     cached_pricing = None
     try:
@@ -128,7 +132,7 @@ def fetch_realtime_model_pricing() -> dict[str, dict[str, Decimal]] | None:
     global _pricing_fetch_failed_at
     from django.core.cache import cache
 
-    cached = _get_cached_realtime_pricing(cache)
+    cached = get_cached_realtime_pricing(cache)
     if cached:
         return cached
 
@@ -339,6 +343,12 @@ def _priced_cost(input_tokens: int, output_tokens: int, rt_pricing: tuple[Decima
 
 
 def calculate_gemini_cost(model_name: str, input_tokens: int, output_tokens: int) -> Decimal:
+    """Return the USD cost for a Gemini call as ``Decimal``.
+
+    Embedding models route to ``calculate_embedding_cost`` (no output tokens);
+    chat models resolve realtime pricing first, then tiered static fallback.
+    Token counts are clamped to non-negative ints.
+    """
 
     model_name = model_name.lower().strip()
     input_tokens = max(0, int(input_tokens))

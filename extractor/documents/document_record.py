@@ -29,6 +29,7 @@ from decimal import Decimal
 from typing import Any, TypedDict
 
 from extractor.provenance_state import AnchorStatus, CrystalStatus, GcsStatus, SourceStatus
+from extractor.task_state import DocumentStatusValue
 
 
 class DocumentRecord(TypedDict, total=False):
@@ -43,7 +44,7 @@ class DocumentRecord(TypedDict, total=False):
     file: str
     original_filename: str
     file_hash: str
-    status: str
+    status: DocumentStatusValue
     error_message: str
     cloud_task_name: str
     cancel_requested: bool
@@ -133,7 +134,7 @@ class DocumentStatusRecord(TypedDict, total=False):
     id: Any
     doc_uuid: str
     uploaded_by_id: str | None
-    status: str
+    status: DocumentStatusValue
     error_message: str
     title: str
     original_filename: str

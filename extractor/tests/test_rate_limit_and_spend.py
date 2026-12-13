@@ -19,7 +19,7 @@ class DistributedRateLimitAndSpendTestCase(SimpleTestCase):
         request.session = {}
 
         with patch("extractor.surreal_db.consume_rate_limit_slot_atomic", return_value=False) as mock_rl:
-            resp = view_rag._check_rag_query_limits(request, view_common.get_request_actor_id(request), "rag")
+            resp = view_rag._enforce_rag_query_limits(request, view_common.get_request_actor_id(request), "rag")
         mock_rl.assert_called_once()
         self.assertIsNotNone(resp)
         self.assertEqual(resp.status_code, 429)

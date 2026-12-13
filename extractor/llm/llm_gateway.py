@@ -31,6 +31,7 @@ from __future__ import annotations
 import logging
 import os  # noqa: F401  # patch seam: tests patch extractor.llm.llm_gateway.os.getenv
 import time  # noqa: F401  # patch seam: tests patch extractor.llm.llm_gateway.time.sleep
+import unicodedata
 from collections.abc import Iterator
 from typing import Any
 
@@ -92,7 +93,6 @@ def generate_llm_content_unified(
     model names to stable alternatives. Token usage and USD spend are recorded
     by the transport layer.
     """
-    import unicodedata
 
     # Normalise Unicode (e.g. Arabic/Harakat) to NFC to prevent diacritic stripping
     prompt = unicodedata.normalize("NFC", prompt)
@@ -100,7 +100,7 @@ def generate_llm_content_unified(
         system_instruction = unicodedata.normalize("NFC", system_instruction)
 
     model_name = _routing.resolve_model_name(model_name)
-    openrouter_api_key = _transport._get_openrouter_api_key()
+    openrouter_api_key = _transport.get_openrouter_api_key()
 
     final_model, use_openrouter = _routing._determine_api_routing(model_name, bool(files), openrouter_api_key)
 
@@ -155,14 +155,13 @@ def generate_llm_stream_unified(
     Raises StreamTruncatedError when a provider stream dies after emitting
     partial chunks; the partial text must not be cached as a complete answer.
     """
-    import unicodedata
 
     prompt = unicodedata.normalize("NFC", prompt)
     if system_instruction:
         system_instruction = unicodedata.normalize("NFC", system_instruction)
 
     model_name = _routing.resolve_model_name(model_name)
-    openrouter_api_key = _transport._get_openrouter_api_key()
+    openrouter_api_key = _transport.get_openrouter_api_key()
     final_model, use_openrouter = _routing._determine_api_routing(model_name, False, openrouter_api_key)
 
     if not use_openrouter:
@@ -201,7 +200,6 @@ def generate_llm_stream_unified(
 
 from extractor.llm.llm_pricing import (  # noqa: F401
     _estimate_embedding_tokens,
-    _get_cached_realtime_pricing,
     _parse_openrouter_pricing_response,
     _record_embedding_spend,
     _soft_match_pricing,
@@ -209,6 +207,7 @@ from extractor.llm.llm_pricing import (  # noqa: F401
     calculate_gemini_cost,
     calculate_openrouter_cost,
     fetch_realtime_model_pricing,
+    get_cached_realtime_pricing,
     resolve_realtime_pricing,
 )
 from extractor.llm.llm_response_parsing import (  # noqa: F401
@@ -248,7 +247,6 @@ from extractor.llm.llm_transport import (  # noqa: F401
     _call_gemini_with_fallback,
     _call_openrouter,
     _capture_stream_usage,
-    _get_openrouter_api_key,
     _PartialStreamYielded,
     _RegionStreamFailed,
     _stream_gemini_direct,
@@ -261,6 +259,7 @@ from extractor.llm.llm_transport import (  # noqa: F401
     execute_embed_content_with_fallback,
     execute_with_backoff,
     extract_retry_delay,
+    get_openrouter_api_key,
     get_vertex_client,
     get_vertex_client_for_location,
     is_cascadable_error,

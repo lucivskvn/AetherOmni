@@ -65,14 +65,15 @@ PENDING_OP_REEMBED = "reembed"
 # Canonical document lifecycle status values. models.DocumentStatus reuses
 # these constants so the leaf-level IN_FLIGHT_STATUSES set and the Django
 # TextChoices share one source of truth without this module importing models.
-STATUS_PENDING = "PENDING"
-STATUS_EXTRACTING = "EXTRACTING"
-STATUS_REFINING = "REFINING"
-STATUS_EMBEDDING = "EMBEDDING"
-STATUS_COMPLETED = "COMPLETED"
-STATUS_FAILED = "FAILED"
+DocumentStatusValue = Literal["PENDING", "EXTRACTING", "REFINING", "EMBEDDING", "COMPLETED", "FAILED"]
+STATUS_PENDING: DocumentStatusValue = "PENDING"
+STATUS_EXTRACTING: DocumentStatusValue = "EXTRACTING"
+STATUS_REFINING: DocumentStatusValue = "REFINING"
+STATUS_EMBEDDING: DocumentStatusValue = "EMBEDDING"
+STATUS_COMPLETED: DocumentStatusValue = "COMPLETED"
+STATUS_FAILED: DocumentStatusValue = "FAILED"
 
-IN_FLIGHT_STATUSES = [STATUS_PENDING, STATUS_EXTRACTING, STATUS_REFINING, STATUS_EMBEDDING]
+IN_FLIGHT_STATUSES: list[str] = [STATUS_PENDING, STATUS_EXTRACTING, STATUS_REFINING, STATUS_EMBEDDING]
 
 # Cloud Tasks queue names for the document pipeline. Producers and consumers
 # must share these constants instead of raw literals so the wire vocabulary

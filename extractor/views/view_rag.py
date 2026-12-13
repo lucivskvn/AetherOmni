@@ -15,7 +15,12 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
-"""RAG endpoints: scoped document search and the SSE streaming query view."""
+"""RAG endpoints: scoped document search and the SSE streaming query view.
+
+Error contract: view-layer convention — failures surface as sanitized
+``JsonResponse``/SSE error payloads (4xx contract violations, 5xx backend
+outages), not raised exceptions.
+"""
 
 from __future__ import annotations
 
@@ -66,7 +71,7 @@ _RAG_RATE_LIMIT_MESSAGES = {
 }
 
 
-def _check_rag_query_limits(request: HttpRequest, actor_id: str, scope: str) -> JsonResponse | None:
+def _enforce_rag_query_limits(request: HttpRequest, actor_id: str, scope: str) -> JsonResponse | None:
     """Shared budget + per-scope rate-limit gate for RAG search and stream."""
     if view_common.is_budget_exceeded(request.user):
         return JsonResponse(
@@ -96,7 +101,7 @@ class DocumentRAGSearchView(LoginRequiredMixin, View):
         if not query:
             return JsonResponse({"error": "Empty search query."}, status=400)
 
-        limit_response = _check_rag_query_limits(request, view_common.get_request_actor_id(request), "rag")
+        limit_response = _enforce_rag_query_limits(request, view_common.get_request_actor_id(request), "rag")
         if limit_response:
             return limit_response
 
@@ -147,7 +152,7 @@ class StreamQueryRAGView(LoginRequiredMixin, View):
             return JsonResponse({"error": "Empty search query."}, status=400)
 
         actor_id = view_common.get_request_actor_id(request)
-        limit_resp = _check_rag_query_limits(request, actor_id, "stream")
+        limit_resp = _enforce_rag_query_limits(request, actor_id, "stream")
         if limit_resp:
             return limit_resp
 

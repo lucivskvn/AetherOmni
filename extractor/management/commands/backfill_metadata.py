@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import datetime
 import logging
 from typing import Any
 
@@ -38,7 +39,6 @@ class Command(BaseCommand):
     help = "Re-queues completed documents that are missing publisher or doi metadata to force LLM backfill extraction."
 
     def handle(self, *args: Any, **options: Any) -> None:
-        import datetime
 
         if not is_offline():
             raise CommandError(

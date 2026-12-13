@@ -19,6 +19,10 @@
 
 Split out of ``surreal_documents.py``; infrastructure resolves through
 ``extractor.surreal_db`` at call time to preserve mock.patch semantics.
+
+Error contract: same satellite convention as ``surreal_documents`` — raises
+on backend/contract failure, silently skips fenced writes (superseded task,
+cancelled, or deleted document) which return normally.
 """
 
 from __future__ import annotations
@@ -213,7 +217,12 @@ def recreate_chunks(doc_uuid: str, chunk_payloads: list[ChunkRecord]) -> None:
 
 
 def delete_chunks(doc_uuid: str) -> None:
-    """Remove all vector chunks for a document."""
+    """Remove all vector chunks for a document.
+
+    Fenced writes (superseded task, cancelled, or deleted document) are
+    skipped silently — the call returns normally either way, mirroring the
+    ``recreate_chunks`` caveat.
+    """
     from extractor import surreal_db
 
     doc_uuid = str(doc_uuid)

@@ -435,7 +435,7 @@ class SurrealDBClientTestCase(TestCase):
         surreal_db.recreate_chunks(doc_uuid, chunks)
         self.assertEqual(surreal_db.count_document_chunks(doc_uuid), 1)
 
-        surreal_db.delete_document_with_mirror(doc, doc_uuid)
+        surreal_db.delete_document_with_mirror(doc_uuid, doc)
         self.assertEqual(surreal_db.count_document_chunks(doc_uuid), 0)
         self.assertFalse(SourceDocument.objects.filter(uuid=doc_uuid).exists())
 

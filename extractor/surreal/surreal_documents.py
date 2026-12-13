@@ -24,12 +24,17 @@ Chunk persistence/search lives in ``surreal_chunks`` and system settings
 in ``surreal_settings``. Connection/RPC infrastructure, shared offline
 stores, and the ``document_task_name`` context are resolved through
 ``extractor.surreal_db`` at call time to preserve mock.patch semantics.
+
+Error contract: raises ``RuntimeError``/backend errors on transaction and
+contract failures; returns ``None``/``{}`` only for absent rows or
+CAS/guard-rejected writes the caller must treat as a lost race.
 """
 
 from __future__ import annotations
 
 import logging
 import re
+import time
 import uuid
 from collections.abc import Callable
 from datetime import datetime
@@ -232,6 +237,12 @@ def _apply_offline_doc_update(doc, data: DocumentWritePayload, user_model):
 
 
 def offline_document_lookup_kwargs(doc_uuid: str | int | None) -> dict[str, Any]:
+    """Return ORM filter kwargs for an offline document lookup.
+
+    UUID-shaped ids filter on ``uuid``; anything else is coerced to the
+    integer primary key ``id``. Raises ``ValueError`` on ``None`` and on
+    non-integer non-UUID input (``int()`` coercion failure propagates).
+    """
     if doc_uuid is None:
         raise ValueError("Document lookup requires a uuid or integer id.")
     try:
@@ -246,7 +257,6 @@ _T = TypeVar("_T")
 
 def retry_sqlite_lock(operation: Callable[[], _T]) -> _T:  # noqa: UP047  # semgrep 1.187 cannot parse PEP 695 generics alongside PEP 758 dotted excepts
     """Retry only transient SQLite lock errors with a small bounded backoff."""
-    import time
 
     from django.db import OperationalError, connection
 
@@ -1004,29 +1014,6 @@ def list_completed_document_uuids() -> list[str]:
     return [str(r["doc_uuid"]) for r in rows if isinstance(r, dict) and r.get("doc_uuid")]
 
 
-def count_documents_with_hash_excluding(file_hash: str, exclude_doc_uuid: str) -> int:
-    """Count documents sharing ``file_hash`` other than ``exclude_doc_uuid``.
-
-    Backs the pre-delete signal deciding whether a content-addressed blob is
-    still referenced after a document row is removed.
-    """
-
-    from extractor import surreal_db
-
-    if is_offline():
-        from extractor.models import SourceDocument
-
-        return int(SourceDocument.objects.filter(file_hash=file_hash).exclude(uuid=exclude_doc_uuid).count())
-
-    rows = surreal_db.first_result(
-        surreal_db.run(
-            "SELECT count() AS n FROM documents WHERE file_hash = $h AND doc_uuid != $u GROUP ALL;",
-            {"h": file_hash, "u": str(exclude_doc_uuid)},
-        )
-    )
-    return int(rows[0].get("n", 0)) if rows and isinstance(rows[0], dict) else 0
-
-
 def _document_aggregates_offline(user_id: str | None) -> DocumentAggregatesRecord:
     from django.db.models import Count, Sum
 
@@ -1332,7 +1319,7 @@ def delete_document(doc_uuid: str) -> None:
     surreal_db.check_surreal_error(res)
 
 
-def delete_document_with_mirror(doc: DocumentLike, doc_uuid: str) -> None:
+def delete_document_with_mirror(doc_uuid: str, doc: DocumentLike) -> None:
     """Delete a document across the primary store and the Django mirror.
 
     ``doc`` may be a SurrealDB-shaped dict or (offline) a SourceDocument

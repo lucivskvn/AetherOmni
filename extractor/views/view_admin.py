@@ -30,7 +30,7 @@ from django.shortcuts import redirect
 from django.views import View
 
 import extractor.views.view_common as view_common
-from core.settings import is_shared_service_wildcard
+from core.url_security import is_shared_service_wildcard
 from extractor import surreal_db
 from extractor.models import AuditAction
 from extractor.request_utils import KEY_CSRF_TRUSTED_ORIGINS, is_superuser_only

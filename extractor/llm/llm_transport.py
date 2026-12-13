@@ -23,6 +23,10 @@ exception / model-constant primitives that ``llm_gateway`` and
 ``llm_routing`` build on. ``llm_gateway`` re-exports this surface so
 existing ``extractor.llm.llm_gateway.*`` imports keep resolving; patch
 targets for names defined here should use ``extractor.llm.llm_transport.*``.
+
+Error contract: raises ``GeminiProcessingError``/``RuntimeError`` on terminal
+provider failure; returns ``None`` or ``(response, error)`` tuples only for
+cascadable/unavailable provider paths the caller may retry elsewhere.
 """
 
 from __future__ import annotations
@@ -89,7 +93,7 @@ class GeminiProcessingError(Exception):
     """Raised when the Gemini API processing or upload fails."""
 
 
-def _get_openrouter_api_key() -> str:
+def get_openrouter_api_key() -> str:
     """SEC-02 fix: Resolve OPENROUTER_API_KEY strictly from environment variable / GCP Secret Manager.
 
     Database storage is disabled per Q1 DevSecOps policy to prevent CWE-312 plaintext credential leaks.
@@ -102,7 +106,7 @@ def _call_openrouter(prompt: str, system_instruction: str | None, model_name: st
     Helper function to dispatch completions requests to OpenRouter over HTTPS.
     """
     url = "https://openrouter.ai/api/v1/chat/completions"
-    api_key = _get_openrouter_api_key()
+    api_key = get_openrouter_api_key()
 
     messages = []
     if system_instruction:
@@ -307,6 +311,12 @@ _CASCADE_MESSAGE_TERMS = (
 
 
 def is_cascadable_error(err: Exception) -> bool:
+    """Return whether ``err`` should cascade to the next provider in the fallback chain.
+
+    Status-code verdicts win; absent a usable code, message-term matching
+    decides. Terminal client errors (4xx in ``_NON_CASCADE_STATUS_CODES``)
+    return ``False``.
+    """
     status = getattr(err, "status_code", None) or getattr(err, "code", None)
     if status is not None:
         try:

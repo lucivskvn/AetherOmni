@@ -24,6 +24,10 @@ validation. Domain symbols live in their canonical satellite modules
 ``documents.export_generators``, ``request_utils``, ``llm.llm_gateway``,
 ``rag``, ``documents.document_chunking``, ``task_state``) — import them from
 there, not through this module.
+
+Error contract: helpers degrade-and-log by default (audit broadcasts, status
+notifications never break the caller's flow); URL/validation helpers raise
+``ValueError`` on contract violations.
 """
 
 from __future__ import annotations

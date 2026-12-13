@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 import logging
@@ -237,7 +238,6 @@ def convert_csv_local_to_markdown(file_path: str) -> str:
     Streams rows and enforces a rendered-output budget so pathological
     files cannot exhaust worker memory.
     """
-    import csv
 
     markdown_lines: list[str] = []
     last_error: Exception | None = None

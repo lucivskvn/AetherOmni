@@ -20,7 +20,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final, TypedDict, cast
 
 from extractor.documents.document_record import AnchorRecord, AttemptRecord, ExamItemRecord
@@ -239,7 +239,6 @@ def _apply_offline_fsrs(
     base_difficulty: float | None = None,
     increment_reps: bool = True,
 ) -> None:
-    from datetime import timedelta
 
     stability = float(
         base_stability if base_stability is not None else (cast(float, item.get("fsrs_stability")) or 1.0)

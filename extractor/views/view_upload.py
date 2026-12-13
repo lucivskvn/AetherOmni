@@ -15,7 +15,11 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Document upload view with hash deduplication and retry-clone paths."""
+"""Document upload view with hash deduplication and retry-clone paths.
+
+Error contract: view-layer convention — validation and backend failures
+surface as ``JsonResponse``/redirect-with-messages, not raised exceptions.
+"""
 
 from __future__ import annotations
 

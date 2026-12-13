@@ -49,6 +49,11 @@ MAX_JSON_BODY_BYTES = 1024 * 1024
 
 
 def parse_json_dict_body(request: HttpRequest) -> tuple[dict[str, Any] | None, JsonResponse | None]:
+    """Parse a JSON-object request body under the 1 MiB cap.
+
+    Returns ``(body, None)`` on success or ``(None, error_response)`` —
+    413 for oversized bodies, 400 for malformed JSON or non-object payloads.
+    """
 
     content_length = request.META.get("CONTENT_LENGTH", "")
     if content_length.isdigit() and int(content_length) > MAX_JSON_BODY_BYTES:
@@ -72,6 +77,7 @@ def parse_json_dict_body(request: HttpRequest) -> tuple[dict[str, Any] | None, J
 
 
 def parse_positive_int(raw: Any, *, default: int = 5, min_val: int = 1, max_val: int = 30) -> int | None:
+    """Coerce a query param to a bounded int: ``default`` on ``None``, ``None`` on invalid/bool input."""
     if raw is None:
         return default
     if isinstance(raw, bool):

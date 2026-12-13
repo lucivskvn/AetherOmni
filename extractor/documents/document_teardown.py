@@ -181,7 +181,7 @@ def delete_document_record(doc_uuid: str, *, doc: DocumentLike = None, surreal_d
 
         surreal_db = _surreal_db
     if doc is not None:
-        surreal_db.delete_document_with_mirror(doc, doc_uuid)
+        surreal_db.delete_document_with_mirror(doc_uuid, doc)
     else:
         surreal_db.delete_document(doc_uuid)
 

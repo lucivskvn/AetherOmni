@@ -43,9 +43,9 @@ class TaskHandlersTestCase(TestCase):
         self.assertFalse(task_handlers.verify_oidc_token(req_bad, "audience"))
 
     @override_settings(DEBUG=False, APP_URL="https://app.example.test", WORKER_URL="https://worker.example.test")
-    @patch("extractor.tasks.task_handlers._verify_source_ip", return_value=True)
+    @patch("extractor.tasks.task_handlers.verify_source_ip", return_value=True)
     @patch("extractor.tasks.task_handlers.verify_oidc_token", return_value=True)
-    def test_worker_url_is_used_as_task_oidc_audience(self, mock_verify_oidc, _mock_verify_source_ip):
+    def test_worker_url_is_used_as_task_oidc_audience(self, mock_verify_oidc, _mockverify_source_ip):
         task_handlers.TASK_REGISTRY["audience_test"] = lambda payload: None
         request = self.factory.post("/internal/tasks/audience_test/", data="{}", content_type="application/json")
         try:
@@ -165,41 +165,41 @@ class TaskHandlersTestCase(TestCase):
         self.assertFalse(task_handlers.verify_oidc_token(request, "audience"))
 
     @override_settings(DEBUG=True)
-    def test_verify_source_ip_debug(self):
+    def testverify_source_ip_debug(self):
         request = self.factory.post("/internal/tasks/test_task/")
-        self.assertTrue(task_handlers._verify_source_ip(request))
+        self.assertTrue(task_handlers.verify_source_ip(request))
 
     @override_settings(DEBUG=False)
-    def test_verify_source_ip_prod_valid(self):
+    def testverify_source_ip_prod_valid(self):
         # 35.199.0.1 is in 35.199.0.0/16
         request = self.factory.post("/internal/tasks/test_task/")
         request.META["REMOTE_ADDR"] = "35.199.0.1"
-        self.assertTrue(task_handlers._verify_source_ip(request))
+        self.assertTrue(task_handlers.verify_source_ip(request))
 
     @override_settings(DEBUG=False)
-    def test_verify_source_ip_forwarded_for(self):
+    def testverify_source_ip_forwarded_for(self):
         request = self.factory.post("/internal/tasks/test_task/")
         request.META["HTTP_X_FORWARDED_FOR"] = "35.199.10.5, 10.0.0.1"
-        self.assertTrue(task_handlers._verify_source_ip(request))
+        self.assertTrue(task_handlers.verify_source_ip(request))
 
     @override_settings(DEBUG=False)
-    def test_verify_source_ip_rejects_spoofed_google_ip_before_public_client(self):
+    def testverify_source_ip_rejects_spoofed_google_ip_before_public_client(self):
         request = self.factory.post("/internal/tasks/test_task/")
         request.META["REMOTE_ADDR"] = "10.128.0.5"
         request.META["HTTP_X_FORWARDED_FOR"] = "35.199.10.5, 8.8.8.8"
-        self.assertFalse(task_handlers._verify_source_ip(request))
+        self.assertFalse(task_handlers.verify_source_ip(request))
 
     @override_settings(DEBUG=False)
-    def test_verify_source_ip_invalid_ip_format(self):
+    def testverify_source_ip_invalid_ip_format(self):
         request = self.factory.post("/internal/tasks/test_task/")
         request.META["REMOTE_ADDR"] = "not-an-ip"
-        self.assertFalse(task_handlers._verify_source_ip(request))
+        self.assertFalse(task_handlers.verify_source_ip(request))
 
     @override_settings(DEBUG=False)
-    def test_verify_source_ip_prod_invalid(self):
+    def testverify_source_ip_prod_invalid(self):
         request = self.factory.post("/internal/tasks/test_task/")
         request.META["REMOTE_ADDR"] = "192.168.1.1"
-        self.assertFalse(task_handlers._verify_source_ip(request))
+        self.assertFalse(task_handlers.verify_source_ip(request))
 
     @patch("extractor.tasks.task_handlers.ensure_task_registry")
     def test_post_dispatch_success(self, mock_registry_fn):
@@ -212,7 +212,7 @@ class TaskHandlersTestCase(TestCase):
         )
         with (
             patch("extractor.tasks.task_handlers.verify_oidc_token", return_value=True),
-            patch("extractor.tasks.task_handlers._verify_source_ip", return_value=True),
+            patch("extractor.tasks.task_handlers.verify_source_ip", return_value=True),
         ):
             response = CloudTaskHandlerView().post(request, "process_document")
             self.assertEqual(response.status_code, 200)
@@ -231,7 +231,7 @@ class TaskHandlersTestCase(TestCase):
         try:
             with (
                 patch("extractor.tasks.task_handlers.verify_oidc_token", return_value=True),
-                patch("extractor.tasks.task_handlers._verify_source_ip", return_value=True),
+                patch("extractor.tasks.task_handlers.verify_source_ip", return_value=True),
             ):
                 response = CloudTaskHandlerView().post(request, "maintenance_test")
         finally:
@@ -246,7 +246,7 @@ class TaskHandlersTestCase(TestCase):
         )
         with (
             patch("extractor.tasks.task_handlers.verify_oidc_token", return_value=True),
-            patch("extractor.tasks.task_handlers._verify_source_ip", return_value=True),
+            patch("extractor.tasks.task_handlers.verify_source_ip", return_value=True),
         ):
             response = CloudTaskHandlerView().post(request, "non_existent_task")
             self.assertEqual(response.status_code, 404)
@@ -259,7 +259,7 @@ class TaskHandlersTestCase(TestCase):
             )
             with (
                 patch("extractor.tasks.task_handlers.verify_oidc_token", return_value=True),
-                patch("extractor.tasks.task_handlers._verify_source_ip", return_value=True),
+                patch("extractor.tasks.task_handlers.verify_source_ip", return_value=True),
             ):
                 response = CloudTaskHandlerView().post(request, "json_test")
                 self.assertEqual(response.status_code, 400)
@@ -274,7 +274,7 @@ class TaskHandlersTestCase(TestCase):
             )
             with (
                 patch("extractor.tasks.task_handlers.verify_oidc_token", return_value=True),
-                patch("extractor.tasks.task_handlers._verify_source_ip", return_value=True),
+                patch("extractor.tasks.task_handlers.verify_source_ip", return_value=True),
             ):
                 response = CloudTaskHandlerView().post(request, "utf8_test")
                 self.assertEqual(response.status_code, 400)
@@ -293,7 +293,7 @@ class TaskHandlersTestCase(TestCase):
             )
             with (
                 patch("extractor.tasks.task_handlers.verify_oidc_token", return_value=True),
-                patch("extractor.tasks.task_handlers._verify_source_ip", return_value=True),
+                patch("extractor.tasks.task_handlers.verify_source_ip", return_value=True),
             ):
                 response = CloudTaskHandlerView().post(request, "json_deep_test")
                 self.assertEqual(response.status_code, 400)
@@ -307,7 +307,7 @@ class TaskHandlersTestCase(TestCase):
             request = self.factory.post("/internal/tasks/auth_test/", data="{}", content_type="application/json")
             with (
                 patch("extractor.tasks.task_handlers.verify_oidc_token", return_value=False),
-                patch("extractor.tasks.task_handlers._verify_source_ip", return_value=True),
+                patch("extractor.tasks.task_handlers.verify_source_ip", return_value=True),
             ):
                 response = CloudTaskHandlerView().post(request, "auth_test")
                 self.assertEqual(response.status_code, 401)
@@ -320,7 +320,7 @@ class TaskHandlersTestCase(TestCase):
             request = self.factory.post("/internal/tasks/ip_test/", data="{}", content_type="application/json")
             with (
                 patch("extractor.tasks.task_handlers.verify_oidc_token", return_value=True),
-                patch("extractor.tasks.task_handlers._verify_source_ip", return_value=False),
+                patch("extractor.tasks.task_handlers.verify_source_ip", return_value=False),
             ):
                 response = CloudTaskHandlerView().post(request, "ip_test")
                 self.assertEqual(response.status_code, 200)
@@ -338,7 +338,7 @@ class TaskHandlersTestCase(TestCase):
             request = self.factory.post("/internal/tasks/failing_task/", data="{}", content_type="application/json")
             with (
                 patch("extractor.tasks.task_handlers.verify_oidc_token", return_value=True),
-                patch("extractor.tasks.task_handlers._verify_source_ip", return_value=True),
+                patch("extractor.tasks.task_handlers.verify_source_ip", return_value=True),
             ):
                 response = CloudTaskHandlerView().post(request, "failing_task")
                 self.assertEqual(response.status_code, 503)
@@ -361,7 +361,7 @@ class TaskHandlersTestCase(TestCase):
             )
             with (
                 patch("extractor.tasks.task_handlers.verify_oidc_token", return_value=True),
-                patch("extractor.tasks.task_handlers._verify_source_ip", return_value=True),
+                patch("extractor.tasks.task_handlers.verify_source_ip", return_value=True),
             ):
                 response = CloudTaskHandlerView().post(request, "large_test")
                 self.assertEqual(response.status_code, 400)

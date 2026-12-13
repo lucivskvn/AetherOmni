@@ -22,6 +22,9 @@ regional model selection, and the auto/OpenRouter/Gemini routing decision
 that ``llm_gateway.generate_*`` applies before dispatching to
 ``llm_transport``. ``llm_gateway`` re-exports this surface; patch targets
 for names defined here should use ``extractor.llm.llm_routing.*``.
+
+Error contract: degrade-don't-raise — resolution failures fall back to
+``"auto"``/default routing rather than surfacing exceptions to callers.
 """
 
 from __future__ import annotations
@@ -117,6 +120,11 @@ def get_cheapest_regional_gemini_model(region: str | None = None, is_vision: boo
 
 
 def resolve_model_name(model_name: str | None) -> str:
+    """Resolve the effective model name: settings fallback, prefix strip, stale-model guard.
+
+    Empty input falls back to ``SystemSettings.selected_model`` then ``"auto"``;
+    ``google:`` prefixes are stripped and stale persisted names are remapped.
+    """
     from extractor.models import SystemSettings
 
     if not model_name:

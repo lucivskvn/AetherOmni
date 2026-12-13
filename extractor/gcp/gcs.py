@@ -20,11 +20,16 @@
 ``GS_BUCKET_NAME`` must be configured
 explicitly via environment variable or GCP Secret Manager — there is no
 hardcoded fallback bucket.
+
+Error contract: raises ``ImproperlyConfigured`` when ``GS_BUCKET_NAME`` is
+unset (fail-closed); signed-URL helpers return ``None`` for malformed
+``gs://`` input rather than raising.
 """
 
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from typing import Any, cast
 
 from django.conf import settings
@@ -34,6 +39,7 @@ logger = logging.getLogger(__name__)
 
 
 def get_gcs_bucket() -> Any:
+    """Return the configured GCS bucket; raises ``ImproperlyConfigured`` when unset (fail-closed)."""
     # DEBT-03 fix: never silently fall back to a hardcoded bucket name.
     # GS_BUCKET_NAME MUST be explicitly set via env var / Secret Manager.
     bucket_name = getattr(settings, "GS_BUCKET_NAME", None)
@@ -48,6 +54,7 @@ _STORAGE_CLIENT_CACHE: dict[str, Any] = {}
 
 
 def get_storage_client() -> Any:
+    """Return the process-memoized ``google.cloud.storage.Client`` (lazy import keeps GCS optional)."""
     if "client" not in _STORAGE_CLIENT_CACHE:
         import google.cloud.storage as storage
 
@@ -62,8 +69,6 @@ def generate_v4_signed_url(
     if not gcs_uri or not gcs_uri.startswith("gs://"):
         return None
     try:
-        from datetime import timedelta
-
         bucket_name, _, blob_name = gcs_uri[5:].partition("/")
         if not bucket_name or not blob_name:
             return None

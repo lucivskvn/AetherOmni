@@ -98,7 +98,7 @@ class PrepareRagPlanTests(SimpleTestCase):
             allowed_uuids=["uuid-1"],
         )
         self.mocks["retrieve"].assert_called_once_with([0.1, 0.2], "clean query", ["uuid-1"], 3)
-        self.mocks["enqueue"].assert_called_once_with(user, "actor", "clean query")
+        self.mocks["enqueue"].assert_called_once_with(user, "clean query", "actor")
         self.mocks["memories"].assert_called_once_with(user, [0.1, 0.2], actor_id="actor")
 
     def test_memory_enqueue_runs_before_semantic_lookup(self):

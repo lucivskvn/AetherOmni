@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
 from django.conf import settings
@@ -46,7 +47,6 @@ _GCP_CONSOLE_CACHE_TTL = 60.0
 
 def _cached_gcp_console_call(name: str, fn, *args, **kwargs):
     """Cache GCP console reads for ~60s so page loads don't burn API quota (AUD-312)."""
-    import time
 
     now = time.time()
     hit = _GCP_CONSOLE_CACHE.get(name)
@@ -67,26 +67,17 @@ def _fetch_service_logs_or_error(service_name: str):
         return [{"timestamp": "", "message": f"Log retrieval error: {e}", "severity": "ERROR"}]
 
 
-def _resolve_worker_config(worker_config_default):
-    """Try to load live GCP service configs; fall back to local defaults."""
+def _resolve_service_config(service_name: str, default_config: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Return ``(config, found)``: the live GCP service config, or the local default."""
 
     from extractor.gcp.deployment import get_service_config
 
-    worker_config = worker_config_default
-    gcp_active = False
-    worker_service_name = settings.WORKER_SERVICE_NAME
-
     try:
-        worker_real = _cached_gcp_console_call(
-            f"svc_cfg:{worker_service_name}", get_service_config, worker_service_name
-        )
-        if worker_real:
-            worker_config = worker_real
-            gcp_active = True
+        real = _cached_gcp_console_call(f"svc_cfg:{service_name}", get_service_config, service_name)
     except Exception as e:
-        logger.warning("Could not load worker config from GCP (local fallback): %s", e)
-
-    return worker_config, gcp_active, worker_service_name
+        logger.warning("Could not load %s config from GCP (local fallback): %s", service_name, e)
+        return default_config, False
+    return (real, True) if real else (default_config, False)
 
 
 @method_decorator(never_cache, name="dispatch")
@@ -113,7 +104,6 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
         from extractor.gcp.deployment import (
             extract_knative_scaling,
             get_gcp_project_details,
-            get_service_config,
         )
 
         details = get_gcp_project_details()
@@ -148,18 +138,9 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
         worker_logs = []
         web_logs = []
         worker_service_name = settings.WORKER_SERVICE_NAME
-        gcp_active = False
 
-        worker_config, gcp_active, worker_service_name = _resolve_worker_config(worker_config)
-
-        try:
-            web_real = _cached_gcp_console_call(
-                f"svc_cfg:{settings.WEB_SERVICE_NAME}", get_service_config, settings.WEB_SERVICE_NAME
-            )
-            if web_real:
-                web_config = web_real
-        except Exception as e:
-            logger.warning("Could not load web config from GCP (local fallback): %s", e)
+        worker_config, gcp_active = _resolve_service_config(worker_service_name, worker_config)
+        web_config, _ = _resolve_service_config(settings.WEB_SERVICE_NAME, web_config)
 
         # Extract scaling values (default worker fallback: min=0, max=5 for on-demand)
         worker_min, worker_max = extract_knative_scaling(worker_config, 0, 5)

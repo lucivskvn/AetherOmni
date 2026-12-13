@@ -305,7 +305,7 @@ class ExportZipView(LoginRequiredMixin, View):
         return _run_document_export_post(request, _ZIP_EXPORT_SPEC)
 
 
-def _check_sft_preview_rate_limit(actor_id: str) -> JsonResponse | None:
+def _consume_sft_preview_rate_limit_slot(actor_id: str) -> JsonResponse | None:
     """Check SurrealDB (prod) or cache atomic sliding window for SFT preview endpoint."""
     rl_key = f"sft_preview_ratelimit_{actor_id}"
     if not view_common.consume_distributed_rate_limit_slot(
@@ -325,7 +325,7 @@ class SFTDatasetPreviewView(LoginRequiredMixin, View):
             return JsonResponse({"status": "error", "message": "Invalid document identifier."}, status=400)
 
         actor_id = view_common.get_request_actor_id(request)
-        rl_res = _check_sft_preview_rate_limit(actor_id)
+        rl_res = _consume_sft_preview_rate_limit_slot(actor_id)
         if rl_res:
             return rl_res
 

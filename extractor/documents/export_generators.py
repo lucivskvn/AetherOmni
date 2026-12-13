@@ -24,7 +24,9 @@ only for absent optional per-document fields.
 
 from __future__ import annotations
 
+import codecs
 import csv
+import io
 import json
 import logging
 import os
@@ -33,6 +35,7 @@ import tempfile
 import zipfile
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from html import escape
 from io import BytesIO
 from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict, cast
 
@@ -127,7 +130,6 @@ def _append_master_source_block(
     idx: int, doc: SourceDocument | DocumentView, doc_type: str, doc_markdown: str, ctx: ZipExportContext
 ):
     """Helper to append structured markdown source section to master document."""
-    from html import escape
 
     # Stored doc fields are user-controlled; collapse whitespace so a title or
     # author containing newlines cannot inject extra Markdown structure into
@@ -840,8 +842,6 @@ def generate_curated_csv_bundle(
     Generates a structured CSV export containing legal metadata, copyright info, token metrics,
     and excerpt content for all selected documents.
     """
-    import io
-
     docs_list = _get_export_docs(document_ids, user, actor_id=actor_id)
 
     if not docs_list:
@@ -873,8 +873,6 @@ def generate_curated_csv_bundle(
             "Content Excerpt",
         ]
     )
-
-    import codecs
 
     for doc in docs_list:
         writer.writerow(_build_csv_row_for_doc(doc))

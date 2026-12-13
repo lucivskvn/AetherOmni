@@ -31,6 +31,7 @@ In local development (DEBUG=True):
 
 from __future__ import annotations
 
+import datetime
 import json
 import logging
 import threading
@@ -40,6 +41,7 @@ from typing import TYPE_CHECKING, Any, cast
 from django.conf import settings
 from google.cloud import tasks_v2
 
+from extractor import surreal_db
 from extractor.documents.document_record import DocumentRecord
 from extractor.gcp.deployment import get_gcp_project_details
 from extractor.surreal.surreal_offline_store import is_offline
@@ -231,8 +233,6 @@ def _enqueue_cloud(task_name: str, payload: TaskPayload, countdown: int) -> None
         },
     }
     if countdown > 0:
-        import datetime
-
         from google.protobuf import timestamp_pb2
 
         schedule_time = datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=countdown)
@@ -290,7 +290,6 @@ def _persist_document_task(task_name: str, payload: TaskPayload) -> None:
 
     if task_name not in DOCUMENT_TASK_NAMES:
         return
-    from extractor import surreal_db
 
     doc_uuid = payload_document_ref(payload)
     updated = surreal_db.update_document(str(doc_uuid), {CLOUD_TASK_NAME: payload[CLOUD_TASK_NAME]})
@@ -307,7 +306,6 @@ def cancel_document_task(doc_uuid: str, document: DocumentRecord | None = None) 
     """
     from google.api_core.exceptions import NotFound
 
-    from extractor import surreal_db
     from extractor.models import DocumentStatus
 
     document = document or {}

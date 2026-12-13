@@ -29,6 +29,7 @@ import logging
 import re
 from decimal import Decimal
 
+from extractor import surreal_db
 from extractor.documents.document_projection import DocumentLike, doc_field, doc_owner_id
 from extractor.documents.file_ingest import VIDEO_FILE_EXTENSIONS
 from extractor.documents.file_markup import parse_yaml_mapping
@@ -37,7 +38,7 @@ from extractor.tasks.stage_results import Stage1Result
 logger = logging.getLogger(__name__)
 
 
-def _count_pages_pass1(working_path, chunk_size, overlap, pages_pattern) -> int:
+def _count_page_markers(working_path, chunk_size, overlap, pages_pattern) -> int:
     pages_count = 0
     with open(working_path, "rb") as f:
         buffer = b""
@@ -94,7 +95,7 @@ def _find_pages_count_in_chunk(content: bytes) -> int | None:
         idx = pages_idx + 5
 
 
-def _count_pages_pass2(working_path, chunk_size, overlap) -> int:
+def _read_pages_root_count(working_path, chunk_size, overlap) -> int:
     with open(working_path, "rb") as f:
         buffer = b""
         while True:
@@ -126,12 +127,12 @@ def determine_actual_page_count(working_path: str, doc_type: str) -> int:
             if b"Dummy PDF Content" in header:
                 return 1
 
-        pages_count = _count_pages_pass1(working_path, chunk_size, overlap, pages_pattern)
+        pages_count = _count_page_markers(working_path, chunk_size, overlap, pages_pattern)
 
         if pages_count > 0:
             return pages_count
 
-        return _count_pages_pass2(working_path, chunk_size, overlap)
+        return _read_pages_root_count(working_path, chunk_size, overlap)
     except Exception as e:
         logger.debug("[Worker] Failed to determine real page count for %s: %s", working_path, e)
         return 1
@@ -171,8 +172,6 @@ def ocr_cache_key(file_hash: str, doc: DocumentLike) -> str:
 def extract_cached_ocr(
     file_hash: str, working_path: str, lower_name: str, doc: DocumentLike = None
 ) -> Stage1Result | None:
-
-    from extractor import surreal_db
 
     if doc is None:
         return None

@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import atexit
 import logging
+import os
+import sys
 import threading
 from collections.abc import Callable
 
@@ -43,8 +45,6 @@ class ExtractorConfig(AppConfig):
         These are implemented as lightweight daemon threads so they add zero Cloud
         Tasks cost and run even if Cloud Tasks are not configured.
         """
-        import os
-        import sys
 
         from django.conf import settings
 
@@ -76,7 +76,6 @@ class ExtractorConfig(AppConfig):
     def _acquire_maintenance_lock(cls) -> int | None:
         try:
             import fcntl
-            import os
             import tempfile
 
             lock_path = os.path.join(tempfile.gettempdir(), "korda-periodic-maintenance.lock")

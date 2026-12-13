@@ -15,8 +15,18 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Django ORM models and signal receivers for KORDA.
+
+The ``post_delete``/``post_save`` receivers on ``SourceDocument`` are the
+ORM-delete safety net: they mirror ``extractor.documents.document_teardown``
+for deletes that bypass the view/task helpers (Django admin, management
+commands). Blob-orphan refcounting keys on the storage path, never the
+content hash — identical uploads by different tenants occupy distinct blobs.
+"""
+
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from datetime import datetime
@@ -361,7 +371,6 @@ class MonthlySpendLog(models.Model):
         cannot be read — or yields a malformed payload — marks the total
         incomplete so enforcement callers fail closed.
         """
-        import json
 
         from extractor import surreal_db
 
@@ -475,25 +484,25 @@ def flush_cost_to_monthly_log(sender: type[models.Model], instance: SourceDocume
 
 
 def _delete_orphaned_document_blob(instance: SourceDocument) -> None:
-    """Remove the backing storage object when no surviving document shares it.
+    """Remove the backing storage object when no surviving document shares its path.
 
-    Dedup clones reference the same blob, so deletion is refcounted on
-    file_hash against the authoritative SurrealDB store in production.
+    Delegates to ``document_teardown.sweep_orphaned_blob`` so the ORM-delete
+    safety net applies the same path-keyed refcount rule as the view/task
+    delete paths: identical content uploaded by different tenants lands at
+    distinct blobs, so a hash-wide count would retain orphans.
     """
     file_field = getattr(instance, "file", None)
     object_name = getattr(file_field, "name", None) or (str(file_field) if file_field else "")
     if not object_name:
         return
     try:
-        from extractor import surreal_db
+        from extractor.documents import document_teardown
 
-        still_referenced = surreal_db.count_documents_with_hash_excluding(instance.file_hash, str(instance.uuid)) > 0
-        if still_referenced:
-            return
-        from django.core.files.storage import default_storage
-
-        if default_storage.exists(object_name):
-            default_storage.delete(object_name)
+        document_teardown.sweep_orphaned_blob(
+            object_name,
+            file_hash=str(getattr(instance, "file_hash", "") or ""),
+            log_prefix="[Cleanup]",
+        )
     except Exception as exc:
         logger.warning("[Cleanup] Failed to delete orphaned file for %s: %s", instance.uuid, exc)
 

@@ -32,6 +32,7 @@ import re
 import subprocess  # nosec B404
 import urllib.request
 from typing import Any, NamedTuple, TypedDict, cast
+from urllib.parse import urlparse
 
 import httpx
 
@@ -494,7 +495,6 @@ def _parse_http_request_payload(entry):
         url = http_req.get("requestUrl", "")
         status = http_req.get("status", "")
         latency = http_req.get("latency", "")
-        from urllib.parse import urlparse
 
         try:
             parsed = urlparse(url)

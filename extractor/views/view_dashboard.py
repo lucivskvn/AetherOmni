@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import datetime
 import logging
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Final, TypedDict, cast
@@ -204,7 +205,6 @@ def _filter_dashboard_docs(docs: list[Any], query: str) -> list[Any]:
 
 
 def _sort_dashboard_docs(docs: list[Any], sort_by: str) -> list[Any]:
-    import datetime
 
     allowed_sorts = {
         "name": "title",

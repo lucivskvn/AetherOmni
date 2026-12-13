@@ -184,7 +184,7 @@ class ActorIdentityFallbackTestCase(TestCase):
     def test_enqueue_memory_empty_actor_skips_production(self, mock_enqueue):
         from extractor.rag.rag_memory import enqueue_user_preference_memory
 
-        enqueue_user_preference_memory(self._user(), "", "I prefer concise answers")
+        enqueue_user_preference_memory(self._user(), "I prefer concise answers", "")
         mock_enqueue.assert_not_called()
 
     @override_settings(SURREALDB_OFFLINE=False)
@@ -192,7 +192,7 @@ class ActorIdentityFallbackTestCase(TestCase):
     def test_enqueue_memory_actor_id_used_verbatim(self, mock_enqueue):
         from extractor.rag.rag_memory import enqueue_user_preference_memory
 
-        enqueue_user_preference_memory(self._user(), "supabase-uuid-1", "I prefer concise answers")
+        enqueue_user_preference_memory(self._user(), "I prefer concise answers", "supabase-uuid-1")
         mock_enqueue.assert_called_once()
         self.assertEqual(mock_enqueue.call_args.args[1]["user_id"], "supabase-uuid-1")
 
@@ -201,6 +201,6 @@ class ActorIdentityFallbackTestCase(TestCase):
     def test_enqueue_memory_uses_pk_offline(self, mock_enqueue):
         from extractor.rag.rag_memory import enqueue_user_preference_memory
 
-        enqueue_user_preference_memory(self._user(), None, "I prefer concise answers")
+        enqueue_user_preference_memory(self._user(), "I prefer concise answers", None)
         mock_enqueue.assert_called_once()
         self.assertEqual(mock_enqueue.call_args.args[1]["user_id"], "5")

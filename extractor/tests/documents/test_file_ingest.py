@@ -379,3 +379,152 @@ class ContentAddressingTestCase(TestCase):
             self.assertEqual(file_hash, expected_hash)
         finally:
             os.unlink(temp_path)
+
+
+class OptionalParserPathsTestCase(TestCase):
+    """Exercise the optional ``parsers`` extra paths via ``sys.modules`` stubs.
+
+    ``openpyxl``/``fitz``/``pypdf`` are absent from every environment; the
+    stubs in ``_parser_stubs.py`` let the iteration, budget, and fallback
+    logic run without the real libraries.
+    """
+
+    def _write_temp(self, suffix: str, payload: bytes = b"stub") -> str:
+        with tempfile.NamedTemporaryFile(mode="wb", delete=False, suffix=suffix) as f:
+            f.write(payload)
+            return f.name
+
+    def _write_zip(self) -> str:
+        """Minimal valid XLSX-shaped zip that passes ``_validate_xlsx_archive``."""
+        path = self._write_temp(".xlsx")
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr("xl/workbook.xml", b"<workbook/>")
+        return path
+
+    # -- PDF: PyMuPDF path -------------------------------------------------
+
+    def test_pdf_pymupdf_extracts_pages(self):
+        from extractor.tests.documents._parser_stubs import make_fitz_module, parser_stubs
+
+        path = self._write_temp(".pdf")
+        try:
+            fitz_stub = make_fitz_module(["Alpha page text content.", "Beta page text content."])
+            with parser_stubs(fitz=fitz_stub):
+                text, pages = convert_pdf_local_to_markdown(path)
+            self.assertEqual(pages, 2)
+            self.assertIn("## Page 1", text)
+            self.assertIn("Alpha page text content.", text)
+            self.assertIn("## Page 2", text)
+            self.assertIn("Beta page text content.", text)
+        finally:
+            os.unlink(path)
+
+    def test_pdf_pymupdf_page_budget_raises(self):
+        from extractor.tests.documents._parser_stubs import make_fitz_module, parser_stubs
+
+        path = self._write_temp(".pdf")
+        try:
+            fitz_stub = make_fitz_module(["text"] * 3)
+            with (
+                parser_stubs(fitz=fitz_stub),
+                patch.object(file_ingest, "_LOCAL_MAX_PDF_PAGES", 2),
+                self.assertRaises(ValueError),
+            ):
+                convert_pdf_local_to_markdown(path)
+        finally:
+            os.unlink(path)
+
+    def test_pdf_pypdf_byte_budget_raises(self):
+        from extractor.tests.documents._parser_stubs import make_pypdf_module, parser_stubs
+
+        path = self._write_temp(".pdf")
+        try:
+            pypdf_stub = make_pypdf_module(["x" * 200])
+            with (
+                parser_stubs(pypdf=pypdf_stub),
+                patch.object(file_ingest, "_LOCAL_MAX_MARKDOWN_BYTES", 100),
+                self.assertRaises(ValueError),
+            ):
+                file_ingest._extract_pdf_pypdf(path)
+        finally:
+            os.unlink(path)
+
+    def test_pdf_pymupdf_failure_falls_back_to_pypdf(self):
+        from extractor.tests.documents._parser_stubs import make_fitz_module, make_pypdf_module, parser_stubs
+
+        path = self._write_temp(".pdf")
+        try:
+            fitz_stub = make_fitz_module(RuntimeError("no fitz build"))
+            pypdf_stub = make_pypdf_module(["Fallback parser text content."])
+            with parser_stubs(fitz=fitz_stub, pypdf=pypdf_stub):
+                text, pages = convert_pdf_local_to_markdown(path)
+            self.assertEqual(pages, 1)
+            self.assertIn("Fallback parser text content.", text)
+        finally:
+            os.unlink(path)
+
+    def test_pdf_both_extractors_fail_returns_empty(self):
+        from extractor.tests.documents._parser_stubs import make_fitz_module, make_pypdf_module, parser_stubs
+
+        path = self._write_temp(".pdf")
+        try:
+            fitz_stub = make_fitz_module(ImportError("no fitz"))
+            pypdf_stub = make_pypdf_module(RuntimeError("no pypdf"))
+            with parser_stubs(fitz=fitz_stub, pypdf=pypdf_stub):
+                text, pages = convert_pdf_local_to_markdown(path)
+            self.assertEqual((text, pages), ("", 0))
+        finally:
+            os.unlink(path)
+
+    def test_pdf_valueerror_propagates_without_fallback(self):
+        from extractor.tests.documents._parser_stubs import make_fitz_module, make_pypdf_module, parser_stubs
+
+        path = self._write_temp(".pdf")
+        try:
+            fitz_stub = make_fitz_module(ValueError("corrupt pdf"))
+            pypdf_stub = make_pypdf_module(["would succeed if reached"])  # must not be consulted
+            with parser_stubs(fitz=fitz_stub, pypdf=pypdf_stub), self.assertRaises(ValueError):
+                convert_pdf_local_to_markdown(path)
+        finally:
+            os.unlink(path)
+
+    # -- Excel: openpyxl path ------------------------------------------------
+
+    def test_excel_openpyxl_extracts_sheets(self):
+        from extractor.tests.documents._parser_stubs import make_openpyxl_module, parser_stubs
+
+        path = self._write_zip()
+        try:
+            sheets = {"Data": [("Name", "Value"), ("alpha", "1"), ("beta", "2")]}
+            with parser_stubs(openpyxl=make_openpyxl_module(sheets)):
+                text = convert_excel_local_to_markdown(path)
+            self.assertIn("### Sheet: Data", text)
+            self.assertIn("| Name | Value |", text)
+            self.assertIn("| alpha | 1 |", text)
+        finally:
+            os.unlink(path)
+
+    def test_excel_openpyxl_failure_falls_back_to_zipxml(self):
+        from extractor.tests.documents._parser_stubs import make_openpyxl_module, parser_stubs
+
+        path = self._write_zip()
+        try:
+            broken = make_openpyxl_module({})
+            broken.load_workbook = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("corrupt xlsx"))
+            with parser_stubs(openpyxl=broken):
+                text = convert_excel_local_to_markdown(path)
+            # Plain zip carries no xl/ worksheets, so the XML fallback also
+            # declines and the placeholder string surfaces.
+            self.assertEqual(text, "*Empty or Unreadable Excel Document*")
+        finally:
+            os.unlink(path)
+
+    def test_excel_openpyxl_empty_workbook_returns_none(self):
+        from extractor.tests.documents._parser_stubs import make_openpyxl_module, parser_stubs
+
+        path = self._write_zip()
+        try:
+            with parser_stubs(openpyxl=make_openpyxl_module({})):
+                self.assertIsNone(file_ingest._parse_excel_openpyxl(path))
+        finally:
+            os.unlink(path)

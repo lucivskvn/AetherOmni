@@ -211,6 +211,7 @@ def build_users_map(user_ids: Iterable[Any], fallback_user: Any = None) -> dict[
 
 
 def get_offline_surreal_doc(doc_uuid: str | None) -> SourceDocument | None:
+    """Look up the offline ORM row by uuid; ``None`` on missing or malformed ids."""
     from extractor.models import SourceDocument
 
     try:
@@ -228,6 +229,12 @@ def _coerce_retry_count(value: Any) -> int:
 
 
 def build_synthetic_surreal_doc(raw_doc: DocumentRecord, users_map: dict[str, Any] | None = None) -> DocumentView:
+    """Project a ``DocumentRecord`` into a ``DocumentView``.
+
+    Missing/corrupt timestamps surface as the epoch sentinel (not "now") so
+    they cannot be misattributed to the current budget month; ``users_map``
+    enriches ``uploaded_by`` when provided.
+    """
     doc_uuid = raw_doc.get("doc_uuid") or raw_doc.get("id")
     uid = raw_doc.get("uploaded_by_id")
     page_count = raw_doc.get("page_count")
@@ -309,6 +316,11 @@ def doc_owner_id(doc: DocumentLike) -> str | None:
 def wrap_surreal_doc(
     raw_doc: DocumentRecord | None, users_map: dict[str, Any] | None = None
 ) -> SourceDocument | DocumentView | None:
+    """Return the document in display shape: ORM row offline, synthetic view online.
+
+    ``None`` for empty input; offline mode prefers the live ORM row when the
+    uuid resolves, falling back to the synthetic projection otherwise.
+    """
     if not raw_doc:
         return None
 

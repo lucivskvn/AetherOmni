@@ -24,6 +24,10 @@ which lives in ``tasks_core.py``. ``tasks_core`` imports the stage entry
 points from this module directly; the package ``__init__`` barrel exports
 only the four ``tasks_core.__all__`` names, so patch targets are
 ``extractor.tasks.tasks_pipeline.<name>`` or the defining module.
+
+Error contract: raises contract/backend failures routed to the task failure
+handler; per-chunk and optional-enrichment failures degrade to raw text or
+skip rather than aborting the document.
 """
 
 from __future__ import annotations

@@ -33,6 +33,10 @@ The task_handlers.TASK_REGISTRY maps task_name → function.
 This module holds the orchestration bodies; ``extractor.tasks`` re-exports the
 surface so existing ``extractor.tasks.*`` imports and ``mock.patch`` targets
 keep resolving.
+
+Error contract: raises contract/backend failures that route to the task
+failure handler; per-document degrade paths (missing rows, cancelled work)
+return sentinel outcomes instead of raising.
 """
 
 from __future__ import annotations
@@ -41,6 +45,7 @@ import logging
 import os
 import tempfile
 import traceback
+import urllib.parse
 from collections.abc import Callable
 from dataclasses import asdict
 from decimal import Decimal
@@ -237,9 +242,7 @@ def _as_doc_dict(doc: DocumentLike) -> DocumentRecord:
         return cast(DocumentRecord, doc)
     if isinstance(doc, DocumentView):
         return cast(DocumentRecord, asdict(doc))
-    from extractor.surreal_db import model_to_dict
-
-    return model_to_dict(doc)
+    return surreal_db.model_to_dict(doc)
 
 
 def _resolve_offline_source_doc(doc_or_id: Any):
@@ -251,10 +254,8 @@ def _resolve_offline_source_doc(doc_or_id: Any):
         doc_id = doc_or_id.get("doc_uuid") or doc_or_id.get("id")
     else:
         doc_id = doc_or_id
-    from extractor.surreal import surreal_documents
-
     try:
-        lookup = surreal_documents.offline_document_lookup_kwargs(getattr(doc_id, "id", doc_id))
+        lookup = surreal_db.offline_document_lookup_kwargs(getattr(doc_id, "id", doc_id))
         return SourceDocument.objects.get(**lookup)
     except SourceDocument.DoesNotExist, TypeError, ValueError:
         raise ValueError(f"Document {doc_id} not found in SQLite")
@@ -298,7 +299,6 @@ def _get_working_path_offline(doc_or_id: Any, download: bool) -> str:
 
 
 def _get_working_path_surreal(doc_or_id: Any, download: bool) -> str:
-    import urllib.parse
 
     from extractor.gcp.gcs import get_gcs_bucket
 
@@ -359,10 +359,9 @@ def _get_doc_info_stage1(document_id):
 
     if is_offline():
         from extractor.models import SourceDocument
-        from extractor.surreal import surreal_documents
 
         try:
-            doc = SourceDocument.objects.get(**surreal_documents.offline_document_lookup_kwargs(document_id))
+            doc = SourceDocument.objects.get(**surreal_db.offline_document_lookup_kwargs(document_id))
         except SourceDocument.DoesNotExist, TypeError, ValueError:
             logger.exception("[Worker] Document ID/UUID %s not found in SQLite", document_id)
             raise
@@ -432,8 +431,6 @@ def _acquire_stage1_raw_markdown(
 ) -> Stage1Result:
     """Helper to route document through cached, local, or multimodal OCR extraction."""
 
-    from extractor import surreal_db
-
     cached_result = _get_existing_or_cached_markdown(doc, file_hash, doc_id_display, working_path, lower_name)
     if cached_result:
         return cached_result
@@ -496,7 +493,6 @@ def _save_stage1_offline(document_id, fallback_doc, stage1_result):
     from django.db.models import F
 
     from extractor.models import SourceDocument
-    from extractor.surreal import surreal_documents
 
     raw_markdown = stage1_result.raw_markdown
     doc_type_detected = stage1_result.doc_type
@@ -505,7 +501,7 @@ def _save_stage1_offline(document_id, fallback_doc, stage1_result):
     input_tokens = stage1_result.input_tokens
     output_tokens = stage1_result.output_tokens
     try:
-        lookup = surreal_documents.offline_document_lookup_kwargs(document_id)
+        lookup = surreal_db.offline_document_lookup_kwargs(document_id)
     except ValueError:
         return fallback_doc, False
 
@@ -528,7 +524,7 @@ def _save_stage1_offline(document_id, fallback_doc, stage1_result):
             return fallback_doc, False
         return SourceDocument.objects.get(**lookup), True
 
-    return surreal_documents.retry_sqlite_lock(conditional_update)
+    return surreal_db.retry_sqlite_lock(conditional_update)
 
 
 def _run_extraction_stage(working_path: str, document_id: str | int) -> Any:

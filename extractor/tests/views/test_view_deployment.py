@@ -111,8 +111,8 @@ class DeploymentControllerViewTestCase(TestCase):
         self.assertEqual(response.context["web_min"], 1)
         self.assertEqual(response.context["web_max"], 5)
         self.assertEqual(response.context["current_mode"], "on-demand")
-        self.assertTrue(any("Could not load worker config from GCP" in message for message in log_capture.output))
-        self.assertTrue(any("Could not load web config from GCP" in message for message in log_capture.output))
+        self.assertTrue(any("Could not load korda-worker config from GCP" in message for message in log_capture.output))
+        self.assertTrue(any("Could not load korda-web config from GCP" in message for message in log_capture.output))
 
     def test_post_hibernate(self):
         response = self.client.post(reverse("deployment_controller"), {"mode": "hibernate"})

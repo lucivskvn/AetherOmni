@@ -61,12 +61,11 @@ def _resolve_local_doc_obj(doc_uuid):
 
     if is_offline():
         from extractor.models import SourceDocument
-        from extractor.surreal.surreal_documents import offline_document_lookup_kwargs
 
         if not doc_uuid:
             return None
         try:
-            return SourceDocument.objects.get(**offline_document_lookup_kwargs(doc_uuid))
+            return SourceDocument.objects.get(**surreal_db.offline_document_lookup_kwargs(doc_uuid))
         except (ValueError, TypeError, SourceDocument.DoesNotExist) as lookup_err:
             logger.debug("[Cron] Could not resolve doc_uuid %s: %s", doc_uuid, lookup_err)
     return None
@@ -155,8 +154,6 @@ def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:
     Purges expired SurrealDB RAG cache entries.
     Writes audit entries for each purged document.
     """
-
-    from extractor import surreal_db
 
     logger.info("[Cron] Starting reference-counted expired document cleanup...")
     now = timezone.now()
@@ -459,7 +456,6 @@ def store_user_memory_task(payload: TaskPayload) -> None:
     if not user_id or not raw_text:
         return
 
-    from extractor import surreal_db
     from extractor.llm.llm_gateway import resolve_model_name
     from extractor.llm.llm_stages import (
         execute_generate_content_with_fallback,

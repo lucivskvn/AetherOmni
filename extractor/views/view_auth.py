@@ -21,11 +21,13 @@ from __future__ import annotations
 
 import json
 import logging
+import urllib.parse
 from dataclasses import dataclass
 from typing import Any
 
 from django.conf import settings
 from django.contrib import messages
+from django.contrib.auth.views import LoginView
 from django.core.exceptions import ValidationError
 from django.core.validators import EmailValidator
 from django.http import HttpRequest, HttpResponse, JsonResponse
@@ -138,7 +140,6 @@ def _call_supabase_auth_endpoint(
     failure_prefix: str,
 ) -> tuple[bool, str | None]:
     """POST a CAPTCHA-protected Supabase Auth request and normalize its errors."""
-    import urllib.parse
 
     import httpx
 
@@ -357,6 +358,16 @@ def _fetch_supabase_user_info(supabase_url: str, supabase_key: str, access_token
     except httpx.RequestError as exc:
         logger.warning("[Auth] Session exchange transport failure: %s", exc)
         return None, JsonResponse({"error": AUTHENTICATION_SERVICE_UNAVAILABLE_MESSAGE}, status=503)
+
+
+class KordaLoginView(LoginView):
+    """Stock ``LoginView`` plus the per-IP throttle sibling anonymous auth endpoints use."""
+
+    def post(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
+        if _auth_post_rate_limited(request, "login"):
+            messages.error(request, "Too many attempts. Please wait a minute and try again.")
+            return self.render_to_response(self.get_context_data())
+        return super().post(request, *args, **kwargs)
 
 
 @method_decorator(csrf_protect, name="dispatch")

@@ -65,6 +65,7 @@ _EXPORTS: dict[str, str] = {
         "view_admin": ("SaveSettingsView",),
         "view_audit": ("AuditLogListView",),
         "view_auth": (
+            "KordaLoginView",
             "SupabaseSessionExchangeView",
             "forgot_password_view",
             "register_view",
@@ -153,6 +154,7 @@ __all__ = [
     "ExportSftJsonlView",
     "ExportSqliteView",
     "ExportZipView",
+    "KordaLoginView",
     "MarkdownCompileAPIView",
     "QuizExportMarkdownView",
     "QuizGenerateAPIView",

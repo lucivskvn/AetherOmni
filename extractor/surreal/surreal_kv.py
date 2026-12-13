@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -62,7 +62,6 @@ def kv_cache_get(key: str) -> Any | None:
 
 def kv_cache_set(key: str, value: Any, *, ttl_seconds: int | None = None) -> None:
     """Store a value in the KV cache with optional TTL."""
-    from datetime import timedelta
 
     from extractor import surreal_db
 
@@ -112,7 +111,6 @@ def kv_cache_add(key: str, value: Any, *, ttl_seconds: int | None = None) -> boo
     cache_key index makes the check-and-set atomic). Expired rows are reclaimed
     first so a crashed lock holder cannot block the key until the hourly purge.
     """
-    from datetime import timedelta
 
     from extractor import surreal_db
 

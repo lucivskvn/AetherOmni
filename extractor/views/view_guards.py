@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import socket
 from typing import Any
 from urllib.parse import urlparse
 
@@ -147,7 +148,6 @@ def safe_metadata_source_link(value: object) -> str:
     # targets so LLM-influenced metadata cannot render internal-service links.
     # inet_aton normalization catches shorthand forms browsers still resolve —
     # "127.1", "2130706433", "0x7f.1" all mean 127.0.0.1 (AUD-429).
-    import socket
 
     try:
         addr = ipaddress.ip_address(hostname.strip("[]"))

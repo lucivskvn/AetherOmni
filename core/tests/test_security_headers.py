@@ -1,7 +1,7 @@
 from django.test import SimpleTestCase, override_settings
 
 from core.middleware import build_content_security_policy
-from core.settings import is_cloudflare_access_wildcard, is_shared_service_wildcard
+from core.url_security import is_cloudflare_access_wildcard, is_shared_service_wildcard
 
 
 class ContentSecurityPolicyTests(SimpleTestCase):
