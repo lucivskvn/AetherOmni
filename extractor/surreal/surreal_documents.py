@@ -238,18 +238,24 @@ def retry_sqlite_lock(operation: Callable[[], _T]) -> _T:  # noqa: UP047  # semg
     raise RuntimeError("unreachable")
 
 
-def _resolve_offline_owner_id(value, user_model):
-    """Return value when it names an existing user PK, else None.
+_KEEP_STORED_OWNER = object()
 
-    Schema-less callers may pass non-numeric owner ids; an unguarded
-    .filter(id=value) would raise ValueError and abort the whole update.
+
+def _resolve_offline_owner_id(value, user_model):
+    """Resolve an ``uploaded_by_id`` write for the ORM update paths.
+
+    Returns the user PK when ``value`` names an existing user, ``None`` to
+    clear the owner (falsy input — ``CLEAR_FIELD`` is handled separately),
+    or ``_KEEP_STORED_OWNER`` when a truthy value cannot be resolved so the
+    caller omits the key and the stored owner survives — matching
+    ``_apply_user_update``'s keep-on-miss semantics.
     """
     if not value:
         return None
     try:
-        return value if user_model.objects.filter(id=value).exists() else None
+        return value if user_model.objects.filter(id=value).exists() else _KEEP_STORED_OWNER
     except TypeError, ValueError:
-        return None
+        return _KEEP_STORED_OWNER
 
 
 def _offline_update_values(data, user_model):
@@ -279,7 +285,7 @@ def _offline_update_values(data, user_model):
             values[key] = parse_datetime(value) if value else None
         else:
             values[key] = value
-    return values
+    return {key: val for key, val in values.items() if val is not _KEEP_STORED_OWNER}
 
 
 def _update_document_worker_offline(source_document, lookup, data, user_model, expected_task) -> DocumentRecord | None:

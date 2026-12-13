@@ -50,6 +50,23 @@ class OfflineAtomicWriteTests(TransactionTestCase):
         doc.refresh_from_db()
         self.assertEqual(doc.status, "EXTRACTING")
 
+    def test_unresolvable_owner_id_keeps_existing_owner_on_both_paths(self):
+        owner = User.objects.create_user(username="doc-owner", password="unused")
+        doc = SourceDocument.objects.create(original_filename="owned.txt", status="READY", uploaded_by=owner)
+
+        # Bulk .update() path: an unresolvable truthy owner id must omit the
+        # key (keep-on-miss) rather than clear uploaded_by to NULL.
+        result = surreal_db.update_document(str(doc.uuid), {"uploaded_by_id": 999999, "status": "READY"})
+        self.assertIsNotNone(result)
+        doc.refresh_from_db()
+        self.assertEqual(doc.uploaded_by_id, owner.id)
+
+        # Cancel-requested instance path resolves the same input to keep-old.
+        surreal_db.update_document(str(doc.uuid), {"uploaded_by_id": 999999, "cancel_requested": True})
+        doc.refresh_from_db()
+        self.assertEqual(doc.uploaded_by_id, owner.id)
+        self.assertTrue(doc.cancel_requested)
+
     def test_stage1_update_skips_cancelled_row_from_separate_connection(self):
         from extractor import tasks
 
