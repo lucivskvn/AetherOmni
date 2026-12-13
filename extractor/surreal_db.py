@@ -817,7 +817,7 @@ from extractor.surreal.surreal_documents import (  # noqa: F401
     touch_document,
     update_document,
     update_document_cas,
-    update_document_if_status,
+    update_document_lifecycle_if_status,
 )
 from extractor.surreal.surreal_exam import (  # noqa: F401
     FIELD_FSRS_DIFFICULTY,

@@ -120,7 +120,7 @@ def document_not_found_response(request: HttpRequest, *, is_ajax: bool) -> HttpR
     return error_redirect_response(request, DOCUMENT_NOT_FOUND_MSG, status=404, is_ajax=is_ajax)
 
 
-def document_row_display_fields(document: Any, currency_details: CurrencyDetails) -> dict[str, Any]:
+def document_row_display_fields(document: Any, currency_details: CurrencyDetails) -> dict[str, str]:
     """Shared display fields for document list/status rows.
 
     Keeps ``formatted_cost`` and ``created_at_local`` computation in one

@@ -26,7 +26,7 @@ class CloudTasksTestCase(TestCase):
             mock_target = MagicMock()
             document = SourceDocument.objects.create(original_filename="local-queued.txt")
             with patch(
-                "extractor.tasks.task_handlers.get_task_registry", return_value={"process_document": mock_target}
+                "extractor.tasks.task_handlers.ensure_task_registry", return_value={"process_document": mock_target}
             ):
                 cloud_tasks.enqueue("process_document", {"document_id": document.id})
 

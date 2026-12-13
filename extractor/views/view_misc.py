@@ -34,19 +34,19 @@ logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
 
 @require_http_methods(["GET", "HEAD"])
-def favicon_view(_request):
+def favicon_view(_request: HttpRequest) -> HttpResponse:
     """Serve a lightweight transparent 204 No Content for favicon.ico requests."""
     return HttpResponse(status=204, content_type="image/x-icon")
 
 
 @require_http_methods(["GET", "HEAD"])
-def healthz_view(_request):
+def healthz_view(_request: HttpRequest) -> JsonResponse:
     """Return a cheap liveness response without touching external dependencies."""
     return JsonResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
 
 
 @require_http_methods(["GET", "HEAD"])
-def release_metadata_view(_request):
+def release_metadata_view(_request: HttpRequest) -> JsonResponse:
     """Expose the release identity injected into this running Cloud Run revision."""
     return JsonResponse(
         {"release_version": resolve_release_version(), "commit_sha": resolve_commit_sha()},

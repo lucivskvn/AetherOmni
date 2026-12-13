@@ -28,14 +28,12 @@ import logging
 from typing import Any, cast
 
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 
 logger = logging.getLogger(__name__)
 
 
 def get_gcs_bucket() -> Any:
-    from django.core.exceptions import ImproperlyConfigured
-    from google.cloud import storage  # type: ignore[attr-defined]
-
     # DEBT-03 fix: never silently fall back to a hardcoded bucket name.
     # GS_BUCKET_NAME MUST be explicitly set via env var / Secret Manager.
     bucket_name = getattr(settings, "GS_BUCKET_NAME", None)
@@ -43,8 +41,7 @@ def get_gcs_bucket() -> Any:
         raise ImproperlyConfigured(
             "GS_BUCKET_NAME is not configured. Set it via environment variable or GCP Secret Manager."
         )
-    client = storage.Client()
-    return client.bucket(bucket_name)
+    return get_storage_client().bucket(bucket_name)
 
 
 _STORAGE_CLIENT_CACHE: dict[str, Any] = {}

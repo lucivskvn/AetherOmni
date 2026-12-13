@@ -23,7 +23,7 @@ import json
 from typing import Any
 
 from django.core.serializers.json import DjangoJSONEncoder
-from django.http import JsonResponse
+from django.http import HttpRequest, JsonResponse
 
 from extractor.json_security import loads_json_within_budget
 from extractor.utils import ISO_8601_FORMAT, parse_datetime  # noqa: F401
@@ -48,7 +48,7 @@ ERR_BUDGET_EXCEEDED = "Monthly spend budget exceeded."
 MAX_JSON_BODY_BYTES = 1024 * 1024
 
 
-def parse_json_dict_body(request) -> tuple[dict | None, JsonResponse | None]:
+def parse_json_dict_body(request: HttpRequest) -> tuple[dict[str, Any] | None, JsonResponse | None]:
 
     content_length = request.META.get("CONTENT_LENGTH", "")
     if content_length.isdigit() and int(content_length) > MAX_JSON_BODY_BYTES:

@@ -255,10 +255,10 @@ def run_refinement_stage(raw_markdown: str, doc_uuid: str) -> DocumentRecord:
 
     parsed_meta = parse_yaml_metadata(
         stage2_result.yaml_metadata,
-        doc.get("title", ""),
-        doc.get("author", ""),
-        doc.get("language", ""),
-        doc.get("document_type", ""),
+        default_title=doc.get("title", ""),
+        default_author=doc.get("author", ""),
+        default_lang=doc.get("language", ""),
+        default_doc_type=doc.get("document_type", ""),
     )
 
     return _persist_stage2_results(doc, doc_uuid, parsed_meta, stage2_result)

@@ -96,40 +96,45 @@ class SanitizeYamlBlockTests(SimpleTestCase):
 
 class ParseYamlMetadataTests(SimpleTestCase):
     def _defaults(self):
-        return ("DefTitle", "DefAuthor", "en", "PDF")
+        return {
+            "default_title": "DefTitle",
+            "default_author": "DefAuthor",
+            "default_lang": "en",
+            "default_doc_type": "PDF",
+        }
 
     def test_empty_block_returns_defaults(self):
-        parsed = tp.parse_yaml_metadata("", *self._defaults())
+        parsed = tp.parse_yaml_metadata("", **self._defaults())
         self.assertEqual(parsed["title"], "DefTitle")
         self.assertIsNone(parsed["isbn"])
 
     def test_valid_yaml_parsed(self):
-        parsed = tp.parse_yaml_metadata("title: Real Title\nauthor: Someone\n", *self._defaults())
+        parsed = tp.parse_yaml_metadata("title: Real Title\nauthor: Someone\n", **self._defaults())
         self.assertEqual(parsed["title"], "Real Title")
         self.assertEqual(parsed["author"], "Someone")
 
     def test_keys_normalized_lowercase(self):
-        parsed = tp.parse_yaml_metadata("TITLE: Upper Key\n", *self._defaults())
+        parsed = tp.parse_yaml_metadata("TITLE: Upper Key\n", **self._defaults())
         self.assertEqual(parsed["title"], "Upper Key")
 
     def test_sentinel_values_fall_back_to_defaults(self):
-        parsed = tp.parse_yaml_metadata("title: unknown\nauthor: N/A\n", *self._defaults())
+        parsed = tp.parse_yaml_metadata("title: unknown\nauthor: N/A\n", **self._defaults())
         self.assertEqual(parsed["title"], "DefTitle")
         self.assertEqual(parsed["author"], "DefAuthor")
 
     def test_non_dict_yaml_falls_back(self):
-        parsed = tp.parse_yaml_metadata("- just\n- a\n- list\n", *self._defaults())
+        parsed = tp.parse_yaml_metadata("- just\n- a\n- list\n", **self._defaults())
         self.assertEqual(parsed["title"], "DefTitle")
 
     def test_unparseable_yaml_falls_back_after_sanitize(self):
         # Tab-indented block scalar is a YAML scanner error that the
         # sanitizer cannot repair, so both attempts fail -> defaults.
-        parsed = tp.parse_yaml_metadata("title: ok\n\t- bad indent\n", *self._defaults())
+        parsed = tp.parse_yaml_metadata("title: ok\n\t- bad indent\n", **self._defaults())
         self.assertEqual(parsed["title"], "DefTitle")
 
     def test_optional_fields_extracted(self):
         raw = "isbn: 978-3-16\nlicense_type: CC-BY\ndoi: 10.1/x\n"
-        parsed = tp.parse_yaml_metadata(raw, *self._defaults())
+        parsed = tp.parse_yaml_metadata(raw, **self._defaults())
         self.assertEqual(parsed["isbn"], "978-3-16")
         self.assertEqual(parsed["license_type"], "CC-BY")
         self.assertEqual(parsed["doi"], "10.1/x")

@@ -114,20 +114,27 @@ def enqueue(task_name: str, payload: TaskPayload, *, countdown: int = 0) -> None
 
 
 def enqueue_document_task(
-    task_name: str, doc: DocumentRecord | SourceDocument | DocumentView, doc_uuid: str, *, countdown: int = 0
+    task_name: str,
+    *,
+    offline_doc: DocumentRecord | SourceDocument | DocumentView,
+    surreal_uuid: str,
+    countdown: int = 0,
 ) -> None:
     """Enqueue a document pipeline task with the backend-appropriate payload key.
 
-    Offline mode keys deliveries by the Django row id (``doc["id"]`` on a
-    ``DocumentRecord`` or ``doc.id`` on a ``SourceDocument``/``DocumentView``);
-    SurrealDB mode keys them by document uuid. Centralizing the branch keeps
-    the offline flag out of view/task call sites.
+    Exactly one argument is authoritative per backend: offline mode keys
+    deliveries by the Django row id (``offline_doc["id"]`` on a
+    ``DocumentRecord`` or ``offline_doc.id`` on a ``SourceDocument``/
+    ``DocumentView``); SurrealDB mode keys them by ``surreal_uuid``. Callers
+    pass both because the active backend is a runtime setting; the unused
+    argument is ignored. Centralizing the branch keeps the offline flag out
+    of view/task call sites.
     """
     if is_offline():
-        doc_id = doc.get("id") if isinstance(doc, dict) else getattr(doc, "id", None)
+        doc_id = offline_doc.get("id") if isinstance(offline_doc, dict) else getattr(offline_doc, "id", None)
         payload: TaskPayload = {"document_id": doc_id} if doc_id is not None else {}
     else:
-        payload = {"document_uuid": str(doc_uuid)}
+        payload = {"document_uuid": str(surreal_uuid)}
     if countdown:
         enqueue(task_name, payload, countdown=countdown)
     else:
@@ -143,9 +150,9 @@ def _enqueue_local(task_name: str, payload: TaskPayload) -> None:
         payload.setdefault(CLOUD_TASK_NAME, f"local-{uuid.uuid4().hex}")
         _persist_document_task(task_name, payload)
 
-    from extractor.tasks.task_handlers import get_task_registry
+    from extractor.tasks.task_handlers import ensure_task_registry
 
-    task_registry = get_task_registry()
+    task_registry = ensure_task_registry()
 
     def _run() -> None:
 
@@ -311,7 +318,7 @@ def cancel_document_task(doc_uuid: str, document: Mapping[str, Any] | None = Non
     # caller's snapshot and this write, do not flap a COMPLETED document back
     # to FAILED. The queued-task cleanup below still runs so a stranded
     # Cloud Tasks entry cannot resurrect the document.
-    updated = surreal_db.update_document_if_status(
+    updated = surreal_db.update_document_lifecycle_if_status(
         doc_uuid,
         {"status": DocumentStatus.FAILED, CANCEL_REQUESTED: True, "error_message": "Processing stopped by user."},
         allowed_statuses=IN_FLIGHT_STATUSES,
@@ -341,18 +348,18 @@ def abort_inflight_document(
     document: Mapping[str, Any] | None = None,
     *,
     owner_id: str | None = None,
-    db: Any | None = None,
+    store: Any | None = None,
 ) -> None:
     """Cancel queued work for an in-flight document and broadcast FAILED.
 
-    ``db`` is the surreal_db module (or test double) used for the fresh
+    ``store`` is the surreal_db module (or test double) used for the fresh
     document fetch; it defaults to the real facade for production callers.
     """
     from extractor import surreal_db
     from extractor.models import DocumentStatus
     from extractor.utils import broadcast_status_change
 
-    store = db if db is not None else surreal_db
+    store = surreal_db if store is None else store
     raw_document = store.get_document(doc_uuid) or dict(document or {})
     cancelled = cancel_document_task(doc_uuid, raw_document)
     cancelled_status = cancelled.get("status")

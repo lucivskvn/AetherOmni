@@ -115,13 +115,15 @@ def _register():
                 )
 
 
-def get_task_registry() -> dict[str, Callable[[TaskPayload], object]]:
+def ensure_task_registry() -> dict[str, Callable[[TaskPayload], object]]:
     """Return the populated task registry, lazily registering handlers on first call.
 
-    Despite the ``get`` prefix this mutates module state (populates
-    ``_TASK_REGISTRY`` once, guarded by ``_REGISTRY_LOCK``). ``TASK_REGISTRY``
-    is a public alias of the same dict kept for ``mock.patch.dict`` targets;
-    prefer this accessor so registration is guaranteed.
+    Despite the noun-first name this mutates module state (populates
+    ``_TASK_REGISTRY`` once, guarded by ``_REGISTRY_LOCK``) — callers must
+    invoke it before dispatch rather than reading ``TASK_REGISTRY`` directly.
+    ``TASK_REGISTRY`` is a public alias of the same dict kept strictly as a
+    ``mock.patch.dict`` target; prefer this accessor so registration is
+    guaranteed.
     """
     _register()
     return _TASK_REGISTRY
@@ -261,7 +263,7 @@ class CloudTaskHandlerView(View):
     http_method_names = ["post"]
 
     def post(self, request: HttpRequest, task_name: str) -> HttpResponse:
-        # Registry is lazily populated by get_task_registry() below.
+        # Registry is lazily populated by ensure_task_registry() below.
 
         # ── Security checks (production only) ─────────────────────────────
         worker_url = getattr(settings, "WORKER_URL", "").rstrip("/")
@@ -289,7 +291,7 @@ class CloudTaskHandlerView(View):
             )
 
         # ── Dispatch ──────────────────────────────────────────────────────
-        handler = get_task_registry().get(task_name)
+        handler = ensure_task_registry().get(task_name)
         if handler is None:
             # SEC-LOG: Sanitize task_name before logging to prevent log injection
             # via crafted newline or control characters in the URL path segment.

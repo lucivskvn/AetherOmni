@@ -72,7 +72,7 @@ web_max_instances = config.get_int("web_max_instances") or 5
 worker_min_instances = config.get_int("worker_min_instances") or 0
 worker_max_instances = config.get_int("worker_max_instances") or 5
 
-# Explicit GCP Provider passing resolved project and region dynamically
+# Pin invokes to the configured project/region rather than ambient credentials
 gcp_provider = gcp.Provider("gcp-provider", project=project, region=provider_region)
 project_info = gcp.organizations.get_project(project_id=project, opts=pulumi.InvokeOptions(provider=gcp_provider))
 

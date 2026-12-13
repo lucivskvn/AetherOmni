@@ -226,7 +226,7 @@ def get_exam_items_with_anchor_map(
     """
     items = get_exam_items_by_ids(owner_id, item_ids)
     anchor_ids = list({aid for item in items for aid in (item.get("anchor_ids") or []) if aid})
-    return items, get_anchors_by_ids(anchor_ids, owner_id)
+    return items, get_anchors_by_ids(owner_id, anchor_ids)
 
 
 def _apply_offline_fsrs(
@@ -442,7 +442,7 @@ def attempt_session_exists(*, session_id: str, item_id: str, owner_id: str) -> b
     return bool(surreal_db.last_non_null_result(res))
 
 
-def _offline_get_anchors_by_ids(anchor_ids: list[str], owner_id: str) -> dict[str, AnchorRecord]:
+def _offline_get_anchors_by_ids(owner_id: str, anchor_ids: list[str]) -> dict[str, AnchorRecord]:
 
     anchors_map: dict[str, AnchorRecord] = {}
     for aid in anchor_ids:
@@ -461,14 +461,14 @@ def _offline_get_anchors_by_ids(anchor_ids: list[str], owner_id: str) -> dict[st
     return anchors_map
 
 
-def get_anchors_by_ids(anchor_ids: list[str], owner_id: str) -> dict[str, AnchorRecord]:
+def get_anchors_by_ids(owner_id: str, anchor_ids: list[str]) -> dict[str, AnchorRecord]:
     """Fetch anchor evidence records enriched with parent source GCS/Tombstone metadata."""
     from extractor import surreal_db
 
     if not anchor_ids:
         return {}
     if is_offline():
-        return _offline_get_anchors_by_ids(anchor_ids, owner_id)
+        return _offline_get_anchors_by_ids(owner_id, anchor_ids)
     sql = "SELECT * FROM anchor WHERE owner_id = $owner_id AND anchor_id INSIDE $anchor_ids;"
     rows = surreal_db.first_result(surreal_db.run(sql, {"owner_id": str(owner_id), "anchor_ids": list(anchor_ids)}))
     anchors_map: dict[str, AnchorRecord] = {

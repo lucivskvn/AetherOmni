@@ -18,10 +18,9 @@
 """Parsing helpers for the document pipeline: page counting, OCR KV-cache
 reads, YAML metadata extraction, and stage-2 markdown chunk sizing.
 
-Stage-1 support module for ``tasks_core.py``; the package ``__init__``
-facade re-exports these helpers so existing ``extractor.tasks.X``
-references (including ``sanitize_yaml_block`` used by view_documents and
-tests) keep working.
+Stage-1 support module for ``tasks_core.py``; consumers import these
+helpers from this module directly — the package ``__init__`` barrel only
+re-exports the four demonstrated ``tasks_core`` entry points.
 """
 
 from __future__ import annotations
@@ -248,7 +247,7 @@ def _clean_val(val):
     return s
 
 
-def _extract_meta_dict(meta, default_title, default_author, default_lang, default_doc_type) -> dict[str, Any]:
+def _extract_meta_dict(meta, default_title, default_author, default_lang, default_doc_type) -> dict[str, str | None]:
     return {
         "title": _clean_val(meta.get("title")) or default_title,
         "author": _clean_val(meta.get("author")) or default_author,
@@ -289,11 +288,12 @@ def parse_yaml_mapping(raw: str) -> dict[str, Any] | None:
 
 def parse_yaml_metadata(
     yaml_metadata_block: str,
-    default_title: str | None,
-    default_author: str | None,
-    default_lang: str | None,
-    default_doc_type: str | None,
-) -> dict[str, Any]:
+    *,
+    default_title: str | None = None,
+    default_author: str | None = None,
+    default_lang: str | None = None,
+    default_doc_type: str | None = None,
+) -> dict[str, str | None]:
     """Parse YAML metadata block, fallback to defaults on error."""
     parsed = {
         "title": default_title,

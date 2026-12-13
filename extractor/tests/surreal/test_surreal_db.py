@@ -296,7 +296,9 @@ class SurrealDBClientTestCase(TestCase):
             {"status": "OK", "result": True},
             {"status": "OK", "result": None},
         ]
-        allowed = surreal_db.check_rate_limit_pair_atomic("export:actor", 1, "export:ip", 1, window_seconds=60)
+        allowed = surreal_db.check_rate_limit_pair_atomic(
+            key1="export:actor", max_requests1=1, key2="export:ip", max_requests2=1, window_seconds=60
+        )
         self.assertTrue(allowed)
         self.assertEqual(run.call_count, 1)
         sql, params = run.call_args.args[0], run.call_args.args[1]
@@ -312,18 +314,28 @@ class SurrealDBClientTestCase(TestCase):
     @patch("extractor.surreal_db.run")
     def test_rate_limit_pair_atomic_denies_without_partial_reserve(self, run):
         run.return_value = [{"status": "OK", "result": False}]
-        allowed = surreal_db.check_rate_limit_pair_atomic("export:actor", 1, "export:ip", 1, window_seconds=60)
+        allowed = surreal_db.check_rate_limit_pair_atomic(
+            key1="export:actor", max_requests1=1, key2="export:ip", max_requests2=1, window_seconds=60
+        )
         self.assertFalse(allowed)
 
     @override_settings(SURREALDB_OFFLINE=False)
     @patch("extractor.surreal.surreal_rate_limit.check_rate_limit_atomic", return_value=True)
     def test_rate_limit_pair_atomic_identical_keys_delegate(self, single):
-        self.assertTrue(surreal_db.check_rate_limit_pair_atomic("same", 5, "same", 2, window_seconds=60))
+        self.assertTrue(
+            surreal_db.check_rate_limit_pair_atomic(
+                key1="same", max_requests1=5, key2="same", max_requests2=2, window_seconds=60
+            )
+        )
         single.assert_called_once_with("same", 2, window_seconds=60)
 
     @override_settings(SURREALDB_OFFLINE=True)
     def test_rate_limit_pair_atomic_offline_allows(self):
-        self.assertTrue(surreal_db.check_rate_limit_pair_atomic("a", 1, "b", 1, window_seconds=60))
+        self.assertTrue(
+            surreal_db.check_rate_limit_pair_atomic(
+                key1="a", max_requests1=1, key2="b", max_requests2=1, window_seconds=60
+            )
+        )
 
     @override_settings(SURREALDB_OFFLINE=False)
     @patch("extractor.surreal_db.run")

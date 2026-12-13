@@ -145,7 +145,7 @@ class DocumentPurgeAllView(LoginRequiredMixin, UserPassesTestMixin, View):
 def _enqueue_restarted_document(doc: dict, doc_uuid: str, cloud_tasks: Any, *, reembed_only: bool = False) -> None:
 
     task_name = REEMBED_DOCUMENT_TASK if reembed_only else PROCESS_DOCUMENT_TASK
-    cloud_tasks.enqueue_document_task(task_name, doc, doc_uuid)
+    cloud_tasks.enqueue_document_task(task_name, offline_doc=doc, surreal_uuid=doc_uuid)
     broadcast_status_change(doc_uuid, DocumentStatus.PENDING, owner_id=doc.get("uploaded_by_id"))
 
 
@@ -232,7 +232,7 @@ def _abort_inflight_processing(doc, doc_uuid, *, document=None) -> None:
         view_common.doc_field(doc, "status"),
         owner_id=view_common.doc_owner_id(doc),
         document=document,
-        db=surreal_db,
+        store=surreal_db,
         log_prefix="[Bulk Delete]",
     )
 
@@ -365,7 +365,7 @@ class BulkDocumentActionView(LoginRequiredMixin, View):
     Handles bulk operations (Delete or Reprocess/Restart) on selected documents.
     """
 
-    def get(self, request):
+    def get(self, request: HttpRequest) -> HttpResponse:
         return redirect("dashboard")
 
     def post(self, request: HttpRequest) -> HttpResponse:

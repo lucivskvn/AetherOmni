@@ -10,6 +10,10 @@ dependencies = [
     "django-storages[google]>=1.14.6",
     "django>=6.0.8,<7",
     "google-cloud-tasks>=2.24.0",
+    # Declared directly: production imports google.api_core.exceptions and
+    # google.auth/oauth2 for tasks OIDC, GCS signing, and ID-token verify.
+    "google-api-core>=2.34.0",
+    "google-auth>=2.56.3",
     # <3 ceiling: genai.Client/types/errors surface is used across llm_transport,
     # llm_stages*, and view_quiz; cap pending 3.x compat eval (same convention
     # as surrealdb/websockets/sentry-sdk/pymupdf).

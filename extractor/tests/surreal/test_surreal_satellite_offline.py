@@ -286,8 +286,8 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
                 sha256="aaa",
             )
         )
-        self.assertIsNone(surreal_db.tombstone_source("u1:doc", "u2"))
-        tombstoned = surreal_db.tombstone_source("u1:doc", "u1")
+        self.assertIsNone(surreal_db.tombstone_source("u2", "u1:doc"))
+        tombstoned = surreal_db.tombstone_source("u1", "u1:doc")
         self.assertIsNotNone(tombstoned)
         self.assertEqual(tombstoned["gcs_status"], "purged")
         self.assertEqual(tombstoned["gcs_uri"], "")
@@ -491,9 +491,9 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
                 anchors=[{"anchor_id": "anc-1", "quote": "q", "page_num": 2}],
             )
         )
-        anchors = surreal_db.get_anchors_by_ids(["u1:doc:anc-1"], "u1")
+        anchors = surreal_db.get_anchors_by_ids("u1", ["u1:doc:anc-1"])
         self.assertIn("u1:doc:anc-1", anchors)
         self.assertEqual(anchors["u1:doc:anc-1"]["source_title"], "Source Title")
         self.assertEqual(anchors["u1:doc:anc-1"]["gcs_uri"], "gs://b/x.pdf")
         # Owner fencing: another tenant sees nothing.
-        self.assertEqual(surreal_db.get_anchors_by_ids(["u1:doc:anc-1"], "u2"), {})
+        self.assertEqual(surreal_db.get_anchors_by_ids("u2", ["u1:doc:anc-1"]), {})

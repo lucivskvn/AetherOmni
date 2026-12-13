@@ -89,7 +89,7 @@ def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict, surreal_
         doc.get("status"),
         owner_id=doc.get("uploaded_by_id"),
         document=doc,
-        db=surreal_db,
+        store=surreal_db,
         log_level=logging.DEBUG,
         log_prefix="[Cron]",
     )
@@ -254,7 +254,7 @@ def _tombstone_source_if_missing(src: dict, surreal_db, default_storage) -> bool
     except Exception as exc:
         logger.debug("[Cron] GCS existence check failed for %s: %s", gcs_uri, exc)
         return False
-    return bool(surreal_db.tombstone_source(str(src["source_id"]), str(src.get("owner_id") or "")))
+    return bool(surreal_db.tombstone_source(str(src.get("owner_id") or ""), str(src["source_id"])))
 
 
 def _reap_single_stale_doc(doc: DocumentRecord) -> bool:
@@ -324,7 +324,7 @@ def _reap_auto_retry(doc: DocumentRecord, doc_uuid: str, task_name: str, retry_c
     # after the scan clears pending_operation while status stays COMPLETED, so
     # pin the observed marker too or the write would resurrect a finished doc.
     marker_guard = [doc.get(PENDING_OPERATION) or ""]
-    claimed = surreal_db.update_document_if_status(
+    claimed = surreal_db.update_document_lifecycle_if_status(
         doc_uuid,
         {
             "status": DocumentStatus.PENDING,
@@ -343,7 +343,7 @@ def _reap_auto_retry(doc: DocumentRecord, doc_uuid: str, task_name: str, retry_c
         )
         return False
     try:
-        cloud_tasks.enqueue_document_task(task_name, doc, doc_uuid)
+        cloud_tasks.enqueue_document_task(task_name, offline_doc=doc, surreal_uuid=doc_uuid)
         try:
             broadcast_status_change(str(doc_uuid), DocumentStatus.PENDING, owner_id=doc.get("uploaded_by_id"))
         except Exception as bcast_err:
@@ -354,7 +354,7 @@ def _reap_auto_retry(doc: DocumentRecord, doc_uuid: str, task_name: str, retry_c
         logger.warning("[Reaper] Auto-retry enqueue failed for %s: %s", doc_uuid, enq_err)
         # Only roll back while the document is still the PENDING row we just wrote;
         # an unconditional write could clobber a concurrent worker transition.
-        surreal_db.update_document_if_status(
+        surreal_db.update_document_lifecycle_if_status(
             doc_uuid,
             {"retry_count": retry_count, "status": current_status},
             allowed_statuses=[DocumentStatus.PENDING],
@@ -365,7 +365,7 @@ def _reap_auto_retry(doc: DocumentRecord, doc_uuid: str, task_name: str, retry_c
 
 def _reap_mark_failed(doc: DocumentRecord, doc_uuid: str, current_status: str) -> bool:
     """Mark a stale doc FAILED after max retries and emit audit + broadcast."""
-    failed = surreal_db.update_document_if_status(
+    failed = surreal_db.update_document_lifecycle_if_status(
         doc_uuid,
         {
             "status": DocumentStatus.FAILED,

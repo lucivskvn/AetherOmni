@@ -80,7 +80,7 @@ def get_cheapest_regional_gemini_model(region: str | None = None, is_vision: boo
     # Prioritized candidate models ordered by cost efficiency (cheapest first)
     if is_vision:
         candidates = [
-            MODEL_GEMINI_FLASH,  # $0.075/1M - state of the art multimodal
+            MODEL_GEMINI_FLASH,  # $0.075/1M
             MODEL_GEMINI_FLASH_LITE,  # $0.038/1M
             "gemini-2.0-flash",
             "gemini-1.5-flash",

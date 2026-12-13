@@ -55,7 +55,7 @@ MODEL_GEMINI_FLASH_LITE = "gemini-2.5-flash-lite"
 MODEL_GEMINI_FLASH = "gemini-2.5-flash"
 MODEL_GEMINI_PRO = "gemini-2.5-pro"
 
-# Canonical video extensions live in file_ingest (re-exported above); their
+# Canonical video extensions live in file_ingest; their
 # Gemini MIME types stay here with the LLM routing that consumes them.
 VIDEO_MIME_TYPES: dict[str, str] = {
     ".mp4": "video/mp4",

@@ -74,7 +74,7 @@ class DocumentRetryView(LoginRequiredMixin, View):
         from extractor.tasks import cloud_tasks
 
         task_name = REEMBED_DOCUMENT_TASK if reembed_only else PROCESS_DOCUMENT_TASK
-        cloud_tasks.enqueue_document_task(task_name, doc_wrapped, str(doc_uuid))
+        cloud_tasks.enqueue_document_task(task_name, offline_doc=doc_wrapped, surreal_uuid=str(doc_uuid))
         view_common.record_view_audit(
             request,
             AuditAction.DOCUMENT_REQUEUED,

@@ -365,6 +365,7 @@ google-api-core==2.34.0 \
     #   google-cloud-core
     #   google-cloud-storage
     #   google-cloud-tasks
+    #   korda
 google-auth==2.56.3 \
     --hash=sha256:40e229fc901f0a305b553050e5fce562d509bee0435be053abfa91582b51b90c \
     --hash=sha256:8ec438808f813ad034535000261eed1067475d229d05bbf4216e78c3f2362e53
@@ -374,6 +375,7 @@ google-auth==2.56.3 \
     #   google-cloud-storage
     #   google-cloud-tasks
     #   google-genai
+    #   korda
 google-cloud-core==2.6.1 \
     --hash=sha256:1e044b131f2ae097b92312fa195164b0aeb6dc6a88e00231e1210516314c420c \
     --hash=sha256:2682a8a4474a32f56292fb4bca7fa7e4fb0b4af958f6abfe4bca8d195747fd45

@@ -209,7 +209,7 @@ def list_crystals_with_anchors(
 
     crystals = list_crystals_for_user(owner_id, doc_slug=doc_slug, status=status, limit=limit)
     anchor_ids = list({aid for c in crystals for aid in (c.get("anchor_ids") or []) if aid})
-    anchors_by_id = get_anchors_by_ids(anchor_ids, owner_id)
+    anchors_by_id = get_anchors_by_ids(owner_id, anchor_ids)
     result: list[CrystalRecord] = []
     for crystal in crystals:
         enriched = cast(CrystalRecord, dict(crystal))

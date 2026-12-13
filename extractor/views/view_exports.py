@@ -145,10 +145,10 @@ def _reserve_export_rate_limit(request) -> bool:
             # exhausted IP/actor key cannot burn the other key's quota.
             return bool(
                 surreal_db.check_rate_limit_pair_atomic(
-                    f"export:{user_key}",
-                    1,
-                    f"export:{ip_key}",
-                    1,
+                    key1=f"export:{user_key}",
+                    max_requests1=1,
+                    key2=f"export:{ip_key}",
+                    max_requests2=1,
                     window_seconds=60,
                 )
             )
@@ -183,10 +183,10 @@ def _reserve_export_rate_limit(request) -> bool:
             # reservation all-or-nothing instead of burning the actor slot
             # when the IP key is already exhausted.
             return surreal_db.check_rate_limit_pair_atomic(
-                f"export:{user_key}",
-                1,
-                f"export:{ip_key}",
-                1,
+                key1=f"export:{user_key}",
+                max_requests1=1,
+                key2=f"export:{ip_key}",
+                max_requests2=1,
                 window_seconds=60,
             )
         except Exception as surreal_err:

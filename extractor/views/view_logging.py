@@ -23,7 +23,8 @@ circular import, and sourcing it from the ``extractor.views`` package
 ``__init__`` barrel closes an import cycle through every view module.
 Keeping the constant here — a module that imports nothing from the views
 package — lets all view modules share one logger name acyclically.
-``extractor.views.__init__`` re-exports it for backward compatibility.
+Consumers read it via ``view_common.VIEWS_LOGGER_NAME`` or import this
+leaf directly.
 """
 
 from __future__ import annotations

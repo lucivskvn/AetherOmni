@@ -148,7 +148,7 @@ def _clone_deduplicated_doc(request, existing_doc, orig_name: str, file_hash: st
             # the pending_operation="reembed" marker, which is also what
             # fences duplicate at-least-once deliveries after completion.
             surreal_db.update_document(new_uuid, {PENDING_OPERATION: PENDING_OP_REEMBED})
-            cloud_tasks.enqueue_document_task(REEMBED_DOCUMENT_TASK, doc, new_uuid)
+            cloud_tasks.enqueue_document_task(REEMBED_DOCUMENT_TASK, offline_doc=doc, surreal_uuid=new_uuid)
         except Exception as enqueue_err:
             logger.warning("[Upload] Failed to enqueue chunk-repair re-embed for %s: %s", new_uuid, enqueue_err)
 
@@ -191,7 +191,7 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
     # CAS on FAILED: a concurrent retry/reaper/cancel between the dedup read and
     # this write must not be clobbered back to PENDING. Spend fields are left
     # untouched — zeroing them would erase already-incurred cost from budget
-    # accounting (see AUD-311). update_document_cas (not update_document_if_status)
+    # accounting (see AUD-311). update_document_cas (not update_document_lifecycle_if_status)
     # is required: the reaper whitelist drops pending_operation writes.
     doc_ref = surreal_db.update_document_cas(
         doc_uuid,
@@ -221,7 +221,7 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
     )
 
     task_name = REEMBED_DOCUMENT_TASK if pending_reembed else PROCESS_DOCUMENT_TASK
-    cloud_tasks.enqueue_document_task(task_name, doc_ref, doc_uuid)
+    cloud_tasks.enqueue_document_task(task_name, offline_doc=doc_ref, surreal_uuid=doc_uuid)
 
     # Reprocessing may change derived content; drop cached answers built on it.
     view_common.invalidate_doc_rag_caches(doc_uuid, actor_id, shared_corpus=bool(doc_ref.get("is_public")))
@@ -274,7 +274,7 @@ def _create_fresh_uploaded_doc(request, uploaded_file, file_hash: str) -> dict[s
             ip=ip,
         )
 
-        cloud_tasks.enqueue_document_task(PROCESS_DOCUMENT_TASK, doc, new_uuid)
+        cloud_tasks.enqueue_document_task(PROCESS_DOCUMENT_TASK, offline_doc=doc, surreal_uuid=new_uuid)
     except Exception:
         if doc_created:
             # Remove the Surreal record too — otherwise the reaper picks up a

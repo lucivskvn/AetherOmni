@@ -32,8 +32,9 @@ from typing import Any, TypedDict, cast
 import httpx
 
 from extractor import http_utils
+from extractor.views.view_logging import VIEWS_LOGGER_NAME
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger(VIEWS_LOGGER_NAME)
 
 
 class CurrencyDetails(TypedDict):

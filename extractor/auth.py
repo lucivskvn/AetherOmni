@@ -15,6 +15,14 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Supabase authentication leaf: Django user sync and the auth backend.
+
+Owns ``SupabaseAuthBackend``, ``sync_supabase_user``/``generate_unique_username``,
+admin-claim evaluation, CAPTCHA forwarding, and session attach. Wired through
+Django's ``AUTHENTICATION_BACKENDS`` and the auth views; flat-tier residency
+per AGENTS.md.
+"""
+
 from __future__ import annotations
 
 import hashlib

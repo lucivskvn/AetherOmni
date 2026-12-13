@@ -201,7 +201,7 @@ class TaskHandlersTestCase(TestCase):
         request.META["REMOTE_ADDR"] = "192.168.1.1"
         self.assertFalse(task_handlers._verify_source_ip(request))
 
-    @patch("extractor.tasks.task_handlers.get_task_registry")
+    @patch("extractor.tasks.task_handlers.ensure_task_registry")
     def test_post_dispatch_success(self, mock_registry_fn):
         mock_registry = mock_registry_fn.return_value
         mock_handler = MagicMock()

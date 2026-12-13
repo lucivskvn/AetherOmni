@@ -127,7 +127,7 @@ def abort_inflight_for_delete(
     owner_id: Any = None,
     *,
     document: Any = None,
-    db: Any = None,
+    store: Any = None,
     swallow_errors: bool = True,
     log_level: int = logging.WARNING,
     log_prefix: str = "[Delete]",
@@ -147,7 +147,7 @@ def abort_inflight_for_delete(
     try:
         from extractor.tasks.cloud_tasks import abort_inflight_document
 
-        abort_inflight_document(doc_uuid, document, owner_id=owner_id, db=db)
+        abort_inflight_document(doc_uuid, document, owner_id=owner_id, store=store)
     except Exception as exc:
         if not swallow_errors:
             raise

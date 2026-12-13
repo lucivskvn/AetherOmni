@@ -436,7 +436,7 @@ def update_document(doc_uuid: str, data: DocumentWritePayload) -> DocumentRecord
 
     Returns ``None`` when the document is missing or the task-identity fence
     rejects the write — the same ``None`` sentinel the guarded variants
-    ``update_document_if_status`` / ``update_document_cas`` use; callers must
+    ``update_document_lifecycle_if_status`` / ``update_document_cas`` use; callers must
     treat ``None`` as "no update". ``touch_document`` keeps its ``bool``
     heartbeat contract.
     """
@@ -542,22 +542,23 @@ def _conditional_update_document_surreal(
     return cast(DocumentRecord, rows[0]) if rows else None
 
 
-def update_document_if_status(
+def update_document_lifecycle_if_status(
     doc_uuid: str,
     data: DocumentWritePayload,
     *,
     allowed_statuses: list[str],
     allowed_pending_operations: list[str] | None = None,
 ) -> DocumentRecord | None:
-    """Conditionally update a document only while its status remains in allowed_statuses.
+    """Conditionally update lifecycle fields only while status remains in allowed_statuses.
 
-    Compare-and-swap guard for the stale-task reaper: a worker that completes or
-    fails the document between the scan snapshot and this write makes the UPDATE
-    match zero rows, so the reaper cannot overwrite a fresher terminal state.
+    Compare-and-swap guard for the reaper, cancel, and failure-write paths:
+    a worker that completes or fails the document between the caller's
+    snapshot and this write makes the UPDATE match zero rows, so a stale
+    snapshot cannot overwrite a fresher terminal state.
     ``allowed_pending_operations`` additionally pins the pending-operation
     marker observed in the scan snapshot so a cleared ``reembed`` marker cannot
-    be overwritten by a stale-snapshot write. Restricted to the reaper's narrow
-    field set; views needing a full-payload CAS must use
+    be overwritten by a stale-snapshot write. Restricted to the lifecycle
+    field set; callers needing a full-payload CAS must use
     ``surreal_db.update_document_cas`` instead.
     Returns the updated row, or None when the guard rejected the write —
     the shared ``None`` rejection sentinel used across the update family.
@@ -650,7 +651,7 @@ def update_document_cas(
     """Update a document only while its status remains in ``allowed_statuses``.
 
     General-purpose compare-and-swap for view-layer read-check-write flows:
-    unlike ``surreal_db.update_document_if_status`` (reaper field whitelist) this accepts
+    unlike ``surreal_db.update_document_lifecycle_if_status`` (reaper field whitelist) this accepts
     the full writable field set. Returns the updated row, or None when the
     status guard rejected the write (the document changed state concurrently)
     — the shared ``None`` rejection sentinel across the update family.

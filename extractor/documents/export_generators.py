@@ -197,7 +197,7 @@ def _process_zip_doc(idx: int, doc: Any, ctx: ZipExportContext):
             "doi": get_doc_field_str(doc, "doi"),
             "license_type": get_doc_field_str(doc, "license_type"),
             "page_count": _doc_page_count(doc),
-            "cost_usd": _safe_float(getattr(doc, "cost_usd", 0.0) or 0.0),
+            "cost_usd": _doc_export_cost_usd(doc),
             "hash": doc.file_hash,
             "export_path": doc_path,
         }
@@ -277,6 +277,15 @@ def _doc_export_markdown(doc: Any) -> str:
 def _doc_export_content_bytes(doc: Any) -> int:
     content = _doc_export_markdown(doc)
     return len(str(content).encode("utf-8"))
+
+
+def _doc_export_uuid(doc: Any) -> str:
+    """Document uuid across ORM/record/view shapes (``doc_uuid`` → ``uuid`` → ``id``)."""
+    return str(getattr(doc, "doc_uuid", None) or getattr(doc, "uuid", None) or doc.id)
+
+
+def _doc_export_cost_usd(doc: Any) -> float:
+    return _safe_float(getattr(doc, "cost_usd", 0.0) or 0.0)
 
 
 def _enforce_export_doc_budget(docs_list: list) -> None:
@@ -499,7 +508,7 @@ def _iter_all_doc_chunks(doc: Any, doc_uuid: str):
 
 def _collect_pairs_for_document(doc, limit: int, current_count: int) -> list[SftTrainingPair]:
     """Helper to retrieve chunks and build SFT pairs for a single document."""
-    doc_uuid = str(getattr(doc, "doc_uuid", None) or getattr(doc, "uuid", None) or doc.id)
+    doc_uuid = _doc_export_uuid(doc)
     doc_info = _SftDocInfo(
         doc_uuid=doc_uuid,
         title=getattr(doc, "title", None) or "Document",
@@ -622,7 +631,7 @@ def _init_sqlite_export_schema(cursor: Any) -> None:
 
 
 def _insert_sqlite_document(cursor: Any, doc: Any) -> str:
-    doc_uuid = str(getattr(doc, "doc_uuid", None) or getattr(doc, "uuid", None) or doc.id)
+    doc_uuid = _doc_export_uuid(doc)
     title = get_doc_field_str(doc, "title", "Untitled")
     author = get_doc_field_str(doc, "author", "Unknown")
     created_at_val = get_doc_field_str(doc, "created_at", datetime.now(UTC).isoformat())
@@ -647,7 +656,7 @@ def _insert_sqlite_document(cursor: Any, doc: Any) -> str:
             get_doc_field_str(doc, "license_type"),
             get_doc_field_str(doc, "file_hash"),
             _doc_page_count(doc),
-            _safe_float(getattr(doc, "cost_usd", 0.0) or 0.0),
+            _doc_export_cost_usd(doc),
             created_at_val,
         ),
     )
@@ -791,7 +800,7 @@ def _extract_doc_excerpt(doc: Any) -> str:
 
 
 def _build_csv_row_for_doc(doc: Any) -> list[Any]:
-    doc_uuid = str(getattr(doc, "doc_uuid", None) or getattr(doc, "uuid", None) or doc.id)
+    doc_uuid = _doc_export_uuid(doc)
     raw_row = [
         doc_uuid,
         get_doc_field_str(doc, "title", "Untitled"),
@@ -804,7 +813,7 @@ def _build_csv_row_for_doc(doc: Any) -> list[Any]:
         get_doc_field_str(doc, "license_type"),
         get_doc_field_str(doc, "file_hash"),
         _doc_page_count(doc),
-        _safe_float(getattr(doc, "cost_usd", 0.0) or 0.0),
+        _doc_export_cost_usd(doc),
         _safe_int(getattr(doc, "input_tokens", 0) or 0),
         _safe_int(getattr(doc, "output_tokens", 0) or 0),
         get_doc_field_str(doc, "created_at"),

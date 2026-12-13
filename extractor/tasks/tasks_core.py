@@ -115,7 +115,7 @@ def _fail_document(doc_uuid: str, error_message: str, details: str, log_audit: b
     # Status-guarded write: a stage may have already reached a terminal state
     # (e.g. COMPLETED) before a post-completion audit/broadcast error surfaced
     # here. Never flap a terminal document back to FAILED.
-    failed = surreal_db.update_document_if_status(
+    failed = surreal_db.update_document_lifecycle_if_status(
         doc_uuid,
         {"status": DocumentStatus.FAILED, "error_message": error_message},
         allowed_statuses=IN_FLIGHT_STATUSES,

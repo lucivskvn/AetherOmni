@@ -452,7 +452,7 @@ class DashboardReliabilityTests(TestCase):
         self.assertEqual(kwargs["allowed_pending_operations"], ["reembed"])
         payload = mock_cas.call_args[0][1]
         self.assertEqual(payload["pending_operation"], "reembed")
-        mock_enqueue.assert_called_once_with(REEMBED_DOCUMENT_TASK, doc_ref, doc_uuid)
+        mock_enqueue.assert_called_once_with(REEMBED_DOCUMENT_TASK, offline_doc=doc_ref, surreal_uuid=doc_uuid)
 
     def test_upload_retry_without_marker_runs_full_pipeline(self):
         """A FAILED doc with no re-embed marker (or a legacy row predating the
@@ -484,7 +484,7 @@ class DashboardReliabilityTests(TestCase):
         payload = mock_cas.call_args[0][1]
         self.assertEqual(payload["pending_operation"], "")
         self.assertEqual(payload["retry_count"], 2)
-        mock_enqueue.assert_called_once_with(PROCESS_DOCUMENT_TASK, doc_ref, doc_uuid)
+        mock_enqueue.assert_called_once_with(PROCESS_DOCUMENT_TASK, offline_doc=doc_ref, surreal_uuid=doc_uuid)
 
     def test_upload_retry_tolerates_none_retry_count(self):
         """Dict-shaped docs from rows predating the retry_count field can carry
@@ -515,7 +515,7 @@ class DashboardReliabilityTests(TestCase):
         self.assertEqual(result["status"], "success")
         payload = mock_cas.call_args[0][1]
         self.assertEqual(payload["retry_count"], 1)
-        mock_enqueue.assert_called_once_with(PROCESS_DOCUMENT_TASK, doc_ref, doc_uuid)
+        mock_enqueue.assert_called_once_with(PROCESS_DOCUMENT_TASK, offline_doc=doc_ref, surreal_uuid=doc_uuid)
 
     def test_upload_retry_surfaces_cas_rejection(self):
         from extractor.views.view_upload import _retry_failed_doc
@@ -892,7 +892,7 @@ class DurableDeliveryTests(SimpleTestCase):
             mock_broadcast.assert_called_once_with("doc-uuid-999", "FAILED", owner_id="owner-42")
 
     @patch("extractor.tasks.cloud_tasks.enqueue")
-    @patch("extractor.surreal_db.update_document_if_status")
+    @patch("extractor.surreal_db.update_document_lifecycle_if_status")
     def test_reaper_clears_cancel_requested_flag(self, mock_update, mock_enqueue):
         from extractor.task_state import CANCEL_REQUESTED
         from extractor.tasks.tasks_maintenance import _reap_single_stale_doc
@@ -919,7 +919,7 @@ class DurableDeliveryTests(SimpleTestCase):
             )
 
     @patch("extractor.tasks.cloud_tasks.enqueue")
-    @patch("extractor.surreal_db.update_document_if_status")
+    @patch("extractor.surreal_db.update_document_lifecycle_if_status")
     def test_reaper_skips_reenqueue_when_document_changed_state(self, mock_update, mock_enqueue):
         """CAS guard: a worker that completed the doc after the scan must not
         be overwritten with PENDING or receive a duplicate processing task."""
@@ -937,7 +937,7 @@ class DurableDeliveryTests(SimpleTestCase):
         mock_enqueue.assert_not_called()
 
     @patch("extractor.tasks.cloud_tasks.enqueue")
-    @patch("extractor.surreal_db.update_document_if_status")
+    @patch("extractor.surreal_db.update_document_lifecycle_if_status")
     def test_reaper_pins_scanned_pending_operation_marker(self, mock_update, mock_enqueue):
         """A COMPLETED doc whose reembed finished after the scan cleared its
         marker; the reaper CAS must require the live marker to still match the

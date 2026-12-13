@@ -45,9 +45,10 @@ class DistributedRateLimitAndSpendTestCase(SimpleTestCase):
             allowed = view_exports._reserve_export_rate_limit(request)
         self.assertTrue(allowed)
         mock_rl.assert_called_once()
-        args = mock_rl.call_args.args
-        self.assertEqual(len(args), 4)
-        self.assertTrue(all("export:export_ratelimit_" in key for key in (args[0], args[2])))
+        kwargs = mock_rl.call_args.kwargs
+        self.assertEqual(kwargs["max_requests1"], 1)
+        self.assertEqual(kwargs["max_requests2"], 1)
+        self.assertTrue(all("export:export_ratelimit_" in key for key in (kwargs["key1"], kwargs["key2"])))
 
     @override_settings(SURREALDB_OFFLINE=False)
     def test_get_user_total_spend_uses_aggregate_query(self):

@@ -184,8 +184,8 @@ class SurrealLiveContractTests(SimpleTestCase):
     def test_tombstone_source_owner_fencing(self) -> None:
         source_id = f"src-{uuid.uuid4().hex[:8]}"
         self._create_source(source_id, self.owner_a)
-        self.assertFalse(sdb.tombstone_source(source_id, self.owner_b))
-        self.assertTrue(sdb.tombstone_source(source_id, self.owner_a))
+        self.assertFalse(sdb.tombstone_source(self.owner_b, source_id))
+        self.assertTrue(sdb.tombstone_source(self.owner_a, source_id))
         rows = sdb.first_result(
             sdb.run("SELECT gcs_status, gcs_uri FROM source WHERE source_id = $sid;", {"sid": source_id})
         )
@@ -733,8 +733,8 @@ class SurrealLiveContractTests(SimpleTestCase):
         anchor_id = f"anc-{uuid.uuid4().hex[:8]}"
         self._create_source(source_id, self.owner_a)
         self._create_anchor(anchor_id, source_id, self.owner_a)
-        self.assertEqual(sdb.get_anchors_by_ids([anchor_id], self.owner_b), {})
-        result = sdb.get_anchors_by_ids([anchor_id], self.owner_a)
+        self.assertEqual(sdb.get_anchors_by_ids(self.owner_b, [anchor_id]), {})
+        result = sdb.get_anchors_by_ids(self.owner_a, [anchor_id])
         self.assertIn(anchor_id, result)
         self.assertEqual(result[anchor_id]["gcs_status"], "active")
 

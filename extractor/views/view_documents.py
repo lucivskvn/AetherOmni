@@ -242,7 +242,7 @@ def _finalize_document_save(request, doc_uuid, doc_wrapped) -> None:
     )
 
     # Re-embed after edit to keep SurrealDB HNSW memory in sync with editor changes
-    cloud_tasks.enqueue_document_task(REEMBED_DOCUMENT_TASK, doc_wrapped, doc_uuid)
+    cloud_tasks.enqueue_document_task(REEMBED_DOCUMENT_TASK, offline_doc=doc_wrapped, surreal_uuid=doc_uuid)
     broadcast_status_change(str(doc_uuid), DocumentStatus.PENDING, owner_id=view_common.doc_owner_id(doc_wrapped))
 
     # Audit only after the re-embed enqueue succeeds; otherwise the audit

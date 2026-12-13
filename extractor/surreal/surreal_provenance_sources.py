@@ -286,7 +286,7 @@ def upsert_source(source: SourceUpsert) -> SourceRecord:
     return cast(SourceRecord, row)
 
 
-def tombstone_source(source_id: str, owner_id: str) -> SourceRecord | None:
+def tombstone_source(owner_id: str, source_id: str) -> SourceRecord | None:
     """Mark a purged GCS asset as a Tombstone while preserving sha256 and verbatim anchors.
 
     Returns the tombstoned source row, or None when no source matches

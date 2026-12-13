@@ -48,14 +48,14 @@ if TYPE_CHECKING:
     from django.db.models import Q
 
 
-def document_visibility_q(user_id: Any):
+def document_visibility_q(user_id: Any) -> Q:
     """Django ORM ``Q`` for own + public document visibility (offline leg)."""
     from django.db.models import Q
 
     return Q(uploaded_by_id=user_id) | Q(is_public=True)
 
 
-def anonymous_document_visibility_q():
+def anonymous_document_visibility_q() -> Q:
     """Django ORM ``Q`` for the anonymous-visible corpus: public documents only."""
     from django.db.models import Q
 

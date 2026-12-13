@@ -594,7 +594,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         mock_s3.assert_not_called()
 
     @patch("extractor.tasks.cloud_tasks.enqueue")
-    @patch("extractor.surreal_db.update_document_if_status")
+    @patch("extractor.surreal_db.update_document_lifecycle_if_status")
     def test_reap_single_stale_doc_skips_cancelled_doc(self, mock_update, mock_enqueue):
         from extractor.tasks.tasks_maintenance import _reap_single_stale_doc
 
@@ -625,7 +625,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         )
 
     @patch("extractor.tasks.cloud_tasks.enqueue_document_task")
-    @patch("extractor.surreal_db.update_document_if_status")
+    @patch("extractor.surreal_db.update_document_lifecycle_if_status")
     def test_reap_single_stale_doc_treats_none_retry_count_as_zero(self, mock_update, mock_enqueue):
         """Rows predating the schema field carry retry_count=NONE; the reaper
         must coerce it to 0 instead of raising TypeError on `None < 3`."""

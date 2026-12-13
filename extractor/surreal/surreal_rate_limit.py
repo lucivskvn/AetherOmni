@@ -113,11 +113,11 @@ def check_rate_limit_atomic(key: str, max_requests: int, *, window_seconds: int)
 
 
 def check_rate_limit_pair_atomic(
+    *,
     key1: str,
     max_requests1: int,
     key2: str,
     max_requests2: int,
-    *,
     window_seconds: int,
 ) -> bool:
     """
