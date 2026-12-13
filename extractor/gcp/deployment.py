@@ -44,6 +44,9 @@ logger = logging.getLogger(__name__)
 
 GCP_TOKEN_RE = re.compile(r"^[a-z0-9][-a-z0-9_]{0,62}$")
 
+_METADATA_BASE_URL = "http://metadata.google.internal/computeMetadata/v1"
+_LOGGING_ENTRIES_URL = "https://logging.googleapis.com/v2/entries:list"
+
 
 def sanitize_gcp_token(val: str | None, default: str = "") -> str:
     """Sanitize GCP project, region, or service identifier to safe alphanumeric tokens."""
@@ -128,7 +131,7 @@ def _query_metadata_server(path):
 
     try:
         req = urllib.request.Request(
-            f"http://metadata.google.internal/computeMetadata/v1/{path}",
+            f"{_METADATA_BASE_URL}/{path}",
             headers={"Metadata-Flavor": "Google"},
         )
         with urllib.request.urlopen(req, timeout=1) as response:  # nosec B310 # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- Fixed Google metadata host; path selected by internal callers.
@@ -253,7 +256,7 @@ def get_gcp_access_token() -> str | None:
 
     try:
         req = urllib.request.Request(  # nosemgrep: python.lang.security.audit.insecure-transport.urllib.insecure-request-object.insecure-request-object -- Google metadata token endpoint requires HTTP and the Metadata-Flavor header.
-            "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
+            f"{_METADATA_BASE_URL}/instance/service-accounts/default/token",
             headers={"Metadata-Flavor": "Google"},
         )
         with urllib.request.urlopen(req, timeout=1) as response:  # nosec B310 # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- Fixed Google metadata token endpoint with a bounded timeout.
@@ -307,6 +310,13 @@ def _resolved_gcp_context(service_name: str) -> _GcpServiceContext:
     )
 
 
+def _knative_service_url(ctx: _GcpServiceContext) -> str:
+    return (
+        f"https://{ctx.region}-run.googleapis.com/apis/serving.knative.dev/v1/"
+        f"namespaces/{ctx.project_namespace}/services/{ctx.service}"
+    )
+
+
 class _GcpLogIds(NamedTuple):
     """Sanitized identifiers shared by the Cloud Logging retrieval helpers."""
 
@@ -332,7 +342,7 @@ def get_service_config(service_name: str) -> dict[str, Any] | None:
 
     if ctx.token:
         # GCP REST API (Knative v1)
-        url = f"https://{ctx.region}-run.googleapis.com/apis/serving.knative.dev/v1/namespaces/{ctx.project_namespace}/services/{ctx.service}"
+        url = _knative_service_url(ctx)
         try:
             return cast(
                 dict[str, Any] | None,
@@ -430,7 +440,7 @@ def update_service_scale(service_name: str, min_scale: int, max_scale: int) -> d
 
     if ctx.token:
         # GCP REST API (Knative PUT update)
-        url = f"https://{ctx.region}-run.googleapis.com/apis/serving.knative.dev/v1/namespaces/{ctx.project_namespace}/services/{ctx.service}"
+        url = _knative_service_url(ctx)
         try:
             return cast(
                 dict[str, Any] | None,
@@ -559,7 +569,7 @@ def _fallback_local_run_logs(service_name, region, project_id, limit) -> list[di
 
 def _get_service_logs_gcp(service_name, project_id, region, limit, token) -> list[dict[Any, Any]]:
     ids = _sanitize_gcp_ids(service_name, project_id, region)
-    url = "https://logging.googleapis.com/v2/entries:list"
+    url = _LOGGING_ENTRIES_URL
     body = {
         "resourceNames": [f"projects/{ids.project}"],
         "filter": f'resource.type="cloud_run_revision" AND resource.labels.service_name="{ids.service}"',
