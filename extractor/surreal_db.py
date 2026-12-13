@@ -161,19 +161,26 @@ def audit_log_to_dict(log: AuditLog | None) -> AuditLogRecord:
 
 
 _detected_url: str | None = None
+# Input snapshots the memoized values were resolved from; a changed
+# SURREAL_URL/SURREAL_NS/settings value recomputes instead of serving a
+# stale detection (e.g. Django override_settings in tests).
+_detected_url_key: str = ""
 _detected_ns: str | None = None
+_detected_ns_key: tuple[str, str, str] | None = None
 
 
 def _reset_detected_config() -> None:
     """Clear memoized SurrealDB URL/namespace detection.
 
-    Test hook: detection caches its result for the process lifetime, so
-    suites that change SURREAL_URL/SURREAL_NS between cases must reset it
-    instead of poking the private globals directly.
+    Test hook: detection caches its result for unchanged config inputs, so
+    suites that change SURREAL_URL/SURREAL_NS between cases may reset it
+    explicitly instead of relying on input-keyed invalidation alone.
     """
-    global _detected_url, _detected_ns
+    global _detected_url, _detected_url_key, _detected_ns, _detected_ns_key
     _detected_url = None
+    _detected_url_key = ""
     _detected_ns = None
+    _detected_ns_key = None
 
 
 def _probe_local_surreal_urls(local_urls: list[str]) -> str | None:
@@ -191,11 +198,12 @@ def _probe_local_surreal_urls(local_urls: list[str]) -> str | None:
 
 
 def _get_surreal_url() -> str:
-    global _detected_url
-    if _detected_url:
+    global _detected_url, _detected_url_key
+    raw_url = getattr(settings, "SURREAL_URL", None) or os.getenv("SURREAL_URL") or ""
+    if _detected_url is not None and _detected_url_key == raw_url:
         return _detected_url
 
-    url = getattr(settings, "SURREAL_URL", None) or os.getenv("SURREAL_URL")
+    url = raw_url
     if not url:
         local_urls = [
             "http://localhost:8001",  # NOSONAR python:S5332 -- Local development SurrealDB endpoint
@@ -213,8 +221,8 @@ def _get_surreal_url() -> str:
             )
             url = "ws://localhost:8001/rpc"  # NOSONAR python:S5332 -- Local WebSocket dev fallback
 
-    local_ws_scheme = "ws:" + "//"
-    ws_schemes = (local_ws_scheme, "wss:" + "//")
+    local_ws_scheme = "ws://"  # NOSONAR python:S5332 -- cleartext scheme literal for transport validation only; no socket is opened here. nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket -- same justification: scheme comparison literal, no connection is made.
+    ws_schemes = (local_ws_scheme, "wss://")
 
     if url.startswith("https://"):
         url = "wss://" + url.removeprefix("https://")
@@ -227,6 +235,7 @@ def _get_surreal_url() -> str:
     if not url.endswith("/rpc"):
         url = url.rstrip("/") + "/rpc"
 
+    _detected_url_key = raw_url
     _detected_url = url
     logger.info("[SurrealDB] Using WebSocket RPC URL: %s", _detected_url)
     return _detected_url
@@ -329,16 +338,18 @@ async def _perform_ns_detection(db: _SurrealConnection, db_name: str, fallback_n
 
 
 async def _detect_active_namespace(url: str, auth: dict, db_name: str) -> str:
-    global _detected_ns
-    if _detected_ns:
+    global _detected_ns, _detected_ns_key
+    env_ns = os.getenv("SURREAL_NS") or getattr(settings, "SURREAL_NS", None)
+    ns_key = (url, env_ns or "", db_name)
+    if _detected_ns is not None and _detected_ns_key == ns_key:
         return _detected_ns
 
-    env_ns = os.getenv("SURREAL_NS") or getattr(settings, "SURREAL_NS", None)
     # BUG-09: Previously, env_ns values like "aetheromni" or "korda" were silently
     # ignored due to a hardcoded blacklist, falling back to auto-detection.
     # Now we respect the explicit SURREAL_NS configuration unconditionally.
     if env_ns:
         _detected_ns = env_ns
+        _detected_ns_key = ns_key
         logger.info("[SurrealDB] Using explicitly configured namespace: '%s'", _detected_ns)
         return _detected_ns
 
@@ -354,6 +365,7 @@ async def _detect_active_namespace(url: str, auth: dict, db_name: str) -> str:
             async with AsyncSurreal(url) as probe_db:
                 await probe_db.signin(auth)
                 _detected_ns = await _perform_ns_detection(probe_db, db_name, fallback_ns)
+            _detected_ns_key = ns_key
             return _detected_ns
         except Exception as e:
             if attempt < _max_attempts - 1:
@@ -374,6 +386,7 @@ async def _detect_active_namespace(url: str, auth: dict, db_name: str) -> str:
                     e,
                 )
                 _detected_ns = fallback_ns
+                _detected_ns_key = ns_key
                 return _detected_ns
     raise AssertionError("unreachable: namespace detection loop always returns")
 
