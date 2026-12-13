@@ -40,6 +40,7 @@ from django.conf import settings  # noqa: F401  # patch seam: tests patch llm_ga
 from django.utils import timezone
 from google.genai import types  # noqa: F401  # consumed as llm_gateway.types by quiz_studio
 
+from extractor import surreal_db
 from extractor.llm import llm_routing as _routing, llm_transport as _transport
 from extractor.llm.llm_pricing import record_llm_spend, usage_token_counts
 from extractor.surreal.surreal_offline_store import is_offline
@@ -57,8 +58,6 @@ def enforce_monthly_budget() -> None:
     (including documents already deleted, via MonthlySpendLog) and raises an
     exception if the budget limit is exceeded.
     """
-    from extractor import surreal_db
-
     # EDGE-03 / Q2: live + ledger + deleted-reconciliation legs and the cap
     # resolve in one shared assembly (surreal_audit.monthly_spend_snapshot),
     # the same snapshot the view pre-check and dashboard consume (AUD-402).

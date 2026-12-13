@@ -39,7 +39,7 @@ from typing import Any
 
 import httpx
 
-from extractor import http_utils
+from extractor import http_utils, surreal_db
 
 logger = logging.getLogger(__name__)
 
@@ -51,8 +51,6 @@ def get_cached_realtime_pricing(cache) -> dict[str, dict[str, Decimal]] | None:
     """Helper to check SurrealDB or Django cache for realtime pricing."""
     cached_pricing = None
     try:
-        from extractor import surreal_db
-
         cached_pricing = surreal_db.kv_cache_get("realtime_model_pricing")
     except (RuntimeError, ValueError, KeyError, AttributeError) as exc:
         logger.debug("[Pricing API] Failed to read cached pricing: %s", exc)
@@ -78,8 +76,6 @@ def get_cached_realtime_pricing(cache) -> dict[str, dict[str, Decimal]] | None:
             except Exception:
                 logger.debug("[Pricing API] Failed to delete malformed Django cache entry.", exc_info=True)
             try:
-                from extractor import surreal_db
-
                 surreal_db.kv_cache_delete("realtime_model_pricing")
             except Exception:
                 logger.debug("[Pricing API] Failed to delete malformed SurrealDB cache entry.", exc_info=True)
@@ -150,8 +146,6 @@ def fetch_realtime_model_pricing() -> dict[str, dict[str, Decimal]] | None:
         pricing_map = _parse_openrouter_pricing_response(response.json())
         if pricing_map:
             try:
-                from extractor import surreal_db
-
                 surreal_db.kv_cache_set("realtime_model_pricing", pricing_map, ttl_seconds=86400)
             except (RuntimeError, ValueError, KeyError, AttributeError) as exc:
                 logger.debug("[Pricing API] Failed to write cache: %s", exc)
