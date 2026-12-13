@@ -449,6 +449,22 @@ def _check_auth_credential_contracts(errors: list[str], sources: dict[str, str])
     )
 
 
+def _uses_login_required(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """True when any decorator applies login_required (bare name, attribute, or call form)."""
+    return any(
+        (isinstance(dec, ast.Name) and dec.id == "login_required")
+        or (isinstance(dec, ast.Attribute) and dec.attr == "login_required")
+        or (
+            isinstance(dec, ast.Call)
+            and (
+                (isinstance(dec.func, ast.Name) and dec.func.id == "login_required")
+                or (isinstance(dec.func, ast.Attribute) and dec.func.attr == "login_required")
+            )
+        )
+        for dec in node.decorator_list
+    )
+
+
 def _check_view_authz_contracts(errors: list[str], sources: dict[str, str]) -> None:
     """Every routed view must require authentication unless explicitly classified public."""
     public_cbvs = {"SupabaseSessionExchangeView"}
@@ -478,19 +494,7 @@ def _check_view_authz_contracts(errors: list[str], sources: dict[str, str]) -> N
                     f"View {node.name} must inherit LoginRequiredMixin or be deliberately allowlisted as public."
                 )
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.endswith("_view"):
-            has_login_required = any(
-                (isinstance(dec, ast.Name) and dec.id == "login_required")
-                or (isinstance(dec, ast.Attribute) and dec.attr == "login_required")
-                or (
-                    isinstance(dec, ast.Call)
-                    and (
-                        (isinstance(dec.func, ast.Name) and dec.func.id == "login_required")
-                        or (isinstance(dec.func, ast.Attribute) and dec.func.attr == "login_required")
-                    )
-                )
-                for dec in node.decorator_list
-            )
-            if node.name not in public_fbvs and not has_login_required:
+            if node.name not in public_fbvs and not _uses_login_required(node):
                 errors.append(
                     f"Function-based view {node.name} must use @login_required or be deliberately allowlisted as public."
                 )
