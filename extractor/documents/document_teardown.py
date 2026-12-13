@@ -139,7 +139,8 @@ def abort_inflight_for_delete(
     ``doc_status`` is the caller's already-resolved status; non-in-flight
     statuses return immediately. Abort failures are logged and swallowed by
     default so one bad abort cannot fail a batch or a sweep; callers that
-    must fail closed pass ``swallow_errors=False``.
+    must fail closed pass ``swallow_errors=False`` and the cron sweep
+    downgrades expected abort noise via ``log_level``.
     """
     from extractor.task_state import IN_FLIGHT_STATUSES
 
