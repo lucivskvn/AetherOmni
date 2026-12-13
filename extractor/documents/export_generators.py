@@ -51,6 +51,12 @@ EXPORT_MAX_TOTAL_CONTENT_BYTES = 64 * 1024 * 1024
 EXPORT_TOO_LARGE_MSG = "Export exceeds the maximum total content size; select fewer documents."
 
 
+class ExportByteBudget(TypedDict):
+    """Mutable accumulator tracking uncompressed source bytes across an export."""
+
+    used: int
+
+
 def _safe_int(val: Any, default: int = 0) -> int:
     """Coerce a schema-less SurrealDB numeric field without failing the export."""
     try:
@@ -671,13 +677,13 @@ def _sqlite_chunk_rows(chunk: Any, doc_uuid: str, title: str, author: str) -> tu
     return chunk_row, fts_row
 
 
-def _charge_export_byte_budget(byte_budget: dict[str, int], content_str: str) -> None:
+def _charge_export_byte_budget(byte_budget: ExportByteBudget, content_str: str) -> None:
     byte_budget["used"] += len(content_str.encode("utf-8"))
     if byte_budget["used"] > EXPORT_MAX_TOTAL_CONTENT_BYTES:
         raise ValueError(EXPORT_TOO_LARGE_MSG)
 
 
-def _insert_sqlite_chunks(cursor: Any, doc: Any, doc_uuid: str, byte_budget: dict[str, int] | None = None) -> None:
+def _insert_sqlite_chunks(cursor: Any, doc: Any, doc_uuid: str, byte_budget: ExportByteBudget | None = None) -> None:
     byte_budget = byte_budget if byte_budget is not None else {"used": 0}
     title = str(getattr(doc, "title", None) or "Untitled")
     author = str(getattr(doc, "author", None) or "Unknown")
@@ -774,7 +780,7 @@ def generate_curated_sqlite_bundle(
     cursor = conn.cursor()
     _init_sqlite_export_schema(cursor)
 
-    byte_budget = {"used": 0}
+    byte_budget: ExportByteBudget = {"used": 0}
     for doc in docs_list:
         doc_uuid = _insert_sqlite_document(cursor, doc)
         _insert_sqlite_chunks(cursor, doc, doc_uuid, byte_budget)
