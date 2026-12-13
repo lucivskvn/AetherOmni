@@ -18,6 +18,7 @@ class SemanticCacheTestCase(TestCase):
             file_hash="dummy-hash-999",
             title="Islamic History and Heritage",
             status="COMPLETED",
+            is_public=True,
         )
 
     @patch("extractor.rag.core.generate_llm_content_unified")

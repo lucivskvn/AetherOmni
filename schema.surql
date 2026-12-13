@@ -19,6 +19,10 @@ DEFINE TABLE IF NOT EXISTS documents SCHEMAFULL;
 
 DEFINE FIELD IF NOT EXISTS doc_uuid          ON documents TYPE string;
 DEFINE FIELD IF NOT EXISTS uploaded_by_id    ON documents TYPE option<string>;
+-- is_public is the explicit shared-corpus marker: authenticated users may
+-- read public documents regardless of owner. Ownerless alone does NOT imply
+-- shared visibility (tenant_scope.py owns the rule).
+DEFINE FIELD IF NOT EXISTS is_public         ON documents TYPE bool DEFAULT false;
 DEFINE FIELD IF NOT EXISTS file              ON documents TYPE string;
 DEFINE FIELD IF NOT EXISTS original_filename ON documents TYPE string;
 DEFINE FIELD IF NOT EXISTS file_hash         ON documents TYPE string;
@@ -61,6 +65,13 @@ DEFINE INDEX IF NOT EXISTS idx_documents_created ON documents FIELDS created_at;
 -- the storage path; without this every refcount is a full table scan.
 DEFINE INDEX IF NOT EXISTS idx_documents_file ON documents FIELDS file;
 DEFINE INDEX IF NOT EXISTS idx_documents_expires ON documents FIELDS expires_at;
+
+-- One-time tenancy backfill: rows that predate is_public and have no owner
+-- were implicitly shared under the old own+unowned rule, so mark them public
+-- explicitly. The is_public = NONE guard makes this idempotent — it never
+-- touches rows already written (explicit true OR false), so re-running on
+-- every init cannot re-publish a document an admin later marks private.
+UPDATE documents SET is_public = true WHERE uploaded_by_id = NONE AND is_public = NONE;
 
 -- ── 2. chunks ─────────────────────────────────────────────────
 -- Vector store for all document text chunks.

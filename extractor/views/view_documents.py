@@ -81,7 +81,7 @@ class DocumentDetailView(LoginRequiredMixin, View):
             raise Http404(view_common.DOCUMENT_NOT_FOUND_MSG)
 
         try:
-            authorized = view_common.get_authorized_wrapped_doc(request, doc_uuid, allow_unowned=True)
+            authorized = view_common.get_authorized_wrapped_doc(request, doc_uuid, allow_public=True)
         except RuntimeError:
             logger.warning("[Detail View] Knowledge store unreachable for doc %s; rendering 503 page.", doc_uuid)
             return render(request, "extractor/service_unavailable.html", status=503)

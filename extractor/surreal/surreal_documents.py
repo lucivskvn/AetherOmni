@@ -39,7 +39,12 @@ from extractor.documents.document_record import DocumentAggregatesRecord, Docume
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, PENDING_OPERATION
-from extractor.tenant_scope import document_visibility_q, surreal_document_visibility_clause
+from extractor.tenant_scope import (
+    anonymous_document_visibility_q,
+    document_visibility_q,
+    surreal_document_visibility_clause,
+    surreal_public_clause,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +67,7 @@ VALID_DOCUMENT_FIELDS = {
     CLOUD_TASK_NAME,
     CANCEL_REQUESTED,
     "uploaded_by_id",
+    "is_public",
     "language",
     "author",
     "title",
@@ -949,8 +955,8 @@ def list_document_uuids(
 ) -> list[str]:
     """Return ``doc_uuid`` strings for documents in the requested visibility scope.
 
-    ``anonymous=True`` restricts to unowned rows (``uploaded_by_id = NONE``);
-    ``user_id`` applies the own + unowned visibility clause; neither returns
+    ``anonymous=True`` restricts to the public corpus (``is_public = true``);
+    ``user_id`` applies the own + public visibility clause; neither returns
     every document (staff scope). ``document_uuids`` adds an exact-id filter —
     an empty list matches nothing rather than widening the result.
     """
@@ -962,7 +968,7 @@ def list_document_uuids(
 
         qs = SourceDocument.objects.all()
         if anonymous:
-            qs = qs.filter(uploaded_by__isnull=True)
+            qs = qs.filter(anonymous_document_visibility_q())
         elif user_id is not None:
             qs = qs.filter(document_visibility_q(user_id))
         if document_uuids is not None:
@@ -972,7 +978,7 @@ def list_document_uuids(
     where_clauses: list[str] = []
     params: dict[str, Any] = {}
     if anonymous:
-        where_clauses.append("uploaded_by_id = NONE")
+        where_clauses.append(surreal_public_clause())
     elif user_id is not None:
         where_clauses.append(surreal_document_visibility_clause())
         params["user_id"] = str(user_id)
@@ -1065,7 +1071,7 @@ def get_document_aggregates(user_id: str | None = None) -> DocumentAggregatesRec
     """Spend/token/page/status aggregates over the visibility-scoped document set.
 
     ``user_id=None`` aggregates all documents (staff scope); a value scopes to
-    own + unowned rows, matching ``list_document_statuses``.
+    own + public rows, matching ``list_document_statuses``.
     """
 
     from extractor import surreal_db
@@ -1073,7 +1079,7 @@ def get_document_aggregates(user_id: str | None = None) -> DocumentAggregatesRec
     if is_offline():
         return _document_aggregates_offline(user_id)
 
-    # Match list_document_statuses scoping: own docs plus unowned ones.
+    # Match list_document_statuses scoping: own docs plus the public corpus.
     scope = f" WHERE {surreal_document_visibility_clause()}" if user_id else ""
     params: dict[str, Any] = {"user_id": str(user_id)} if user_id else {}
     cost_rows = surreal_db.first_result(

@@ -163,6 +163,7 @@ def build_synthetic_surreal_doc(raw_doc: DocumentRecord, users_map: dict[str, An
     doc_obj.doi = raw_doc.get("doi") or ""
     doc_obj.error_message = raw_doc.get("error_message")
     doc_obj.retry_count = _coerce_retry_count(raw_doc.get("retry_count"))
+    doc_obj.is_public = bool(raw_doc.get("is_public"))
 
     # Missing/corrupt timestamps surface as the epoch sentinel rather than
     # "now" so they cannot be misattributed to the current budget month.

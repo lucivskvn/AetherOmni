@@ -203,8 +203,13 @@ class RefinementCacheKeyTests(SimpleTestCase):
     def test_different_owners_get_different_keys(self):
         self.assertNotEqual(self._run(self._doc("owner-a"))["key"], self._run(self._doc("owner-b"))["key"])
 
-    def test_unowned_doc_uses_unowned_bucket(self):
-        self.assertEqual(self._run(self._doc(None))["key"], "refine:unowned:h1")
+    def test_unowned_private_doc_uses_isolated_bucket(self):
+        self.assertEqual(self._run(self._doc(None))["key"], "refine:unowned:documents:1:h1")
+
+    def test_public_doc_uses_shared_bucket(self):
+        doc = self._doc(None)
+        doc["is_public"] = True
+        self.assertEqual(self._run(doc)["key"], "refine:public:h1")
 
 
 class Stage2ChunksRefinementYamlTests(SimpleTestCase):

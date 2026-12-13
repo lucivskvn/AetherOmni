@@ -175,6 +175,9 @@ class Command(BaseCommand):
                 qa_dataset=existing_doc.qa_dataset,
                 cost_usd=Decimal("0.00"),
                 semantic_signature=existing_doc.semantic_signature,
+                # Ingested corpus documents are the explicit shared corpus:
+                # non-staff users may read them regardless of owner.
+                is_public=True,
                 expires_at=timezone.now() + timedelta(days=int(getattr(settings, "DATA_RETENTION_DAYS", 30))),
             )
 
@@ -211,7 +214,12 @@ class Command(BaseCommand):
             django_file = File(f, name=filename)
             with transaction.atomic():
                 return SourceDocument.objects.create(
-                    file=django_file, original_filename=filename, file_hash=file_hash, status=DocumentStatus.PENDING
+                    file=django_file,
+                    original_filename=filename,
+                    file_hash=file_hash,
+                    status=DocumentStatus.PENDING,
+                    # Ingested corpus documents are the explicit shared corpus.
+                    is_public=True,
                 )
 
     def _process_document(self, doc, sync_mode):

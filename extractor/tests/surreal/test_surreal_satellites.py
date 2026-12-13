@@ -332,14 +332,14 @@ class DocumentUuidListingTests(SimpleTestCase):
         self.assertNotIn("WHERE", sql)
 
     @override_settings(SURREALDB_OFFLINE=False)
-    def test_anonymous_scope_restricts_to_unowned(self):
+    def test_anonymous_scope_restricts_to_public_corpus(self):
         with (
             patch("extractor.surreal_db.run", return_value=[]) as mock_run,
             patch("extractor.surreal_db.first_result", return_value=[]),
         ):
             surreal_documents.list_document_uuids(anonymous=True)
         sql = mock_run.call_args[0][0]
-        self.assertIn("uploaded_by_id = NONE", sql)
+        self.assertIn("is_public = true", sql)
 
     @override_settings(SURREALDB_OFFLINE=False)
     def test_user_scope_binds_visibility_clause(self):

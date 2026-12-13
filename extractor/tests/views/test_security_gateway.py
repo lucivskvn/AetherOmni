@@ -29,6 +29,7 @@ class SecurityGatewayAndAuthTestCase(TestCase):
             file_hash="security-hash-123",
             title="Secure Booklet",
             status="COMPLETED",
+            is_public=True,
         )
 
     def test_anonymous_user_gated_and_redirected(self):

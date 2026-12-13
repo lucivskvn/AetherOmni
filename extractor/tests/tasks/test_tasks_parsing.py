@@ -45,9 +45,13 @@ class OcrCacheKeyTests(SimpleTestCase):
 
         self.assertEqual(tp.ocr_cache_key("h1", Doc()), "ocr:u-9:h1")
 
-    def test_unowned_bucket(self):
-        self.assertEqual(tp.ocr_cache_key("h1", {}), "ocr:unowned:h1")
-        self.assertEqual(tp.ocr_cache_key("h1", None), "ocr:unowned:h1")
+    def test_public_doc_uses_shared_bucket(self):
+        self.assertEqual(tp.ocr_cache_key("h1", {"is_public": True}), "ocr:public:h1")
+
+    def test_unowned_private_doc_gets_isolated_bucket(self):
+        self.assertEqual(tp.ocr_cache_key("h1", {}), "ocr:unowned:unknown:h1")
+        self.assertEqual(tp.ocr_cache_key("h1", None), "ocr:unowned:unknown:h1")
+        self.assertEqual(tp.ocr_cache_key("h1", {"id": "documents:9"}), "ocr:unowned:documents:9:h1")
 
 
 class SanitizeYamlBlockTests(SimpleTestCase):

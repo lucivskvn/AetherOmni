@@ -42,13 +42,14 @@ class UserIsolationDashboardAndRAGTestCase(TestCase):
             page_count=2,
         )
 
-        # System/Shared document (uploaded_by=None)
+        # System/Shared document (is_public=True, no owner)
         self.doc_system = SourceDocument.objects.create(
             original_filename="doc_system.txt",
             file_hash="hash-system",
             title="System Wide Shared Document",
             status="COMPLETED",
             uploaded_by=None,
+            is_public=True,
             cost_usd=Decimal("0.01"),
             input_tokens=50,
             output_tokens=20,

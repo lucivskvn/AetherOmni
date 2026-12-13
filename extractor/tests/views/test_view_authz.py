@@ -123,14 +123,23 @@ class GetAuthorizedWrappedDocTests(SimpleTestCase):
     @patch("extractor.views.view_authz.wrap_surreal_doc", side_effect=lambda d, m: d)
     @patch("extractor.views.view_authz.build_users_map", return_value={})
     @patch("extractor.surreal_db.get_document")
-    def test_allow_unowned_grants_only_truly_unowned(self, mock_get, _mock_map, _mock_wrap, _mock_authz):
-        # Unowned = no uploaded_by_id recorded. A doc owned by another tenant
-        # must NOT be treated as unowned even if uploaded_by resolves to None.
+    def test_allow_public_grants_only_flagged_corpus(self, mock_get, _mock_map, _mock_wrap, _mock_authz):
+        # Public = is_public flag recorded. A doc owned by another tenant must
+        # NOT enter the shared corpus without the flag, and an ownerless doc
+        # without is_public is private — ownerless alone never widens access.
         req = _request()
-        mock_get.return_value = {"id": "documents:2"}  # no uploaded_by_id
-        _, _, auth, _ = view_authz.get_authorized_wrapped_doc(req, "d2", allow_unowned=True)
+        mock_get.return_value = {"id": "documents:2", "is_public": True}
+        _, _, auth, _ = view_authz.get_authorized_wrapped_doc(req, "d2", allow_public=True)
         self.assertTrue(auth)
 
-        mock_get.return_value = {"id": "documents:3", "uploaded_by_id": "sb-other"}
-        _, _, auth, _ = view_authz.get_authorized_wrapped_doc(req, "d3", allow_unowned=True)
+        mock_get.return_value = {"id": "documents:3", "uploaded_by_id": "sb-other", "is_public": True}
+        _, _, auth, _ = view_authz.get_authorized_wrapped_doc(req, "d3", allow_public=True)
+        self.assertTrue(auth)
+
+        mock_get.return_value = {"id": "documents:4", "uploaded_by_id": "sb-other"}
+        _, _, auth, _ = view_authz.get_authorized_wrapped_doc(req, "d4", allow_public=True)
+        self.assertFalse(auth)
+
+        mock_get.return_value = {"id": "documents:5"}  # ownerless but not public
+        _, _, auth, _ = view_authz.get_authorized_wrapped_doc(req, "d5", allow_public=True)
         self.assertFalse(auth)

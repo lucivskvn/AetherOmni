@@ -88,6 +88,10 @@ class SourceDocument(models.Model):
     uploaded_by = models.ForeignKey(
         User, on_delete=models.SET_NULL, null=True, blank=True, related_name="uploaded_documents"
     )
+    # Explicit shared-corpus marker: non-staff users may read is_public
+    # documents regardless of owner. Ownerless alone does NOT imply shared
+    # visibility — see extractor/tenant_scope.py and schema.surql.
+    is_public = models.BooleanField(default=False)
 
     # File storage
     file = models.FileField(upload_to="documents/%Y/%m/%d/", max_length=500, db_index=True)
@@ -501,6 +505,22 @@ def _delete_orphaned_document_blob(instance: SourceDocument) -> None:
         logger.warning("[Cleanup] Failed to delete orphaned file for %s: %s", instance.uuid, exc)
 
 
+def _rag_cache_prefix_for(instance: SourceDocument) -> str:
+    """KV prefix for RAG-cache invalidation scoped to the document's audience.
+
+    KV entries are keyed per actor (``rag_search_cache:{actor}:{scope}:{hash}``).
+    Public-corpus documents (``is_public``) and ownerless rows feed every
+    tenant's scope, so only the global prefix invalidates them correctly;
+    private documents wipe just the owning actor's entries.
+    """
+    from extractor import surreal_db
+
+    actor_id = getattr(instance, "uploaded_by_id", None)
+    if not actor_id or getattr(instance, "is_public", False):
+        return surreal_db.RAG_SEARCH_CACHE_PREFIX
+    return f"{surreal_db.RAG_SEARCH_CACHE_PREFIX}{actor_id}:"
+
+
 @receiver(post_save, sender=SourceDocument)
 def invalidate_rag_cache_on_save(sender: type[models.Model], instance: SourceDocument, **kwargs: Any) -> None:
     """Invalidate only the semantic-cache rows derived from this document.
@@ -522,11 +542,7 @@ def invalidate_rag_cache_on_save(sender: type[models.Model], instance: SourceDoc
         except Exception as exc:
             logger.warning(_RAG_CACHE_INVALIDATION_FAILED, instance.uuid, exc)
         # KV entries are keyed per actor (rag_search_cache:{actor}:{scope}:{hash}).
-        # Scope the wipe to the owning actor; unowned docs feed every tenant's
-        # scope, so only the global prefix invalidates them correctly.
-        actor_id = getattr(instance, "uploaded_by_id", None)
-        prefix = f"{surreal_db.RAG_SEARCH_CACHE_PREFIX}{actor_id}:" if actor_id else surreal_db.RAG_SEARCH_CACHE_PREFIX
-        surreal_db.kv_cache_delete_pattern(prefix)
+        surreal_db.kv_cache_delete_pattern(_rag_cache_prefix_for(instance))
     except Exception as exc:
         logger.warning(_RAG_CACHE_INVALIDATION_FAILED, instance.uuid, exc)
 
@@ -549,9 +565,7 @@ def invalidate_rag_cache_on_delete(sender: type[models.Model], instance: SourceD
             surreal_db.delete_rag_cache_for_document(str(instance.uuid))
         except Exception as exc:
             logger.warning(_RAG_CACHE_INVALIDATION_FAILED, instance.uuid, exc)
-        actor_id = getattr(instance, "uploaded_by_id", None)
-        prefix = f"{surreal_db.RAG_SEARCH_CACHE_PREFIX}{actor_id}:" if actor_id else surreal_db.RAG_SEARCH_CACHE_PREFIX
-        surreal_db.kv_cache_delete_pattern(prefix)
+        surreal_db.kv_cache_delete_pattern(_rag_cache_prefix_for(instance))
     except Exception as exc:
         logger.warning("[Cleanup] Failed to invalidate caches for %s: %s", instance.uuid, exc)
     if surreal_deleted:

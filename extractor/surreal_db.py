@@ -103,6 +103,7 @@ def model_to_dict(doc: SourceDocument | None) -> DocumentRecord:
             CLOUD_TASK_NAME: doc.cloud_task_name,
             CANCEL_REQUESTED: doc.cancel_requested,
             "uploaded_by_id": str(doc.uploaded_by.id) if doc.uploaded_by else None,
+            "is_public": doc.is_public,
             "language": doc.language,
             "author": doc.author,
             "title": doc.title,

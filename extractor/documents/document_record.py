@@ -37,6 +37,7 @@ class DocumentRecord(TypedDict, total=False):
     doc_uuid: str
     id: Any
     uploaded_by_id: str | None
+    is_public: bool
     file: str
     original_filename: str
     file_hash: str

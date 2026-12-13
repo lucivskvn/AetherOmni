@@ -101,10 +101,12 @@ class AuthorizedDocument(NamedTuple):
     users_map: dict[str, Any]
 
 
-def get_authorized_wrapped_doc(request: HttpRequest, doc_uuid: str, allow_unowned: bool = False) -> AuthorizedDocument:
+def get_authorized_wrapped_doc(request: HttpRequest, doc_uuid: str, allow_public: bool = False) -> AuthorizedDocument:
     """
     Fetch a raw SurrealDB document by UUID, wrap it with Django user mappings,
-    and verify user ownership / staff authorization.
+    and verify user ownership / staff authorization. ``allow_public`` grants
+    access to documents in the explicit shared corpus (``is_public = true``);
+    ownerless alone never widens access.
     """
     raw_doc = surreal_db.get_document(doc_uuid)
     if not raw_doc:
@@ -114,10 +116,11 @@ def get_authorized_wrapped_doc(request: HttpRequest, doc_uuid: str, allow_unowne
     users_map = build_users_map([uid], fallback_user=request.user)
     doc = wrap_surreal_doc(raw_doc, users_map)
 
-    # "Unowned" must key off the recorded owner id, not the resolved User:
-    # uploaded_by is None whenever the owner key cannot be mapped to a Django
-    # user (e.g. another tenant's Supabase subject), which would otherwise
-    # make allow_unowned=True grant access to every other user's document.
-    is_unowned = not raw_doc.get("uploaded_by_id")
-    is_authorized = is_doc_owner_or_staff(request, doc) or (allow_unowned and is_unowned)
+    # "Public" must key off the recorded is_public flag, not the resolved
+    # User: uploaded_by is None whenever the owner key cannot be mapped to a
+    # Django user (e.g. another tenant's Supabase subject), which would
+    # otherwise make allow_public=True grant access to every other user's
+    # document.
+    is_public = bool(raw_doc.get("is_public"))
+    is_authorized = is_doc_owner_or_staff(request, doc) or (allow_public and is_public)
     return AuthorizedDocument(raw_doc, doc, is_authorized, users_map)

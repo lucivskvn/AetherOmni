@@ -31,7 +31,7 @@ import re
 from decimal import Decimal
 from typing import Any
 
-from extractor.documents.document_projection import doc_owner_id
+from extractor.documents.document_projection import doc_field, doc_owner_id
 from extractor.documents.file_ingest import VIDEO_FILE_EXTENSIONS
 from extractor.tasks.stage_results import Stage1Result
 
@@ -153,15 +153,21 @@ def fallback_doc_type(lower_name: str) -> str:
 
 
 def _ocr_cache_owner(doc: Any) -> str:
-    """Tenant scope for the content-addressed OCR cache.
+    """Tenant scope for the content-addressed OCR/refine caches.
 
     Dedup is tenant-only per policy: identical file bytes uploaded by
-    different owners must not share derived OCR output. Unowned uploads
-    share a single 'unowned' bucket since those records are already
-    world-readable.
+    different owners must not share derived output. Only documents in the
+    explicit public corpus (``is_public``) share a single ``public``
+    bucket; ownerless non-public records fall back to a per-document
+    bucket so they can never collide with shared or other tenants' output.
     """
     owner = doc_owner_id(doc)
-    return str(owner) if owner else "unowned"
+    if owner:
+        return str(owner)
+    if doc_field(doc, "is_public", False):
+        return "public"
+    doc_id = doc_field(doc, "doc_uuid") or doc_field(doc, "uuid") or doc_field(doc, "id") or "unknown"
+    return f"unowned:{doc_id}"
 
 
 def ocr_cache_key(file_hash: str, doc: Any) -> str:

@@ -25,8 +25,8 @@ from extractor.request_utils import KEY_CSRF_TRUSTED_ORIGINS
 
 @admin.register(SourceDocument)
 class SourceDocumentAdmin(admin.ModelAdmin):
-    list_display = ("title", "language", "author", "document_type", "status", "cost_usd", "created_at")
-    list_filter = ("status", "language", "document_type", "created_at")
+    list_display = ("title", "language", "author", "document_type", "status", "is_public", "cost_usd", "created_at")
+    list_filter = ("status", "language", "document_type", "is_public", "created_at")
     search_fields = ("title", "original_filename", "author", "file_hash", "semantic_signature")
     readonly_fields = (
         "uuid",
@@ -48,7 +48,7 @@ class SourceDocumentAdmin(admin.ModelAdmin):
     fieldsets = (
         (
             "General Information",
-            {"fields": ("uuid", "file", "original_filename", "file_hash", "status", "error_message")},
+            {"fields": ("uuid", "file", "original_filename", "file_hash", "status", "is_public", "error_message")},
         ),
         (
             "Taxonomy & Curation Metadata",
