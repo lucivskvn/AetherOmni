@@ -142,6 +142,11 @@ def _fetch_live_rates_with_fallback() -> dict[str, float] | None:
     rates: dict[str, float] | None = None
     try:
         data = http_utils.request_json("GET", "https://open.er-api.com/v6/latest/USD", timeout=5)
+        if not isinstance(data, dict):
+            # A 200 carrying valid non-object JSON (null, list, string) would
+            # otherwise escape as AttributeError on data.get — outside the
+            # fallback except tuple — and 500 every currency-rendered view.
+            raise ValueError("Exchange-rate payload is not a JSON object.")
         if data.get("result") == "success":
             rates = cast(dict[str, float], data.get("rates", {}))
             # A malformed upstream payload (rates as list/string) would be

@@ -11,7 +11,7 @@ try:
 except ImportError:
     pass
 
-from extractor.currency import format_localized_cost, get_locale_currency_details
+from extractor.currency import _fetch_live_rates_with_fallback, format_localized_cost, get_locale_currency_details
 from extractor.documents.document_chunking import chunk_document_semantically
 from extractor.documents.file_ingest import (
     calculate_file_sha256,
@@ -221,6 +221,17 @@ class CurrencyExchangeTestCase(TestCase):
         details = get_locale_currency_details(request)
         self.assertEqual(details["currency_code"], "GBP")
         self.assertEqual(details["symbol"], "£")
+
+    @patch("extractor.http_utils.request_json")
+    def test_non_object_json_payload_uses_fallback_rates(self, mock_request_json):
+        # Regression: a 200 response carrying valid non-object JSON (null,
+        # list, string) escaped as AttributeError on data.get — outside the
+        # fallback except tuple — and would 500 currency-rendered views
+        # instead of using the cached fallback rates.
+        mock_request_json.return_value = ["not", "a", "dict"]
+        rates = _fetch_live_rates_with_fallback()
+        self.assertIsInstance(rates, dict)
+        self.assertIn("USD", rates)
 
 
 class CostCalculatorTestCase(TestCase):
