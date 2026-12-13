@@ -130,7 +130,6 @@ def _call_openrouter(prompt: str, system_instruction: str | None, model_name: st
         choice = choice_list[0].get("message", {})
         text_content = choice.get("content", "")
 
-        # Parse token usage
         usage = result.get("usage", {})
         input_tokens = usage.get("prompt_tokens", 0)
         output_tokens = usage.get("completion_tokens", 0)

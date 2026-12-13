@@ -647,7 +647,6 @@ def run_qa_checks() -> str:
     Executes Ruff linting, formatting checks, and Django systems check
     within the workspace environment.
     """
-    # Find base directory
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
     # (label, command, missing-tool name or None when the interpreter is

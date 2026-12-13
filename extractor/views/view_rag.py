@@ -109,7 +109,6 @@ class DocumentRAGSearchView(LoginRequiredMixin, View):
                 user=user,
                 actor_id=view_common.get_request_actor_id(request),
             )
-            # Render markdown answer safely to HTML
             results["answer_html"] = render_markdown_to_html(results.get("answer") or "")
             return JsonResponse(results, encoder=view_common.AetherJSONEncoder)
         except ValueError as e:

@@ -65,7 +65,6 @@ class Command(BaseCommand):
         docs.update(status=DocumentStatus.PENDING, error_message="", updated_at=timezone.now())
 
         for doc in doc_list:
-            # Send to background worker queue with canonical task name and payload
             enqueue(PROCESS_DOCUMENT_TASK, payload={"document_uuid": str(doc.uuid)})
             self.stdout.write(f"Re-queued document: {doc.uuid} ({doc.title})")
 

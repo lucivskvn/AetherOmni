@@ -90,7 +90,7 @@ def _regenerate_chunks_for_doc(doc: dict, doc_uuid_str: str, surreal_db) -> None
         logger.warning(f"[Surreal Sync] Failed to enqueue chunk regeneration for {doc_uuid_str}: {exc}")
 
 
-def _normalise_doc_uuid_list(doc_uuids: Any) -> list[str]:
+def _normalize_doc_uuid_list(doc_uuids: Any) -> list[str]:
     """Convert any UUID input (single value, iterable, or None) to a non-empty list of strings."""
     if doc_uuids is None:
         return []
@@ -126,7 +126,7 @@ def ensure_document_chunks_loaded(doc_uuids: Any) -> None:
     """
     from extractor import surreal_db
 
-    doc_uuid_strs = _normalise_doc_uuid_list(doc_uuids)
+    doc_uuid_strs = _normalize_doc_uuid_list(doc_uuids)
     if not doc_uuid_strs:
         return
 

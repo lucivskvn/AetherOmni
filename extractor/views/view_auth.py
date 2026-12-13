@@ -278,7 +278,6 @@ def forgot_password_view(request: HttpRequest) -> HttpResponse:
             messages.error(request, "Email is required.")
             return render(request, TEMPLATE_FORGOT_PASSWORD)
 
-        # Validate email format
         if not _validate_email_format(email):
             messages.error(request, "Invalid email format.")
             return render(request, TEMPLATE_FORGOT_PASSWORD)

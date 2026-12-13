@@ -181,7 +181,6 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
             worker_logs = _fetch_service_logs_or_error(worker_service_name)
             web_logs = _fetch_service_logs_or_error(settings.WEB_SERVICE_NAME)
 
-        # Check SurrealDB & downstream dependencies health status
         from extractor.gcp.deployment import check_service_dependencies_health
 
         health_probes = _cached_gcp_console_call("dep_health", check_service_dependencies_health)

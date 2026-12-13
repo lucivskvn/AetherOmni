@@ -672,7 +672,7 @@ def _get_doc_metadata(doc_uuid: str) -> DocumentMetadataRecord:
         doc = surreal_db.get_document(doc_uuid)
         if doc:
             raw_id = doc.get("id") or doc.get("doc_uuid") or doc_uuid
-            # Always normalise to string: SurrealDB returns RecordID objects online,
+            # Always normalize to string: SurrealDB returns RecordID objects online,
             # Django returns int in offline mode. A stable string contract keeps
             # serialisation, caching, and test assertions consistent across both paths.
             doc_id = str(raw_id)

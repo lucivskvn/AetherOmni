@@ -98,7 +98,7 @@ class DocumentDetailView(LoginRequiredMixin, View):
 
         currency_details = get_locale_currency_details(request)
 
-        # Render markdown to HTML for presentation (sanitized via Bleach inside render_markdown_to_html)
+        # Render markdown to HTML for presentation (sanitized via nh3 inside render_markdown_to_html)
         rendered_raw = view_common.render_sanitized_markdown(doc.raw_markdown) if doc.raw_markdown else ""
         rendered_refined = view_common.render_sanitized_markdown(doc.refined_markdown) if doc.refined_markdown else ""
 

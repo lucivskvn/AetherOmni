@@ -242,7 +242,7 @@ def _verify_source_ip(request: HttpRequest) -> bool:
 
     raw_remote = request.META.get("REMOTE_ADDR", "").strip()
     clean_remote = str(raw_remote).replace("\r", "").replace("\n", "")[:64]
-    logger.warning("[CloudTasksHandler] Request from unrecognised IP (remote: %s)", clean_remote)
+    logger.warning("[CloudTasksHandler] Request from unrecognized IP (remote: %s)", clean_remote)
     return False
 
 
@@ -275,7 +275,7 @@ class CloudTaskHandlerView(View):
         if not _verify_source_ip(request):
             # WARNING: Do NOT return 4xx/5xx here — Cloud Tasks retries on non-2xx,
             # causing a retry storm. The OIDC token check above is the real security
-            # gate. Log the unrecognised IP for monitoring and proceed.
+            # gate. Log the unrecognized IP for monitoring and proceed.
             raw_ip = (
                 str(request.META.get("HTTP_X_FORWARDED_FOR", request.META.get("REMOTE_ADDR", ""))).split(",")[0].strip()
             )
@@ -284,7 +284,7 @@ class CloudTaskHandlerView(View):
             except ValueError:
                 valid_ip = "[INVALID_IP_FORMAT]"
             logger.warning(
-                "[CloudTasksHandler] Proceeding despite unrecognised IP: %s — OIDC token already verified.",
+                "[CloudTasksHandler] Proceeding despite unrecognized IP: %s — OIDC token already verified.",
                 valid_ip,
             )
 
