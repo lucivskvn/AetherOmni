@@ -169,3 +169,49 @@ warn_return_any = true
 [[tool.mypy.overrides]]
 module = ["extractor.tests.*", "core.tests.*"]
 check_untyped_defs = false
+
+# Incremental strictness: modules verified free of untyped defs are pinned to
+# disallow_untyped_defs so new code in them cannot regress. Expand this list
+# as remaining modules are annotated (see review item non_strict_mypy_config).
+[[tool.mypy.overrides]]
+module = [
+    "core.asgi",
+    "core.database",
+    "core.settings",
+    "core.urls",
+    "core.wsgi",
+    "extractor.apps",
+    "extractor.context_processors",
+    "extractor.currency",
+    "extractor.data_lifecycle",
+    "extractor.json_security",
+    "extractor.oidc",
+    "extractor.request_utils",
+    "extractor.task_state",
+    "extractor.urls",
+    "extractor.documents.compiler",
+    "extractor.documents.document_chunking",
+    "extractor.documents.document_projection",
+    "extractor.documents.document_record",
+    "extractor.documents.quiz_studio",
+    "extractor.llm.llm_gateway",
+    "extractor.llm.llm_response_parsing",
+    "extractor.llm.llm_routing",
+    "extractor.llm.llm_stages",
+    "extractor.llm.llm_stages_anchors",
+    "extractor.management.commands.backfill_metadata",
+    "extractor.rag.pipeline",
+    "extractor.rag.rag_record",
+    "extractor.surreal.surreal_cache",
+    "extractor.surreal.surreal_exam",
+    "extractor.surreal.surreal_kv",
+    "extractor.surreal.surreal_memory",
+    "extractor.surreal.surreal_offline_store",
+    "extractor.surreal.surreal_provenance_anchors",
+    "extractor.surreal.surreal_provenance_crystals",
+    "extractor.surreal.surreal_provenance_sources",
+    "extractor.surreal.surreal_rate_limit",
+    "extractor.surreal.surreal_settings",
+    "extractor.tasks.stage_results",
+]
+disallow_untyped_defs = true

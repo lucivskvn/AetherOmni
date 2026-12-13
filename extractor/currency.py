@@ -29,7 +29,7 @@ import logging
 import re
 import urllib.request
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 logger = logging.getLogger(__name__)
 
@@ -127,13 +127,13 @@ def _resolve_currency_and_symbol(accept_language: str) -> tuple[str, str]:
     return "USD", "$"
 
 
-def _fetch_live_rates_with_fallback():
-    rates = None
+def _fetch_live_rates_with_fallback() -> dict[str, float] | None:
+    rates: dict[str, float] | None = None
     try:
         with urllib.request.urlopen("https://open.er-api.com/v6/latest/USD", timeout=5) as response:  # nosec B310 # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- fixed HTTPS exchange-rate endpoint; no user-controlled URL.
             data = json.loads(response.read().decode())
             if data.get("result") == "success":
-                rates = data.get("rates", {})
+                rates = cast(dict[str, float], data.get("rates", {}))
                 # A malformed upstream payload (rates as list/string) would be
                 # cached for 24h and then crash rates.get() on every rendered
                 # page — treat it as a fetch failure and use fallbacks (AUD-421).
@@ -157,8 +157,8 @@ def _fetch_live_rates_with_fallback():
     return rates
 
 
-def _get_exchange_rates():
-    rates = None
+def _get_exchange_rates() -> dict[str, float] | None:
+    rates: dict[str, float] | None = None
     try:
         from extractor import surreal_db
 
