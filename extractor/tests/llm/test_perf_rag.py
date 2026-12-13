@@ -1,4 +1,4 @@
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.test import TestCase
 
@@ -75,3 +75,115 @@ class RagPerformanceTestCase(TestCase):
             _sync_postgres_memories_to_surreal(user, mock_surreal_db, UserMemory)
 
         self.assertEqual(mock_surreal_db.add_user_memory.call_count, 2)
+
+
+class RegenerateChunksDecisionTreeTestCase(TestCase):
+    """Branch coverage for the re-embed regeneration guard.
+
+    The CAS mark-before-enqueue and rollback-on-enqueue-failure are the
+    AUD-348/AUD-contract reliability semantics: a COMPLETED doc must never
+    carry a stale pending_operation marker, and a failed dispatch must not
+    strand the document in a skipped-forever state.
+    """
+
+    DOC_UUID = "11111111-1111-1111-1111-111111111111"
+
+    def _doc(self, **overrides):
+        doc = {"status": "COMPLETED", "refined_markdown": "# content", "pending_operation": ""}
+        doc.update(overrides)
+        return doc
+
+    def _sdb(self, cas_result=None):
+        sdb = MagicMock()
+        sdb.kv_cache_get.return_value = None
+        sdb.update_document_cas.return_value = {"id": self.DOC_UUID} if cas_result is None else cas_result
+        return sdb
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    def test_skips_non_completed_status(self, mock_enqueue):
+        from extractor.rag.rag_chunks import _regenerate_chunks_for_doc
+
+        sdb = self._sdb()
+        _regenerate_chunks_for_doc(self._doc(status="PROCESSING"), self.DOC_UUID, sdb)
+        sdb.kv_cache_get.assert_not_called()
+        sdb.update_document_cas.assert_not_called()
+        mock_enqueue.assert_not_called()
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    def test_skips_empty_refined_markdown(self, mock_enqueue):
+        from extractor.rag.rag_chunks import _regenerate_chunks_for_doc
+
+        sdb = self._sdb()
+        _regenerate_chunks_for_doc(self._doc(refined_markdown="   "), self.DOC_UUID, sdb)
+        sdb.update_document_cas.assert_not_called()
+        mock_enqueue.assert_not_called()
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    def test_skips_when_reembed_already_pending(self, mock_enqueue):
+        from extractor.rag.rag_chunks import _regenerate_chunks_for_doc
+
+        sdb = self._sdb()
+        _regenerate_chunks_for_doc(self._doc(pending_operation="reembed"), self.DOC_UUID, sdb)
+        sdb.kv_cache_get.assert_not_called()
+        sdb.update_document_cas.assert_not_called()
+        mock_enqueue.assert_not_called()
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    def test_skips_when_regen_marker_present(self, mock_enqueue):
+        from extractor.rag.rag_chunks import _regenerate_chunks_for_doc
+
+        sdb = self._sdb()
+        sdb.kv_cache_get.return_value = True
+        _regenerate_chunks_for_doc(self._doc(), self.DOC_UUID, sdb)
+        sdb.update_document_cas.assert_not_called()
+        mock_enqueue.assert_not_called()
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    def test_continues_when_marker_lookup_fails(self, mock_enqueue):
+        from extractor.rag.rag_chunks import _regenerate_chunks_for_doc
+
+        sdb = self._sdb()
+        sdb.kv_cache_get.side_effect = RuntimeError("kv down")
+        _regenerate_chunks_for_doc(self._doc(), self.DOC_UUID, sdb)
+        mock_enqueue.assert_called_once()
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    def test_cas_mark_failure_skips_enqueue(self, mock_enqueue):
+        from extractor.rag.rag_chunks import _regenerate_chunks_for_doc
+
+        sdb = self._sdb(cas_result=None)
+        sdb.update_document_cas.return_value = None
+        _regenerate_chunks_for_doc(self._doc(), self.DOC_UUID, sdb)
+        mock_enqueue.assert_not_called()
+        sdb.kv_cache_set.assert_not_called()
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    def test_success_marks_enqueues_then_sets_marker(self, mock_enqueue):
+        from extractor.models import DocumentStatus
+        from extractor.rag.rag_chunks import _regen_marker_key, _regenerate_chunks_for_doc
+        from extractor.task_state import PENDING_OPERATION, REEMBED_DOCUMENT_TASK
+
+        sdb = self._sdb()
+        _regenerate_chunks_for_doc(self._doc(), self.DOC_UUID, sdb)
+
+        sdb.update_document_cas.assert_called_once_with(
+            self.DOC_UUID, {PENDING_OPERATION: "reembed"}, allowed_statuses=[DocumentStatus.COMPLETED]
+        )
+        mock_enqueue.assert_called_once_with(REEMBED_DOCUMENT_TASK, {"document_uuid": self.DOC_UUID})
+        sdb.kv_cache_set.assert_called_once_with(_regen_marker_key(self.DOC_UUID), True, ttl_seconds=900)
+
+    @patch("extractor.tasks.cloud_tasks.enqueue", side_effect=RuntimeError("queue down"))
+    def test_enqueue_failure_rolls_back_pending_marker(self, _mock_enqueue):
+        from extractor.models import DocumentStatus
+        from extractor.rag.rag_chunks import _regenerate_chunks_for_doc
+        from extractor.task_state import PENDING_OPERATION
+
+        sdb = self._sdb()
+        # Must not raise: the outer guard logs and degrades gracefully.
+        _regenerate_chunks_for_doc(self._doc(), self.DOC_UUID, sdb)
+
+        self.assertEqual(sdb.update_document_cas.call_count, 2)
+        rollback = sdb.update_document_cas.call_args_list[1]
+        self.assertEqual(rollback.args[1], {PENDING_OPERATION: ""})
+        self.assertEqual(rollback.kwargs["allowed_statuses"], [DocumentStatus.COMPLETED])
+        sdb.kv_cache_set.assert_not_called()
