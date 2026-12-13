@@ -31,6 +31,8 @@ import os
 from datetime import UTC, datetime, timedelta
 from typing import cast
 
+from extractor.documents.document_record import UserMemorySearchRecord
+
 logger = logging.getLogger(__name__)
 
 # Memories are personal preference data; retain them on a bounded TTL rather
@@ -84,7 +86,7 @@ def add_user_memory(user_id: str, memory_text: str, embedding: list[float]) -> N
     surreal_db.check_surreal_error(res)
 
 
-def search_user_memories(user_id: str, query_embedding: list[float], *, limit: int = 5) -> list[dict]:
+def search_user_memories(user_id: str, query_embedding: list[float], *, limit: int = 5) -> list[UserMemorySearchRecord]:
     """Find the closest unexpired user memories using the HNSW index via the KNN operator."""
     from extractor import surreal_db
 
@@ -100,15 +102,18 @@ def search_user_memories(user_id: str, query_embedding: list[float], *, limit: i
         "ORDER BY score ASC "
         "LIMIT $limit;"
     )
-    return surreal_db.first_result(
-        surreal_db.run(
-            sql,
-            {
-                "user_id": user_id,
-                "query_embedding": query_embedding,
-                "limit": limit,
-            },
-        )
+    return cast(
+        list[UserMemorySearchRecord],
+        surreal_db.first_result(
+            surreal_db.run(
+                sql,
+                {
+                    "user_id": user_id,
+                    "query_embedding": query_embedding,
+                    "limit": limit,
+                },
+            )
+        ),
     )
 
 

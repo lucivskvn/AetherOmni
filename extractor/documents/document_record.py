@@ -113,6 +113,43 @@ class DocumentWritePayload(TypedDict, total=False):
     pending_operation: Any
 
 
+class UserMemorySearchRecord(TypedDict, total=False):
+    """KNN hit from ``user_memories``: memory text plus vector distance score."""
+
+    memory_text: str
+    score: float
+
+
+class DocumentStatusRecord(TypedDict, total=False):
+    """Dashboard/status snapshot projection of a ``documents`` row.
+
+    Mirrors ``surreal_documents._STATUS_DOC_FIELDS`` — the heavy content
+    blobs are intentionally excluded. ``total=False`` because SurrealDB rows
+    are sparse and the offline ORM leg emits explicit nulls.
+    """
+
+    id: Any
+    doc_uuid: str
+    uploaded_by_id: str | None
+    status: str
+    error_message: str
+    title: str
+    original_filename: str
+    author: str
+    language: str
+    document_type: str
+    publisher: str | None
+    publication_year: str | None
+    license_type: str | None
+    doi: str | None
+    page_count: int
+    cost_usd: float
+    input_tokens: int
+    output_tokens: int
+    created_at: Any
+    updated_at: Any
+
+
 class ChunkRecord(TypedDict, total=False):
     """A ``chunks`` table row as stored by the document-store facade."""
 

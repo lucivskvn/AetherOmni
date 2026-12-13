@@ -39,6 +39,7 @@ from extractor.documents.document_projection import split_document_ids
 from extractor.documents.document_record import (
     DocumentAggregatesRecord,
     DocumentRecord,
+    DocumentStatusRecord,
     DocumentWritePayload,
 )
 from extractor.surreal import surreal_offline_store
@@ -854,7 +855,7 @@ _STATUS_DOC_FIELDS = (
 )
 
 
-def _offline_document_statuses(user_id: str | None, limit: int | None) -> list[dict]:
+def _offline_document_statuses(user_id: str | None, limit: int | None) -> list[DocumentStatusRecord]:
     from extractor.models import SourceDocument
 
     if user_id is not None:
@@ -890,7 +891,7 @@ def _offline_document_statuses(user_id: str | None, limit: int | None) -> list[d
     ]
 
 
-def list_document_statuses(user_id: str | None = None, limit: int | None = None) -> list[dict]:
+def list_document_statuses(user_id: str | None = None, limit: int | None = None) -> list[DocumentStatusRecord]:
     """Lightweight document listing for dashboard/status snapshots.
 
     Same tenant scoping and ordering as ``surreal_db.list_documents`` but projects only
@@ -915,7 +916,7 @@ def list_document_statuses(user_id: str | None = None, limit: int | None = None)
         params["limit"] = max(1, int(limit))
     else:
         sql += ";"
-    return surreal_db.first_result(surreal_db.run(sql, params))
+    return cast(list[DocumentStatusRecord], surreal_db.first_result(surreal_db.run(sql, params)))
 
 
 def list_document_uuids(

@@ -28,6 +28,7 @@ import logging
 import re
 from typing import Any
 
+from extractor.documents.document_record import UserMemorySearchRecord
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import STORE_USER_MEMORY_TASK
 
@@ -49,7 +50,7 @@ def _sync_postgres_memories_to_surreal(user, surreal_db, user_memory):
                 logger.warning("[Memories Sync] Failed to sync memory to SurrealDB: %s", add_err)
 
 
-def _format_memories_block(memories: list[dict[str, Any]]) -> str:
+def _format_memories_block(memories: list[UserMemorySearchRecord]) -> str:
     sanitized_lines = []
     jailbreak_patterns = (
         re.compile(r"\bignore\s+instructions\b", re.IGNORECASE),
