@@ -11,7 +11,6 @@ try:
 except ImportError:
     pass
 
-from extractor.currency import _fetch_live_rates_with_fallback, format_localized_cost, get_locale_currency_details
 from extractor.documents.document_chunking import chunk_document_semantically
 from extractor.documents.file_ingest import (
     calculate_file_sha256,
@@ -25,6 +24,7 @@ from extractor.llm.llm_gateway import calculate_gemini_cost
 from extractor.models import SourceDocument
 from extractor.tests.http_fixtures import ok_response
 from extractor.utils import validate_url_scheme
+from extractor.views.currency import _fetch_live_rates_with_fallback, format_localized_cost, get_locale_currency_details
 
 
 class LocalParsersTestCase(TestCase):
@@ -325,14 +325,14 @@ class SurrealDBSearchTestCase(TestCase):
 class TemplateFiltersTestCase(TestCase):
     """Verifies custom template filters."""
 
-    def test_dict_pct_success(self):
-        from extractor.templatetags.extractor_filters import dict_pct
+    def test_pct_of_total_success(self):
+        from extractor.templatetags.extractor_filters import pct_of_total
 
-        self.assertEqual(dict_pct(30, 100), 30)
-        self.assertEqual(dict_pct(0, 100), 0)
-        self.assertEqual(dict_pct(50, 0), 100)
-        self.assertEqual(dict_pct(None, None), 100)
-        self.assertEqual(dict_pct("invalid", "total"), 0)
+        self.assertEqual(pct_of_total(30, 100), 30)
+        self.assertEqual(pct_of_total(0, 100), 0)
+        self.assertEqual(pct_of_total(50, 0), 100)
+        self.assertEqual(pct_of_total(None, None), 100)
+        self.assertEqual(pct_of_total("invalid", "total"), 0)
 
     def test_format_compact_tokens(self):
         from extractor.templatetags.extractor_filters import format_compact_tokens

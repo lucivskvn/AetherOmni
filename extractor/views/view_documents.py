@@ -30,7 +30,6 @@ from django.views.decorators.cache import never_cache
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
-from extractor.currency import format_localized_cost, get_locale_currency_details
 from extractor.models import AuditAction, DocumentStatus
 from extractor.request_utils import get_client_ip
 from extractor.task_state import (
@@ -40,6 +39,7 @@ from extractor.task_state import (
     REEMBED_DOCUMENT_TASK,
 )
 from extractor.utils import broadcast_status_change
+from extractor.views.currency import format_localized_cost, get_locale_currency_details
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 

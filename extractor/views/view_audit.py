@@ -146,10 +146,10 @@ def _get_surreal_audit_document(raw_log, users_map, docs_map=None):
     return fallback
 
 
-def _parse_surreal_audit_log(rl, users_map, docs_map=None):
-    if not rl:
+def _parse_surreal_audit_log(raw_log, users_map, docs_map=None):
+    if not raw_log:
         return None
-    ts = rl.get("timestamp")
+    ts = raw_log.get("timestamp")
     ts_parsed: datetime.datetime | None
     if ts and isinstance(ts, str):
         import datetime
@@ -161,10 +161,10 @@ def _parse_surreal_audit_log(rl, users_map, docs_map=None):
     else:
         ts_parsed = view_common.parse_datetime(ts)
 
-    uid = rl.get("user_id")
+    uid = raw_log.get("user_id")
     u = users_map.get(uid) if uid else None
 
-    class DummyAuditLog:
+    class SurrealAuditLogRecord:
         id: Any
         user: Any
         action: Any
@@ -174,13 +174,13 @@ def _parse_surreal_audit_log(rl, users_map, docs_map=None):
         created_at: Any
         timestamp: Any
 
-    a = DummyAuditLog()
-    a.id = rl.get("id", "")
+    a = SurrealAuditLogRecord()
+    a.id = raw_log.get("id", "")
     a.user = u
-    a.action = normalize_audit_action(rl.get("action"))
-    a.document = _get_surreal_audit_document(rl, users_map, docs_map=docs_map)
-    a.details = _parse_surreal_audit_details(rl)
-    a.ip_address = rl.get("ip_address", "")
+    a.action = normalize_audit_action(raw_log.get("action"))
+    a.document = _get_surreal_audit_document(raw_log, users_map, docs_map=docs_map)
+    a.details = _parse_surreal_audit_details(raw_log)
+    a.ip_address = raw_log.get("ip_address", "")
     a.created_at = ts_parsed
     a.timestamp = ts_parsed
     return a
@@ -222,7 +222,7 @@ def _filter_audit_logs(logs, is_staff_or_superuser, action_filter, user_query, s
 
 def _build_audit_docs_map(raw_logs):
     """Retrieve and map documents for the given audit logs in a single batch query."""
-    doc_uuids = list({rl.get("doc_uuid") for rl in raw_logs if rl.get("doc_uuid")})
+    doc_uuids = list({raw_log.get("doc_uuid") for raw_log in raw_logs if raw_log.get("doc_uuid")})
     if not doc_uuids:
         return {}
 
@@ -253,7 +253,7 @@ def _get_surreal_audit_logs(request, is_staff_or_superuser, action_filter, user_
 
     raw_logs = surreal_db.list_audit_logs(user_id=audit_user_id, limit=row_limit)
 
-    user_ids = {rl.get("user_id") for rl in raw_logs if rl.get("user_id")}
+    user_ids = {raw_log.get("user_id") for raw_log in raw_logs if raw_log.get("user_id")}
     users_map = view_common.build_users_map(user_ids, fallback_user=request.user)
     actor_id = view_common.get_request_actor_id(request)
     if actor_id:
@@ -262,8 +262,8 @@ def _get_surreal_audit_logs(request, is_staff_or_superuser, action_filter, user_
     docs_map = _build_audit_docs_map(raw_logs)
 
     logs = []
-    for rl in raw_logs:
-        a = _parse_surreal_audit_log(rl, users_map, docs_map=docs_map)
+    for raw_log in raw_logs:
+        a = _parse_surreal_audit_log(raw_log, users_map, docs_map=docs_map)
         if a:
             logs.append(a)
 

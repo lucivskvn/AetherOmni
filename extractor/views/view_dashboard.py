@@ -30,10 +30,10 @@ from django.views.decorators.cache import never_cache
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
-from extractor.currency import format_localized_cost, get_locale_currency_details
 from extractor.documents.document_record import DocumentAggregatesRecord, DocumentRecord
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
+from extractor.views.currency import format_localized_cost, get_locale_currency_details
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
@@ -251,6 +251,8 @@ class DocumentStatusAPIView(LoginRequiredMixin, View):
     """
 
     def get(self, request: HttpRequest) -> JsonResponse:
+        from extractor.models import DocumentStatus
+
         try:
             stats = _get_dashboard_stats(request)
         except RuntimeError:
@@ -290,12 +292,12 @@ class DocumentStatusAPIView(LoginRequiredMixin, View):
                 )[:50]
             ],
             "stats": {
-                "COMPLETED": stats["stats_dict"].get("COMPLETED", 0),
-                "PENDING": stats["stats_dict"].get("PENDING", 0),
-                "EXTRACTING": stats["stats_dict"].get("EXTRACTING", 0),
-                "REFINING": stats["stats_dict"].get("REFINING", 0),
-                "EMBEDDING": stats["stats_dict"].get("EMBEDDING", 0),
-                "FAILED": stats["stats_dict"].get("FAILED", 0),
+                DocumentStatus.COMPLETED: stats["stats_dict"].get(DocumentStatus.COMPLETED, 0),
+                DocumentStatus.PENDING: stats["stats_dict"].get(DocumentStatus.PENDING, 0),
+                DocumentStatus.EXTRACTING: stats["stats_dict"].get(DocumentStatus.EXTRACTING, 0),
+                DocumentStatus.REFINING: stats["stats_dict"].get(DocumentStatus.REFINING, 0),
+                DocumentStatus.EMBEDDING: stats["stats_dict"].get(DocumentStatus.EMBEDDING, 0),
+                DocumentStatus.FAILED: stats["stats_dict"].get(DocumentStatus.FAILED, 0),
                 "percent_spent": stats["percent_spent"],
                 "total_docs_count": len(docs),
                 "total_pages": stats["total_pages"],

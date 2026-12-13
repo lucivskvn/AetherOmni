@@ -26,7 +26,7 @@ register = template.Library()
 
 
 @register.filter
-def dict_pct(value, total):
+def pct_of_total(value, total):
     """Calculates percentage of value over total safely."""
     try:
         val = int(value or 0)

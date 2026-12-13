@@ -50,7 +50,7 @@
                 {{ stats.PENDING|add:stats.EXTRACTING|add:stats.REFINING|add:stats.EMBEDDING }}
             </span>
         </div>
-        <div class="metric-sub">Success Rate: {% if total_docs_count > 0 %}{{ stats.COMPLETED|dict_pct:total_docs_count }}%{% else %}100%{% endif %}</div>
+        <div class="metric-sub">Success Rate: {% if total_docs_count > 0 %}{{ stats.COMPLETED|pct_of_total:total_docs_count }}%{% else %}100%{% endif %}</div>
     </div>
 
     <!-- Tokens Spend Chart Visualizer -->

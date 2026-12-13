@@ -32,7 +32,6 @@ from django.contrib import messages
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import redirect
 
-from extractor.currency import CurrencyDetails, format_localized_cost
 from extractor.documents.document_projection import (  # noqa: F401
     DocumentView,
     build_synthetic_surreal_doc,
@@ -52,6 +51,7 @@ from extractor.utils import (
     VALUE_XML_HTTP_REQUEST,
     format_datetime as format_datetime,
 )
+from extractor.views.currency import CurrencyDetails, format_localized_cost
 from extractor.views.view_authz import (  # noqa: F401
     AuthorizedDocument,
     get_authorized_wrapped_doc,
