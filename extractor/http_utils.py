@@ -25,7 +25,10 @@ response body remain available on ``.response`` — and transport failures
 raise ``httpx.RequestError``; callers keep their own error policy.
 
 TLS certificate verification is always enabled (the httpx default); the
-signature deliberately exposes no ``verify`` escape hatch. The Google
+signature deliberately exposes no ``verify`` escape hatch. Redirects are
+followed automatically — ``httpx`` defaults to ``follow_redirects=False``
+while the ``urllib.request`` call sites this helper replaced followed them,
+so following preserves the prior cross-stack contract. The Google
 metadata-server probes in ``extractor/gcp/deployment.py`` are the documented
 exception and intentionally remain on ``urllib.request``.
 """
@@ -55,7 +58,7 @@ def request(
     expressible. Raises ``httpx.HTTPStatusError`` on non-2xx responses and
     ``httpx.RequestError`` on transport failures.
     """
-    kwargs: dict[str, Any] = {"headers": headers, "timeout": timeout}
+    kwargs: dict[str, Any] = {"headers": headers, "timeout": timeout, "follow_redirects": True}
     if json_body is not _MISSING:
         kwargs["json"] = json_body
     response = httpx.request(method, url, **kwargs)

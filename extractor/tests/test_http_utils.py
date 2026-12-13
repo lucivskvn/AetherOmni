@@ -17,7 +17,15 @@ class RequestForwardingTests(SimpleTestCase):
         with patch("httpx.request", return_value=response) as mock_request:
             result = http_utils.request("GET", _URL, headers={"Authorization": "Bearer t"}, timeout=2.5)
         self.assertIs(result, response)
-        mock_request.assert_called_once_with("GET", _URL, headers={"Authorization": "Bearer t"}, timeout=2.5)
+        mock_request.assert_called_once_with(
+            "GET", _URL, headers={"Authorization": "Bearer t"}, timeout=2.5, follow_redirects=True
+        )
+
+    def test_redirects_are_followed_for_urllib_parity(self):
+        response = http_fixtures.ok_response(method="GET", url=_URL)
+        with patch("httpx.request", return_value=response) as mock_request:
+            http_utils.request("GET", _URL)
+        self.assertIs(mock_request.call_args.kwargs["follow_redirects"], True)
 
     def test_default_timeout_is_five_seconds(self):
         response = http_fixtures.ok_response(method="GET", url=_URL)
