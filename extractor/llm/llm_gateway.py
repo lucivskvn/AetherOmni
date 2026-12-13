@@ -181,6 +181,9 @@ def generate_llm_stream_unified(
     """
     Yields incremental text chunks from Google Gemini or OpenRouter in realtime.
     Falls back gracefully to non-streaming response if streaming fails or is unsupported.
+
+    Raises StreamTruncatedError when a provider stream dies after emitting
+    partial chunks; the partial text must not be cached as a complete answer.
     """
     import unicodedata
 
@@ -209,7 +212,7 @@ def generate_llm_stream_unified(
                 # The provider stream died mid-answer. Raising (rather than
                 # ending silently) lets callers avoid caching the partial
                 # answer as a complete response.
-                raise _transport._StreamTruncatedError("LLM stream ended before completion; answer may be truncated.")
+                raise _transport.StreamTruncatedError("LLM stream ended before completion; answer may be truncated.")
             return
 
     # Fallback: non-streaming unified generation yielded as a single block.
@@ -269,6 +272,7 @@ from extractor.llm.llm_transport import (  # noqa: F401
     VAL_ERROR_UNAVAILABLE,
     VIDEO_MIME_TYPES,
     GeminiProcessingError,
+    StreamTruncatedError,
     UnifiedResponse,
     _call_direct_gemini,
     _call_gemini_with_fallback,

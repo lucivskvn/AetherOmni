@@ -281,7 +281,8 @@ def run_stage2_editorial_refinement(raw_markdown: str, model_name: str = _llm.MO
     )
 
 
-def get_ocr_vertex_client():
+def get_ocr_vertex_client() -> Any | None:
+    """Return the Vertex-backed OCR client, or None for non-Vertex OCR backends."""
     client, is_vertex = _init_ocr_client()
     if not is_vertex:
         return None

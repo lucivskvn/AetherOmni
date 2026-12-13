@@ -48,13 +48,7 @@ def _get_mime_type(file_path: str) -> str:
         if lowered.endswith(ext):
             return mime
     mime_type, _ = mimetypes.guess_type(file_path)
-    if mime_type:
-        return mime_type
-    if lowered.endswith(".pdf"):
-        return _llm.MIME_PDF
-    if lowered.endswith((".png", ".jpg", ".jpeg", ".webp")):
-        return "image/" + lowered.split(".")[-1].replace("jpg", "jpeg")
-    return _llm.MIME_OCTET_STREAM
+    return mime_type or _llm.MIME_OCTET_STREAM
 
 
 def _is_file_ref(item: Any) -> bool:

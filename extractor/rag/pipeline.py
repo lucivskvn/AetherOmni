@@ -55,6 +55,8 @@ class RagPlan:
 
     status: RagPlanStatus = "ready"
     result: RagAnswerRecord | None = None
+    # Correlation invariant: error is set iff status == "embedding_failed";
+    # result is set iff status == "cache_hit". Callers rely on the pairing.
     error: Exception | None = None
     query_cleaned: str = ""
     scope_part: str = ""

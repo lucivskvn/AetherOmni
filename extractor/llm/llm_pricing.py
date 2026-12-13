@@ -252,10 +252,18 @@ def usage_token_counts(usage: Any) -> tuple[int, int]:
 def _embedding_input_cost_per_1m() -> Decimal:
     """Env-configurable embedding rate, read at call time so tests and
     settings changes are not frozen by an import-time snapshot."""
-    try:
-        return Decimal(os.getenv("GEMINI_EMBEDDING_COST_PER_1M", "0.15"))
-    except Exception:
+    raw = os.getenv("GEMINI_EMBEDDING_COST_PER_1M")
+    if raw is None:
         return Decimal("0.15")
+    try:
+        rate = Decimal(raw)
+    except (ArithmeticError, ValueError, TypeError) as exc:
+        logger.warning("[Pricing] Invalid GEMINI_EMBEDDING_COST_PER_1M=%r; using default 0.15: %s", raw, exc)
+        return Decimal("0.15")
+    if not rate.is_finite() or rate <= 0:
+        logger.warning("[Pricing] Non-positive GEMINI_EMBEDDING_COST_PER_1M=%r; using default 0.15", raw)
+        return Decimal("0.15")
+    return rate
 
 
 def _estimate_embedding_tokens(contents: Any) -> int:

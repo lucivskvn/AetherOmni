@@ -401,8 +401,12 @@ class _PartialStreamYielded(Exception):
     """A stream failed after emitting chunks; failover would duplicate content."""
 
 
-class _StreamTruncatedError(Exception):
+class StreamTruncatedError(Exception):
     """The provider stream ended mid-answer; the partial text must not be cached as complete."""
+
+
+# Private alias kept for historical patch sites; new code uses the public name.
+_StreamTruncatedError = StreamTruncatedError
 
 
 def _stream_vertex_region(client: Any, model_name: str, contents: list[Any], config: Any, usage_sink: dict | None):

@@ -320,7 +320,10 @@ def query_semantic_knowledge_rag(
     if plan.status == "cache_hit":
         return cast(RagAnswerRecord, plan.result)
     if plan.status == "embedding_failed":
-        raise plan.error  # type: ignore[misc]
+        # prepare_rag_plan populates plan.error whenever it marks
+        # embedding_failed; the fallback keeps the raise total if the
+        # status-to-field pairing ever drifts.
+        raise plan.error or RuntimeError("RAG query embedding failed.")
     if plan.status == "unavailable":
         # Surface the outage as a server error instead of a 200 "no context"
         # response that is indistinguishable from an empty corpus (AUD-349).
@@ -627,9 +630,21 @@ def _get_surreal_uuids(user, document_ids, actor_id: str | None = None) -> list[
         # An explicit filter that resolves to nothing must not widen the
         # search to every document the user can see.
         return []
+    if not authenticated or staff:
+        scoped_user_id = None
+    elif actor_id:
+        scoped_user_id = actor_id
+    elif is_offline():
+        # Offline mode has no Supabase subject; the local Django PK is the
+        # only durable owner key (mirrors get_request_actor_id).
+        scoped_user_id = str(user.id)
+    else:
+        # Production sessions must scope by the Supabase subject only; a
+        # missing actor id fails closed to the public corpus (AUD-377).
+        scoped_user_id = ""
     return surreal_db.list_document_uuids(
         anonymous=not authenticated,
-        user_id=None if (not authenticated or staff) else (actor_id or str(user.id)),
+        user_id=scoped_user_id,
         document_uuids=resolved_uuids,
     )
 
