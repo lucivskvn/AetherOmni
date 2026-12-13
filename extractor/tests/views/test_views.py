@@ -13,10 +13,6 @@ class ViewsTestCase(TestCase):
     """Verifies all Dashboard, Settings, Upload, Detail, Save, Delete, Purge, and Search Views."""
 
     def setUp(self):
-        from core.middleware import DynamicCsrfTrustedOriginsMiddleware
-
-        DynamicCsrfTrustedOriginsMiddleware._db_origins_loaded = False
-
         self.user = User.objects.create_superuser(
             username="testviewuser", email="testviewuser@example.com", password="password123"
         )
@@ -33,11 +29,6 @@ class ViewsTestCase(TestCase):
             raw_markdown="Raw Content",
             refined_markdown="Refined Content",
         )
-
-    def tearDown(self):
-        from core.middleware import DynamicCsrfTrustedOriginsMiddleware
-
-        DynamicCsrfTrustedOriginsMiddleware._db_origins_loaded = False
 
     def test_dashboard_view_get(self):
         response = self.client.get(reverse("dashboard"))

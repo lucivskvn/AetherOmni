@@ -137,9 +137,11 @@ class BulkDocumentActionTestCase(TestCase):
 
         doc_ids = [d.id for d in docs]
 
-        # +2 vs the no-file baseline: one grouped path COUNT before the batch
-        # and one post-batch recount after all rows are gone.
-        with self.assertNumQueries(38):
+        # +3 vs the no-file baseline: one grouped path COUNT before the batch,
+        # one post-batch recount after all rows are gone, and one
+        # SystemSettings read for the per-instance CSRF origin cache (the old
+        # class-level cache leaked across tests and hid this query).
+        with self.assertNumQueries(39):
             response = self.client.post(
                 reverse("bulk_action"),
                 {

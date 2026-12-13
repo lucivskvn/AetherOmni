@@ -251,16 +251,17 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     "core.middleware.ContentSecurityPolicyMiddleware",
     "django.middleware.security.SecurityMiddleware",
+    # Must precede CommonMiddleware (APPEND_SLASH calls get_host) and
+    # KordaCsrfViewMiddleware: it stashes per-request CSRF trusted-origin
+    # extras and installs the DB-derived ALLOWED_HOSTS fallback
+    # (core/middleware.py).
+    "core.middleware.DynamicCsrfTrustedOriginsMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     # GZIP Compression Middleware (Compresses outputs by up to 80% dynamically)
     "django.middleware.gzip.GZipMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
-    # Must precede CsrfViewMiddleware: it rebuilds CSRF_TRUSTED_ORIGINS and
-    # ALLOWED_HOSTS from SystemSettings on each request and patches the CSRF
-    # middleware's origin check at import time (core/middleware.py).
-    "core.middleware.DynamicCsrfTrustedOriginsMiddleware",
-    "django.middleware.csrf.CsrfViewMiddleware",
+    "core.middleware.KordaCsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "core.middleware.SupabaseSubjectSessionMiddleware",
     "core.middleware.ForcePasswordChangeMiddleware",
