@@ -607,6 +607,12 @@ def convert_pdf_local_to_markdown(file_path: str) -> tuple[str, int]:
     Extract native digital text and page structure from PDF pages locally.
     Returns (extracted_markdown, page_count); returns ("", 0) when neither
     the PyMuPDF nor pypdf extractor succeeds.
+
+    Two parsers are kept deliberately: PyMuPDF is a compiled wheel that can
+    be unavailable on platforms without a compatible build, while pypdf is
+    pure Python with an independent parser implementation — so a
+    PyMuPDF import or parse failure on a user-uploaded file still has a
+    fallback that may succeed.
     """
     for extractor in (_extract_pdf_pymupdf, _extract_pdf_pypdf):
         try:

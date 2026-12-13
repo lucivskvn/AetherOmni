@@ -343,12 +343,30 @@ class DocumentDeleteView(LoginRequiredMixin, View):
             )
 
         response = self._post_delete_cleanup(
-            request, doc_uuid, doc, raw_doc, file_hash, file_path, shared_references, is_ajax, orig_name
+            request,
+            doc_uuid,
+            doc,
+            raw_doc,
+            file_hash=file_hash,
+            file_path=file_path,
+            shared_references=shared_references,
+            is_ajax=is_ajax,
+            orig_name=orig_name,
         )
         return response or redirect("dashboard")
 
     def _post_delete_cleanup(
-        self, request, doc_uuid, doc, raw_doc, file_hash, file_path, shared_references, is_ajax, orig_name
+        self,
+        request,
+        doc_uuid,
+        doc,
+        raw_doc,
+        *,
+        file_hash,
+        file_path,
+        shared_references,
+        is_ajax,
+        orig_name,
     ):
         """Audit, mirror cleanup, orphan sweep, and broadcast after the record delete."""
         view_common.record_view_audit(
