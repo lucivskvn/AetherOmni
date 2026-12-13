@@ -816,7 +816,7 @@ def list_documents(user_id: str | None = None, limit: int | None = None) -> list
     if is_offline():
         from extractor.models import SourceDocument
 
-        if user_id:
+        if user_id is not None:
             qs = SourceDocument.objects.filter(document_visibility_q(user_id))
         else:
             qs = SourceDocument.objects.all()
@@ -824,7 +824,7 @@ def list_documents(user_id: str | None = None, limit: int | None = None) -> list
             qs = qs[: max(1, int(limit))]
         return [surreal_db.model_to_dict(doc) for doc in qs]
 
-    if user_id:
+    if user_id is not None:
         if limit is not None:
             return cast(
                 list[DocumentRecord],
@@ -892,7 +892,7 @@ _STATUS_DOC_FIELDS = (
 def _offline_document_statuses(user_id: str | None, limit: int | None) -> list[dict]:
     from extractor.models import SourceDocument
 
-    if user_id:
+    if user_id is not None:
         qs = SourceDocument.objects.filter(document_visibility_q(user_id))
     else:
         qs = SourceDocument.objects.all()
@@ -938,7 +938,7 @@ def list_document_statuses(user_id: str | None = None, limit: int | None = None)
         return _offline_document_statuses(user_id, limit)
 
     field_list = ", ".join(_STATUS_DOC_FIELDS)
-    if user_id:
+    if user_id is not None:
         scope = f"WHERE {surreal_document_visibility_clause()} "  # nosec B608
         params: dict[str, Any] = {"user_id": str(user_id)}
     else:
@@ -1051,7 +1051,7 @@ def _document_aggregates_offline(user_id: str | None) -> DocumentAggregatesRecor
     from extractor.models import DocumentStatus, SourceDocument
 
     qs = SourceDocument.objects.all()
-    if user_id:
+    if user_id is not None:
         qs = qs.filter(document_visibility_q(user_id))
     agg = qs.aggregate(
         total_cost=Sum("cost_usd"),
@@ -1086,8 +1086,8 @@ def get_document_aggregates(user_id: str | None = None) -> DocumentAggregatesRec
         return _document_aggregates_offline(user_id)
 
     # Match list_document_statuses scoping: own docs plus the public corpus.
-    scope = f" WHERE {surreal_document_visibility_clause()}" if user_id else ""
-    params: dict[str, Any] = {"user_id": str(user_id)} if user_id else {}
+    scope = f" WHERE {surreal_document_visibility_clause()}" if user_id is not None else ""
+    params: dict[str, Any] = {"user_id": str(user_id)} if user_id is not None else {}
     cost_rows = surreal_db.first_result(
         surreal_db.run(
             "SELECT math::sum(cost_usd) AS total_cost, math::sum(input_tokens) AS tin, "  # noqa: S608 -- scope is a static clause; values are bound params
@@ -1185,7 +1185,7 @@ def get_user_total_spend(user_id: str | None = None, since: datetime | None = No
         from extractor.models import SourceDocument
 
         qs = SourceDocument.objects.all()
-        if user_id:
+        if user_id is not None:
             qs = qs.filter(uploaded_by_id=user_id)
         if since is not None:
             # Spend is attributed by last activity (updated_at), matching the
@@ -1196,7 +1196,7 @@ def get_user_total_spend(user_id: str | None = None, since: datetime | None = No
 
     clauses: list[str] = []
     params: dict[str, Any] = {}
-    if user_id:
+    if user_id is not None:
         clauses.append("uploaded_by_id = $user_id")
         params["user_id"] = str(user_id)
     if since is not None:
@@ -1220,12 +1220,12 @@ def get_document_by_hash(file_hash: str, user_id: str | None = None) -> Document
         from extractor.models import SourceDocument
 
         qs = SourceDocument.objects.filter(file_hash=file_hash)
-        if user_id:
+        if user_id is not None:
             qs = qs.filter(uploaded_by_id=user_id)
         doc = qs.first()
         return surreal_db.model_to_dict(doc) if doc else None
 
-    if user_id:
+    if user_id is not None:
         sql = "SELECT * FROM documents WHERE file_hash = $file_hash AND uploaded_by_id = $user_id LIMIT 1;"
         rows = surreal_db.first_result(surreal_db.run(sql, {"file_hash": file_hash, "user_id": str(user_id)}))
     else:

@@ -584,3 +584,34 @@ class SurrealDBClientTestCase(TestCase):
         sql, params = mock_run.call_args.args
         self.assertNotIn("WHERE", sql)
         self.assertEqual(params, {"limit": 10})
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    @patch("extractor.surreal_db.run", return_value=[{"result": []}])
+    def test_empty_actor_id_scopes_to_public_not_unscoped(self, mock_run):
+        # AUD-377: get_request_actor_id returns "" for sessions missing the
+        # Supabase subject. An empty string must scope like any actor value
+        # (own + public), never fall through to the unscoped staff/system
+        # query — that would leak every tenant's rows to a broken session.
+        surreal_db.list_document_statuses(user_id="", limit=5)
+        sql, params = mock_run.call_args.args
+        self.assertIn("(uploaded_by_id = $user_id OR is_public = true)", sql)
+        self.assertEqual(params["user_id"], "")
+
+        mock_run.reset_mock()
+        surreal_db.get_document_aggregates(user_id="")
+        for call_args in mock_run.call_args_list:
+            sql, params = call_args.args
+            self.assertIn("(uploaded_by_id = $user_id OR is_public = true)", sql)
+            self.assertEqual(params["user_id"], "")
+
+        mock_run.reset_mock()
+        surreal_db.get_user_total_spend("")
+        sql, params = mock_run.call_args.args
+        self.assertIn("uploaded_by_id = $user_id", sql)
+        self.assertEqual(params["user_id"], "")
+
+        mock_run.reset_mock()
+        surreal_db.get_document_by_hash("deadbeef", "")
+        sql, params = mock_run.call_args.args
+        self.assertIn("uploaded_by_id = $user_id", sql)
+        self.assertEqual(params["user_id"], "")

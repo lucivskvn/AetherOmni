@@ -76,7 +76,16 @@ def _format_memories_block(memories: list[dict[str, Any]]) -> str:
 def fetch_user_memories_block(user: Any, query_embedding: list[float], actor_id: str | None = None) -> str:
     """Fetch user long-term memories from SurrealDB (replaces Mem0)."""
     user_auth = bool(user and getattr(user, "is_authenticated", False))
-    effective_id = actor_id or (str(user.id) if user_auth else None)
+    if actor_id:
+        effective_id = actor_id
+    elif user_auth and is_offline():
+        # Offline mode has no Supabase subject; the local Django PK is the
+        # only durable owner key (mirrors _get_surreal_uuids, AUD-377).
+        effective_id = str(user.id)
+    else:
+        # Production sessions key memories by the Supabase subject only; a
+        # missing actor id fails closed rather than re-keying under the PK.
+        effective_id = ""
     if not effective_id:
         return ""
     try:
@@ -112,12 +121,20 @@ def is_preference_signal(query: str) -> bool:
 def enqueue_user_preference_memory(user: Any, actor_id: str | None, query_cleaned: str) -> None:
     from extractor.tasks import cloud_tasks
 
-    if not ((user and getattr(user, "is_authenticated", False)) or actor_id):
+    user_auth = bool(user and getattr(user, "is_authenticated", False))
+    if not (user_auth or actor_id):
         return
     if not is_preference_signal(query_cleaned):
         return
+    if actor_id:
+        mem_user_id = actor_id
+    elif user_auth and is_offline():
+        # Offline-only PK fallback; production must not persist memories
+        # under the Django PK (AUD-377 actor-only identity).
+        mem_user_id = str(user.id)
+    else:
+        return
     try:
-        mem_user_id = actor_id or str(user.id)
         cloud_tasks.enqueue(STORE_USER_MEMORY_TASK, {"user_id": mem_user_id, "text": query_cleaned})
     except OSError, RuntimeError, ValueError:
         logger.debug("[Memory] Failed to enqueue memory task.")

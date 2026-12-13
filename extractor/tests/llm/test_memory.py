@@ -1,7 +1,7 @@
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from extractor.models import SourceDocument, SystemSettings
 from extractor.rag.core import query_semantic_knowledge_rag
@@ -141,3 +141,66 @@ class MultiModelMemoryCachingTestCase(TestCase):
 
         self.assertEqual(res2["answer"], "Calculated history answer.")
         self.assertEqual(mock_unified.call_count, 1)
+
+
+class ActorIdentityFallbackTestCase(TestCase):
+    """AUD-377: production sessions key memories by the Supabase actor id
+    only — the local Django PK is an offline-only compatibility fallback."""
+
+    def _user(self):
+        return MagicMock(is_authenticated=True, id=5)
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    @patch("extractor.surreal_db.search_user_memories", return_value=[])
+    @patch("extractor.surreal_db.count_user_memories", return_value=0)
+    def test_fetch_memories_empty_actor_fails_closed_in_production(self, _count, search):
+        from extractor.rag.rag_memory import fetch_user_memories_block
+
+        self.assertEqual(fetch_user_memories_block(self._user(), [0.1], actor_id=""), "")
+        search.assert_not_called()
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    @patch("extractor.surreal_db.search_user_memories", return_value=[])
+    @patch("extractor.surreal_db.count_user_memories", return_value=1)
+    def test_fetch_memories_actor_id_used_verbatim(self, _count, search):
+        from extractor.rag.rag_memory import fetch_user_memories_block
+
+        fetch_user_memories_block(self._user(), [0.1], actor_id="supabase-uuid-1")
+        search.assert_called_once()
+        self.assertEqual(search.call_args.args[0], "supabase-uuid-1")
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    @patch("extractor.surreal_db.search_user_memories", return_value=[])
+    @patch("extractor.surreal_db.count_user_memories", return_value=1)
+    def test_fetch_memories_empty_actor_uses_pk_offline(self, _count, search):
+        from extractor.rag.rag_memory import fetch_user_memories_block
+
+        fetch_user_memories_block(self._user(), [0.1], actor_id="")
+        search.assert_called_once()
+        self.assertEqual(search.call_args.args[0], "5")
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    def test_enqueue_memory_empty_actor_skips_production(self, mock_enqueue):
+        from extractor.rag.rag_memory import enqueue_user_preference_memory
+
+        enqueue_user_preference_memory(self._user(), "", "I prefer concise answers")
+        mock_enqueue.assert_not_called()
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    def test_enqueue_memory_actor_id_used_verbatim(self, mock_enqueue):
+        from extractor.rag.rag_memory import enqueue_user_preference_memory
+
+        enqueue_user_preference_memory(self._user(), "supabase-uuid-1", "I prefer concise answers")
+        mock_enqueue.assert_called_once()
+        self.assertEqual(mock_enqueue.call_args.args[1]["user_id"], "supabase-uuid-1")
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    def test_enqueue_memory_uses_pk_offline(self, mock_enqueue):
+        from extractor.rag.rag_memory import enqueue_user_preference_memory
+
+        enqueue_user_preference_memory(self._user(), None, "I prefer concise answers")
+        mock_enqueue.assert_called_once()
+        self.assertEqual(mock_enqueue.call_args.args[1]["user_id"], "5")
