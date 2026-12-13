@@ -611,7 +611,9 @@ while IFS= read -r BATCH_MODULES; do
     echo -e "${CYAN}→ Executing Test Batch $BATCH_NUM: $BATCH_MODULES${NC}"
     set +e
     # shellcheck disable=SC2086
-    SURREALDB_OFFLINE=True DATABASE_URL=sqlite:///db.sqlite3 MALLOC_ARENA_MAX=2 \
+    # verify_surreal_ci_parity already requires the pinned surreal CLI earlier
+    # in this path; export the live-contract gate to match CI coverage.
+    SURREALDB_OFFLINE=True DATABASE_URL=sqlite:///db.sqlite3 MALLOC_ARENA_MAX=2 SURREAL_LIVE_TEST=1 \
         "$PYTHON_BIN" -m coverage run -p \
         manage.py test $BATCH_MODULES --buffer --keepdb \
         >"$TMPDIR_AET/test_output_batch_${BATCH_NUM}.txt" 2>&1

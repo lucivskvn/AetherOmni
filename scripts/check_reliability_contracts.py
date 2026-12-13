@@ -217,6 +217,7 @@ def _load_contract_sources() -> dict[str, str]:
     task_paths = sorted(str(path.relative_to(ROOT)) for path in (extractor_dir / "tasks").glob("*.py"))
     return {
         "settings": _read("core/settings.py"),
+        "middleware": _read("core/middleware.py"),
         "surreal": "\n".join(_read(path) for path in surreal_paths),
         "exports": "\n".join(_read(path) for path in export_paths),
         "views": "\n".join(_read(path) for path in sorted(view_paths)),
@@ -467,16 +468,28 @@ def _uses_login_required(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
 
 def _check_view_authz_contracts(errors: list[str], sources: dict[str, str]) -> None:
     """Every routed view must require authentication unless explicitly classified public."""
-    public_cbvs = {"SupabaseSessionExchangeView"}
-    public_fbvs = {
-        "favicon_view",
-        "healthz_view",
-        "release_metadata_view",
-        "register_view",
-        "forgot_password_view",
-        "reset_password_confirm_view",
-        "sentry_debug_view",
-    }
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    try:
+        from core.public_routes import PUBLIC_VIEW_NAMES
+    except ImportError:
+        errors.append(
+            "core.public_routes must remain importable so the public-route registry stays the single source of truth."
+        )
+        return
+    _require(
+        errors,
+        sources.get("middleware", ""),
+        (
+            "core.public_routes",
+            "PUBLIC_PATH_PREFIXES",
+            "PUBLIC_EXACT_PATHS",
+            "PUBLIC_SESSION_REPAIR_URL_NAMES",
+            "PASSWORD_CHANGE_EXEMPT_URL_NAMES",
+        ),
+        "core/middleware.py must consume the canonical public-route registry from core.public_routes.",
+    )
+    public_view_names = PUBLIC_VIEW_NAMES
     try:
         tree = ast.parse(sources["views"])
     except SyntaxError:
@@ -487,14 +500,14 @@ def _check_view_authz_contracts(errors: list[str], sources: dict[str, str]) -> N
             base_names = [ast.unparse(base) for base in node.bases]
             if (
                 any(name.endswith("View") for name in base_names)
-                and node.name not in public_cbvs
+                and node.name not in public_view_names
                 and "LoginRequiredMixin" not in base_names
             ):
                 errors.append(
                     f"View {node.name} must inherit LoginRequiredMixin or be deliberately allowlisted as public."
                 )
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.endswith("_view"):
-            if node.name not in public_fbvs and not _uses_login_required(node):
+            if node.name not in public_view_names and not _uses_login_required(node):
                 errors.append(
                     f"Function-based view {node.name} must use @login_required or be deliberately allowlisted as public."
                 )

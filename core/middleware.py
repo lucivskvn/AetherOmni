@@ -25,11 +25,16 @@ from django.db import DatabaseError
 from django.middleware.csrf import CsrfViewMiddleware
 from django.utils.functional import cached_property
 
+from core.public_routes import (
+    HEALTHCHECK_PATH,
+    PASSWORD_CHANGE_EXEMPT_URL_NAMES,
+    PUBLIC_EXACT_PATHS,
+    PUBLIC_PATH_PREFIXES,
+    PUBLIC_SESSION_REPAIR_URL_NAMES,
+)
 from core.settings import is_shared_service_wildcard
 
 logger = logging.getLogger(__name__)
-
-HEALTHCHECK_PATH = "/healthz"
 
 # Patch CsrfViewMiddleware to make its cached properties dynamic.
 # This is necessary because settings.CSRF_TRUSTED_ORIGINS can be modified dynamically
@@ -405,25 +410,13 @@ class SupabaseSubjectSessionMiddleware:
     def _repair_or_public_path(path: str) -> bool:
         from django.urls import NoReverseMatch, reverse
 
-        repair_names = (
-            "login",
-            "logout",
-            "register",
-            "forgot_password",
-            "reset_password_confirm",
-            "supabase_session_exchange",
-        )
         repair_paths = []
-        for name in repair_names:
+        for name in PUBLIC_SESSION_REPAIR_URL_NAMES:
             try:
                 repair_paths.append(reverse(name))
             except NoReverseMatch:
                 continue
-        return (
-            path in repair_paths
-            or path.startswith(("/static/", "/media/", "/internal/tasks/"))
-            or path in (HEALTHCHECK_PATH, "/release/")
-        )
+        return path in repair_paths or path.startswith(PUBLIC_PATH_PREFIXES) or path in PUBLIC_EXACT_PATHS
 
     def __call__(self, request):
         from extractor.surreal.surreal_offline_store import is_offline
@@ -465,21 +458,18 @@ class ForcePasswordChangeMiddleware:
         self.get_response = get_response
 
     def _is_allowed_path(self, path):
-        from extractor.utils import ROUTE_PW_CHANGE_DONE
-
-        allowed_names = ["password_change", ROUTE_PW_CHANGE_DONE, "logout", "release_metadata"]
-        allowed_paths = []
         from django.urls import NoReverseMatch, reverse
 
-        for name in allowed_names:
+        allowed_paths = []
+        for name in PASSWORD_CHANGE_EXEMPT_URL_NAMES:
             try:
                 allowed_paths.append(reverse(name))
             except NoReverseMatch as rev_err:
                 logger.debug("[Middleware] Could not resolve URL name '%s': %s", name, rev_err)
         return (
             any(path == p for p in allowed_paths)
-            or path.startswith(("/static/", "/media/", "/internal/tasks/"))
-            or path in (HEALTHCHECK_PATH, "/release/")
+            or path.startswith(PUBLIC_PATH_PREFIXES)
+            or path in PUBLIC_EXACT_PATHS
             or "favicon.ico" in path
         )
 
