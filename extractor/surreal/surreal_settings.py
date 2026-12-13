@@ -11,9 +11,38 @@ from collections.abc import Mapping
 from typing import Any, cast
 
 from extractor.documents.document_record import SystemSettingsRecord
+from extractor.request_utils import KEY_CSRF_TRUSTED_ORIGINS
 from extractor.surreal.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
+
+
+class SurrealSettings:
+    """Read-only proxy over the SurrealDB ``system_settings`` record.
+
+    Returned by ``SystemSettings.get_or_create_settings`` in production so
+    callers see the same attribute surface as the Django model without a
+    local row. Writes are rejected: settings persist via SaveSettingsView.
+    """
+
+    def __init__(self, raw_data: Mapping[str, Any]) -> None:
+        from decimal import Decimal
+
+        self.id = 1
+        self.pk = 1
+        self.monthly_budget_usd = Decimal(str(raw_data.get("monthly_budget_usd", 10.0)))
+        self.selected_model = raw_data.get("selected_model", "auto")
+        self.currency = raw_data.get("currency", "auto")
+        self.csrf_trusted_origins = raw_data.get(KEY_CSRF_TRUSTED_ORIGINS, "")
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("SurrealSettings is a read-only proxy; persist settings via SaveSettingsView.")
+
+    def delete(self, *args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("SurrealSettings is a read-only proxy; deletion is unsupported for remote settings.")
+
+    def __str__(self) -> str:
+        return f"SystemSettings(Budget=${self.monthly_budget_usd}, Model={self.selected_model})"
 
 
 # ── System Settings helpers ─────────────────────────────────────────────────

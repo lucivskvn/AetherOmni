@@ -4,7 +4,7 @@ import logging
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 from django.contrib.auth.models import User
 from django.contrib.auth.signals import user_logged_in, user_logged_out
@@ -12,9 +12,10 @@ from django.db import models
 from django.db.models import JSONField
 from django.db.models.signals import post_delete, post_save, pre_delete
 from django.dispatch import receiver
+from django.http import HttpRequest
 
-from extractor.request_utils import KEY_CSRF_TRUSTED_ORIGINS
 from extractor.surreal.surreal_offline_store import is_offline
+from extractor.surreal.surreal_settings import SurrealSettings
 from extractor.task_state import (
     STATUS_COMPLETED,
     STATUS_EMBEDDING,
@@ -147,32 +148,9 @@ class SystemSettings(models.Model):
     )
 
     @classmethod
-    def get_or_create_settings(cls):
-
+    def get_or_create_settings(cls) -> SystemSettings | SurrealSettings:
         if not is_offline():
-            from decimal import Decimal
-
             from extractor import surreal_db
-
-            class SurrealSettings:
-                def __init__(self, raw_data):
-                    self.id = 1
-                    self.pk = 1
-                    self.monthly_budget_usd = Decimal(str(raw_data.get("monthly_budget_usd", 10.0)))
-                    self.selected_model = raw_data.get("selected_model", "auto")
-                    self.currency = raw_data.get("currency", "auto")
-                    self.csrf_trusted_origins = raw_data.get(KEY_CSRF_TRUSTED_ORIGINS, "")
-
-                def save(self, *args, **kwargs):
-                    raise RuntimeError("SurrealSettings is a read-only proxy; persist settings via SaveSettingsView.")
-
-                def delete(self, *args, **kwargs):
-                    raise RuntimeError(
-                        "SurrealSettings is a read-only proxy; deletion is unsupported for remote settings."
-                    )
-
-                def __str__(self):
-                    return f"SystemSettings(Budget=${self.monthly_budget_usd}, Model={self.selected_model})"
 
             try:
                 raw = surreal_db.get_system_settings()
@@ -195,7 +173,7 @@ class SystemSettings(models.Model):
                         ) from e
 
         obj, _ = cls.objects.get_or_create(id=1)
-        return obj
+        return cast(SystemSettings, obj)
 
     def __str__(self):
         return f"SystemSettings(Budget=${self.monthly_budget_usd}, Model={self.selected_model})"
@@ -409,7 +387,7 @@ class MonthlySpendLog(models.Model):
 
 
 @receiver(user_logged_in)
-def log_user_login(sender, request, user, **kwargs):
+def log_user_login(sender: type[models.Model], request: HttpRequest | None, user: User, **kwargs: Any) -> None:
     ip = None
     if request:
         from extractor.request_utils import get_client_ip
@@ -429,7 +407,7 @@ def log_user_login(sender, request, user, **kwargs):
 
 
 @receiver(user_logged_out)
-def log_user_logout(sender, request, user, **kwargs):
+def log_user_logout(sender: type[models.Model], request: HttpRequest | None, user: User, **kwargs: Any) -> None:
     if user:
         ip = None
         if request:
@@ -452,7 +430,7 @@ def log_user_logout(sender, request, user, **kwargs):
 # ── Signal Receivers for SurrealDB RAG Cache Invalidation ────────────────────
 
 
-def purge_rag_cache():
+def purge_rag_cache() -> None:
     """
     Purges all cached query/answer pairs from the SurrealDB rag_cache table
     and wipes exact-match KV cache entries with the 'rag_search_cache:' prefix.
@@ -470,7 +448,7 @@ def purge_rag_cache():
 
 
 @receiver(pre_delete, sender=SourceDocument)
-def flush_cost_to_monthly_log(sender, instance, **kwargs):
+def flush_cost_to_monthly_log(sender: type[models.Model], instance: SourceDocument, **kwargs: Any) -> None:
     """
     Persist offline-mode document spend before its Django row is removed.
 
@@ -497,7 +475,7 @@ def flush_cost_to_monthly_log(sender, instance, **kwargs):
             logger.warning("[MonthlyLog] Failed to flush cost before delete: %s", exc)
 
 
-def _delete_orphaned_document_blob(instance) -> None:
+def _delete_orphaned_document_blob(instance: SourceDocument) -> None:
     """Remove the backing storage object when no surviving document shares it.
 
     Dedup clones reference the same blob, so deletion is refcounted on
@@ -522,7 +500,7 @@ def _delete_orphaned_document_blob(instance) -> None:
 
 
 @receiver(post_save, sender=SourceDocument)
-def invalidate_rag_cache_on_save(sender, instance, **kwargs):
+def invalidate_rag_cache_on_save(sender: type[models.Model], instance: SourceDocument, **kwargs: Any) -> None:
     """Invalidate only the semantic-cache rows derived from this document.
 
     The previous implementation purged the entire multi-tenant rag_cache and
@@ -552,7 +530,7 @@ def invalidate_rag_cache_on_save(sender, instance, **kwargs):
 
 
 @receiver(post_delete, sender=SourceDocument)
-def invalidate_rag_cache_on_delete(sender, instance, **kwargs):
+def invalidate_rag_cache_on_delete(sender: type[models.Model], instance: SourceDocument, **kwargs: Any) -> None:
 
     if is_offline():
         return

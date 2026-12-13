@@ -20,6 +20,9 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
+OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
+OPENROUTER_REFERER = "https://korda.app"
+
 
 def _get_cached_realtime_pricing(cache) -> dict[str, dict[str, Decimal]] | None:
     """Helper to check SurrealDB or Django cache for realtime pricing."""
@@ -117,9 +120,9 @@ def fetch_realtime_model_pricing() -> dict[str, dict[str, Decimal]] | None:
     try:
         headers = {
             "User-Agent": "KORDA-Platform/1.5",
-            "HTTP-Referer": "https://korda.app",
+            "HTTP-Referer": OPENROUTER_REFERER,
         }
-        response = httpx.get("https://openrouter.ai/api/v1/models", headers=headers, timeout=5.0, verify=True)
+        response = httpx.get(OPENROUTER_MODELS_URL, headers=headers, timeout=5.0, verify=True)
         if response.status_code == 200:
             pricing_map = _parse_openrouter_pricing_response(response.json())
             if pricing_map:

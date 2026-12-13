@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import re
 import uuid
+from collections.abc import Callable
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, cast
@@ -203,7 +204,7 @@ def offline_document_lookup(doc_uuid):
         return {"id": int(doc_uuid)}
 
 
-def retry_sqlite_lock(operation):
+def retry_sqlite_lock[T](operation: Callable[[], T]) -> T:
     """Retry only transient SQLite lock errors with a small bounded backoff."""
     import time
 
@@ -269,7 +270,7 @@ def _update_document_worker_offline(source_document, lookup, data, user_model, e
 
     values = _offline_update_values(data, user_model)
 
-    def conditional_update():
+    def conditional_update() -> DocumentRecord | dict[str, Any]:
         from django.utils import timezone
 
         query = source_document.objects.filter(**lookup, cancel_requested=False)

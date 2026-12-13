@@ -22,7 +22,7 @@ import re
 from typing import Any
 
 from django.conf import settings
-from django.http import JsonResponse
+from django.http import HttpRequest, JsonResponse
 from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
@@ -240,7 +240,6 @@ def _digitalize_gcs_object(payload: dict, bucket_name: str, object_name: str) ->
     if saved_state.is_stale_for(int(meta["gcs_generation"])):
         return _stale_generation_result(meta, bucket_name, object_name, saved_state.version, saved_state.gcs_generation)
     persisted_version = saved_state.version
-    persisted_generation = saved_state.gcs_generation
     anchors_created = 0
     if anchors:
         anchors_created = surreal_db.create_anchors_with_provenance(
@@ -393,7 +392,7 @@ class EventarcGCSRawView(View):
 
     http_method_names = ["post"]
 
-    def post(self, request):
+    def post(self, request: HttpRequest):
         if not settings.DEBUG and not verify_oidc_token(
             request,
             _build_eventarc_audiences(request),
