@@ -10,11 +10,6 @@ import path.
 
 from __future__ import annotations
 
-# Shared logger name for the whole view layer. Defined here (not in
-# view_common) because view_authz/view_guards are imported BY view_common —
-# they cannot reference view_common attributes without a circular import.
-VIEWS_LOGGER_NAME = "extractor.views"
-
 from extractor.views.view_admin import SaveSettingsView
 from extractor.views.view_audit import (
     AUDIT_ACTION_ALIASES,
@@ -80,6 +75,11 @@ from extractor.views.view_exports import (
     ExportZipView,
     SFTDatasetPreviewView,
 )
+
+# Shared logger name for the whole view layer lives in the leaf module
+# view_logging so view_authz/view_guards/view_common can import it without
+# cycling through this barrel; re-exported here for compatibility.
+from extractor.views.view_logging import VIEWS_LOGGER_NAME
 from extractor.views.view_misc import (
     favicon_view,
     healthz_view,
@@ -129,6 +129,7 @@ __all__ = [
     "SNAPSHOT_CAPPED",
     "TEMPLATE_FORGOT_PASSWORD",
     "TEMPLATE_REGISTER",
+    "VIEWS_LOGGER_NAME",
     "AetherJSONEncoder",
     "AuditLogListView",
     "BulkDocumentActionView",

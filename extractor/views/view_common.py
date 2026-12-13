@@ -52,7 +52,6 @@ from extractor.utils import (
     VALUE_XML_HTTP_REQUEST,
     format_datetime as format_datetime,
 )
-from extractor.views import VIEWS_LOGGER_NAME
 from extractor.views.view_authz import (  # noqa: F401
     AuthorizedDocument,
     get_authorized_wrapped_doc,
@@ -75,6 +74,7 @@ from extractor.views.view_json import (  # noqa: F401
     parse_json_dict_body,
     parse_positive_int,
 )
+from extractor.views.view_logging import VIEWS_LOGGER_NAME
 
 logger = logging.getLogger(VIEWS_LOGGER_NAME)
 
