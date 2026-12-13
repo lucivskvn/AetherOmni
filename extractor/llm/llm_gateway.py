@@ -80,7 +80,7 @@ def generate_llm_content_unified(
     system_instruction: str | None = None,
     model_name: str | None = None,
     files: list[Any] | None = None,
-) -> Any:
+) -> UnifiedResponse:
     """
     Dispatch a prompt to OpenRouter or Vertex Gemini and return the response.
 
@@ -130,13 +130,13 @@ def _record_stream_usage_spend(model_name: str, usage: Any) -> None:
     record_llm_spend(model_name, in_tok, out_tok, log_tag="[Gateway Stream]")
 
 
-def record_unified_response_spend(resp: Any) -> None:
+def record_unified_response_spend(resp: UnifiedResponse) -> None:
     """Persist spend for a non-streaming UnifiedResponse (provider cost already computed)."""
     try:
         record_llm_spend(
-            str(getattr(resp, "model", "") or ""),
-            int(getattr(resp, "input_tokens", 0) or 0),
-            int(getattr(resp, "output_tokens", 0) or 0),
+            resp.model_used,
+            int(resp.input_tokens or 0),
+            int(resp.output_tokens or 0),
             cost=resp.cost_usd,
             log_tag="[Gateway]",
         )

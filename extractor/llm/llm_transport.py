@@ -31,9 +31,10 @@ import logging
 import os
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, cast
+from typing import Any, TypeVar, cast
 
 import httpx
 from django.conf import settings
@@ -236,7 +237,7 @@ def _try_ai_studio_fallback(model_name, contents, config) -> UnifiedResponse | N
             )
             input_tokens, output_tokens = usage_token_counts(getattr(response, "usage_metadata", None))
             cost = calculate_gemini_cost(model_name, input_tokens, output_tokens)
-            return UnifiedResponse(response.text, input_tokens, output_tokens, cost, model_name)
+            return UnifiedResponse(response.text or "", input_tokens, output_tokens, cost, model_name)
         except Exception as e:
             logger.warning("[Gateway] AI Studio generation failed: %s.", e)
     return None
@@ -608,7 +609,12 @@ def execute_embed_content_with_fallback(
     raise ValueError("Embeddings generation failed: both Vertex AI and AI Studio pathways are exhausted.")
 
 
-def execute_with_backoff(func: Any, *args: Any, max_retries: int = 5, initial_delay: int = 5, **kwargs: Any) -> Any:
+_T = TypeVar("_T")
+
+
+def execute_with_backoff(  # noqa: UP047  # semgrep cannot parse PEP 695 generics alongside PEP 758 dotted excepts
+    func: Callable[..., _T], *args: Any, max_retries: int = 5, initial_delay: int = 5, **kwargs: Any
+) -> _T:
     """
     Executes a Google Gemini API function with exponential backoff and dynamic delay parsing
     to handle RPM limits, TPM quota breaches, and temporary failures.
@@ -645,3 +651,5 @@ def execute_with_backoff(func: Any, *args: Any, max_retries: int = 5, initial_de
                 delay *= 2
 
             time.sleep(sleep_time)
+    # Unreachable: the final attempt either returns func()'s result or raises.
+    raise RuntimeError("execute_with_backoff exhausted its retry loop")
