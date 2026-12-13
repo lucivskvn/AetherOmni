@@ -16,7 +16,7 @@ import uuid
 from collections.abc import Callable
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, cast
+from typing import Any, TypeVar, cast
 
 from extractor.documents.document_record import DocumentAggregatesRecord, DocumentRecord
 from extractor.surreal import surreal_offline_store
@@ -204,7 +204,10 @@ def offline_document_lookup(doc_uuid):
         return {"id": int(doc_uuid)}
 
 
-def retry_sqlite_lock[T](operation: Callable[[], T]) -> T:
+_T = TypeVar("_T")
+
+
+def retry_sqlite_lock(operation: Callable[[], _T]) -> _T:  # noqa: UP047  # semgrep 1.187 cannot parse PEP 695 generics alongside PEP 758 dotted excepts
     """Retry only transient SQLite lock errors with a small bounded backoff."""
     import time
 
