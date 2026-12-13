@@ -1,5 +1,11 @@
 """
-KORDA Async Worker Task Orchestration
+KORDA Async Worker — Stage-1 Ingestion & Pipeline Entry
+
+Owns Stage 1 (OCR / local parsing acquisition) and the top-level task
+entry points (``process_document_task``, ``reembed_edited_document_task``)
+that sequence the stages. Stage-2 refinement and Stage-3 chunking live in
+``tasks_pipeline.py``; webhook receivers live in ``task_handlers.py``;
+dispatch lives in ``cloud_tasks.py``.
 
 Pipeline: Stage 1 (Gemini Multimodal OCR) → Stage 2 (Editorial Refinement)
           → Stage 3 (SurrealDB Semantic Chunking + Vector Embeddings)
@@ -19,6 +25,7 @@ import os
 import tempfile
 import traceback
 import uuid
+from collections.abc import Callable
 from decimal import Decimal
 from typing import Any, cast
 
@@ -41,7 +48,13 @@ from extractor.llm.llm_stages import run_stage1_multimodal_ocr
 from extractor.models import AuditAction, DocumentStatus
 from extractor.rag.rag_embeddings import generate_surreal_embeddings
 from extractor.surreal.surreal_offline_store import is_offline
-from extractor.task_state import IN_FLIGHT_STATUSES, PENDING_OPERATION, TaskPayload, document_task_name
+from extractor.task_state import (
+    IN_FLIGHT_STATUSES,
+    PENDING_OPERATION,
+    TaskPayload,
+    document_task_name,
+    payload_document_ref,
+)
 from extractor.tasks.stage_results import Stage1Result
 from extractor.tasks.tasks_parsing import (
     chunk_size_for_language,
@@ -360,6 +373,16 @@ def _get_working_path_surreal(doc_or_id: Any, download: bool) -> str:
 
 
 def _get_doc_info_stage1(document_id):
+    """Fetch the document and display identity for Stage 1.
+
+    Accepts either a SurrealDB uuid string or (offline only) a Django
+    integer primary key — the task-payload ``document_uuid`` /
+    ``document_id`` wire keys map onto these two lookup shapes.
+
+    Returns ``(doc, lower_name, doc_id_display)``: the raw document record,
+    the lowercased original filename, and the uuid (SurrealDB) or pk
+    (offline) used in log lines.
+    """
 
     if is_offline():
         from extractor.models import SourceDocument
@@ -381,16 +404,14 @@ def _get_doc_info_stage1(document_id):
         return doc, doc.get("original_filename", "").lower(), doc.get("doc_uuid")
 
 
-def _extract_existing_raw(doc: Any, doc_id_display: str, working_path: str, lower_name: str) -> Stage1Result | None:
-    existing_raw = (doc.get("raw_markdown") if isinstance(doc, dict) else getattr(doc, "raw_markdown", None)) or ""
+def _extract_existing_raw(
+    doc: DocumentRecord, doc_id_display: str, working_path: str, lower_name: str
+) -> Stage1Result | None:
+    existing_raw = doc.get("raw_markdown") or ""
     if len(existing_raw.strip()) > 20:
         logger.info("[Worker/Stage 1] Reusing existing raw_markdown for Document ID: %s", doc_id_display)
-        doc_type = (doc.get("document_type") if isinstance(doc, dict) else getattr(doc, "document_type", None)) or (
-            fallback_doc_type(lower_name)
-        )
-        page_cnt = (
-            doc.get("page_count") if isinstance(doc, dict) else getattr(doc, "page_count", 0)
-        ) or determine_actual_page_count(working_path, doc_type)
+        doc_type = doc.get("document_type") or fallback_doc_type(lower_name)
+        page_cnt = doc.get("page_count") or determine_actual_page_count(working_path, doc_type)
         return Stage1Result(
             raw_markdown=existing_raw,
             doc_type=doc_type,
@@ -415,6 +436,27 @@ def _get_existing_or_cached_markdown(
     return None
 
 
+# Local (zero-cost) converters keyed by filename extension suffixes; PDF and
+# the multimodal OCR fallback stay explicit because they have extra branches.
+_LOCAL_CONVERTERS: tuple[tuple[tuple[str, ...], Callable[[str], str], str], ...] = (
+    ((".txt", ".md", ".markdown"), convert_txt_local_to_markdown, "TXT"),
+    ((".csv",), convert_csv_local_to_markdown, "CSV"),
+    ((".xlsx", ".xls"), convert_excel_local_to_markdown, "EXCEL"),
+    ((".json",), convert_json_local_to_markdown, "JSON"),
+)
+
+
+def _local_stage1_result(working_path: str, doc_type: str, raw_md: str) -> Stage1Result:
+    return Stage1Result(
+        raw_markdown=raw_md,
+        doc_type=doc_type,
+        page_count=determine_actual_page_count(working_path, doc_type),
+        cost_usd=Decimal("0.0"),
+        input_tokens=0,
+        output_tokens=0,
+    )
+
+
 def _acquire_stage1_raw_markdown(
     working_path: str, lower_name: str, doc: Any, file_hash: str, doc_id_display: str
 ) -> Stage1Result:
@@ -426,49 +468,9 @@ def _acquire_stage1_raw_markdown(
     if cached_result:
         return cached_result
 
-    if lower_name.endswith((".txt", ".md", ".markdown")):
-        raw_md = convert_txt_local_to_markdown(working_path)
-        return Stage1Result(
-            raw_markdown=raw_md,
-            doc_type="TXT",
-            page_count=determine_actual_page_count(working_path, "TXT"),
-            cost_usd=Decimal("0.0"),
-            input_tokens=0,
-            output_tokens=0,
-        )
-
-    if lower_name.endswith(".csv"):
-        raw_md = convert_csv_local_to_markdown(working_path)
-        return Stage1Result(
-            raw_markdown=raw_md,
-            doc_type="CSV",
-            page_count=determine_actual_page_count(working_path, "CSV"),
-            cost_usd=Decimal("0.0"),
-            input_tokens=0,
-            output_tokens=0,
-        )
-
-    if lower_name.endswith((".xlsx", ".xls")):
-        raw_md = convert_excel_local_to_markdown(working_path)
-        return Stage1Result(
-            raw_markdown=raw_md,
-            doc_type="EXCEL",
-            page_count=determine_actual_page_count(working_path, "EXCEL"),
-            cost_usd=Decimal("0.0"),
-            input_tokens=0,
-            output_tokens=0,
-        )
-
-    if lower_name.endswith(".json"):
-        raw_md = convert_json_local_to_markdown(working_path)
-        return Stage1Result(
-            raw_markdown=raw_md,
-            doc_type="JSON",
-            page_count=determine_actual_page_count(working_path, "JSON"),
-            cost_usd=Decimal("0.0"),
-            input_tokens=0,
-            output_tokens=0,
-        )
+    for extensions, converter, doc_type in _LOCAL_CONVERTERS:
+        if lower_name.endswith(extensions):
+            return _local_stage1_result(working_path, doc_type, converter(working_path))
 
     if lower_name.endswith(".pdf"):
         # 1. Try zero-cost native digital text extraction first
@@ -561,21 +563,16 @@ def _save_stage1_offline(document_id, fallback_doc, stage1_result):
 
 def _run_extraction_stage(working_path: str, document_id: str | int) -> Any:
     """Stage 1: OCR / local parsing."""
-    doc, lower_name, doc_id_display = _get_doc_info_stage1(document_id)
-    file_hash = (doc.get("file_hash") if isinstance(doc, dict) else getattr(doc, "file_hash", None)) or ""
+    doc_raw, lower_name, doc_id_display = _get_doc_info_stage1(document_id)
+    doc = _as_doc_dict(doc_raw)
+    file_hash = doc.get("file_hash") or ""
 
     stage1_result = _acquire_stage1_raw_markdown(working_path, lower_name, doc, file_hash, doc_id_display)
 
     if is_offline():
         doc_ref, saved = _save_stage1_offline(document_id, doc, stage1_result)
         if saved:
-            if isinstance(doc, dict):
-                owner_id = doc.get("uploaded_by_id")
-            elif getattr(doc, "uploaded_by_id", None):
-                owner_id = str(doc.uploaded_by_id)
-            else:
-                owner_id = None
-            broadcast_status_change(str(doc_ref.uuid), DocumentStatus.REFINING, owner_id=owner_id)
+            broadcast_status_change(str(doc_ref.uuid), DocumentStatus.REFINING, owner_id=doc.get("uploaded_by_id"))
         return doc_ref
 
     raw_markdown = stage1_result.raw_markdown
@@ -609,80 +606,91 @@ def _run_extraction_stage(working_path: str, document_id: str | int) -> Any:
     return cast(DocumentRecord, updated or merged)
 
 
+def _run_pipeline_stage(
+    doc_uuid: str,
+    stage_label: str,
+    budget_stage: str | None,
+    run_fn: Callable[[], Any],
+) -> tuple[bool, Any]:
+    """Fence, run, and fault-handle one pipeline stage.
+
+    ``budget_stage`` names the upcoming stage for the mid-pipeline budget
+    gate; pass ``None`` for Stage 1 which has no mid-pipeline budget check.
+    Returns ``(proceed, result)`` — ``proceed=False`` means abort the pipeline.
+    """
+    if not check_pipeline_active(doc_uuid):
+        return False, None
+    if budget_stage is not None:
+        if not _budget_gate(doc_uuid, budget_stage):
+            return False, None
+        if not check_pipeline_active(doc_uuid):
+            return False, None
+    try:
+        return True, run_fn()
+    except Exception as exc:
+        _handle_stage_failure(doc_uuid, stage_label, exc)
+        return False, None
+
+
+def _finalize_stage3(doc: DocumentRecord, doc_uuid: str) -> bool:
+    """Stage 3 body: chunking, user resolution, and completion audit."""
+    text_for_chunks = doc.get("refined_markdown") or doc.get("raw_markdown", "")
+    chunking_doc = run_chunking_stage(text_for_chunks, doc_uuid)
+    if chunking_doc is None:
+        return False
+    doc = _as_doc_dict(chunking_doc)
+
+    logger.info("[Worker] Pipeline completed successfully for UUID %s!", doc_uuid)
+
+    uploaded_by_id = doc.get("uploaded_by_id")
+    user = resolve_user_by_id(uploaded_by_id)
+
+    log_audit_event(
+        AuditEvent(
+            action=AuditAction.EXTRACTION_COMPLETED,
+            user=user,
+            actor_id=uploaded_by_id,
+            document=doc,
+            details=(
+                f"Curation pipeline completed. Pages: {doc.get('page_count')}. "
+                f"Cost: ${doc.get('cost_usd'):.6f} USD. "
+                f"Tokens in: {doc.get('input_tokens')}, out: {doc.get('output_tokens')}."
+            ),
+        ),
+    )
+    return True
+
+
 def _run_pipeline_stages(initial_doc: DocumentRecord, working_path: str, doc_uuid: str) -> bool:
     initial_doc = _as_doc_dict(initial_doc)
 
     logger.info("[Worker] Running pipeline stages for document: %s", initial_doc.get("original_filename"))
 
-    # Pre-Stage 1 check
-    if not check_pipeline_active(doc_uuid):
+    proceed, doc = _run_pipeline_stage(
+        doc_uuid,
+        "Stage 1",
+        None,
+        lambda: _as_doc_dict(_run_extraction_stage(working_path, doc_uuid)),
+    )
+    if not proceed:
         return False
 
-    # Stage 1
-    try:
-        doc = _as_doc_dict(_run_extraction_stage(working_path, doc_uuid))
-    except Exception as exc:
-        _handle_stage_failure(doc_uuid, "Stage 1", exc)
+    proceed, doc = _run_pipeline_stage(
+        doc_uuid,
+        "Stage 2",
+        "Stage 2",
+        lambda: _as_doc_dict(run_refinement_stage(doc.get("raw_markdown", ""), doc_uuid)),
+    )
+    if not proceed:
         return False
 
-    # Check cancellation before budget & Stage 2
-    if not check_pipeline_active(doc_uuid):
-        return False
-
-    # Mid-pipeline budget circuit breaker
-    if not _budget_gate(doc_uuid, "Stage 2"):
-        return False
-
-    # Check cancellation before Stage 2
-    if not check_pipeline_active(doc_uuid):
-        return False
-
-    # Stage 2
-    try:
-        doc = _as_doc_dict(run_refinement_stage(doc.get("raw_markdown", ""), doc_uuid))
-    except Exception as exc:
-        _handle_stage_failure(doc_uuid, "Stage 2", exc)
-        return False
-
-    # Check cancellation before Stage 3
-    if not check_pipeline_active(doc_uuid):
-        return False
-
-    # Mid-pipeline budget circuit breaker before Stage 3 embedding
-    if not _budget_gate(doc_uuid, "Stage 3"):
-        return False
-
-    # Stage 3
-    try:
-        text_for_chunks = doc.get("refined_markdown") or doc.get("raw_markdown", "")
-        chunking_doc = run_chunking_stage(text_for_chunks, doc_uuid)
-        if chunking_doc is None:
-            return False
-        doc = chunking_doc
-        doc = _as_doc_dict(doc)
-
-        logger.info("[Worker] Pipeline completed successfully for UUID %s!", doc_uuid)
-
-        uploaded_by_id = doc.get("uploaded_by_id")
-        user = resolve_user_by_id(uploaded_by_id)
-
-        log_audit_event(
-            AuditEvent(
-                action=AuditAction.EXTRACTION_COMPLETED,
-                user=user,
-                actor_id=uploaded_by_id,
-                document=doc,
-                details=(
-                    f"Curation pipeline completed. Pages: {doc.get('page_count')}. "
-                    f"Cost: ${doc.get('cost_usd'):.6f} USD. "
-                    f"Tokens in: {doc.get('input_tokens')}, out: {doc.get('output_tokens')}."
-                ),
-            ),
-        )
-        return True
-    except Exception as exc:
-        _handle_stage_failure(doc_uuid, "Stage 3", exc)
-        return False
+    proceed, stage3_ok = _run_pipeline_stage(
+        doc_uuid,
+        "Stage 3",
+        "Stage 3",
+        lambda: _finalize_stage3(doc, doc_uuid),
+    )
+    return proceed and bool(stage3_ok)
 
 
 def process_document_task(payload: TaskPayload) -> None:
@@ -690,10 +698,11 @@ def process_document_task(payload: TaskPayload) -> None:
     Main pipeline handler: OCR → Refinement → Embedding.
     Receives a Cloud Tasks payload dict with document_uuid or document_id.
     """
-    doc_uuid = payload.get("document_uuid") or payload.get("document_id")
+    doc_uuid = payload_document_ref(payload)
     if not doc_uuid:
         logger.error("[Worker] process_document_task called with missing document_uuid")
         return
+    doc_uuid = str(doc_uuid)
 
     logger.info("[Worker] Starting processing pipeline for Document UUID: %s", doc_uuid)
     try:
@@ -785,10 +794,11 @@ def reembed_edited_document_task(payload: TaskPayload) -> None:
     Lightweight task to re-chunk and re-embed a document after manual user edits.
     Explicitly purges old SurrealDB chunks before inserting new ones.
     """
-    doc_uuid = payload.get("document_uuid") or payload.get("document_id")
+    doc_uuid = payload_document_ref(payload)
     if not doc_uuid:
         logger.error("[Worker] reembed_edited_document_task called with missing document_uuid")
         return
+    doc_uuid = str(doc_uuid)
 
     logger.info("[Worker] Re-embedding Document UUID: %s", doc_uuid)
     try:

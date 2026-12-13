@@ -2,12 +2,12 @@
 KORDA Scheduled & Background Maintenance Tasks
 
 Expired-document cleanup, stale-task reaping, and user-memory
-distillation split out of ``tasks.py`` (the ingestion pipeline module).
-Cycle-prone shared infrastructure (``surreal_db``, models, task-state
-constants, ``utils``) is imported at top level because this satellite sits
-below ``tasks.py`` in the import graph; shared user resolution comes from
-the ``document_projection`` leaf, so this module no longer imports
-``extractor.tasks`` at all and the former facade cycle is gone.
+distillation — the non-ingestion task handlers registered alongside the
+pipeline tasks. Cycle-prone shared infrastructure (``surreal_db``, models,
+task-state constants, ``utils``) is imported at top level because this
+satellite sits below the package facade in the import graph; shared user
+resolution comes from the ``document_projection`` leaf, so this module
+never imports ``extractor.tasks`` and no facade cycle exists.
 """
 
 from __future__ import annotations

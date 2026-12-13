@@ -1,9 +1,10 @@
 """Parsing helpers for the document pipeline: page counting, OCR KV-cache
 reads, YAML metadata extraction, and stage-2 markdown chunk sizing.
 
-Extracted from ``tasks.py``; that module imports these helpers so existing
-``extractor.tasks.X`` references (including ``sanitise_yaml_block`` used by
-view_documents and tests) keep working.
+Stage-1 support module for ``tasks_core.py``; the package ``__init__``
+facade re-exports these helpers so existing ``extractor.tasks.X``
+references (including ``sanitise_yaml_block`` used by view_documents and
+tests) keep working.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import re
 from decimal import Decimal
 from typing import Any
 
+from extractor.documents.document_projection import doc_owner_id
 from extractor.documents.file_ingest import VIDEO_FILE_EXTENSIONS
 from extractor.tasks.stage_results import Stage1Result
 
@@ -141,7 +143,7 @@ def _ocr_cache_owner(doc: Any) -> str:
     share a single 'unowned' bucket since those records are already
     world-readable.
     """
-    owner = doc.get("uploaded_by_id") if isinstance(doc, dict) else getattr(doc, "uploaded_by_id", None)
+    owner = doc_owner_id(doc)
     return str(owner) if owner else "unowned"
 
 

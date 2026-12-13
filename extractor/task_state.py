@@ -16,13 +16,23 @@ class TaskPayload(TypedDict, total=False):
 
     ``total=False`` because handlers receive heterogeneous payloads; only
     the keys below are part of the shared vocabulary.
+
+    Document identity: ``doc_uuid`` is the canonical internal identifier.
+    On the wire it travels as ``document_uuid`` (SurrealDB mode) or
+    ``document_id`` (offline mode, where it carries the Django integer
+    primary key). ``document_id`` is also accepted as a read-side alias for
+    in-flight deliveries; new producers must emit ``document_uuid`` in
+    SurrealDB mode and ``document_id`` only in offline mode.
     """
 
     document_uuid: str
-    document_id: str
+    document_id: str | int
     cloud_task_name: str
     user_id: str
     text: str
+    bucket: str
+    name: str
+    event: dict[str, object]
 
 
 CLOUD_TASK_NAME: Literal["cloud_task_name"] = "cloud_task_name"
@@ -65,3 +75,13 @@ DIGITALIZE_GCS_OBJECT_TASK = "digitalize_gcs_object"
 # (Cloud Tasks workers and Eventarc receivers). Read from settings/env by the
 # OIDC verification helpers in task_handlers/eventarc_gcs.
 ENV_CLOUD_TASKS_SA = "CLOUD_TASKS_SERVICE_ACCOUNT"
+
+
+def payload_document_ref(payload: TaskPayload) -> str | int | None:
+    """Return the document identifier carried by a task payload.
+
+    ``document_uuid`` is the canonical key; ``document_id`` is the offline
+    Django-pk key (and read-side alias for in-flight deliveries). Returns
+    ``None`` when neither key is present.
+    """
+    return payload.get("document_uuid") or payload.get("document_id")

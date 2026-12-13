@@ -13,7 +13,7 @@ import logging
 from django.http import HttpRequest
 
 from extractor import surreal_db
-from extractor.documents.document_projection import build_users_map, wrap_surreal_doc
+from extractor.documents.document_projection import build_users_map, doc_owner_id, wrap_surreal_doc
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
 
@@ -46,12 +46,8 @@ def is_doc_owner_or_staff(doc, request: HttpRequest) -> bool:
     """
     if is_staff_or_admin(request.user):
         return True
-    if isinstance(doc, dict):
-        uploaded_by_id = doc.get("uploaded_by_id")
-        uploaded_by = None
-    else:
-        uploaded_by_id = getattr(doc, "uploaded_by_id", None)
-        uploaded_by = getattr(doc, "uploaded_by", None)
+    uploaded_by_id = doc_owner_id(doc)
+    uploaded_by = None if isinstance(doc, dict) else getattr(doc, "uploaded_by", None)
     actor_id = get_request_actor_id(request)
     offline = is_offline()
     owner_ids = {actor_id} if actor_id else set()

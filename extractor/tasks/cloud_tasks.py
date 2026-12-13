@@ -32,7 +32,9 @@ from extractor.task_state import (
     CLOUD_TASK_NAME,
     DOCUMENT_TASK_NAMES,
     IN_FLIGHT_STATUSES,
+    TaskPayload,
     document_task_name,
+    payload_document_ref,
 )
 
 logger = logging.getLogger(__name__)
@@ -56,7 +58,7 @@ def _get_tasks_client():
 # ── Core dispatcher ───────────────────────────────────────────────────────────
 
 
-def enqueue(task_name: str, payload: dict[str, Any], *, countdown: int = 0) -> None:
+def enqueue(task_name: str, payload: TaskPayload, *, countdown: int = 0) -> None:
     """
     Dispatch a task by name.
 
@@ -74,7 +76,7 @@ def enqueue(task_name: str, payload: dict[str, Any], *, countdown: int = 0) -> N
     # workers to log "missing document_uuid" and silently return.
 
     if task_name in DOCUMENT_TASK_NAMES:
-        doc_ref = payload.get("document_uuid") or payload.get("document_id")
+        doc_ref = payload_document_ref(payload)
         if not doc_ref:
             raise ValueError(
                 f"enqueue('{task_name}') called with missing document_uuid/document_id. "
@@ -97,7 +99,7 @@ def enqueue_document_task(task_name: str, doc: Any, doc_uuid: str, *, countdown:
     """
     if is_offline():
         doc_id = doc.get("id") if isinstance(doc, dict) else getattr(doc, "id", None)
-        payload = {"document_id": doc_id}
+        payload: TaskPayload = {"document_id": doc_id} if doc_id is not None else {}
     else:
         payload = {"document_uuid": str(doc_uuid)}
     if countdown:
@@ -106,12 +108,12 @@ def enqueue_document_task(task_name: str, doc: Any, doc_uuid: str, *, countdown:
         enqueue(task_name, payload)
 
 
-def _enqueue_local(task_name: str, payload: dict) -> None:
+def _enqueue_local(task_name: str, payload: TaskPayload) -> None:
     """Execute task in a daemon thread (local development fallback)."""
     logger.info("[CloudTasks/local] Spawning thread for task '%s'", task_name)
 
     if task_name in DOCUMENT_TASK_NAMES:
-        payload = dict(payload)
+        payload = cast(TaskPayload, {**payload})
         payload.setdefault(CLOUD_TASK_NAME, f"local-{uuid.uuid4().hex}")
         _persist_document_task(task_name, payload)
 
@@ -140,7 +142,7 @@ def _enqueue_local(task_name: str, payload: dict) -> None:
     thread.start()
 
 
-def _enqueue_cloud(task_name: str, payload: dict, countdown: int) -> None:
+def _enqueue_cloud(task_name: str, payload: TaskPayload, countdown: int) -> None:
     """Create a Cloud Tasks HTTP target task for production delivery."""
     details = get_gcp_project_details()
     if not details or not details.get("project_id"):
@@ -252,14 +254,14 @@ def document_task_still_queued(task_name: str | None) -> bool:
         return True
 
 
-def _persist_document_task(task_name: str, payload: dict) -> None:
+def _persist_document_task(task_name: str, payload: TaskPayload) -> None:
     """Persist the name before dispatch, so a fast worker or cancellation sees it."""
 
     if task_name not in DOCUMENT_TASK_NAMES:
         return
     from extractor import surreal_db
 
-    doc_uuid = payload.get("document_uuid") or payload.get("document_id")
+    doc_uuid = payload_document_ref(payload)
     updated = surreal_db.update_document(str(doc_uuid), {CLOUD_TASK_NAME: payload[CLOUD_TASK_NAME]})
     if updated.get(CLOUD_TASK_NAME) != payload[CLOUD_TASK_NAME]:
         raise RuntimeError("Could not persist the task identity; dispatch was not attempted.")

@@ -1,8 +1,9 @@
 """Stage 2-3 pipeline execution and shared document-stage helpers.
 
-Split out of ``tasks.py``: editorial refinement, semantic chunking and
-embedding, document metadata normalization, and pipeline liveness checks
-(cancellation fence + heartbeat). ``tasks.py`` (the package ``__init__``)
+Owns editorial refinement (Stage 2), semantic chunking and embedding
+(Stage 3), document metadata normalization, and pipeline liveness checks
+(cancellation fence + heartbeat) — everything after Stage-1 acquisition,
+which lives in ``tasks_core.py``. The package ``__init__`` facade
 re-exports the public stage entry points so ``extractor.tasks.run_stageN``
 patch targets keep resolving.
 """
@@ -215,11 +216,9 @@ def run_refinement_stage(raw_markdown: str, doc_uuid: str) -> DocumentRecord:
         raise ValueError(f"Document {doc_uuid} not found")
     logger.info("[Worker] Launching Stage 2 Refinement for Document UUID: %s", doc_uuid)
 
-    existing_refined = (
-        doc.get("refined_markdown") if isinstance(doc, dict) else getattr(doc, "refined_markdown", None)
-    ) or ""
-    existing_yaml = (doc.get("yaml_metadata") if isinstance(doc, dict) else getattr(doc, "yaml_metadata", None)) or ""
-    file_hash = (doc.get("file_hash") if isinstance(doc, dict) else getattr(doc, "file_hash", None)) or ""
+    existing_refined = doc.get("refined_markdown") or ""
+    existing_yaml = doc.get("yaml_metadata") or ""
+    file_hash = doc.get("file_hash") or ""
     # Tenant-scope the content-addressed cache like the OCR cache: identical
     # bytes uploaded by different owners must not share derived refinement
     # output (yaml metadata, QA dataset) across tenants.
@@ -239,50 +238,33 @@ def run_refinement_stage(raw_markdown: str, doc_uuid: str) -> DocumentRecord:
 
     if isinstance(cached_refine, dict) and cached_refine.get("refined_markdown"):
         logger.info("[Worker/Stage 2] Found cached Refinement result for file_hash %s", file_hash)
-        refined_markdown = cached_refine["refined_markdown"]
-        yaml_metadata_block = cached_refine.get("yaml_metadata", "")
-        qa_dataset = cached_refine.get("qa_dataset", [])
-        stage2_cost, stage2_input_tokens, stage2_output_tokens = 0.0, 0, 0
+        stage2_result = Stage2Result(
+            refined_markdown=cached_refine["refined_markdown"],
+            yaml_metadata=cached_refine.get("yaml_metadata", ""),
+            qa_dataset=cached_refine.get("qa_dataset", []),
+            cost_usd=0.0,
+            input_tokens=0,
+            output_tokens=0,
+        )
     else:
         stage2_result = _execute_stage2_chunks_refinement(raw_markdown, selected_model, refine_key)
-        refined_markdown = stage2_result.refined_markdown
-        yaml_metadata_block = stage2_result.yaml_metadata
-        qa_dataset = stage2_result.qa_dataset
-        stage2_cost = stage2_result.cost_usd
-        stage2_input_tokens = stage2_result.input_tokens
-        stage2_output_tokens = stage2_result.output_tokens
 
     parsed_meta = parse_yaml_metadata(
-        yaml_metadata_block,
+        stage2_result.yaml_metadata,
         doc.get("title", ""),
         doc.get("author", ""),
         doc.get("language", ""),
         doc.get("document_type", ""),
     )
 
-    return _persist_stage2_results(
-        doc,
-        doc_uuid,
-        parsed_meta,
-        refined_markdown,
-        yaml_metadata_block,
-        qa_dataset,
-        stage2_cost,
-        stage2_input_tokens,
-        stage2_output_tokens,
-    )
+    return _persist_stage2_results(doc, doc_uuid, parsed_meta, stage2_result)
 
 
 def _persist_stage2_results(
     doc: DocumentRecord,
     doc_uuid: str,
     parsed_meta: dict,
-    refined_markdown: str,
-    yaml_metadata_block: str,
-    qa_dataset: list,
-    stage2_cost: float,
-    stage2_input_tokens: int,
-    stage2_output_tokens: int,
+    stage2_result: Stage2Result,
 ) -> DocumentRecord:
     """Save stage 2 refined content, token usage, and metadata to SurrealDB."""
     doc_ref = surreal_db.get_document(doc_uuid)
@@ -292,16 +274,16 @@ def _persist_stage2_results(
 
     _update_doc_metadata(doc_ref, parsed_meta)
 
-    input_tokens = get_field_value(doc_ref, "input_tokens", 0) + stage2_input_tokens
-    output_tokens = get_field_value(doc_ref, "output_tokens", 0) + stage2_output_tokens
-    cost_usd = float(get_field_value(doc_ref, "cost_usd", 0.0)) + stage2_cost
+    input_tokens = get_field_value(doc_ref, "input_tokens", 0) + stage2_result.input_tokens
+    output_tokens = get_field_value(doc_ref, "output_tokens", 0) + stage2_result.output_tokens
+    cost_usd = float(get_field_value(doc_ref, "cost_usd", 0.0)) + stage2_result.cost_usd
 
     updated = surreal_db.update_document(
         doc_uuid,
         {
-            "refined_markdown": refined_markdown,
-            "yaml_metadata": yaml_metadata_block,
-            "qa_dataset": qa_dataset,
+            "refined_markdown": stage2_result.refined_markdown,
+            "yaml_metadata": stage2_result.yaml_metadata,
+            "qa_dataset": stage2_result.qa_dataset,
             "title": get_field_value(doc_ref, "title"),
             "author": get_field_value(doc_ref, "author"),
             "language": get_field_value(doc_ref, "language"),
