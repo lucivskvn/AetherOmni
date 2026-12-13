@@ -37,7 +37,9 @@ from extractor.surreal.surreal_offline_store import is_offline
 logger = logging.getLogger(__name__)
 
 
-def _record_document_spend(doc_uuid: str, spend_month: datetime, cost: float, in_tok: int, out_tok: int) -> bool:
+def _record_document_spend(
+    doc_uuid: str, spend_month: datetime, cost: float, input_tokens: int, output_tokens: int
+) -> bool:
     """Atomically record one deleted document's spend, tolerating retry attempts.
 
     DELETE+CREATE rather than create-if-absent: a retry after additional
@@ -62,8 +64,8 @@ def _record_document_spend(doc_uuid: str, spend_month: datetime, cost: float, in
                 "year": spend_month.year,
                 "month": spend_month.month,
                 "cost_usd": cost,
-                "input_tokens": in_tok,
-                "output_tokens": out_tok,
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
             },
         )
         # Statement-level {"status": "ERR"} results do not raise from run();
@@ -211,8 +213,8 @@ def flush_document_cost(doc) -> bool:
         return MonthlySpendLog.add_cost(
             date=spend_at,
             cost=Decimal(str(cost)),
-            in_tok=input_tokens,
-            out_tok=output_tokens,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
         )
     except Exception as exc:
         logger.exception("[Delete] Failed to flush cost to MonthlySpendLog in delete_document: %s", exc)

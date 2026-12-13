@@ -299,15 +299,18 @@ def record_llm_spend(
     calculate_gemini_cost. All ledger writes share this single warning
     contract and UTC clock.
     """
-    in_tok, out_tok = int(input_tokens or 0), int(output_tokens or 0)
-    if in_tok <= 0 and out_tok <= 0:
+    input_tokens = int(input_tokens or 0)
+    output_tokens = int(output_tokens or 0)
+    if input_tokens <= 0 and output_tokens <= 0:
         return
     try:
         from extractor.models import MonthlySpendLog
 
         if cost is None:
-            cost = calculate_gemini_cost(model_name, in_tok, out_tok)
-        if not MonthlySpendLog.add_cost(datetime.now(UTC), Decimal(str(cost)), in_tok=in_tok, out_tok=out_tok):
+            cost = calculate_gemini_cost(model_name, input_tokens, output_tokens)
+        if not MonthlySpendLog.add_cost(
+            datetime.now(UTC), Decimal(str(cost)), input_tokens=input_tokens, output_tokens=output_tokens
+        ):
             logger.warning("%s Spend ledger write returned False.", log_tag)
     except Exception as exc:
         logger.warning("%s Failed to record spend: %s", log_tag, exc)

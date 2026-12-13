@@ -286,17 +286,17 @@ class MonthlySpendLog(models.Model):
         ordering = ["-year", "-month"]
 
     @classmethod
-    def _add_cost_surreal(cls, year: int, month: int, cost: Decimal, in_tok: int, out_tok: int) -> bool:
+    def _add_cost_surreal(cls, year: int, month: int, cost: Decimal, input_tokens: int, output_tokens: int) -> bool:
         from extractor import surreal_db
 
         # Append-only ledger INSERT: concurrent spend events cannot lose
         # increments through a read-modify-write on a shared KV value.
         return surreal_db.monthly_spend_ledger_add(
-            year, month, cost_usd=float(cost), input_tokens=in_tok, output_tokens=out_tok
+            year, month, cost_usd=float(cost), input_tokens=input_tokens, output_tokens=output_tokens
         )
 
     @classmethod
-    def _add_cost_django(cls, year: int, month: int, cost: Decimal, in_tok: int, out_tok: int) -> bool:
+    def _add_cost_django(cls, year: int, month: int, cost: Decimal, input_tokens: int, output_tokens: int) -> bool:
         from decimal import Decimal as D
 
         from django.db import IntegrityError
@@ -310,8 +310,8 @@ class MonthlySpendLog(models.Model):
 
             updated = cls.objects.filter(year=year, month=month).update(
                 accumulated_cost_usd=models.F("accumulated_cost_usd") + D(str(cost)),
-                accumulated_input_tokens=models.F("accumulated_input_tokens") + in_tok,
-                accumulated_output_tokens=models.F("accumulated_output_tokens") + out_tok,
+                accumulated_input_tokens=models.F("accumulated_input_tokens") + input_tokens,
+                accumulated_output_tokens=models.F("accumulated_output_tokens") + output_tokens,
             )
             if updated != 1:
                 # The racing transaction rolled back between get_or_create and
@@ -324,13 +324,13 @@ class MonthlySpendLog(models.Model):
             return False
 
     @classmethod
-    def add_cost(cls, date: datetime, cost: Decimal, in_tok: int = 0, out_tok: int = 0) -> bool:
+    def add_cost(cls, date: datetime, cost: Decimal, input_tokens: int = 0, output_tokens: int = 0) -> bool:
         """Thread-safe upsert: add cost to the specified year/month bucket."""
 
         year, month = date.year, date.month
         if not is_offline():
-            return cls._add_cost_surreal(year, month, cost, in_tok, out_tok)
-        return cls._add_cost_django(year, month, cost, in_tok, out_tok)
+            return cls._add_cost_surreal(year, month, cost, input_tokens, output_tokens)
+        return cls._add_cost_django(year, month, cost, input_tokens, output_tokens)
 
     @classmethod
     def total_for_month_detail(cls, year: int, month: int) -> tuple[Decimal, bool]:
@@ -468,8 +468,8 @@ def flush_cost_to_monthly_log(sender: type[models.Model], instance: SourceDocume
             if not MonthlySpendLog.add_cost(
                 date=ts,
                 cost=instance.cost_usd,
-                in_tok=instance.input_tokens or 0,
-                out_tok=instance.output_tokens or 0,
+                input_tokens=instance.input_tokens or 0,
+                output_tokens=instance.output_tokens or 0,
             ):
                 logger.warning("[MonthlyLog] Spend flush returned failure for document %s", instance.pk)
         except Exception as exc:  # pragma: no cover

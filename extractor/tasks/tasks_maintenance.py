@@ -447,8 +447,8 @@ def _record_memory_distill_spend(model_used: str, response: Any) -> None:
     from extractor.llm.llm_gateway import record_llm_spend, usage_token_counts
 
     usage = getattr(response, "usage_metadata", None)
-    in_tok, out_tok = usage_token_counts(usage)
-    record_llm_spend(str(model_used or ""), in_tok, out_tok, log_tag="[Memory Task]")
+    input_tokens, output_tokens = usage_token_counts(usage)
+    record_llm_spend(str(model_used or ""), input_tokens, output_tokens, log_tag="[Memory Task]")
 
 
 def store_user_memory_task(payload: TaskPayload) -> None:

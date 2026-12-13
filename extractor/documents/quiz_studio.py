@@ -308,8 +308,8 @@ def _project_crystals_for_prompt(crystals: Sequence[Mapping[str, Any]]) -> str:
 def _record_quiz_generation_spend(model_name: str, response: Any) -> None:
     """Itemize quiz-generation LLM spend into the monthly budget ledger."""
     usage = getattr(response, "usage_metadata", None)
-    in_tok, out_tok = llm_gateway.usage_token_counts(usage)
-    llm_gateway.record_llm_spend(model_name, in_tok, out_tok, log_tag="[QuizStudio]")
+    input_tokens, output_tokens = llm_gateway.usage_token_counts(usage)
+    llm_gateway.record_llm_spend(model_name, input_tokens, output_tokens, log_tag="[QuizStudio]")
 
 
 def generate_and_persist_quiz(request: QuizGenerationRequest) -> list[ExamItemRecord]:

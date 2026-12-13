@@ -103,8 +103,8 @@ class SurrealDBClientTestCase(TestCase):
         )
         mock_add_cost.assert_has_calls(
             [
-                call(date=created_at, cost=Decimal("1.25"), in_tok=10, out_tok=20),
-                call(date=datetime(2026, 8, 12, tzinfo=UTC), cost=Decimal("1.25"), in_tok=10, out_tok=20),
+                call(date=created_at, cost=Decimal("1.25"), input_tokens=10, output_tokens=20),
+                call(date=datetime(2026, 8, 12, tzinfo=UTC), cost=Decimal("1.25"), input_tokens=10, output_tokens=20),
             ]
         )
 

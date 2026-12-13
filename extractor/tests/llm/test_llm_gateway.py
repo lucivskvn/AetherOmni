@@ -359,8 +359,8 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual("".join(chunks), "Hello world")
         mock_add_cost.assert_called_once()
         _args, kwargs = mock_add_cost.call_args
-        self.assertEqual(kwargs.get("in_tok"), 1200)
-        self.assertEqual(kwargs.get("out_tok"), 300)
+        self.assertEqual(kwargs.get("input_tokens"), 1200)
+        self.assertEqual(kwargs.get("output_tokens"), 300)
 
     @patch("extractor.models.MonthlySpendLog.add_cost")
     @patch("extractor.llm.llm_transport._stream_gemini_direct")
@@ -474,8 +474,8 @@ class LLMGatewayTestCase(TestCase):
         self.assertIsNotNone(resp)
         mock_add_cost.assert_called_once()
         _args, kwargs = mock_add_cost.call_args
-        self.assertEqual(kwargs["in_tok"], 100)
-        self.assertEqual(kwargs["out_tok"], 0)
+        self.assertEqual(kwargs["input_tokens"], 100)
+        self.assertEqual(kwargs["output_tokens"], 0)
         self.assertGreater(_args[1], Decimal("0"))
 
     @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")

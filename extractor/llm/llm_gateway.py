@@ -126,8 +126,8 @@ def generate_llm_content_unified(
 
 def _record_stream_usage_spend(model_name: str, usage: Any) -> None:
     """Persist token spend observed on a streaming response (last-chunk usage_metadata)."""
-    in_tok, out_tok = usage_token_counts(usage)
-    record_llm_spend(model_name, in_tok, out_tok, log_tag="[Gateway Stream]")
+    input_tokens, output_tokens = usage_token_counts(usage)
+    record_llm_spend(model_name, input_tokens, output_tokens, log_tag="[Gateway Stream]")
 
 
 def record_unified_response_spend(resp: UnifiedResponse) -> None:
