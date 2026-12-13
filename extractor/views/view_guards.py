@@ -79,14 +79,23 @@ def is_budget_exceeded(user) -> bool:
             from extractor import surreal_db as _sdb
 
             first_of_month = datetime(now.year, now.month, 1, tzinfo=UTC)
-            # The worker gate sums live spend across ALL documents (global
-            # monthly cap), so the pre-check must use the same unscoped total —
-            # a per-user sum would admit requests the worker will reject.
-            monthly_live = _sdb.get_user_total_spend(None, since=first_of_month)
-            deleted_total = _sdb.deleted_document_spend_total(now.year, now.month)
-            if deleted_total is None:
-                raise RuntimeError("deleted-document spend read failed")
-            monthly_live += Decimal(str(deleted_total))
+            if is_offline():
+                # Offline facade legs are ORM-backed; the worker gate's
+                # offline branch reads the same Django rows.
+                monthly_live = _sdb.get_user_total_spend(None, since=first_of_month)
+                deleted_total = _sdb.deleted_document_spend_total(now.year, now.month)
+                if deleted_total is None:
+                    raise RuntimeError("deleted-document spend read failed")
+                monthly_live += Decimal(str(deleted_total))
+            else:
+                # Same atomic evaluation the worker gate runs: live + deleted
+                # spend and the cap in one transaction, eliminating the
+                # divergent-read window separate spend reads allowed (AUD-402).
+                evaluation = _sdb.monthly_budget_evaluation(
+                    first_of_month=first_of_month, year=now.year, month=now.month
+                )
+                monthly_live = evaluation.live_spent + evaluation.deleted_spent
+                budget_cap = evaluation.cap
             # Mirror the worker gate: an incomplete spend read must fail
             # closed rather than under-report the monthly total (AUD-402).
             if not logged_complete:
