@@ -757,12 +757,14 @@ def check_health() -> bool:
 
 from extractor.surreal.surreal_audit import (  # noqa: F401
     MonthlyBudgetEvaluation,
+    MonthlySpendSnapshot,
     deleted_document_spend_total,
     list_audit_logs,
     log_audit,
     monthly_budget_evaluation,
     monthly_spend_ledger_add,
     monthly_spend_ledger_total,
+    monthly_spend_snapshot,
 )
 from extractor.surreal.surreal_cache import (  # noqa: F401
     delete_rag_cache_for_document,

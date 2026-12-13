@@ -32,8 +32,6 @@ import logging
 import os  # noqa: F401  # patch seam: tests patch extractor.llm.llm_gateway.os.getenv
 import time  # noqa: F401  # patch seam: tests patch extractor.llm.llm_gateway.time.sleep
 from collections.abc import Iterator
-from datetime import UTC, datetime
-from decimal import Decimal
 from typing import Any
 
 import httpx  # noqa: F401  # patch seam: tests patch extractor.llm.llm_gateway.httpx.*
@@ -58,50 +56,22 @@ def enforce_monthly_budget() -> None:
     (including documents already deleted, via MonthlySpendLog) and raises an
     exception if the budget limit is exceeded.
     """
-    from django.db import models
+    from extractor import surreal_db
 
-    from extractor.models import MonthlySpendLog, SourceDocument, SystemSettings
+    # EDGE-03 / Q2: live + ledger + deleted-reconciliation legs and the cap
+    # resolve in one shared assembly (surreal_audit.monthly_spend_snapshot),
+    # the same snapshot the view pre-check and dashboard consume (AUD-402).
+    snapshot = surreal_db.monthly_spend_snapshot(now=timezone.now(), offline=is_offline())
 
-    now = timezone.now()
-    first_of_month = datetime(now.year, now.month, 1, tzinfo=UTC)
+    # Fail closed in production: any spend leg that could not be read
+    # undercounts the monthly total and would bypass the cap.
+    if not is_offline() and not snapshot.complete:
+        raise RuntimeError("Monthly spend read is incomplete; failing closed on budget check.")
 
-    # EDGE-03 / Q2 fix: Deleted documents (flushed to log before removal).
-    # Single-read detail keeps the KV and ledger legs consistent: a separate
-    # ledger probe could succeed after the total's ledger leg failed, letting
-    # an undercounted total bypass the cap (divergent-read window).
-    logged_spent, spend_read_complete = MonthlySpendLog.total_for_month_detail(now.year, now.month)
-
-    if is_offline():
-        # Attribute spend by updated_at (last pipeline activity), not
-        # created_at: a document created last month but processed this month
-        # consumed this month's budget (AUD-303).
-        live_spent = SourceDocument.objects.filter(updated_at__gte=first_of_month).aggregate(
-            total=models.Sum("cost_usd")
-        )["total"] or Decimal("0.0")
-        settings_obj = SystemSettings.get_or_create_settings()
-        monthly_cap = Decimal(str(settings_obj.monthly_budget_usd))
-    else:
-        from extractor import surreal_db
-
-        # Fail closed: any spend leg that could not be read (KV aggregate or
-        # ledger) undercounts the monthly total and would bypass the cap.
-        if not spend_read_complete:
-            raise RuntimeError("Monthly spend read is incomplete; failing closed on budget check.")
-
-        # EDGE-03 / Q2: the live/deleted/settings legs evaluate atomically in
-        # the store layer (surreal_audit.monthly_budget_evaluation).
-        evaluation = surreal_db.monthly_budget_evaluation(first_of_month=first_of_month, year=now.year, month=now.month)
-        live_spent = evaluation.live_spent
-        deleted_spent = evaluation.deleted_spent
-        monthly_cap = evaluation.cap
-
-    if is_offline():
-        deleted_spent = Decimal("0.0")
-    total_spent = live_spent + logged_spent + deleted_spent
-
-    if total_spent >= monthly_cap:
+    total_spent = snapshot.live_spent + snapshot.logged_spent + snapshot.deleted_spent
+    if total_spent >= snapshot.cap:
         raise BudgetExceededException(
-            f"Monthly budget limit of ${monthly_cap:.2f} USD has been reached. Current usage: ${total_spent:.4f} USD."
+            f"Monthly budget limit of ${snapshot.cap:.2f} USD has been reached. Current usage: ${total_spent:.4f} USD."
         )
 
 
@@ -117,7 +87,7 @@ def generate_llm_content_unified(
     ``auto`` routes vision/file payloads to the cheapest regional Gemini
     model and text requests to OpenRouter when a key is configured; explicit
     ``google/``-prefixed or slash-free model names select Gemini directly.
-    Prompts are NFC-normalised before dispatch. Missing OpenRouter credentials
+    Prompts are NFC-normalized before dispatch. Missing OpenRouter credentials
     or provider failures fall back to Gemini, whose transport cascades retired
     model names to stable alternatives. Token usage and USD spend are recorded
     by the transport layer.

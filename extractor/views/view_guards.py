@@ -48,68 +48,27 @@ def is_budget_exceeded(user) -> bool:
     if is_staff_or_admin(user):
         return False
     try:
-        from decimal import Decimal
-
         from django.utils import timezone
 
-        from extractor.models import MonthlySpendLog, SystemSettings
+        from extractor import surreal_db
 
-        settings_obj = SystemSettings.get_or_create_settings()
-        # `or` would treat a configured 0 cap as unset; only None defaults.
-        raw_cap = settings_obj.monthly_budget_usd
-        budget_cap = Decimal(str(10.0 if raw_cap is None else raw_cap))
-        # Mirror the worker gate: a configured cap of 0 halts all spend; only a
-        # missing value defaults to the fallback cap.
-        if budget_cap <= 0:
+        # Same shared snapshot the worker gate and dashboard consume: live +
+        # ledger + deleted-reconciliation legs and the cap resolve in one
+        # assembly, so the three surfaces cannot diverge (AUD-394/AUD-402).
+        snapshot = surreal_db.monthly_spend_snapshot(now=timezone.now(), offline=is_offline())
+
+        # Mirror the worker gate: a configured cap of 0 halts all spend; only
+        # a missing value defaults to the fallback cap (resolved in-snapshot).
+        if snapshot.cap <= 0:
+            return True
+        # Mirror the worker gate: an incomplete spend read must fail closed in
+        # production rather than under-report the monthly total (AUD-402).
+        # Offline dev mode proceeds on partial legs, relying on the ledger.
+        if not is_offline() and not snapshot.complete:
             return True
 
-        now = timezone.now()
-        # Single-read detail: a failed spend leg is reported via the
-        # completeness flag instead of silently contributing zero, which a
-        # later separate ledger probe could not detect (divergent read).
-        monthly_logged, logged_complete = MonthlySpendLog.total_for_month_detail(now.year, now.month)
-
-        # Add live spend from active SurrealDB documents if available, plus
-        # spend of deleted documents (document_spend_reconciliations) so the
-        # pre-check cannot under-report what the worker-side gate enforces.
-        monthly_live = Decimal(0)
-        try:
-            from datetime import UTC, datetime
-
-            from extractor import surreal_db
-
-            first_of_month = datetime(now.year, now.month, 1, tzinfo=UTC)
-            if is_offline():
-                # Offline facade legs are ORM-backed; the worker gate's
-                # offline branch reads the same Django rows.
-                monthly_live = surreal_db.get_user_total_spend(None, since=first_of_month)
-                deleted_total = surreal_db.deleted_document_spend_total(now.year, now.month)
-                if deleted_total is None:
-                    raise RuntimeError("deleted-document spend read failed")
-                monthly_live += Decimal(str(deleted_total))
-            else:
-                # Same atomic evaluation the worker gate runs: live + deleted
-                # spend and the cap in one transaction, eliminating the
-                # divergent-read window separate spend reads allowed (AUD-402).
-                evaluation = surreal_db.monthly_budget_evaluation(
-                    first_of_month=first_of_month, year=now.year, month=now.month
-                )
-                monthly_live = evaluation.live_spent + evaluation.deleted_spent
-                budget_cap = evaluation.cap
-            # Mirror the worker gate: an incomplete spend read must fail
-            # closed rather than under-report the monthly total (AUD-402).
-            if not logged_complete:
-                raise RuntimeError("monthly spend log read incomplete")
-        except Exception as err:
-            # Fail closed in production: an unreadable spend source must not
-            # let uploads/quiz generation slip past the budget pre-check.
-            # The worker-side gate remains the authoritative enforcement.
-            if not is_offline():
-                logger.warning("[Budget Check] SurrealDB live-spend read failed; denying request: %s", err)
-                return True
-            logger.debug("[Budget Check] SurrealDB query bypassed, relying on MonthlySpendLog: %s", err)
-
-        return (monthly_live + monthly_logged) >= budget_cap
+        monthly_total = snapshot.live_spent + snapshot.logged_spent + snapshot.deleted_spent
+        return monthly_total >= snapshot.cap
     except Exception as exc:
         if is_offline():
             logger.warning("[Budget Check] Offline budget evaluation failed; allowing local-only request: %s", exc)

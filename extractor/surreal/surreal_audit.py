@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import NamedTuple, cast
 
@@ -276,6 +276,103 @@ class MonthlyBudgetEvaluation(NamedTuple):
     live_spent: Decimal
     deleted_spent: Decimal
     cap: Decimal
+
+
+class MonthlySpendSnapshot(NamedTuple):
+    """Resolved monthly spend legs shared by enforcement and display callers.
+
+    ``complete`` is False when any leg could not be read; enforcement callers
+    must fail closed on it rather than treating partial totals as authoritative.
+    """
+
+    live_spent: Decimal
+    logged_spent: Decimal
+    deleted_spent: Decimal
+    cap: Decimal
+    complete: bool
+
+
+def monthly_spend_snapshot(*, now: datetime, offline: bool) -> MonthlySpendSnapshot:
+    """Assemble the monthly spend legs once for every budget consumer.
+
+    The worker gate (``llm_gateway.enforce_monthly_budget``), the view
+    pre-check (``view_guards.is_budget_exceeded``), and the dashboard budget
+    card previously each re-composed live + ledger + deleted-reconciliation
+    spend and the cap through different read paths (AUD-394/AUD-402). This is
+    the single assembly: the ledger leg always comes from
+    ``MonthlySpendLog.total_for_month_detail``; the live/deleted/cap legs come
+    from the atomic ``monthly_budget_evaluation`` transaction in production
+    and the equivalent ORM reads offline (deleted spend is already flushed
+    into the ledger offline, so that leg is zero). ``offline`` is passed by
+    the caller so each consumer's ``is_offline`` patch seam keeps working.
+    Leg-read failures zero that leg and mark ``complete`` False instead of
+    raising — each consumer applies its own fail-open/closed posture.
+    """
+    from extractor.models import MonthlySpendLog
+
+    first_of_month = datetime(now.year, now.month, 1, tzinfo=UTC)
+    logged_spent, logged_complete = MonthlySpendLog.total_for_month_detail(now.year, now.month)
+    complete = logged_complete
+
+    if offline:
+        live_spent, deleted_spent, cap, offline_complete = _offline_spend_legs(first_of_month, complete)
+        return MonthlySpendSnapshot(
+            live_spent=live_spent,
+            logged_spent=logged_spent,
+            deleted_spent=deleted_spent,
+            cap=cap,
+            complete=offline_complete,
+        )
+
+    try:
+        from extractor import surreal_db
+
+        evaluation = surreal_db.monthly_budget_evaluation(first_of_month=first_of_month, year=now.year, month=now.month)
+        return MonthlySpendSnapshot(
+            live_spent=evaluation.live_spent,
+            logged_spent=logged_spent,
+            deleted_spent=evaluation.deleted_spent,
+            cap=evaluation.cap,
+            complete=complete,
+        )
+    except Exception as exc:
+        logger.warning("[Budget] Monthly spend evaluation failed; marking snapshot incomplete: %s", exc)
+        return MonthlySpendSnapshot(
+            live_spent=Decimal(0),
+            logged_spent=logged_spent,
+            deleted_spent=Decimal(0),
+            cap=Decimal("10.0"),
+            complete=False,
+        )
+
+
+def _offline_spend_legs(first_of_month: datetime, logged_complete: bool) -> tuple[Decimal, Decimal, Decimal, bool]:
+    """ORM spend legs for offline mode; returns (live, deleted, cap, complete)."""
+    from django.db.models import Sum
+
+    from extractor.models import SourceDocument, SystemSettings
+
+    complete = logged_complete
+    try:
+        live_total = SourceDocument.objects.filter(updated_at__gte=first_of_month).aggregate(total=Sum("cost_usd"))[
+            "total"
+        ]
+        live_spent = Decimal(str(live_total or 0))
+    except Exception as exc:
+        logger.warning("[Budget] Offline live-spend read failed; marking snapshot incomplete: %s", exc)
+        live_spent = Decimal(0)
+        complete = False
+    try:
+        settings_obj = SystemSettings.get_or_create_settings()
+        raw_cap = settings_obj.monthly_budget_usd
+        cap = Decimal(str(10.0 if raw_cap is None else raw_cap))
+    except Exception as exc:
+        logger.warning("[Budget] Offline cap read failed; marking snapshot incomplete: %s", exc)
+        cap = Decimal("10.0")
+        complete = False
+    # Offline deletes flush spend into MonthlySpendLog at delete time, so the
+    # reconciled-deleted leg is always zero in this mode (matches the worker).
+    return live_spent, Decimal(0), cap, complete
 
 
 def monthly_budget_evaluation(*, first_of_month: datetime, year: int, month: int) -> MonthlyBudgetEvaluation:

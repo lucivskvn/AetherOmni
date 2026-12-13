@@ -170,10 +170,11 @@ class LLMGatewayTestCase(TestCase):
     @override_settings(SURREALDB_OFFLINE=False)
     def test_check_budget_fails_closed_on_incomplete_spend_read(self, mock_run, mock_spend):
         # A spend leg that could not be read undercounts the monthly total;
-        # the gate must fail closed before evaluating live/deleted spend.
+        # the shared snapshot marks the read incomplete and the gate must
+        # fail closed rather than treat the partial total as authoritative.
+        mock_run.return_value = [{"result": {"live_spent": 0.0, "deleted_spent": 0.0, "cap": 10.0}}]
         with self.assertRaises(RuntimeError):
             enforce_monthly_budget()
-        mock_run.assert_not_called()
 
     @patch("extractor.models.MonthlySpendLog.total_for_month_detail", return_value=(Decimal("0"), True))
     @patch("extractor.surreal_db.run")

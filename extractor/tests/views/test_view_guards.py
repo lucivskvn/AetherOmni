@@ -20,11 +20,13 @@ class IsBudgetExceededTests(SimpleTestCase):
         self.assertFalse(view_guards.is_budget_exceeded(_user(is_superuser=True)))
 
     @patch("extractor.views.view_guards.is_offline", return_value=False)
-    @patch("extractor.models.SystemSettings")
+    @patch("extractor.surreal_db.monthly_budget_evaluation")
     @patch("extractor.models.MonthlySpendLog")
-    def test_zero_cap_halts_all_spend(self, mock_log, mock_settings, _mock_offline):
-        mock_settings.get_or_create_settings.return_value.monthly_budget_usd = 0
+    def test_zero_cap_halts_all_spend(self, mock_log, mock_eval, _mock_offline):
+        # The cap resolves inside the atomic evaluation; a configured 0 halts
+        # all spend before any total comparison.
         mock_log.total_for_month_detail.return_value = (0, True)
+        mock_eval.return_value = SimpleNamespace(live_spent=Decimal("0"), deleted_spent=Decimal("0"), cap=Decimal("0"))
         self.assertTrue(view_guards.is_budget_exceeded(_user()))
 
     @patch("extractor.views.view_guards.is_offline", return_value=False)

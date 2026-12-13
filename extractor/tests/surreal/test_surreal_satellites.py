@@ -100,6 +100,91 @@ class MonthlySpendLedgerTests(SimpleTestCase):
             )
 
 
+class MonthlySpendSnapshotTests(SimpleTestCase):
+    def _logged(self, total, complete=True):
+        return patch(
+            "extractor.models.MonthlySpendLog.total_for_month_detail",
+            return_value=(total, complete),
+        )
+
+    def test_offline_snapshot_uses_orm_legs(self):
+        from decimal import Decimal
+
+        with (
+            self._logged(Decimal("5")),
+            patch("extractor.models.SourceDocument.objects.filter") as mock_filter,
+            patch("extractor.models.SystemSettings.get_or_create_settings") as mock_settings,
+        ):
+            mock_filter.return_value.aggregate.return_value = {"total": Decimal("3")}
+            mock_settings.return_value.monthly_budget_usd = Decimal("10")
+            snap = surreal_audit.monthly_spend_snapshot(now=datetime(2026, 1, 15, tzinfo=UTC), offline=True)
+        self.assertEqual(snap.live_spent, Decimal("3"))
+        self.assertEqual(snap.logged_spent, Decimal("5"))
+        self.assertEqual(snap.deleted_spent, Decimal("0"))
+        self.assertEqual(snap.cap, Decimal("10"))
+        self.assertTrue(snap.complete)
+
+    def test_production_snapshot_uses_atomic_evaluation(self):
+        from decimal import Decimal
+
+        evaluation = surreal_audit.MonthlyBudgetEvaluation(
+            live_spent=Decimal("4"), deleted_spent=Decimal("1"), cap=Decimal("10")
+        )
+        with (
+            self._logged(Decimal("2")),
+            patch("extractor.surreal_db.monthly_budget_evaluation", return_value=evaluation),
+        ):
+            snap = surreal_audit.monthly_spend_snapshot(now=datetime(2026, 1, 15, tzinfo=UTC), offline=False)
+        self.assertEqual(snap.live_spent, Decimal("4"))
+        self.assertEqual(snap.logged_spent, Decimal("2"))
+        self.assertEqual(snap.deleted_spent, Decimal("1"))
+        self.assertEqual(snap.cap, Decimal("10"))
+        self.assertTrue(snap.complete)
+
+    def test_incomplete_ledger_leg_marks_snapshot_incomplete(self):
+        from decimal import Decimal
+
+        evaluation = surreal_audit.MonthlyBudgetEvaluation(
+            live_spent=Decimal("4"), deleted_spent=Decimal("1"), cap=Decimal("10")
+        )
+        with (
+            self._logged(Decimal("0"), complete=False),
+            patch("extractor.surreal_db.monthly_budget_evaluation", return_value=evaluation),
+        ):
+            snap = surreal_audit.monthly_spend_snapshot(now=datetime(2026, 1, 15, tzinfo=UTC), offline=False)
+        self.assertFalse(snap.complete)
+        self.assertEqual(snap.live_spent, Decimal("4"))
+
+    def test_evaluation_failure_zeroes_backend_legs_and_flags_incomplete(self):
+        from decimal import Decimal
+
+        with (
+            self._logged(Decimal("2")),
+            patch("extractor.surreal_db.monthly_budget_evaluation", side_effect=RuntimeError("surreal down")),
+        ):
+            snap = surreal_audit.monthly_spend_snapshot(now=datetime(2026, 1, 15, tzinfo=UTC), offline=False)
+        self.assertFalse(snap.complete)
+        self.assertEqual(snap.live_spent, Decimal("0"))
+        self.assertEqual(snap.deleted_spent, Decimal("0"))
+        self.assertEqual(snap.logged_spent, Decimal("2"))
+        self.assertEqual(snap.cap, Decimal("10.0"))
+
+    def test_offline_leg_failure_marks_incomplete_but_keeps_ledger(self):
+        from decimal import Decimal
+
+        with (
+            self._logged(Decimal("7")),
+            patch("extractor.models.SourceDocument.objects.filter", side_effect=RuntimeError("db down")),
+            patch("extractor.models.SystemSettings.get_or_create_settings") as mock_settings,
+        ):
+            mock_settings.return_value.monthly_budget_usd = Decimal("10")
+            snap = surreal_audit.monthly_spend_snapshot(now=datetime(2026, 1, 15, tzinfo=UTC), offline=True)
+        self.assertFalse(snap.complete)
+        self.assertEqual(snap.live_spent, Decimal("0"))
+        self.assertEqual(snap.logged_spent, Decimal("7"))
+        self.assertEqual(snap.cap, Decimal("10"))
+
+
 class ExamItemPayloadTests(SimpleTestCase):
     def test_normalize_exam_item_payload_defaults(self):
         out = surreal_exam._normalize_exam_item_payload({"item_id": 42})

@@ -18,8 +18,6 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
-from decimal import Decimal
 from typing import Any, cast
 
 from django.contrib.auth.mixins import LoginRequiredMixin
@@ -58,44 +56,6 @@ def _get_unbounded_doc_aggregates(request) -> DocumentAggregatesRecord:
     return surreal_db.get_document_aggregates(actor_id)
 
 
-def _global_monthly_live_spend(since: datetime) -> Decimal:
-    """Live-document spend across ALL documents for the monthly budget card.
-
-    The worker gate and the ``is_budget_exceeded`` pre-check sum spend
-    globally against the single system cap; an actor-scoped figure would
-    under-report and show ``budget_exceeded=False`` while enforcement
-    rejects work — the same divergence view_guards fixed in AUD-402.
-    ``get_user_total_spend(None, ...)`` is the store-level aggregate for
-    both backends (its offline leg runs the same ORM Sum).
-    """
-    return surreal_db.get_user_total_spend(None, since=since)
-
-
-def _nonlive_month_spend(now: datetime) -> tuple[Decimal, bool]:
-    """Deleted-document spend leg for the monthly total.
-
-    Returns ``(deleted_spend, spend_read_complete)``. Deleted-document spend
-    lives in ``document_spend_reconciliations`` (which ``total_for_month``
-    does not cover — AUD-394), so it is read directly like the budget gate
-    does in ``view_guards`` (AUD-402). The ledger leg's completeness comes
-    from ``MonthlySpendLog.total_for_month_detail`` so both figures derive
-    from a single ledger read.
-    """
-    deleted_spend = Decimal(0)
-    if is_offline():
-        return deleted_spend, True
-    try:
-        deleted_total = surreal_db.deleted_document_spend_total(now.year, now.month)
-        if deleted_total is None:
-            raise RuntimeError("deleted-document spend read failed")
-        return Decimal(str(deleted_total)), True
-    except Exception as exc:
-        # Do not present the total as complete: flag it so callers can
-        # distinguish a verified figure from an under-reported one.
-        logger.warning("[Dashboard] Deleted-document spend read failed; monthly total may under-report: %s", exc)
-        return deleted_spend, False
-
-
 def _get_dashboard_stats(request, document_limit: int | None = None):
     """
     Helper to calculate and format dashboard statistics, avoiding duplicate logic
@@ -105,7 +65,6 @@ def _get_dashboard_stats(request, document_limit: int | None = None):
 
     currency_details = get_locale_currency_details(request)
     now = timezone.now()
-    first_of_month = datetime(now.year, now.month, 1, tzinfo=UTC)
 
     user = request.user
     if is_staff_or_admin(user):
@@ -125,22 +84,18 @@ def _get_dashboard_stats(request, document_limit: int | None = None):
     # tokens, status counts, and pages must reflect every scoped document so
     # the page agrees with the worker budget gate and the status API (AUD-342).
     agg = _get_unbounded_doc_aggregates(request)
-    # The budget card mirrors global enforcement: the worker gate and the
-    # is_budget_exceeded pre-check sum live spend across ALL documents, so a
-    # per-actor figure would under-report and disagree with them (AUD-402).
-    monthly_live = _global_monthly_live_spend(first_of_month)
 
-    # Add cost of documents that were deleted this month. Offline mode flushes
-    # deleted spend into MonthlySpendLog at delete time; production keeps it in
-    # document_spend_reconciliations, which total_for_month does not cover —
-    # mirror the worker budget gate or the dashboard under-reports spend and
-    # can show budget_exceeded=False while the gate rejects work (AUD-394).
-    from extractor.models import MonthlySpendLog
-
-    monthly_logged, spend_legs_complete = MonthlySpendLog.total_for_month_detail(now.year, now.month)
-    deleted_spend, deleted_spend_complete = _nonlive_month_spend(now)
-    spend_read_incomplete = not (spend_legs_complete and deleted_spend_complete)
-    monthly_spent = monthly_live + monthly_logged + deleted_spend
+    # The budget card consumes the same shared snapshot the worker gate and
+    # the is_budget_exceeded pre-check use: live + ledger + deleted spend and
+    # the cap resolve in one assembly, so an actor-scoped or divergent-read
+    # figure cannot disagree with enforcement (AUD-394/AUD-402). A leg that
+    # could not be read flags the total incomplete instead of silently
+    # under-reporting.
+    snapshot = surreal_db.monthly_spend_snapshot(now=now, offline=is_offline())
+    monthly_spent = snapshot.live_spent + snapshot.logged_spent + snapshot.deleted_spent
+    spend_read_incomplete = not snapshot.complete
+    budget_cap = snapshot.cap
+    budget_exceeded = monthly_spent >= budget_cap
 
     total_spent_usd = agg["total_cost"]
     prompt_tokens = agg["total_in"]
@@ -150,20 +105,14 @@ def _get_dashboard_stats(request, document_limit: int | None = None):
     # Status stats — keys come from the canonical enum, not literal duplicates.
     stats_dict = {status: agg["status_counts"].get(status, 0) for status in DocumentStatus.values}
 
-    # Total pages
     total_pages = agg["total_pages"]
 
     # Budget cap checks
-    system_settings_obj = surreal_db.get_system_settings()
-    budget_cap = Decimal(str(system_settings_obj.get("monthly_budget_usd", 10.0)))
-    budget_exceeded = monthly_spent >= budget_cap
-
     percent_spent = int((monthly_spent / budget_cap) * 100) if budget_cap > 0 else 0
     if percent_spent > 100:
         percent_spent = 100
     stats_dict["percent_spent"] = percent_spent
 
-    # Format metrics
     formatted_monthly = format_localized_cost(monthly_spent, currency_details)
     formatted_total_spent = format_localized_cost(total_spent_usd, currency_details)
     formatted_cap = f"${budget_cap:.2f} USD"
