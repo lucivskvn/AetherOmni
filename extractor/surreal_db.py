@@ -38,6 +38,7 @@ import os
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
@@ -636,7 +637,7 @@ _PROVENANCE_OWNER_MISMATCH_MARKER = "belongs to a different owner"
 
 
 @contextmanager
-def permanent_owner_mismatch(message: str):
+def permanent_owner_mismatch(message: str) -> Iterator[None]:
     """Translate a SurrealQL THROW owner-guard into the permanent ValueError vocabulary.
 
     Provenance owner-mismatch ``THROW``s surface as ``RuntimeError`` via
