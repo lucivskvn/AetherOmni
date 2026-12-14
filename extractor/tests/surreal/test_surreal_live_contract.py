@@ -26,6 +26,7 @@ import httpx
 from django.test import SimpleTestCase, override_settings
 
 from extractor import surreal_db as sdb
+from extractor.surreal import surreal_exam
 
 ROOT = Path(__file__).resolve().parents[3]
 SCHEMA_PATH = ROOT / "schema.surql"
@@ -733,8 +734,8 @@ class SurrealLiveContractTests(SimpleTestCase):
         anchor_id = f"anc-{uuid.uuid4().hex[:8]}"
         self._create_source(source_id, self.owner_a)
         self._create_anchor(anchor_id, source_id, self.owner_a)
-        self.assertEqual(sdb.get_anchors_by_ids(self.owner_b, [anchor_id]), {})
-        result = sdb.get_anchors_by_ids(self.owner_a, [anchor_id])
+        self.assertEqual(surreal_exam.get_anchors_by_ids(self.owner_b, [anchor_id]), {})
+        result = surreal_exam.get_anchors_by_ids(self.owner_a, [anchor_id])
         self.assertIn(anchor_id, result)
         self.assertEqual(result[anchor_id]["gcs_status"], "active")
 

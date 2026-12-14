@@ -343,7 +343,7 @@ def _enqueue_digitalization_retry(bucket_name: str, object_name: str, event: dic
     object; swallowing the enqueue failure would ack the delivery and
     strand the object. Propagate so the delivery retries.
     """
-    from extractor.tasks import cloud_tasks
+    import extractor.tasks.cloud_tasks as cloud_tasks
 
     try:
         cloud_tasks.enqueue(

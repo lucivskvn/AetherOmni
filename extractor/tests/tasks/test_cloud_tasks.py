@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, patch
 
 from django.test import TestCase
 
-from extractor.tasks import cloud_tasks
+import extractor.tasks.cloud_tasks as cloud_tasks
 
 
 class CloudTasksTestCase(TestCase):

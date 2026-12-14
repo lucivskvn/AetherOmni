@@ -11,7 +11,7 @@ from __future__ import annotations
 from django.test import SimpleTestCase, override_settings
 
 from extractor import surreal_db
-from extractor.surreal import surreal_offline_store
+from extractor.surreal import surreal_exam, surreal_offline_store
 
 
 class OfflineSatelliteStoreTests(SimpleTestCase):
@@ -491,9 +491,9 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
                 anchors=[{"anchor_id": "anc-1", "quote": "q", "page_num": 2}],
             )
         )
-        anchors = surreal_db.get_anchors_by_ids("u1", ["u1:doc:anc-1"])
+        anchors = surreal_exam.get_anchors_by_ids("u1", ["u1:doc:anc-1"])
         self.assertIn("u1:doc:anc-1", anchors)
         self.assertEqual(anchors["u1:doc:anc-1"]["source_title"], "Source Title")
         self.assertEqual(anchors["u1:doc:anc-1"]["gcs_uri"], "gs://b/x.pdf")
         # Owner fencing: another tenant sees nothing.
-        self.assertEqual(surreal_db.get_anchors_by_ids("u2", ["u1:doc:anc-1"]), {})
+        self.assertEqual(surreal_exam.get_anchors_by_ids("u2", ["u1:doc:anc-1"]), {})

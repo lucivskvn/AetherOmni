@@ -260,7 +260,7 @@ def _reap_single_stale_doc(doc: DocumentRecord) -> bool:
     retry_count = int(doc.get("retry_count") or 0)
     current_status = doc.get("status", "UNKNOWN")
 
-    from extractor.tasks import cloud_tasks
+    import extractor.tasks.cloud_tasks as cloud_tasks
 
     # Documents saved via the editor await re-embedding, not a full pipeline
     # re-run; re-enqueue the matching task type so a lost delivery cannot
@@ -301,7 +301,7 @@ def _reap_allowed_statuses(doc: DocumentRecord, current_status: str) -> list[str
 
 def _reap_auto_retry(doc: DocumentRecord, doc_uuid: str, task_name: str, retry_count: int, current_status: str) -> bool:
     """CAS-claim a stale doc back to PENDING and re-enqueue its task."""
-    from extractor.tasks import cloud_tasks
+    import extractor.tasks.cloud_tasks as cloud_tasks
 
     logger.info(
         "[Reaper] Document %s was stuck in '%s' (attempt %s/3). Auto-re-enqueuing task...",
@@ -461,9 +461,7 @@ def store_user_memory_task(payload: TaskPayload) -> None:
     user = resolve_user_by_id(user_id)
     # In production, user_id is the persistent Supabase Auth subject UUID.
     # Preserve it directly as effective_user_id to maintain tenant isolation across nodes.
-    effective_user_id = str(user_id) if user_id else "anonymous"
-    if user is not None:
-        effective_user_id = str(user.id)
+    effective_user_id = str(user.id) if user is not None else str(user_id)
     user_display = getattr(user, "username", str(user_id))
 
     # Wrap the user query in explicit data delimiters so embedded quotes or

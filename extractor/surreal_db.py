@@ -795,8 +795,6 @@ def check_health() -> bool:
 
 from extractor.surreal.surreal_audit import (  # noqa: F401
     MonthlyBudgetEvaluation,
-    MonthlySpendSnapshot,
-    deleted_document_spend_total,
     insert_audit_log_row,
     list_audit_logs,
     monthly_budget_evaluation,
@@ -814,7 +812,6 @@ from extractor.surreal.surreal_cache import (  # noqa: F401
 )
 from extractor.surreal.surreal_chunks import (  # noqa: F401
     clone_chunks,
-    count_document_chunks,
     count_documents_chunks,
     delete_chunks,
     find_chunk_embedding,
@@ -837,7 +834,6 @@ from extractor.surreal.surreal_documents import (  # noqa: F401
     get_document_aggregates,
     get_document_by_hash,
     get_documents,
-    get_user_total_spend,
     list_completed_document_uuids,
     list_document_statuses,
     list_document_uuids,
@@ -853,13 +849,10 @@ from extractor.surreal.surreal_documents import (  # noqa: F401
 )
 from extractor.surreal.surreal_exam import (  # noqa: F401
     FIELD_DISTRACTOR_RATIONALES,
-    FIELD_FSRS_DIFFICULTY,
     SUPPORTED_DIFFICULTIES,
     ExamAttempt,
     GeneratedExamItemRaw,
     attempt_session_exists,
-    get_anchors_by_ids,
-    get_exam_items_by_ids,
     get_exam_items_with_anchor_map,
     list_exam_items,
     record_attempt,
@@ -878,7 +871,6 @@ from extractor.surreal.surreal_kv import (  # noqa: F401
 )
 from extractor.surreal.surreal_memory import (  # noqa: F401
     add_user_memory,
-    clear_user_memories,
     count_user_memories,
     purge_expired_user_memories,
     search_user_memories,
@@ -896,7 +888,6 @@ from extractor.surreal.surreal_provenance_crystals import (  # noqa: F401
 )
 from extractor.surreal.surreal_provenance_sources import (  # noqa: F401
     SourceUpsert,
-    SourceVersionState,
     get_next_source_version,
     get_source,
     get_source_version_state,

@@ -97,14 +97,13 @@ logger = logging.getLogger(__name__)
 
 # Explicit star-export surface for ``extractor.tasks``: only the names with
 # demonstrated package-level consumers — the two task entry points used by
-# the task_handlers registry and tests, ``fallback_doc_type`` (test import),
-# and ``surreal_db`` (mock.patch target ``extractor.tasks.surreal_db.*``).
-# Everything else is imported from ``tasks_entry`` or its satellites directly.
+# the task_handlers registry and tests, and ``fallback_doc_type`` (test
+# import). Everything else is imported from ``tasks_entry`` or its
+# satellites directly.
 __all__ = [
     "fallback_doc_type",
     "process_document_task",
     "reembed_edited_document_task",
-    "surreal_db",
 ]
 
 

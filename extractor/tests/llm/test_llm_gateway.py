@@ -8,7 +8,6 @@ from extractor.llm.llm_gateway import (
     BudgetExceededException,
     GeminiProcessingError,
     UnifiedResponse,
-    _estimate_embedding_tokens,
     calculate_embedding_cost,
     calculate_gemini_cost,
     calculate_openrouter_cost,
@@ -23,6 +22,7 @@ from extractor.llm.llm_gateway import (
     is_rate_limit_error,
     parse_refinement_output,
 )
+from extractor.llm.llm_pricing import _estimate_embedding_tokens
 from extractor.llm.llm_stages import generate_query_embedding
 
 
@@ -392,7 +392,7 @@ class LLMGatewayTestCase(TestCase):
     def test_stream_vertex_chain_aborts_after_partial_yield(self, mock_client_for):
         """A mid-stream region failure after yielding chunks must NOT fail over to
         the next region — that would restart generation and duplicate content."""
-        from extractor.llm.llm_gateway import _try_stream_vertex_fallback_chain
+        from extractor.llm.llm_transport import _try_stream_vertex_fallback_chain
 
         def flaky_stream():
             yield MagicMock(text="partial ", usage_metadata=None)

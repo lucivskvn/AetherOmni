@@ -5,8 +5,8 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
+import extractor.tasks.tasks_parsing as tp
 from extractor.documents import file_markup as fm
-from extractor.tasks import tasks_parsing as tp
 
 
 class CleanValTests(SimpleTestCase):

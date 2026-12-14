@@ -35,8 +35,6 @@ import unicodedata
 from collections.abc import Iterator
 from typing import Any
 
-import httpx  # noqa: F401  # patch seam: tests patch extractor.llm.llm_gateway.httpx.*
-from django.conf import settings  # noqa: F401  # patch seam: tests patch llm_gateway.settings
 from django.utils import timezone
 from google.genai import types  # noqa: F401  # consumed as llm_gateway.types by quiz_studio
 
@@ -199,9 +197,6 @@ def generate_llm_stream_unified(
 # should import from (and patch) the defining submodule directly.
 
 from extractor.llm.llm_pricing import (  # noqa: F401
-    _estimate_embedding_tokens,
-    _parse_openrouter_pricing_response,
-    _soft_match_pricing,
     calculate_embedding_cost,
     calculate_gemini_cost,
     calculate_openrouter_cost,
@@ -210,14 +205,7 @@ from extractor.llm.llm_pricing import (  # noqa: F401
     record_embedding_spend,
     resolve_realtime_pricing,
 )
-from extractor.llm.llm_response_parsing import (  # noqa: F401
-    _advance_json_string_state,
-    _extract_balanced_qa_objects,
-    _next_balanced_json_object,
-    _parse_yaml_block,
-    _repair_and_parse_qa_json,
-    parse_refinement_output,
-)
+from extractor.llm.llm_response_parsing import parse_refinement_output
 from extractor.llm.llm_routing import (  # noqa: F401
     KNOWN_GEMINI_MODELS,
     determine_api_routing,
@@ -225,11 +213,6 @@ from extractor.llm.llm_routing import (  # noqa: F401
     resolve_model_name,
 )
 from extractor.llm.llm_transport import (  # noqa: F401
-    _CASCADE_MESSAGE_TERMS,
-    _CASCADE_STATUS_CODES,
-    _NON_CASCADE_STATUS_CODES,
-    _NOT_FOUND,
-    _QUOTA_CAP_TERMS,
     APPLICATION_JSON,
     MIME_OCTET_STREAM,
     MIME_PDF,
@@ -243,16 +226,6 @@ from extractor.llm.llm_transport import (  # noqa: F401
     GeminiProcessingError,
     StreamTruncatedError,
     UnifiedResponse,
-    _call_direct_gemini,
-    _capture_stream_usage,
-    _PartialStreamYielded,
-    _RegionStreamFailed,
-    _stream_vertex_region,
-    _try_ai_studio_fallback,
-    _try_direct_gemini_models,
-    _try_stream_ai_studio,
-    _try_stream_vertex_fallback_chain,
-    _try_vertex_fallback_chain,
     call_gemini_with_fallback,
     call_openrouter,
     execute_embed_content_with_fallback,
@@ -268,8 +241,8 @@ from extractor.llm.llm_transport import (  # noqa: F401
     vertex_region_fallback_chain,
 )
 
-# Supported public surface. Underscore-private re-exports above exist only as
-# ``mock.patch`` seams for the historical flat-module layout; they are not API.
+# Supported public surface. Private satellite names are intentionally NOT
+# re-exported: tests and callers import them from the defining submodule.
 __all__ = [
     "APPLICATION_JSON",
     "KNOWN_GEMINI_MODELS",

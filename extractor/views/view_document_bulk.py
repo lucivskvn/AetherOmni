@@ -187,7 +187,7 @@ def _restart_single_document(doc, request, cloud_tasks):
 
 def _handle_bulk_restart(request, document_ids):
 
-    from extractor.tasks import cloud_tasks
+    import extractor.tasks.cloud_tasks as cloud_tasks
 
     restarted_count = 0
     failed_count = 0

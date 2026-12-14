@@ -93,8 +93,8 @@ def _find_existing_doc_by_hash(file_hash: str, user_id: str | None = None) -> Do
 
 
 def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
+    import extractor.tasks.cloud_tasks as cloud_tasks
     from extractor.task_state import REEMBED_DOCUMENT_TASK
-    from extractor.tasks import cloud_tasks
 
     ip = get_client_ip(request)
     # Dict-shaped docs can carry retry_count=NONE from rows predating the
@@ -154,7 +154,7 @@ def _create_fresh_uploaded_doc(request, uploaded_file, file_hash: str) -> dict[s
 
     from django.core.files.storage import default_storage
 
-    from extractor.tasks import cloud_tasks
+    import extractor.tasks.cloud_tasks as cloud_tasks
 
     orig_name = uploaded_file.name
     ip = get_client_ip(request)

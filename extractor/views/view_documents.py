@@ -230,7 +230,7 @@ class DocumentSaveView(LoginRequiredMixin, View):
 def _finalize_document_save(request, doc_uuid, doc_wrapped) -> None:
     """Invalidate caches, enqueue the re-embed, broadcast, audit, and confirm a save."""
 
-    from extractor.tasks import cloud_tasks
+    import extractor.tasks.cloud_tasks as cloud_tasks
 
     # Invalidate cached RAG answers derived from the pre-edit content.
     view_common.invalidate_doc_rag_caches(

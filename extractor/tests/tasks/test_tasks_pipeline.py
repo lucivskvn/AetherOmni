@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
-from extractor.tasks import tasks_pipeline as tp
+import extractor.tasks.tasks_pipeline as tp
 
 
 class TruncateTests(SimpleTestCase):

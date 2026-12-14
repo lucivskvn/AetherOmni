@@ -4,10 +4,10 @@ from unittest.mock import MagicMock, patch
 
 from django.test import RequestFactory, TestCase, override_settings
 
+import extractor.tasks.task_handlers as task_handlers
 from extractor import surreal_db
 from extractor.gcp import oidc
 from extractor.task_state import CLOUD_TASK_NAME
-from extractor.tasks import task_handlers
 from extractor.tasks.task_handlers import CloudTaskHandlerView
 
 

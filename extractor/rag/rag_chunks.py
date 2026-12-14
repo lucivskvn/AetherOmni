@@ -58,7 +58,7 @@ def _regenerate_chunks_for_doc(doc: dict, doc_uuid_str: str, surreal_db) -> None
         logger.debug("[Surreal Sync] Regen marker lookup failed for %s: %s", doc_uuid_str, exc)
     logger.info("[Surreal Sync] JSON missing for COMPLETED document %s. Enqueueing re-embed...", doc_uuid_str)
     try:
-        from extractor.tasks import cloud_tasks
+        import extractor.tasks.cloud_tasks as cloud_tasks
 
         # Mark the doc as awaiting re-embed BEFORE dispatch so a dead run is
         # reaped as reembed (never full pipeline, which would destroy edits).

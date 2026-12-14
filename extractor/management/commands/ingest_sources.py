@@ -29,12 +29,12 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
 
+import extractor.tasks.cloud_tasks as cloud_tasks
 from extractor.documents.file_ingest import calculate_file_sha256
 from extractor.llm.llm_gateway import BudgetExceededException, enforce_monthly_budget
 from extractor.models import DocumentStatus, SourceDocument
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import PROCESS_DOCUMENT_TASK
-from extractor.tasks import cloud_tasks
 from extractor.tasks.tasks_entry import process_document_task
 
 

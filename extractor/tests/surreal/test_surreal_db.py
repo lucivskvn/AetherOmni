@@ -7,7 +7,7 @@ from django.test import SimpleTestCase, TestCase, override_settings
 
 from extractor import surreal_db
 from extractor.documents.document_record import DocumentWritePayload
-from extractor.surreal import surreal_audit, surreal_documents
+from extractor.surreal import surreal_audit, surreal_chunks, surreal_documents
 
 
 class SurrealDBClientTestCase(TestCase):
@@ -412,10 +412,10 @@ class SurrealDBClientTestCase(TestCase):
         doc_uuid = str(doc.uuid)
         chunks = [{"chunk_index": 0, "content": "Sample offline text", "embedding": [0.0] * 768}]
         surreal_db.recreate_chunks(doc_uuid, chunks)
-        self.assertEqual(surreal_db.count_document_chunks(doc_uuid), 1)
+        self.assertEqual(surreal_chunks.count_document_chunks(doc_uuid), 1)
 
         surreal_db.delete_document(doc_uuid)
-        self.assertEqual(surreal_db.count_document_chunks(doc_uuid), 0)
+        self.assertEqual(surreal_chunks.count_document_chunks(doc_uuid), 0)
         self.assertFalse(SourceDocument.objects.filter(uuid=doc_uuid).exists())
 
     @override_settings(SURREALDB_OFFLINE=True)
@@ -433,10 +433,10 @@ class SurrealDBClientTestCase(TestCase):
         doc_uuid = str(doc.uuid)
         chunks = [{"chunk_index": 0, "content": "Mirror offline text", "embedding": [0.0] * 768}]
         surreal_db.recreate_chunks(doc_uuid, chunks)
-        self.assertEqual(surreal_db.count_document_chunks(doc_uuid), 1)
+        self.assertEqual(surreal_chunks.count_document_chunks(doc_uuid), 1)
 
         surreal_db.delete_document_with_mirror(doc_uuid, doc)
-        self.assertEqual(surreal_db.count_document_chunks(doc_uuid), 0)
+        self.assertEqual(surreal_chunks.count_document_chunks(doc_uuid), 0)
         self.assertFalse(SourceDocument.objects.filter(uuid=doc_uuid).exists())
 
     @override_settings(SURREALDB_OFFLINE=True)
@@ -621,7 +621,7 @@ class SurrealDBClientTestCase(TestCase):
             self.assertEqual(params["user_id"], "")
 
         mock_run.reset_mock()
-        surreal_db.get_user_total_spend("")
+        surreal_documents.get_user_total_spend("")
         sql, params = mock_run.call_args.args
         self.assertIn("uploaded_by_id = $user_id", sql)
         self.assertEqual(params["user_id"], "")
