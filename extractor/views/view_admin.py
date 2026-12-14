@@ -156,10 +156,11 @@ class SaveSettingsView(LoginRequiredMixin, UserPassesTestMixin, View):
         except Exception as orm_err:
             logger.debug("[SaveSettings] SQLite settings sync skipped: %s", orm_err)
 
+        csrf_note = f", CSRF origins updated ({len(csrf_trusted_origins)} chars)" if csrf_trusted_origins else ""
         view_common.record_view_audit(
             request,
             AuditAction.SYSTEM_CONTROL,
-            f"Updated system settings: Budget=${budget_val:.2f}, Model={selected_model}, Currency={currency}.",
+            f"Updated system settings: Budget=${budget_val:.2f}, Model={selected_model}, Currency={currency}{csrf_note}.",
         )
 
         messages.success(request, "System settings updated successfully!")
