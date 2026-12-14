@@ -31,7 +31,7 @@ from __future__ import annotations
 from typing import NamedTuple
 
 from extractor.document_record import DocumentRecord
-from extractor.task_state import CANCEL_REQUESTED, PENDING_OP_REEMBED, PENDING_OPERATION
+from extractor.task_state import CANCEL_REQUESTED, PENDING_OP_REEMBED, PENDING_OPERATION, DocumentStatusValue
 
 
 class RequeueOutcome(NamedTuple):
@@ -51,7 +51,7 @@ def requeue_document_for_reprocessing(
     *,
     retry_count: int,
     is_restart: bool,
-    allowed_statuses: list[str] | None = None,
+    allowed_statuses: list[DocumentStatusValue] | None = None,
 ) -> RequeueOutcome | None:
     """CAS a document back to PENDING, preserving a pending re-embed marker.
 

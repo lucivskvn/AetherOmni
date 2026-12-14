@@ -178,7 +178,7 @@ def delete_document_record(doc_uuid: str, *, doc: DocumentLike = None) -> None:
         surreal_db.delete_document(doc_uuid)
 
 
-def broadcast_document_deleted(doc_uuid: str, owner_id: Any = None, *, swallow_errors: bool = False) -> None:
+def broadcast_document_deleted(doc_uuid: str, *, owner_id: Any = None, swallow_errors: bool = False) -> None:
     """Broadcast the DELETED status transition for a removed document."""
     from extractor.utils import broadcast_status_change
 

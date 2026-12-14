@@ -49,6 +49,9 @@ _XLSX_MAX_MARKDOWN_BYTES: int = 16 * 1024 * 1024
 _LOCAL_MAX_MARKDOWN_BYTES: int = 16 * 1024 * 1024
 _EMPTY_JSON_DOCUMENT = object()
 _LOCAL_MAX_PDF_PAGES: int = 600
+# Minimum rendered PDF text length for local extraction to count as usable;
+# shorter output is treated as a failed extraction rather than empty content.
+_MIN_MEANINGFUL_PAGE_TEXT_CHARS: int = 30
 
 # Canonical video upload extensions (dotted, lowercase). Single source of truth:
 # upload allowlist, task routing, and MIME mapping all derive from this so the
@@ -339,7 +342,7 @@ def _decode_json_document(file_path: str) -> Any:
     try:
         with open(file_path, encoding="latin-1") as f:
             return json.load(f)
-    except Exception as e:
+    except (ValueError, RecursionError) as e:
         last_error = e
     try:
         with open(file_path, "rb") as raw:
@@ -583,7 +586,7 @@ def _pdf_markdown_from_pages(page_texts: Iterable[tuple[int, str]], page_count: 
             if extracted_bytes > _LOCAL_MAX_MARKDOWN_BYTES:
                 raise ValueError("PDF document exceeds the rendered output limit.")
             pages_md.append(f"## Page {page_num}\n\n{text}")
-    if pages_md and len("".join(pages_md).strip()) > 30:
+    if pages_md and len("".join(pages_md).strip()) > _MIN_MEANINGFUL_PAGE_TEXT_CHARS:
         return PdfLocalExtraction("\n\n---\n\n".join(pages_md), page_count)
     return PdfLocalExtraction("", page_count)
 

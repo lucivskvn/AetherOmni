@@ -47,7 +47,7 @@ from django.utils import timezone
 from extractor import surreal_db
 from extractor.document_record import ChunkRecord, DocumentRecord, DocumentWritePayload
 from extractor.documents.document_chunking import build_chunk_payload, chunk_document_semantically
-from extractor.llm.llm_gateway import enforce_monthly_budget
+from extractor.llm.llm_gateway import BudgetExceededException, enforce_monthly_budget
 from extractor.llm.llm_stages import run_stage2_editorial_refinement
 from extractor.models import DocumentStatus
 from extractor.rag.rag_embeddings import generate_surreal_embeddings
@@ -66,6 +66,11 @@ logger = logging.getLogger(__name__)
 
 _MAX_TITLE_LEN = 255
 _MAX_AUTHOR_LEN = 255
+# Sahih International corpus uploads carry "sahih" in the filename; when
+# extraction yields only a placeholder author, attribute the work to the
+# publisher rather than "Anonymous".
+_SAHIH_FILENAME_MARKER = "sahih"
+_SAHIH_PUBLISHER = "Sahih International"
 _MAX_LANGUAGE_LEN = 100
 _MAX_DOCTYPE_LEN = 100
 _MAX_SIG_LEN = 255
@@ -99,10 +104,9 @@ def _resolve_doc_author(parsed_author: Any, orig_filename: str) -> str:
     author = _truncate(parsed_author, _MAX_AUTHOR_LEN)
     if _is_unknown_value(author):
         author = "Anonymous"
-    if "sahih" in orig_filename.lower() and (
-        author == "Anonymous" or "divinely" in author.lower() or "anonymous" in author.lower()
-    ):
-        author = "Sahih International"
+    author_lower = author.lower()
+    if _SAHIH_FILENAME_MARKER in orig_filename.lower() and ("divinely" in author_lower or "anonymous" in author_lower):
+        author = _SAHIH_PUBLISHER
     return author
 
 
@@ -160,8 +164,6 @@ def _execute_stage2_chunks_refinement(raw_markdown: str, selected_model: str, re
     stage2_cost = Decimal("0.0")
     stage2_input_tokens = 0
     stage2_output_tokens = 0
-
-    from extractor.llm.llm_gateway import BudgetExceededException
 
     for idx, chunk in enumerate(chunks, 1):
         # Per-chunk budget gate: a single large document can contain dozens of

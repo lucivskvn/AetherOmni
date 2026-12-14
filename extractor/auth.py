@@ -48,6 +48,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "SupabaseAuthBackend",
     "generate_unique_username",
+    "sync_supabase_user",
 ]
 
 

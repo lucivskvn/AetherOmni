@@ -56,10 +56,15 @@ from extractor.utils import (
     format_datetime as format_datetime,
     parse_datetime as parse_datetime,
 )
+
+# The extractor.views.view_* re-exports below are deliberate test-compat
+# shims: mock.patch("extractor.views.view_common.X") targets keep resolving
+# after the view split. Canonical ownership lives in the sibling modules —
+# do not add new symbols here; import them from the owning module instead.
 from extractor.views.view_authz import (  # noqa: F401
     get_authorized_wrapped_doc,
     get_request_actor_id,
-    is_doc_owner_or_staff,
+    request_is_doc_owner_or_staff,
 )
 from extractor.views.view_guards import (  # noqa: F401
     consume_distributed_rate_limit_slot,

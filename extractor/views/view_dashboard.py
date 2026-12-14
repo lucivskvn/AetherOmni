@@ -90,7 +90,7 @@ def get_unbounded_doc_aggregates(request: HttpRequest) -> DocumentAggregatesReco
     staff = is_staff_or_admin(user)
     actor_id = None if staff else view_common.get_request_actor_id(request)
 
-    return surreal_db.get_document_aggregates(actor_id)
+    return surreal_db.get_document_aggregates(user_id=actor_id)
 
 
 def _get_dashboard_stats(request: HttpRequest, document_limit: int | None = None) -> DashboardStats:

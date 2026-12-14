@@ -65,6 +65,8 @@ from extractor.task_state import (
     STATUS_EMBEDDING,
     STATUS_EXTRACTING,
     STATUS_PENDING,
+    DocumentStatusValue,
+    PendingOperationValue,
 )
 
 logger = logging.getLogger(__name__)
@@ -408,7 +410,9 @@ def _surreal_task_fence(params: dict[str, Any], *, include_cancel: bool = True) 
     return ""
 
 
-def _surreal_pending_ops_condition(allowed_pending_operations, params: dict[str, Any]) -> str | None:
+def _surreal_pending_ops_condition(
+    allowed_pending_operations: Sequence[PendingOperationValue] | None, params: dict[str, Any]
+) -> str | None:
     """``pending_operation`` guard fragment shared by the conditional and CAS variants."""
     if allowed_pending_operations is None:
         return None
@@ -492,7 +496,10 @@ def touch_document(doc_uuid: str, *, expected_task: str = "") -> bool:
 
 
 def _conditional_update_document_offline(
-    doc_uuid, data: DocumentWritePayload, allowed_statuses, allowed_pending_operations=None
+    doc_uuid,
+    data: DocumentWritePayload,
+    allowed_statuses: Sequence[DocumentStatusValue],
+    allowed_pending_operations: Sequence[PendingOperationValue] | None = None,
 ) -> DocumentRecord | None:
     """Atomic compare-and-swap update guarded by the document's current status."""
     from django.utils import timezone
@@ -529,7 +536,10 @@ def _conditional_update_document_offline(
 
 
 def _conditional_update_document_surreal(
-    doc_uuid, data: DocumentWritePayload, allowed_statuses, allowed_pending_operations=None
+    doc_uuid,
+    data: DocumentWritePayload,
+    allowed_statuses: Sequence[DocumentStatusValue],
+    allowed_pending_operations: Sequence[PendingOperationValue] | None = None,
 ) -> DocumentRecord | None:
     """SurrealDB counterpart: UPDATE ... WHERE status still in the allowed set."""
     from extractor import surreal_db
@@ -558,8 +568,8 @@ def update_document_lifecycle_if_status(
     doc_uuid: str,
     data: DocumentWritePayload,
     *,
-    allowed_statuses: Sequence[str],
-    allowed_pending_operations: Sequence[str] | None = None,
+    allowed_statuses: Sequence[DocumentStatusValue],
+    allowed_pending_operations: Sequence[PendingOperationValue] | None = None,
 ) -> DocumentRecord | None:
     """Conditionally update lifecycle fields only while status remains in allowed_statuses.
 
@@ -587,7 +597,10 @@ def update_document_lifecycle_if_status(
 
 
 def _cas_update_document_offline(
-    doc_uuid, data: DocumentWritePayload, allowed_statuses, allowed_pending_operations=None
+    doc_uuid,
+    data: DocumentWritePayload,
+    allowed_statuses: Sequence[DocumentStatusValue],
+    allowed_pending_operations: Sequence[PendingOperationValue] | None = None,
 ) -> DocumentRecord | None:
     """Offline counterpart of ``_cas_update_document_surreal``: single-statement
     UPDATE guarded by status so the check-and-write cannot interleave."""
@@ -631,7 +644,10 @@ def _cas_update_document_offline(
 
 
 def _cas_update_document_surreal(
-    doc_uuid, data: DocumentWritePayload, allowed_statuses, allowed_pending_operations=None
+    doc_uuid,
+    data: DocumentWritePayload,
+    allowed_statuses: Sequence[DocumentStatusValue],
+    allowed_pending_operations: Sequence[PendingOperationValue] | None = None,
 ) -> DocumentRecord | None:
     """Full-payload CAS: same field handling as ``_update_document_surreal`` but
     the WHERE clause additionally requires status IN allowed_statuses. Worker
@@ -661,8 +677,8 @@ def update_document_cas(
     doc_uuid: str,
     data: DocumentWritePayload,
     *,
-    allowed_statuses: Sequence[str],
-    allowed_pending_operations: Sequence[str] | None = None,
+    allowed_statuses: Sequence[DocumentStatusValue],
+    allowed_pending_operations: Sequence[PendingOperationValue] | None = None,
 ) -> DocumentRecord | None:
     """Update a document only while its status remains in ``allowed_statuses``.
 
@@ -1043,7 +1059,7 @@ def _aggregate_row(rows: list[Any]) -> dict[str, Any]:
     return rows[0] if rows and isinstance(rows[0], dict) else {}
 
 
-def get_document_aggregates(user_id: str | None = None) -> DocumentAggregatesRecord:
+def get_document_aggregates(*, user_id: str | None = None) -> DocumentAggregatesRecord:
     """Spend/token/page/status aggregates over the visibility-scoped document set.
 
     ``user_id=None`` aggregates all documents (staff scope); a value scopes to
@@ -1105,7 +1121,7 @@ def list_expired_documents(now: datetime) -> list[DocumentRecord]:
     return cast(list[DocumentRecord], rows)
 
 
-def list_stale_documents(*, states: Sequence[str], threshold: datetime) -> list[DocumentRecord]:
+def list_stale_documents(*, states: Sequence[DocumentStatusValue], threshold: datetime) -> list[DocumentRecord]:
     """In-flight documents stale before ``threshold`` plus COMPLETED docs
     carrying a pending ``reembed`` marker past the same threshold.
 

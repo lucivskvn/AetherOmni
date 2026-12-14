@@ -372,6 +372,7 @@ def retrieve_grounded_context(
 
 def query_semantic_knowledge_rag(
     query: str,
+    *,
     document_ids: list[str] | list[int] | None = None,
     top_k: int = 5,
     user: Any = None,
@@ -580,6 +581,7 @@ def _stream_query_rag_events(
 
 def stream_query_rag(
     query: str,
+    *,
     document_ids: list[str] | list[int] | None = None,
     top_k: int = 5,
     user: Any = None,

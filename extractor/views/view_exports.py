@@ -320,16 +320,12 @@ class SFTDatasetPreviewView(LoginRequiredMixin, View):
     """Returns a JSON payload with SFT prompt-completion dataset preview pairs for a document."""
 
     def get(self, request: HttpRequest, doc_uuid: str) -> HttpResponse:
-        doc_uuid_str = str(doc_uuid) if doc_uuid else ""
-        if not doc_uuid_str or len(doc_uuid_str) > 64:
-            return JsonResponse({"status": "error", "message": "Invalid document identifier."}, status=400)
-
         actor_id = view_common.get_request_actor_id(request)
         rl_res = _consume_sft_preview_rate_limit_slot(actor_id)
         if rl_res:
             return rl_res
 
-        authorized = view_common.get_authorized_wrapped_doc(request, doc_uuid_str)
+        authorized = view_common.get_authorized_wrapped_doc(request, doc_uuid)
         if not authorized.raw_doc:
             return JsonResponse({"status": "error", "message": view_common.DOCUMENT_NOT_FOUND_MSG}, status=404)
         if not authorized.is_authorized:

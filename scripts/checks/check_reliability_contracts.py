@@ -516,7 +516,7 @@ def _check_view_authz_contracts(errors: list[str], sources: dict[str, str]) -> N
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
     try:
-        from core.public_routes import PUBLIC_VIEW_NAMES
+        from core.public_routes import PUBLIC_VIEW_NAMES, SELF_GATED_VIEW_NAMES
     except ImportError:
         errors.append(
             "core.public_routes must remain importable so the public-route registry stays the single source of truth."
@@ -534,7 +534,7 @@ def _check_view_authz_contracts(errors: list[str], sources: dict[str, str]) -> N
         ),
         "core/middleware.py must consume the canonical public-route registry from core.public_routes.",
     )
-    public_view_names = PUBLIC_VIEW_NAMES
+    public_view_names = PUBLIC_VIEW_NAMES | SELF_GATED_VIEW_NAMES
     try:
         tree = ast.parse(sources["views"])
     except SyntaxError:

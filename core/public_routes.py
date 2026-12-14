@@ -74,6 +74,13 @@ PUBLIC_VIEW_NAMES = frozenset(
         "register_view",
         "forgot_password_view",
         "reset_password_confirm_view",
+    }
+)
+
+# Views exempt from the auth decorator because they enforce their own
+# access gate (superuser/DEBUG checks) rather than being publicly reachable.
+SELF_GATED_VIEW_NAMES = frozenset(
+    {
         SENTRY_DEBUG_VIEW_NAME,
     }
 )

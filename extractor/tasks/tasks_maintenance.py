@@ -50,6 +50,8 @@ from extractor.task_state import (
     PENDING_OPERATION,
     PROCESS_DOCUMENT_TASK,
     REEMBED_DOCUMENT_TASK,
+    DocumentStatusValue,
+    PendingOperationValue,
     TaskPayload,
 )
 from extractor.utils import AuditEvent, broadcast_status_change, log_audit_event
@@ -283,9 +285,9 @@ def _reap_single_stale_doc(doc: DocumentRecord) -> bool:
     return _reap_mark_failed(doc, doc_uuid, current_status)
 
 
-def _reap_allowed_statuses(doc: DocumentRecord, current_status: str) -> list[str]:
+def _reap_allowed_statuses(doc: DocumentRecord, current_status: str) -> list[DocumentStatusValue]:
     """Statuses the reaper CAS may transition from for this scanned doc."""
-    allowed: list[str] = list[str](IN_FLIGHT_STATUSES)
+    allowed: list[DocumentStatusValue] = list(IN_FLIGHT_STATUSES)
     # COMPLETED docs carrying pending_operation="reembed" are scanned by
     # _fetch_stale_docs precisely because they owe re-embed work; the CAS
     # must be allowed to move them back to PENDING/FAILED like any other
@@ -311,7 +313,7 @@ def _reap_auto_retry(doc: DocumentRecord, doc_uuid: str, task_name: str, retry_c
     # The status guard alone reads the scan snapshot: a re-embed that completed
     # after the scan clears pending_operation while status stays COMPLETED, so
     # pin the observed marker too or the write would resurrect a finished doc.
-    marker_guard: list[str] = [doc.get(PENDING_OPERATION) or ""]
+    marker_guard: list[PendingOperationValue] = [doc.get(PENDING_OPERATION) or ""]
     claimed = surreal_db.update_document_lifecycle_if_status(
         doc_uuid,
         {

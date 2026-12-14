@@ -41,25 +41,25 @@ class GetRequestActorIdTests(SimpleTestCase):
 class IsDocOwnerOrStaffTests(SimpleTestCase):
     @patch("extractor.views.view_authz.get_request_actor_id", return_value="sb-1")
     def test_staff_always_passes(self, _mock_actor):
-        self.assertTrue(view_authz.is_doc_owner_or_staff(_request(is_staff=True), {}))
-        self.assertTrue(view_authz.is_doc_owner_or_staff(_request(is_superuser=True), {}))
+        self.assertTrue(view_authz.request_is_doc_owner_or_staff(_request(is_staff=True), {}))
+        self.assertTrue(view_authz.request_is_doc_owner_or_staff(_request(is_superuser=True), {}))
 
     @patch("extractor.views.view_authz.get_request_actor_id", return_value="sb-1")
     def test_owner_match_on_actor_id(self, _mock_actor):
         doc = {"uploaded_by_id": "sb-1"}
-        self.assertTrue(view_authz.is_doc_owner_or_staff(_request(), doc))
+        self.assertTrue(view_authz.request_is_doc_owner_or_staff(_request(), doc))
 
     @patch("extractor.views.view_authz.get_request_actor_id", return_value="sb-1")
     def test_owner_match_on_django_pk_fallback(self, _mock_actor):
         # Offline mode stores the Django pk as uploaded_by_id.
         doc = {"uploaded_by_id": "7"}
-        self.assertTrue(view_authz.is_doc_owner_or_staff(_request(user_id=7), doc))
+        self.assertTrue(view_authz.request_is_doc_owner_or_staff(_request(user_id=7), doc))
 
     @patch("extractor.views.view_authz.is_offline", return_value=False)
     @patch("extractor.views.view_authz.get_request_actor_id", return_value="sb-1")
     def test_online_numeric_django_pk_owner_does_not_match(self, _mock_actor, _mock_offline):
         doc = {"uploaded_by_id": "7"}
-        self.assertFalse(view_authz.is_doc_owner_or_staff(_request(user_id=7), doc))
+        self.assertFalse(view_authz.request_is_doc_owner_or_staff(_request(user_id=7), doc))
 
     @patch("extractor.views.view_authz.is_offline", return_value=False)
     @patch("extractor.views.view_authz.get_request_actor_id", return_value="sb-1")
@@ -68,12 +68,12 @@ class IsDocOwnerOrStaffTests(SimpleTestCase):
         doc = SimpleNamespace(uploaded_by_id="7", uploaded_by=user)
         req = _request(user_id=7)
         req.user = user
-        self.assertFalse(view_authz.is_doc_owner_or_staff(req, doc))
+        self.assertFalse(view_authz.request_is_doc_owner_or_staff(req, doc))
 
     @patch("extractor.views.view_authz.get_request_actor_id", return_value="sb-1")
     def test_other_tenant_denied(self, _mock_actor):
         doc = {"uploaded_by_id": "sb-other"}
-        self.assertFalse(view_authz.is_doc_owner_or_staff(_request(), doc))
+        self.assertFalse(view_authz.request_is_doc_owner_or_staff(_request(), doc))
 
     @patch("extractor.views.view_authz.get_request_actor_id", return_value="sb-1")
     def test_wrapped_doc_uploaded_by_user_object(self, _mock_actor):
@@ -82,16 +82,16 @@ class IsDocOwnerOrStaffTests(SimpleTestCase):
         # uploaded_by_id doesn't match, but uploaded_by == request.user does.
         req = _request(user_id=99)
         req.user = user
-        self.assertTrue(view_authz.is_doc_owner_or_staff(req, doc))
+        self.assertTrue(view_authz.request_is_doc_owner_or_staff(req, doc))
 
     @patch("extractor.views.view_authz.get_request_actor_id", return_value="sb-1")
     def test_wrapped_doc_no_match_denied(self, _mock_actor):
         doc = SimpleNamespace(uploaded_by_id="sb-other", uploaded_by=SimpleNamespace(id=1))
-        self.assertFalse(view_authz.is_doc_owner_or_staff(_request(user_id=7), doc))
+        self.assertFalse(view_authz.request_is_doc_owner_or_staff(_request(user_id=7), doc))
 
     @patch("extractor.views.view_authz.get_request_actor_id", return_value="sb-1")
     def test_unowned_doc_denied_without_flag(self, _mock_actor):
-        self.assertFalse(view_authz.is_doc_owner_or_staff(_request(), {}))
+        self.assertFalse(view_authz.request_is_doc_owner_or_staff(_request(), {}))
 
 
 class GetAuthorizedWrappedDocTests(SimpleTestCase):
@@ -103,7 +103,7 @@ class GetAuthorizedWrappedDocTests(SimpleTestCase):
         raw, doc, auth, users = view_authz.get_authorized_wrapped_doc(_request(), "d1")
         self.assertEqual((raw, doc, auth, users), (None, None, False, {}))
 
-    @patch("extractor.views.view_authz.is_doc_owner_or_staff", return_value=True)
+    @patch("extractor.views.view_authz.request_is_doc_owner_or_staff", return_value=True)
     @patch("extractor.views.view_authz.wrap_surreal_doc", side_effect=lambda d, m: {"wrapped": d})
     @patch("extractor.views.view_authz.build_users_map", return_value={"u": 1})
     @patch("extractor.surreal_db.get_document")
@@ -119,7 +119,7 @@ class GetAuthorizedWrappedDocTests(SimpleTestCase):
         # users_map built with owner id + request user fallback.
         mock_map.assert_called_once_with(["sb-1"], fallback_user=req.user)
 
-    @patch("extractor.views.view_authz.is_doc_owner_or_staff", return_value=False)
+    @patch("extractor.views.view_authz.request_is_doc_owner_or_staff", return_value=False)
     @patch("extractor.views.view_authz.wrap_surreal_doc", side_effect=lambda d, m: d)
     @patch("extractor.views.view_authz.build_users_map", return_value={})
     @patch("extractor.surreal_db.get_document")

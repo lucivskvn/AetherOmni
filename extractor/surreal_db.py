@@ -73,6 +73,11 @@ logger = logging.getLogger(__name__)
 # function-local ``from extractor import surreal_db`` imports. A top-level
 # facade import inside extractor/surreal/ is an order-dependent circular
 # ImportError — enforced by scripts/checks/check_reliability_contracts.py.
+#
+# The bottom-of-module re-export block below is the facade's public API:
+# every name added there is a public-surface decision (stable for consumers
+# and mock.patch targets) — review additions deliberately rather than
+# growing the surface silently.
 
 
 def coerce_datetime_field(value: Any) -> Any:

@@ -26,6 +26,11 @@ owning ``extractor.views.view_*`` module directly.
 Resolution is lazy (PEP 562 ``__getattr__``): ``import extractor.views``
 itself stays cheap and safe before Django apps are ready, and each symbol
 or submodule is imported on first access.
+
+Note: this barrel is not the complete HTTP surface — internal webhook/task
+receivers are co-located with their domain packages
+(``extractor.tasks.task_handlers``, ``extractor.gcp.eventarc_gcs``) and are
+registered directly in ``extractor/urls.py``.
 """
 
 from __future__ import annotations
@@ -133,47 +138,4 @@ def __dir__() -> list[str]:
     return sorted(set(globals()) | set(__all__) | _SUBMODULES)
 
 
-__all__ = [
-    "ALLOWED_UPLOAD_EXTENSIONS",
-    "MAX_JSON_BODY_BYTES",
-    "AuditLogListView",
-    "BulkDocumentActionView",
-    "CrystalSynthesizeAPIView",
-    "DashboardView",
-    "DeploymentControllerView",
-    "DocumentCancelView",
-    "DocumentDeleteView",
-    "DocumentDetailView",
-    "DocumentPurgeAllView",
-    "DocumentRAGSearchView",
-    "DocumentRetryView",
-    "DocumentSaveView",
-    "DocumentStatusAPIView",
-    "ExportCsvView",
-    "ExportSftJsonlView",
-    "ExportSqliteView",
-    "ExportZipView",
-    "KordaLoginView",
-    "MarkdownCompileAPIView",
-    "QuizExportMarkdownView",
-    "QuizGenerateAPIView",
-    "QuizRateAPIView",
-    "QuizStudioView",
-    "QuizSubmitAPIView",
-    "SFTDatasetPreviewView",
-    "SaveSettingsView",
-    "StreamQueryRAGView",
-    "StrictLibrarianAPIView",
-    "SupabaseSessionExchangeView",
-    "UploadView",
-    "favicon_view",
-    "forgot_password_view",
-    "get_request_actor_id",
-    "healthz_view",
-    "parse_datetime",
-    "register_view",
-    "release_metadata_view",
-    "reset_password_confirm_view",
-    SENTRY_DEBUG_VIEW_NAME,
-    "wrap_surreal_doc",
-]
+__all__ = sorted(_EXPORTS)

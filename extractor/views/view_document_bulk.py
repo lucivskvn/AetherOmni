@@ -159,7 +159,7 @@ def _enqueue_restarted_document(
 
 def _restart_single_document(doc: DocumentRecord, request: HttpRequest, cloud_tasks: Any) -> bool:
     doc_uuid = view_common.extract_clean_doc_uuid(doc)
-    if not doc_uuid or not view_common.is_doc_owner_or_staff(request, doc):
+    if not doc_uuid or not view_common.request_is_doc_owner_or_staff(request, doc):
         return False
 
     status = doc.get("status")
@@ -324,7 +324,7 @@ def _get_surreal_docs_for_bulk(
         users_map = view_common.build_users_map(user_ids, fallback_user=request.user)
     docs = []
     for raw_doc in raw_docs:
-        if not view_common.is_doc_owner_or_staff(request, raw_doc):
+        if not view_common.request_is_doc_owner_or_staff(request, raw_doc):
             continue
         wrapped = view_common.wrap_surreal_doc(raw_doc, users_map)
         if wrapped is not None:

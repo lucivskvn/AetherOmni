@@ -299,9 +299,9 @@ def _enforce_export_doc_budget(docs_list: list[SourceDocument | DocumentView]) -
 
 def generate_curated_zip_bundle(
     document_ids: list[int] | list[str],
+    *,
     user: Any = None,
     actor_id: str | None = None,
-    *,
     include_taxonomic_views: bool = True,
 ) -> bytes:
     """
@@ -536,6 +536,7 @@ def _collect_pairs_for_document(doc, limit: int, current_count: int) -> list[Sft
 
 def generate_sft_dataset_pairs(
     document_ids: list[int] | list[str],
+    *,
     user: Any = None,
     actor_id: str | None = None,
     limit: int = 100,
@@ -570,11 +571,12 @@ def generate_sft_dataset_pairs(
 
 def generate_sft_jsonl_bundle(
     document_ids: list[int] | list[str],
+    *,
     user: Any = None,
     actor_id: str | None = None,
 ) -> bytes:
     """Generates standard Hugging Face JSONL formatted SFT dataset as UTF-8 bytes."""
-    pairs = generate_sft_dataset_pairs(document_ids, user, actor_id=actor_id, limit=5000)
+    pairs = generate_sft_dataset_pairs(document_ids, user=user, actor_id=actor_id, limit=5000)
     lines: list[str] = []
     total_bytes = 0
     for pair in pairs:
@@ -763,6 +765,7 @@ def _serialize_sqlite_conn(conn: Any) -> bytes:
 
 def generate_curated_sqlite_bundle(
     document_ids: list[int] | list[str],
+    *,
     user: Any = None,
     actor_id: str | None = None,
 ) -> bytes:
@@ -830,6 +833,7 @@ def _build_csv_row_for_doc(doc: SourceDocument | DocumentView) -> list[Any]:
 
 def generate_curated_csv_bundle(
     document_ids: list[int] | list[str],
+    *,
     user: Any = None,
     actor_id: str | None = None,
 ) -> bytes:

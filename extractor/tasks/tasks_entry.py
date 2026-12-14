@@ -70,7 +70,7 @@ from extractor.documents.file_ingest import (
     convert_txt_local_to_markdown,
     extract_pdf_local,
 )
-from extractor.llm.llm_gateway import enforce_monthly_budget
+from extractor.llm.llm_gateway import MODEL_GEMINI_FLASH_LITE, BudgetExceededException, enforce_monthly_budget
 from extractor.llm.llm_stages import run_stage1_multimodal_ocr
 from extractor.models import AuditAction, DocumentStatus, SourceDocument
 from extractor.rag.rag_embeddings import generate_surreal_embeddings
@@ -99,6 +99,10 @@ from extractor.tasks.tasks_pipeline import (
 from extractor.utils import AuditEvent, broadcast_status_change, log_audit_event
 
 logger = logging.getLogger(__name__)
+
+# Minimum prior-output length for the Stage-1 reuse gate: shorter values are
+# treated as absent so a stub/whitespace raw_markdown cannot suppress re-runs.
+_MIN_REUSABLE_RAW_CHARS = 20
 
 # Explicit star-export surface for ``extractor.tasks``: only the names with
 # demonstrated package-level consumers — the two task entry points used by
@@ -377,7 +381,7 @@ def _extract_existing_raw(
     doc: DocumentRecord, doc_id_display: str, working_path: str, lower_name: str
 ) -> Stage1Result | None:
     existing_raw = doc.get("raw_markdown") or ""
-    if len(existing_raw.strip()) > 20:
+    if len(existing_raw.strip()) > _MIN_REUSABLE_RAW_CHARS:
         logger.info("[Worker/Stage 1] Reusing existing raw_markdown for Document ID: %s", doc_id_display)
         doc_type = doc.get("document_type") or fallback_doc_type(lower_name)
         page_cnt = doc.get("page_count") or determine_actual_page_count(working_path, doc_type)
@@ -464,8 +468,6 @@ def _acquire_stage1_raw_markdown(
             "[Worker/Stage 1] Video ingestion for %s — token cost scales with duration; budget gate applies.",
             doc_id_display,
         )
-    from extractor.llm.llm_gateway import MODEL_GEMINI_FLASH_LITE
-
     ocr_res = run_stage1_multimodal_ocr(
         working_path, model_name=getattr(settings, "GEMINI_MODEL_BATCH", MODEL_GEMINI_FLASH_LITE)
     )
@@ -821,8 +823,6 @@ def reembed_edited_document_task(payload: TaskPayload) -> None:
     heartbeat_stop = start_pipeline_heartbeat(doc_uuid)
     chunks_replaced = False
     try:
-        from extractor.llm.llm_gateway import BudgetExceededException
-
         try:
             final_page_count = _rebuild_reembed_chunks(doc_uuid, doc)
         except _ChunkWriteFailedError:

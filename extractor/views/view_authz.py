@@ -18,7 +18,7 @@
 """Request actor identity and document-authorization predicates.
 
 ``get_request_actor_id`` resolves the durable Supabase subject;
-``is_doc_owner_or_staff`` / ``get_authorized_wrapped_doc`` are the canonical
+``request_is_doc_owner_or_staff`` / ``get_authorized_wrapped_doc`` are the canonical
 document-ownership checks. Extracted from ``view_common``; that module
 re-exports these names so ``view_common.X`` call and patch sites keep working.
 """
@@ -63,7 +63,7 @@ def get_request_actor_id(request: HttpRequest) -> str:
     return str(supabase_id)
 
 
-def is_doc_owner_or_staff(
+def request_is_doc_owner_or_staff(
     request: HttpRequest,
     doc: DocumentLike,
 ) -> bool:
@@ -118,5 +118,5 @@ def get_authorized_wrapped_doc(request: HttpRequest, doc_uuid: str, allow_public
     # otherwise make allow_public=True grant access to every other user's
     # document.
     is_public = bool(raw_doc.get("is_public"))
-    is_authorized = is_doc_owner_or_staff(request, doc) or (allow_public and is_public)
+    is_authorized = request_is_doc_owner_or_staff(request, doc) or (allow_public and is_public)
     return AuthorizedDocument(raw_doc, doc, is_authorized, users_map)

@@ -286,8 +286,8 @@ class DocumentDeleteView(LoginRequiredMixin, View):
         doc = authorized.doc
         raw_doc = authorized.raw_doc
 
-        file_hash = doc.file_hash
-        orig_name = doc.original_filename
+        file_hash = doc.file_hash or ""
+        orig_name = doc.original_filename or ""
         file_path = str(raw_doc.get("file") or "").strip()
         shared_references = (
             document_teardown.count_path_references(file_path, exclude_doc_uuid=doc_uuid) if file_path else 0
