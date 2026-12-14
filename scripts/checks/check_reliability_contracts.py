@@ -687,6 +687,17 @@ def _module_is_forbidden(module: str, forbidden: tuple[str, ...], mode: str) -> 
     return module in forbidden
 
 
+def _top_level_import_hit(node: ast.AST, forbidden: tuple[str, ...], mode: str) -> str | None:
+    """Return the forbidden module target imported at module top level, or None."""
+    if isinstance(node, ast.ImportFrom):
+        module = node.module or ""
+        targets = [module] + [f"{module}.{alias.name}" for alias in node.names]
+        return next((t for t in targets if _module_is_forbidden(t, forbidden, mode)), None)
+    if isinstance(node, ast.Import):
+        return next((alias.name for alias in node.names if _module_is_forbidden(alias.name, forbidden, mode)), None)
+    return None
+
+
 def _check_deferred_import_boundaries(errors: list[str]) -> None:
     """Cycle-closing imports must stay function-local, not just the facade seam.
 
@@ -705,17 +716,7 @@ def _check_deferred_import_boundaries(errors: list[str]) -> None:
         for path in paths:
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in tree.body:
-                if isinstance(node, ast.ImportFrom):
-                    module = node.module or ""
-                    targets = [module] + [f"{module}.{alias.name}" for alias in node.names]
-                    hit = next((t for t in targets if _module_is_forbidden(t, forbidden, mode)), None)
-                elif isinstance(node, ast.Import):
-                    hit = next(
-                        (alias.name for alias in node.names if _module_is_forbidden(alias.name, forbidden, mode)),
-                        None,
-                    )
-                else:
-                    continue
+                hit = _top_level_import_hit(node, forbidden, mode)
                 if hit is not None:
                     errors.append(f"{path.relative_to(ROOT)} must not top-level import '{hit}'; {guidance}.")
 

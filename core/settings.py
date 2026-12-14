@@ -236,7 +236,7 @@ MIDDLEWARE = [
     "core.middleware.ForcePasswordChangeMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
-]
+]  # NOSONAR python:S4502 -- KordaCsrfViewMiddleware subclasses django.middleware.csrf.CsrfViewMiddleware; the stock dotted path cannot coexist with per-request origin hydration
 
 ROOT_URLCONF = "core.urls"
 
