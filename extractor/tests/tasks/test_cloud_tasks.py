@@ -72,7 +72,6 @@ class CloudTasksTestCase(TestCase):
         ):
             cloud_tasks.enqueue("process_document", {"document_id": document.id})
 
-            # Check that the Cloud Tasks client was used to create a task
             mock_client.create_task.assert_called_once()
             args, kwargs = mock_client.create_task.call_args
             parent = kwargs.get("parent") or args[0]

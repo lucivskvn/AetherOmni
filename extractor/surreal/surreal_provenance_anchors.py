@@ -20,7 +20,7 @@
 Lane 1 anchor functions split out of ``surreal_db.py``: anchor
 payload construction, batched anchor persistence with provenance edges,
 offline mirrors, and hybrid (BM25 + HNSW RRF) anchor search.
-Infrastructure (``run``, result helpers, offline ``_test_korda_*``
+Infrastructure (``run``, result helpers, offline ``offline_korda_*``
 stores) is resolved through ``extractor.surreal_db`` at call time to
 preserve mock.patch semantics.
 """

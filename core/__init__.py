@@ -1,1 +1,1 @@
-# Django core package initializer
+"""Django project core: settings, URLs, middleware."""

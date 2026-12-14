@@ -66,7 +66,6 @@ class ExportGeneratorsTestCase(TestCase):
                 ctx=ctx,
             )
 
-        # Check path additions and manifest attributes
         self.assertEqual(len(seen_lang_paths), 1)
         self.assertEqual(len(seen_author_paths), 1)
         self.assertEqual(len(manifest["documents"]), 1)

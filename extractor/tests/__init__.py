@@ -1,1 +1,1 @@
-# KORDA - Tests Subpackage
+"""KORDA test suite package."""

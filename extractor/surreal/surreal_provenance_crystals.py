@@ -20,7 +20,7 @@
 Lane 1 crystal functions split out of ``surreal_db.py``: crystal
 creation with atomic grounded_in edge replacement, owner-scoped listing,
 and anchor enrichment for synthesis review.
-Infrastructure (``run``, result helpers, offline ``_test_korda_*``
+Infrastructure (``run``, result helpers, offline ``offline_korda_*``
 stores) is resolved through ``extractor.surreal_db`` at call time to
 preserve mock.patch semantics.
 """

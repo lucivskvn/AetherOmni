@@ -239,7 +239,6 @@ class LLMGatewayVertexFallbackTestCase(TestCase):
                 self.assertEqual(response, mock_vertex_response)
                 mock_from_bytes.assert_called_once_with(data=b"PDF-1.5 mock data", mime_type="application/pdf")
 
-                # Check contents sent to vertex client
                 called_args, called_kwargs = mock_vertex_client.models.generate_content.call_args
                 sent_contents = called_kwargs.get("contents") or called_args[1]
                 self.assertEqual(sent_contents[0], mock_part)

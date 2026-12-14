@@ -8,6 +8,8 @@ license = { text = "AGPL-3.0" }
 dependencies = [
     "defusedxml>=0.7.1",
     "django-storages[google]>=1.14.6",
+    # <7 ceiling: settings/middleware surface is exercised across the whole
+    # codebase; cap pending Django 7.x compat eval.
     "django>=6.0.8,<7",
     "google-cloud-tasks>=2.24.0",
     # Declared directly: gcs.py generate_v4_signed_url and the backup command
@@ -21,6 +23,8 @@ dependencies = [
     # llm_stages*, and view_quiz; cap pending 3.x compat eval (same convention
     # as surrealdb/websockets/sentry-sdk/pymupdf).
     "google-genai>=2.17.0,<3",
+    # <28 ceiling: worker entrypoint depends on gunicorn worker hooks and
+    # graceful-timeout behavior; cap pending 28.x compat eval.
     "gunicorn>=26.0.0,<28",
     "httpx>=0.28.1",
     "markdown>=3.10.3",
@@ -28,9 +32,13 @@ dependencies = [
     "psycopg[binary]>=3.3.4",
     "python-dotenv>=1.2.3",
     "pyyaml>=6.0.3",
+    # <3 ceiling: the client wraps the SurrealDB wire protocol used by every
+    # satellite store; cap pending 3.x protocol compat eval.
     "surrealdb>=2.0.0,<3.0.0",
     "websockets>=16",
     "whitenoise>=6.12.0",
+    # <4 ceiling: event/tracing integration surface is pinned by release
+    # correlation; cap pending sentry-sdk 4.x compat eval.
     "sentry-sdk>=3.0.2,<4",
     "nh3>=0.3.8",
 ]
@@ -50,6 +58,8 @@ dev = [
 # `pip install 'korda[parsers]'`.
 parsers = [
     "openpyxl>=3.1.5",
+    # <2 ceiling: optional local-parser extra; cap pending PyMuPDF 2.x API
+    # compat eval before the shipped image adopts it.
     "pymupdf>=1.24.0,<2",
     "pypdf>=5.0.0",
 ]

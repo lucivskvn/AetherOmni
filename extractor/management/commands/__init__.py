@@ -1,1 +1,1 @@
-# KORDA - Management Commands
+"""Django management commands for KORDA ops tasks."""
