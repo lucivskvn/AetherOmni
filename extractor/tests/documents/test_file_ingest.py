@@ -372,6 +372,20 @@ class LocalParsersEncodingFallbackTestCase(TestCase):
         finally:
             os.unlink(temp_path)
 
+    def test_txt_rendered_output_budget_counts_decoded_bytes(self):
+        """Latin-1 input below the byte cap must still be rejected when its rendered UTF-8 exceeds it."""
+        with tempfile.NamedTemporaryFile(mode="wb", suffix=".txt", delete=False) as tmp:
+            tmp.write(b"\xe9" * 6_000)
+            temp_path = tmp.name
+        try:
+            with (
+                patch("extractor.documents.file_ingest._LOCAL_MAX_MARKDOWN_BYTES", 10_000),
+                self.assertRaises(ValueError),
+            ):
+                convert_txt_local_to_markdown(temp_path)
+        finally:
+            os.unlink(temp_path)
+
 
 class ContentAddressingTestCase(TestCase):
     """Verifies SHA-256 hash calculation and de-duplication rules."""

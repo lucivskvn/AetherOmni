@@ -156,7 +156,7 @@ class SaveSettingsView(LoginRequiredMixin, UserPassesTestMixin, View):
         except Exception as orm_err:
             logger.debug("[SaveSettings] SQLite settings sync skipped: %s", orm_err)
 
-        csrf_note = f", CSRF origins updated ({len(csrf_trusted_origins)} chars)" if csrf_trusted_origins else ""
+        csrf_note = f", CSRF origins updated ({len(csrf_trusted_origins)} chars)"
         view_common.record_view_audit(
             request,
             AuditAction.SYSTEM_CONTROL,
