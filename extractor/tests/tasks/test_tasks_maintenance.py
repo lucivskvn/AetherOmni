@@ -29,6 +29,24 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         _del_chunks.assert_not_called()
         _del_doc.assert_not_called()
 
+    @patch("extractor.tasks.tasks_maintenance._resolve_local_doc_obj", return_value=None)
+    @patch("extractor.tasks.tasks_maintenance.default_storage.exists", return_value=True)
+    @patch("extractor.tasks.tasks_maintenance.default_storage.delete")
+    @patch("extractor.surreal_db.delete_document")
+    @patch("extractor.surreal_db.delete_chunks", side_effect=RuntimeError("surreal unavailable"))
+    def test_cleanup_retains_record_when_chunk_delete_fails(self, _del_chunks, _del_doc, _delete, _exists, _resolve):
+        from extractor.tasks.tasks_maintenance import _cleanup_single_expired_doc
+
+        retained = _cleanup_single_expired_doc(
+            {"doc_uuid": "chunk-fail-doc", "file_hash": "chunk-hash", "file": "documents/chunk-fail.pdf"},
+            {"documents/chunk-fail.pdf": 1},
+        )
+
+        # Chunk purge is part of the compliance delete: its failure must retain
+        # the record so the next sweep retries instead of orphaning chunks.
+        self.assertFalse(retained)
+        _del_doc.assert_not_called()
+
     @patch("extractor.surreal_db.delete_chunks")
     @patch("extractor.surreal_db.purge_expired_rag_cache")
     @patch("django.core.files.storage.default_storage.delete")
