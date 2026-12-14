@@ -1,9 +1,34 @@
     // ── Inline parser ─────────────────────────────────────────────────────────
+/**
+ * Decode the five entities escapeHtml produces, exactly once. Ampersand is
+ * decoded LAST so '&amp;lt;' correctly yields the literal text '&lt;' rather
+ * than '<'. parseInline operates on compileMarkdown's pre-escaped input, so
+ * URLs/labels extracted from it are entity-encoded; they must be decoded
+ * before re-encoding for their output context or '&' double-encodes.
+ * @param {string} text - Entity-encoded input fragment.
+ * @returns {string} Decoded text.
+ */
+function _decodeHtmlEntities(text) {
+    return text
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#0?39;/g, "'")
+        .replace(/&amp;/g, '&');
+}
+
 function parseInline(text) {
         let t = text;
 
-        // Inline code (must be first to avoid double-parsing)
-        t = t.replaceAll(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
+        // Inline code spans are extracted into placeholders first so emphasis,
+        // image, and link transforms cannot consume markup across span
+        // boundaries (e.g. `**kwargs` in one span and `**args` in another must
+        // not pair into a bold range). Restored after all other transforms.
+        const codeSpans = [];
+        t = t.replaceAll(/`([^`]+)`/g, (match, code) => {
+            codeSpans.push(code);
+            return `\x00MC${codeSpans.length - 1}\x00`;
+        });
 
         // Strikethrough ~~text~~
         t = t.replaceAll(/~~([^~]+)~~/g, '<del>$1</del>');
@@ -22,16 +47,20 @@ function parseInline(text) {
 
         // Image: ![alt](src)
         t = t.replaceAll(/!\[([^\]]*)\]\(([^()]+)\)/g, (match, alt, src) => {
-            const cleanSrc = src ? src.trim() : '';
+            // Input is pre-escaped by compileMarkdown: decode exactly once,
+            // then re-encode for the attribute context. Re-encoding without
+            // decoding would double-encode '&' and mangle query strings.
+            const cleanSrc = src ? _decodeHtmlEntities(src.trim()) : '';
             if (!cleanSrc || !isSafePreviewUrl(cleanSrc)) {
                 return '';
             }
-            return `<img src="${escapeHtmlAttribute(cleanSrc)}" alt="${escapeHtmlAttribute(alt)}" style="max-width:100%;border-radius:6px;margin:8px 0;">`;
+            return `<img src="${escapeHtmlAttribute(cleanSrc)}" alt="${escapeHtmlAttribute(_decodeHtmlEntities(alt))}" style="max-width:100%;border-radius:6px;margin:8px 0;">`;
         });
 
         // Link: [text](href)
         t = replaceMarkdownLinks(t);
 
+        t = t.replaceAll(/\x00MC(\d+)\x00/g, (match, idx) => `<code class="inline-code">${codeSpans[Number(idx)]}</code>`);
         return t;
     }
 
@@ -82,14 +111,17 @@ function replaceMarkdownLinks(text) {
 
         const label = remaining.slice(start + 1, labelEnd);
         const url = remaining.slice(labelEnd + 2, urlEnd);
-        if (!label || /[\r\n]/.test(label) || /[\s()]/.test(url) || !isSafePreviewUrl(url)) {
+        if (!label || /[\r\n]/.test(label) || /[\s()]/.test(url) || !isSafePreviewUrl(_decodeHtmlEntities(url))) {
             output += remaining.slice(0, start + 1);
             remaining = remaining.slice(start + 1);
             continue;
         }
 
-        const safeLabel = escapeHtml(label);
-        output += `${remaining.slice(0, start)}<a href="${escapeHtmlAttribute(url)}" target="_blank" rel="noopener" class="preview-link">${safeLabel}</a>`;
+        // Input is pre-escaped by compileMarkdown: decode exactly once before
+        // re-encoding for the output context, or '&' double-encodes and both
+        // query strings and label text are mangled.
+        const safeLabel = escapeHtml(_decodeHtmlEntities(label));
+        output += `${remaining.slice(0, start)}<a href="${escapeHtmlAttribute(_decodeHtmlEntities(url))}" target="_blank" rel="noopener" class="preview-link">${safeLabel}</a>`;
         remaining = remaining.slice(urlEnd + 1);
     }
 

@@ -549,3 +549,37 @@ describe('compileMarkdown parser hardening', () => {
     expect(html).toContain('class="ok"');
   });
 });
+
+describe('compileMarkdown pre-escaped pipeline regressions', () => {
+  it('link href with query-string ampersand is not double-encoded', () => {
+    const html = compileMarkdown('[x](https://example.com/?a=1&b=2)');
+    expect(html).toContain('href="https://example.com/?a=1&amp;b=2"');
+    expect(html).not.toContain('&amp;amp;');
+  });
+
+  it('link label with ampersand renders as text, not entity garbage', () => {
+    const html = compileMarkdown('[A & B](https://example.com)');
+    expect(html).toContain('>A &amp; B</a>');
+    expect(html).not.toContain('&amp;amp;');
+  });
+
+  it('image src with query-string ampersand is not double-encoded', () => {
+    const html = compileMarkdown('![alt](https://example.com/i.png?x=1&y=2)');
+    expect(html).toContain('src="https://example.com/i.png?x=1&amp;y=2"');
+    expect(html).not.toContain('&amp;amp;');
+  });
+
+  it('emphasis markers inside code spans stay literal and do not pair across spans', () => {
+    const html = compileMarkdown('Use `**kwargs` and `**args` here');
+    expect(html).not.toContain('<strong>');
+    expect((html.match(/inline-code/g) || []).length).toBe(2);
+    expect(html).toContain('**kwargs');
+    expect(html).toContain('**args');
+  });
+
+  it('link syntax inside code spans is not linkified', () => {
+    const html = compileMarkdown('`[x](https://example.com)`');
+    expect(html).not.toContain('<a href');
+    expect(html).toContain('inline-code');
+  });
+});
