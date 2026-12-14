@@ -48,7 +48,7 @@ from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
 from extractor import surreal_db
-from extractor.documents.document_record import DocumentRecord
+from extractor.document_record import DocumentRecord
 from extractor.gcp.oidc import verify_oidc_token
 from extractor.json_security import MAX_JSON_BODY_BYTES, loads_json_within_budget
 from extractor.request_utils import is_ip_in_networks, parse_forwarded_for

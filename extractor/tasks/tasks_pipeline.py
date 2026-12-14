@@ -22,7 +22,7 @@ Owns editorial refinement (Stage 2), semantic chunking and embedding
 (cancellation fence + heartbeat) — everything after Stage-1 acquisition,
 which lives in ``tasks_entry.py``. ``tasks_entry`` imports the stage entry
 points from this module directly; the package ``__init__`` barrel exports
-only the four ``tasks_entry.__all__`` names, so patch targets are
+only the ``tasks_entry.__all__`` names, so patch targets are
 ``extractor.tasks.tasks_pipeline.<name>`` or the defining module.
 
 Error contract: raises contract/backend failures routed to the task failure
@@ -45,8 +45,8 @@ from django.conf import settings
 from django.utils import timezone
 
 from extractor import surreal_db
+from extractor.document_record import ChunkRecord, DocumentRecord, DocumentWritePayload
 from extractor.documents.document_chunking import build_chunk_payload, chunk_document_semantically
-from extractor.documents.document_record import ChunkRecord, DocumentRecord, DocumentWritePayload
 from extractor.llm.llm_gateway import enforce_monthly_budget
 from extractor.llm.llm_stages import run_stage2_editorial_refinement
 from extractor.models import DocumentStatus
@@ -240,7 +240,7 @@ def run_refinement_stage(raw_markdown: str, doc_uuid: str) -> DocumentRecord:
         return doc
 
     try:
-        settings_obj = surreal_db.get_or_create_system_settings()
+        settings_obj = surreal_db.get_or_create_system_settings_record()
         selected_model = settings_obj.get("selected_model", "auto")
     except Exception as settings_err:
         logger.warning("[Stage2] Could not fetch system settings: %s", settings_err)

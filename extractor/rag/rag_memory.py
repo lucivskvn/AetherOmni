@@ -28,7 +28,7 @@ import logging
 import re
 from typing import Any
 
-from extractor.documents.document_record import UserMemorySearchRecord
+from extractor.document_record import UserMemorySearchRecord
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import STORE_USER_MEMORY_TASK
 

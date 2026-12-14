@@ -35,13 +35,10 @@ from django.shortcuts import redirect
 from extractor.documents.document_projection import (  # noqa: F401
     DocumentLike,
     DocumentView,
-    build_synthetic_surreal_doc,
     build_users_map,
     doc_field,
     doc_owner_id,
     extract_clean_doc_uuid,
-    get_offline_surreal_doc,
-    parse_user_query_ids,
     render_sanitized_markdown,
     split_document_ids,
     wrap_surreal_doc,
@@ -59,7 +56,6 @@ from extractor.utils import (
     parse_datetime as parse_datetime,
 )
 from extractor.views.view_authz import (  # noqa: F401
-    AuthorizedDocument,
     get_authorized_wrapped_doc,
     get_request_actor_id,
     is_doc_owner_or_staff,
@@ -75,7 +71,6 @@ from extractor.views.view_json import (  # noqa: F401
     ERR_INVALID_JSON_PAYLOAD,
     ERR_RATE_LIMIT,
     ERR_SERVICE_UNAVAILABLE,
-    MAX_JSON_BODY_BYTES,
     KordaJSONEncoder,
     parse_json_dict_body,
     parse_positive_int,

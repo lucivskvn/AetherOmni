@@ -34,8 +34,8 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from extractor.document_record import DocumentRecord
     from extractor.documents.document_projection import DocumentLike
-    from extractor.documents.document_record import DocumentRecord
 
 logger = logging.getLogger(__name__)
 

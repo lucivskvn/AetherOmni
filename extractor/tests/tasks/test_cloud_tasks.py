@@ -16,8 +16,8 @@ class CloudTasksTestCase(TestCase):
     def test_enqueue_local_thread_fallback(self, mock_logger):
         from extractor.models import SourceDocument
 
-        # We test that in local environment (where get_gcp_project_details returns None)
-        # the task triggers execution inside a local Thread pool fallback
+        # Local environment (get_gcp_project_details returns None) triggers
+        # execution inside a local Thread pool fallback
         with self.settings(DEBUG=True), patch("extractor.tasks.cloud_tasks.get_gcp_project_details") as mock_details:
             mock_details.return_value = {"project_id": None, "region": "us-central1"}
 

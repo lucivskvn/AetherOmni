@@ -32,10 +32,10 @@ from django.views import View
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
+from extractor.document_record import DocumentRecord
 from extractor.documents import document_teardown
 from extractor.documents.document_lifecycle import requeue_document_for_reprocessing
 from extractor.documents.document_projection import DocumentLike, DocumentView
-from extractor.documents.document_record import DocumentRecord
 from extractor.models import AuditAction, DocumentStatus
 from extractor.request_utils import get_client_ip, is_staff_or_admin, is_superuser_only
 from extractor.surreal.surreal_offline_store import is_offline

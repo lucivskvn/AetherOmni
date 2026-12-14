@@ -32,7 +32,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
-from extractor.documents.document_record import ChunkRecord, ChunkSearchRecord
+from extractor.document_record import ChunkRecord, ChunkSearchRecord
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline
 

@@ -616,3 +616,102 @@ class SupabaseSessionExchangeTestCase(TestCase):
             )
             self.assertEqual(response.status_code, 401)
             self.assertEqual(response.json().get("error"), "Authentication failed.")
+
+
+class AuthViewRegressionTests(TestCase):
+    def test_supabase_register_error_handling(self):
+        from unittest.mock import patch
+
+        from extractor.tests.http_fixtures import status_error
+        from extractor.views.view_auth import _register_supabase_user, _SupabaseAuthContext
+
+        ctx = _SupabaseAuthContext(url="https://sub.supabase.co", key="key", app_url="http://app", captcha_token="")
+        # Test HTTPError with JSON error body
+        with patch(
+            "extractor.http_utils.request",
+            side_effect=status_error(400, body='{"msg": "User already registered"}'),
+        ):
+            success, msg = _register_supabase_user("test@example.com", "pass", ctx)
+            self.assertFalse(success)
+            self.assertIn("User already registered", msg)
+
+        # Test HTTPError 5xx: IdP outage must not masquerade as a credential error
+        # or leak the raw upstream body (matches session-exchange 503 contract).
+        with patch(
+            "extractor.http_utils.request",
+            side_effect=status_error(503, body='{"message":"upstream down"}'),
+        ):
+            success, msg = _register_supabase_user("test@example.com", "pass", ctx)
+            self.assertFalse(success)
+            self.assertIn("temporarily unavailable", msg)
+            self.assertNotIn("upstream down", msg)
+
+        # Test generic Exception (Finding 11: network error sanitized to prevent leaking internals)
+        with patch("extractor.http_utils.request", side_effect=ConnectionResetError("Connection lost")):
+            success, msg = _register_supabase_user("test@example.com", "pass", ctx)
+            self.assertFalse(success)
+            self.assertIn("A network error occurred", msg)
+
+    def test_supabase_recovery_error_handling(self):
+        from unittest.mock import patch
+
+        from extractor.tests.http_fixtures import status_error
+        from extractor.views.view_auth import _send_supabase_recovery, _SupabaseAuthContext
+
+        ctx = _SupabaseAuthContext(url="https://sub.supabase.co", key="key", app_url="http://app", captcha_token="")
+        # Test HTTPError with JSON error body
+        with patch(
+            "extractor.http_utils.request",
+            side_effect=status_error(429, body='{"error_description": "Rate limit exceeded"}'),
+        ):
+            success, msg = _send_supabase_recovery("test@example.com", ctx)
+            self.assertFalse(success)
+            self.assertIn("temporarily unavailable", msg)
+            self.assertNotIn("Rate limit exceeded", msg)
+
+        # Test generic Exception (Finding 11: network error sanitized to prevent leaking internals)
+        with patch("extractor.http_utils.request", side_effect=TimeoutError("Request timed out")):
+            success, msg = _send_supabase_recovery("test@example.com", ctx)
+            self.assertFalse(success)
+            self.assertIn("A network error occurred", msg)
+
+    def test_multilabel_and_idna_email_validation(self):
+        from extractor.views.view_auth import _validate_registration_inputs
+
+        valid_emails = [
+            "user@mail.example.com",
+            "user@example.xn--p1ai",
+            "first.last+tag@sub.domain.org",
+        ]
+        for email in valid_emails:
+            err = _validate_registration_inputs(
+                email=email,
+                password="SecurePassword123!",
+                confirm_password="SecurePassword123!",
+                supabase_url="https://test.supabase.co",
+                supabase_key="secret-key",
+            )
+            self.assertIsNone(err, f"Expected {email} to pass registration validation")
+
+        invalid_emails = [
+            "user@",
+            "@example.com",
+            "user@.com",
+            "invalid email@example.com",
+        ]
+        for email in invalid_emails:
+            err = _validate_registration_inputs(
+                email=email,
+                password="SecurePassword123!",
+                confirm_password="SecurePassword123!",
+                supabase_url="https://test.supabase.co",
+                supabase_key="secret-key",
+            )
+            self.assertEqual(err, "Invalid email format.")
+
+    def test_reset_password_confirm_cache_headers(self):
+        """Verify reset_password_confirm view has no-cache headers."""
+        response = self.client.get(reverse("reset_password_confirm"))
+        self.assertEqual(response.status_code, 200)
+        cache_control = response.get("Cache-Control", "")
+        self.assertIn("no-cache", cache_control)

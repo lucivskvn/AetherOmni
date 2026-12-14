@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
 from django.core.exceptions import ValidationError
 
-from extractor.documents.document_record import DocumentRecord
+from extractor.document_record import DocumentRecord
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.utils import parse_datetime

@@ -32,8 +32,8 @@ from typing import Any, Literal, TypedDict, cast
 from django.conf import settings
 
 from extractor import surreal_db
+from extractor.document_record import AnchorRecord, CrystalRecord, ExamItemRecord
 from extractor.documents import compiler
-from extractor.documents.document_record import AnchorRecord, CrystalRecord, ExamItemRecord
 from extractor.llm import llm_gateway, llm_stages
 from extractor.provenance_state import ANCHOR_STATUS_ACTIVE, GCS_STATUS_PURGED, AnchorStatus
 
@@ -141,7 +141,7 @@ def _coerce_correct_answer(value: Any, *, item_format: str) -> str | list[str]:
     return _coerce_single_answer(value)
 
 
-def _norm_answer_text(val: Any) -> str:
+def _normalize_answer_text(val: Any) -> str:
     collapsed = re.sub(r"\s+", " ", str(val).strip().lower())
     return collapsed.rstrip(".!?")
 
@@ -155,13 +155,13 @@ def _canonical_choice_answer(value: Any, choices: list[Any]) -> Any:
     """
     if not isinstance(value, str):
         return value
-    normalized_choices = {_norm_answer_text(choice): choice for choice in choices}
-    exact = normalized_choices.get(_norm_answer_text(value))
+    normalized_choices = {_normalize_answer_text(choice): choice for choice in choices}
+    exact = normalized_choices.get(_normalize_answer_text(value))
     if exact is not None:
         return exact
 
     stripped_label = re.sub(r"^[A-J][\).:-]\s+", "", value.strip(), flags=re.IGNORECASE)
-    labeled = normalized_choices.get(_norm_answer_text(stripped_label))
+    labeled = normalized_choices.get(_normalize_answer_text(stripped_label))
     if labeled is not None:
         return labeled
 
@@ -183,8 +183,8 @@ def _has_answer_key(correct_answer: Any) -> bool:
     if correct_answer is None:
         return False
     if isinstance(correct_answer, list):
-        return any(_norm_answer_text(v) for v in correct_answer)
-    return bool(_norm_answer_text(correct_answer))
+        return any(_normalize_answer_text(v) for v in correct_answer)
+    return bool(_normalize_answer_text(correct_answer))
 
 
 def _canonicalize_correct_answer(correct_answer: Any, choices: list[Any], item_format: str) -> Any:
@@ -433,10 +433,10 @@ def _answers_match(expected: Any, submitted: Any, item_format: str) -> bool:
     if item_format == "Multi-Select" and isinstance(expected, list) and isinstance(submitted, list):
         # Keys that normalize to "" (e.g. "...") carry no answer signal; a
         # blank-vs-blank match must never score as correct.
-        expected_norms = {_norm_answer_text(x) for x in expected} - {""}
-        return bool(expected_norms) and expected_norms == {_norm_answer_text(x) for x in submitted} - {""}
-    expected_norm = _norm_answer_text(expected)
-    return bool(expected_norm) and expected_norm == _norm_answer_text(submitted)
+        expected_norms = {_normalize_answer_text(x) for x in expected} - {""}
+        return bool(expected_norms) and expected_norms == {_normalize_answer_text(x) for x in submitted} - {""}
+    expected_norm = _normalize_answer_text(expected)
+    return bool(expected_norm) and expected_norm == _normalize_answer_text(submitted)
 
 
 def _generate_v4_signed_url(gcs_uri: str, generation: Any = None) -> str | None:

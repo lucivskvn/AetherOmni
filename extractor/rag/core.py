@@ -37,8 +37,8 @@ import logging
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
+from extractor.document_record import ChunkSearchRecord, DocumentMetadataRecord
 from extractor.documents.document_projection import split_document_ids
-from extractor.documents.document_record import ChunkSearchRecord, DocumentMetadataRecord
 from extractor.llm.llm_gateway import (
     generate_llm_content_unified,
     generate_llm_stream_unified,
@@ -552,7 +552,7 @@ def _stream_query_rag_events(
 
     system_instruction, rag_prompt = _build_rag_prompt(plan.query_cleaned, plan.context_str, plan.user_memories_block)
 
-    # 2. Stream answer tokens
+    # Stream answer tokens
     accumulated_tokens = []
     try:
         for token in generate_llm_stream_unified(
@@ -574,7 +574,7 @@ def _stream_query_rag_events(
         yield f"data: {json.dumps({'error': 'Failed to generate response.'})}\n\n"
         return
 
-    # 3. Final completion event
+    # Final completion event
     yield f"data: {json.dumps({'done': True})}\n\n"
 
 

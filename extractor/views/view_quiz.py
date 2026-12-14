@@ -30,7 +30,7 @@ from django.views.generic import TemplateView as _TemplateView
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
-from extractor.documents.document_record import CrystalRecord
+from extractor.document_record import CrystalRecord
 from extractor.provenance_state import CRYSTAL_STATUS_VERIFIED
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)

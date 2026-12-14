@@ -40,8 +40,8 @@ from extractor.surreal.surreal_offline_store import is_offline
 from extractor.views.view_logging import VIEWS_LOGGER_NAME
 
 if TYPE_CHECKING:
+    from extractor.document_record import DocumentRecord
     from extractor.documents.document_projection import DocumentLike, DocumentView
-    from extractor.documents.document_record import DocumentRecord
     from extractor.models import SourceDocument
 
 logger = logging.getLogger(VIEWS_LOGGER_NAME)

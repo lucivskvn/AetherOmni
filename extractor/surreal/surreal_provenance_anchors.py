@@ -31,7 +31,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, cast
 
-from extractor.documents.document_record import AnchorRecord
+from extractor.document_record import AnchorRecord
 from extractor.provenance_state import ANCHOR_STATUS_ACTIVE, ANCHOR_STATUS_SUPERSEDED
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline

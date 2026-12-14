@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 from django.test import SimpleTestCase, TestCase, override_settings
 
 from extractor import surreal_db
-from extractor.documents.document_record import DocumentWritePayload
+from extractor.document_record import DocumentWritePayload
 from extractor.surreal import surreal_audit, surreal_chunks, surreal_documents
 
 
@@ -673,7 +673,7 @@ class RecordFieldMirrorDriftTests(SimpleTestCase):
     """TypedDict wire records must not drift from the runtime field allowlists."""
 
     def test_write_payload_keys_match_valid_document_fields(self):
-        from extractor.documents.document_record import DocumentWritePayload
+        from extractor.document_record import DocumentWritePayload
 
         self.assertEqual(
             set(DocumentWritePayload.__annotations__),
@@ -681,9 +681,105 @@ class RecordFieldMirrorDriftTests(SimpleTestCase):
         )
 
     def test_status_record_keys_match_status_doc_fields(self):
-        from extractor.documents.document_record import DocumentStatusRecord
+        from extractor.document_record import DocumentStatusRecord
 
         self.assertEqual(
             set(DocumentStatusRecord.__annotations__),
             set(surreal_documents._STATUS_DOC_FIELDS),
         )
+
+
+@override_settings(SURREALDB_OFFLINE=False)
+class DocumentWriteFenceSurrealTests(SimpleTestCase):
+    """SurrealDB legs of the document write fences, asserted on emitted SQL."""
+
+    def test_touch_document_fences_expected_task_and_cancel(self):
+        with patch("extractor.surreal_db.run", return_value=[{"result": [{"id": "documents:d1"}]}]) as mock_run:
+            self.assertTrue(surreal_documents.touch_document("d1", expected_task="task-9"))
+
+        sql, params = mock_run.call_args.args
+        self.assertIn("cloud_task_name = $expected_task", sql)
+        self.assertIn("cancel_requested != true", sql)
+        self.assertEqual(params["expected_task"], "task-9")
+        self.assertEqual(params["doc_uuid"], "d1")
+
+    def test_touch_document_without_expected_task_emits_no_fence(self):
+        with patch("extractor.surreal_db.run", return_value=[{"result": [{"id": "documents:d1"}]}]) as mock_run:
+            self.assertTrue(surreal_documents.touch_document("d1"))
+
+        sql = mock_run.call_args.args[0]
+        self.assertNotIn("cloud_task_name", sql)
+        self.assertNotIn("cancel_requested", sql)
+
+    def test_conditional_update_surreal_guard_includes_status_set_task_fence(self):
+        token = surreal_db.document_task_name.set("worker-1")
+        try:
+            with patch("extractor.surreal_db.run", return_value=[{"result": [{"doc_uuid": "d1"}]}]) as mock_run:
+                result = surreal_db.update_document_lifecycle_if_status(
+                    "d1",
+                    {"status": "FAILED", "error_message": "boom"},
+                    allowed_statuses=["EXTRACTING"],
+                )
+        finally:
+            surreal_db.document_task_name.reset(token)
+
+        self.assertEqual(result["doc_uuid"], "d1")
+        sql, params = mock_run.call_args.args
+        self.assertIn("status IN $allowed_statuses", sql)
+        self.assertIn("cancel_requested != true", sql)
+        self.assertIn("cloud_task_name = $expected_task", sql)
+        self.assertEqual(params["allowed_statuses"], ["EXTRACTING"])
+        self.assertEqual(params["expected_task"], "worker-1")
+
+    def test_cas_update_surreal_guard_includes_status_set_and_fence(self):
+        token = surreal_db.document_task_name.set("worker-2")
+        try:
+            with patch("extractor.surreal_db.run", return_value=[{"result": [{"doc_uuid": "d1"}]}]) as mock_run:
+                result = surreal_db.update_document_cas("d1", {"title": "Renamed"}, allowed_statuses=["PENDING"])
+        finally:
+            surreal_db.document_task_name.reset(token)
+
+        self.assertEqual(result["doc_uuid"], "d1")
+        sql, params = mock_run.call_args.args
+        self.assertIn("status IN $allowed_statuses", sql)
+        self.assertIn("cloud_task_name = $expected_task", sql)
+        self.assertEqual(params["allowed_statuses"], ["PENDING"])
+
+    def test_claim_for_processing_surreal_leg_emits_extracting_update(self):
+        token = surreal_db.document_task_name.set("worker-3")
+        try:
+            with patch(
+                "extractor.surreal_db.run",
+                return_value=[{"result": [{"doc_uuid": "d1", "status": "EXTRACTING"}]}],
+            ) as mock_run:
+                result = surreal_db.claim_document_for_processing("d1")
+        finally:
+            surreal_db.document_task_name.reset(token)
+
+        self.assertEqual(result["status"], "EXTRACTING")
+        sql, params = mock_run.call_args.args
+        self.assertIn("status = 'PENDING'", sql)
+        self.assertIn("status = 'EXTRACTING'", sql)
+        self.assertIn("pending_operation = ''", sql)
+        self.assertIn("cancel_requested != true", sql)
+        self.assertIn("cloud_task_name = $expected_task", sql)
+        self.assertEqual(params["expected_task"], "worker-3")
+
+    def test_claim_for_reembedding_surreal_leg_requires_reembed_marker(self):
+        token = surreal_db.document_task_name.set("worker-4")
+        try:
+            with patch(
+                "extractor.surreal_db.run",
+                return_value=[{"result": [{"doc_uuid": "d1", "status": "EMBEDDING"}]}],
+            ) as mock_run:
+                result = surreal_db.claim_document_for_reembedding("d1")
+        finally:
+            surreal_db.document_task_name.reset(token)
+
+        self.assertEqual(result["status"], "EMBEDDING")
+        sql, params = mock_run.call_args.args
+        self.assertIn("status IN $statuses", sql)
+        self.assertIn("pending_operation = 'reembed'", sql)
+        self.assertIn("cancel_requested != true", sql)
+        self.assertIn("cloud_task_name = $expected_task", sql)
+        self.assertEqual(params["statuses"], ["PENDING", "COMPLETED", "FAILED"])

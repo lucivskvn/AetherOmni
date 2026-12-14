@@ -26,7 +26,7 @@ misnomer: these stores back the offline backend, not only test seams.
 
 from __future__ import annotations
 
-from extractor.documents.document_record import (
+from extractor.document_record import (
     AnchorRecord,
     AttemptRecord,
     ChunkRecord,

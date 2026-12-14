@@ -30,7 +30,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, cast
 
-from extractor.documents.document_record import CrystalRecord
+from extractor.document_record import CrystalRecord
 from extractor.provenance_state import (
     ANCHOR_STATUS_ACTIVE,
     CRYSTAL_STATUS_ARCHIVED,

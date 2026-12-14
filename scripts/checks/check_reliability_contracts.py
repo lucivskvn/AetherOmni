@@ -651,6 +651,24 @@ _DEFERRED_IMPORT_BOUNDARIES: tuple[tuple[str, tuple[str, ...], str, str], ...] =
         "exact",
         "document_projection must keep file_markup function-local to avoid import cycles",
     ),
+    (
+        "extractor/llm/llm_stages_anchors.py",
+        ("extractor.llm.llm_stages",),
+        "exact",
+        "llm_stages satellites must keep the llm_stages facade function-local to avoid import cycles",
+    ),
+    (
+        "extractor/llm/llm_stages_pipeline.py",
+        ("extractor.llm.llm_stages",),
+        "exact",
+        "llm_stages satellites must keep the llm_stages facade function-local to avoid import cycles",
+    ),
+    (
+        "extractor/rag/core.py",
+        ("extractor.rag.pipeline",),
+        "exact",
+        "rag core must keep pipeline function-local to avoid the core<->pipeline import cycle",
+    ),
 )
 
 

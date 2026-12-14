@@ -32,7 +32,7 @@ class DeploymentFunctionsTestCase(TestCase):
     @patch.dict("os.environ", {"SUPABASE_URL": "file:///tmp", "SUPABASE_PUBLIC_KEY": "test-key"})
     @patch("extractor.http_utils.request")
     def test_dependency_health_rejects_non_http_supabase_url(self, mock_request):
-        with patch("extractor.surreal_db.check_health", return_value=True):
+        with patch("extractor.gcp.controller_checks.check_health", return_value=True):
             status = check_service_dependencies_health()
 
         self.assertEqual(status, {"surrealdb": True, "supabase": False})

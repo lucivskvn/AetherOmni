@@ -510,7 +510,7 @@ class ZipExportBundleTestCase(TestCase):
 
         # Generating bundle as user2 selecting both documents
         # Should raise ValueError since doc1 is excluded by user boundary, leaving only doc2
-        # If user2 exports only doc2, it should succeed, but let's test isolation:
+        # Verify isolation: exporting only doc2 succeeds for user2
         # If user2 tries to export doc1, it should raise ValueError
         with self.assertRaises(ValueError):
             generate_curated_zip_bundle([doc1.id], user=user2)

@@ -1,11 +1,10 @@
 /**
  * editor.js unit tests
  *
- * Tests pure functions extracted from static/js/editor.js.
- * Since editor.js uses plain function declarations (no ES module exports),
- * we inject the source via window.eval() in the jsdom environment so that
- * all function declarations land on window (== globalThis) — exactly as a
- * browser <script> tag would behave.
+ * Tests pure functions exported from static/js/editor.js. The source file
+ * exposes a CommonJS module.exports test surface (consumed here through
+ * Vitest's ESM interop); production pages still load it as a plain
+ * <script> tag.
  */
 import { describe, it, expect, beforeEach } from 'vitest';
 import {

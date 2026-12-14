@@ -30,6 +30,7 @@ import sys
 from pathlib import Path
 
 from extractor import http_utils
+from extractor.surreal_db import check_health
 from extractor.utils import validate_url_scheme
 
 logger = logging.getLogger(__name__)
@@ -77,8 +78,6 @@ def render_qa_report() -> str:
 
 def check_service_dependencies_health() -> dict[str, bool]:
     """Fast pre-flight connectivity probe checking SurrealDB and Supabase reachability."""
-    from extractor.surreal_db import check_health
-
     surreal_ok = check_health()
 
     supabase_url = os.getenv("SUPABASE_URL", "")

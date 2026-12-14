@@ -1,5 +1,7 @@
 """Direct tests for extractor.views.view_meta liveness/release/sentry endpoints."""
 
+from unittest.mock import patch
+
 from django.test import TestCase
 from django.urls import reverse
 
@@ -54,3 +56,13 @@ class SentryDebugViewTests(TestCase):
     def test_view_module_importable(self):
         self.assertTrue(callable(view_meta.sentry_debug_view))
         self.assertTrue(callable(view_meta.favicon_view))
+
+
+class ReleaseMetadataViewTests(TestCase):
+    def test_release_metadata_view_reports_runtime_environment(self):
+        with patch.dict("os.environ", {"RELEASE_VERSION": "1.2.3", "BUILD_SHA": "1234567890abcdef"}):
+            response = self.client.get(reverse("release_metadata"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"release_version": "1.2.3", "commit_sha": "1234567"})
+        self.assertEqual(response["Cache-Control"], "no-store")

@@ -32,8 +32,8 @@ from django.views.decorators.cache import never_cache
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
+from extractor.document_record import DocumentWritePayload
 from extractor.documents import document_teardown
-from extractor.documents.document_record import DocumentWritePayload
 from extractor.models import AuditAction, DocumentStatus
 from extractor.request_utils import get_client_ip
 from extractor.task_state import (

@@ -84,3 +84,60 @@ class BroadcastTopicTestCase(TestCase):
 
         topics = [call.kwargs["json_body"]["messages"][0]["topic"] for call in mock_request.call_args_list]
         self.assertEqual(topics, ["document-updates:shared", "document-updates:shared"])
+
+
+class ParseDatetimeTestCase(TestCase):
+    """Verifies robustness of parse_datetime utility function to prevent regressions."""
+
+    def test_parse_datetime_iso_string(self):
+        from datetime import datetime
+
+        from django.utils import timezone
+
+        from extractor.utils import parse_datetime
+
+        val = "2026-07-13T10:00:00Z"
+        parsed = parse_datetime(val)
+        self.assertIsInstance(parsed, datetime)
+        self.assertEqual(parsed.year, 2026)
+        self.assertEqual(parsed.month, 7)
+        self.assertEqual(parsed.day, 13)
+        self.assertEqual(parsed.hour, 10)
+        self.assertEqual(parsed.tzinfo, timezone.UTC)
+
+    def test_parse_datetime_fallback_on_invalid(self):
+        from extractor.utils import parse_datetime
+
+        # Malformed or missing input must surface as None, not "now" —
+        # callers choose their own fallback so corrupt timestamps cannot be
+        # silently attributed to the current time.
+        self.assertIsNone(parse_datetime("invalid-date-format-string"))
+        self.assertIsNone(parse_datetime(None))
+
+    def test_parse_datetime_variations(self):
+        from django.utils import timezone
+
+        from extractor.views import parse_datetime
+
+        now = timezone.now()
+        # datetime object returned directly
+        self.assertEqual(parse_datetime(now), now)
+
+        # None/empty returns None so callers pick an explicit fallback
+        self.assertIsNone(parse_datetime(None))
+        self.assertIsNone(parse_datetime(""))
+
+        # ISO format
+        dt_str = "2026-08-15T12:00:00Z"
+        parsed = parse_datetime(dt_str)
+        self.assertEqual(parsed.year, 2026)
+        self.assertEqual(parsed.month, 8)
+        self.assertEqual(parsed.day, 15)
+
+        # Django parse alternative format
+        alt_str = "2026-08-15 14:30:00"
+        parsed_alt = parse_datetime(alt_str)
+        self.assertEqual(parsed_alt.hour, 14)
+
+        # Completely invalid string returns None
+        self.assertIsNone(parse_datetime("invalid-date-string-xyz"))

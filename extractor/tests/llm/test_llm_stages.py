@@ -13,6 +13,12 @@ class GetMimeTypeTests(SimpleTestCase):
     def test_video_extensions_take_priority(self):
         self.assertEqual(llm_stages.get_mime_type("clip.MP4"), "video/mp4")
 
+    def test_video_mime_types_resolve_for_gemini(self):
+        self.assertEqual(llm_stages.get_mime_type("/tmp/clip.mp4"), "video/mp4")
+        self.assertEqual(llm_stages.get_mime_type("/tmp/clip.mov"), "video/quicktime")
+        self.assertEqual(llm_stages.get_mime_type("/tmp/clip.m4v"), "video/mp4")
+        self.assertEqual(llm_stages.get_mime_type("/tmp/clip.webm"), "video/webm")
+
     def test_pdf_fallback(self):
         self.assertEqual(llm_stages.get_mime_type("paper.pdf"), "application/pdf")
 

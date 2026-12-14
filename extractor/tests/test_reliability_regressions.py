@@ -421,6 +421,52 @@ class DashboardReliabilityTests(TestCase):
 
         self.assertEqual(claimed["status"], "EMBEDDING")
 
+    def test_processing_claim_transitions_pending_to_extracting_once(self):
+        doc = SourceDocument.objects.create(original_filename="pending.txt", status="PENDING")
+
+        claimed = surreal_db.claim_document_for_processing(str(doc.uuid))
+
+        self.assertIsNotNone(claimed)
+        self.assertEqual(claimed["status"], "EXTRACTING")
+        doc.refresh_from_db()
+        self.assertEqual(doc.status, "EXTRACTING")
+        # The status guard makes the claim single-winner: a duplicate
+        # at-least-once delivery finds no PENDING row left to claim.
+        self.assertIsNone(surreal_db.claim_document_for_processing(str(doc.uuid)))
+
+    def test_processing_claim_rejects_cancelled_non_pending_and_unknown(self):
+        cancelled = SourceDocument.objects.create(
+            original_filename="cancelled.txt", status="PENDING", cancel_requested=True
+        )
+        self.assertIsNone(surreal_db.claim_document_for_processing(str(cancelled.uuid)))
+
+        extracting = SourceDocument.objects.create(original_filename="busy.txt", status="EXTRACTING")
+        self.assertIsNone(surreal_db.claim_document_for_processing(str(extracting.uuid)))
+
+        self.assertIsNone(surreal_db.claim_document_for_processing("not-a-uuid"))
+
+    def test_processing_claim_enforces_task_identity_fence(self):
+        doc = SourceDocument.objects.create(original_filename="fenced.txt", status="PENDING", cloud_task_name="current")
+        token = surreal_db.document_task_name.set("stale")
+        try:
+            self.assertIsNone(surreal_db.claim_document_for_processing(str(doc.uuid)))
+        finally:
+            surreal_db.document_task_name.reset(token)
+
+        token = surreal_db.document_task_name.set("current")
+        try:
+            claimed = surreal_db.claim_document_for_processing(str(doc.uuid))
+        finally:
+            surreal_db.document_task_name.reset(token)
+        self.assertEqual(claimed["status"], "EXTRACTING")
+
+        # A delivery without task context stays claimable, matching the
+        # re-embedding claim's legacy-delivery contract.
+        legacy = SourceDocument.objects.create(
+            original_filename="legacy.txt", status="PENDING", cloud_task_name="other"
+        )
+        self.assertIsNotNone(surreal_db.claim_document_for_processing(str(legacy.uuid)))
+
     def test_upload_retry_preserves_reembed_marker_and_enqueues_reembed(self):
         """Re-uploading a FAILED doc that owes a re-embed must keep the marker
         and enqueue only the re-embed task — full re-extraction would overwrite
@@ -700,7 +746,7 @@ class DashboardReliabilityTests(TestCase):
     )
     @patch("extractor.gcp.deployment.get_service_config", return_value={"spec": {}})
     @patch("extractor.gcp.deployment.update_service_scale")
-    @patch("extractor.surreal_db.get_or_create_system_settings", return_value={})
+    @patch("extractor.surreal_db.get_or_create_system_settings_record", return_value={})
     def test_deployment_controller_preflight_warns_when_surreal_offline(self, _settings, scale, _config, probe):
         session = self.client.session
         session["supabase_user_id"] = "reliability-admin-subject"

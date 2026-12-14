@@ -215,7 +215,7 @@ module = [
     "extractor.documents.compiler",
     "extractor.documents.document_chunking",
     "extractor.documents.document_projection",
-    "extractor.documents.document_record",
+    "extractor.document_record",
     "extractor.documents.quiz_studio",
     "extractor.gcp.oidc",
     "extractor.llm.llm_gateway",

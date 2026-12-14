@@ -70,7 +70,7 @@ class MultiModelMemoryCachingTestCase(TestCase):
         # Simulate a "429 Resource Exhausted" rate-limit error for all direct Gemini attempts
         mock_direct_gemini.side_effect = Exception("API Error: 429 Resource Exhausted. Daily quota exceeded.")
 
-        # We mock a successful OpenRouter reply from Free Router
+        # Mock a successful OpenRouter reply from Free Router
         mock_response = MagicMock()
         mock_response.text = "Answer from OpenRouter free-tier backup."
         mock_response.model_used = "openrouter/free"

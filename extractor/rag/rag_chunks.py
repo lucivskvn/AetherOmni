@@ -27,7 +27,7 @@ import logging
 import uuid
 from typing import Any
 
-from extractor.documents.document_record import DocumentRecord
+from extractor.document_record import DocumentRecord
 from extractor.task_state import PENDING_OP_REEMBED, PENDING_OPERATION, REEMBED_DOCUMENT_TASK
 
 logger = logging.getLogger(__name__)

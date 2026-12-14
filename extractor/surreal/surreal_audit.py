@@ -31,7 +31,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, NamedTuple, cast
 
-from extractor.documents.document_record import AuditLogRecord, DocumentRecord
+from extractor.document_record import AuditLogRecord, DocumentRecord
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import AuditActionValue
 

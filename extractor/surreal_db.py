@@ -54,7 +54,7 @@ from surrealdb.connections.async_ws import AsyncWsSurrealConnection
 # parameters with the union, not the factory function.
 _SurrealConnection = AsyncEmbeddedSurrealConnection | AsyncWsSurrealConnection | AsyncHttpSurrealConnection
 
-from extractor.documents.document_record import DocumentRecord, SystemSettingsRecord
+from extractor.document_record import DocumentRecord, SystemSettingsRecord
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, document_task_name as document_task_name
 
@@ -625,7 +625,7 @@ async def _async_run(sql: str, params: dict[str, Any] | None = None) -> list[dic
                     sql[:120],
                 )
 
-    raise RuntimeError(f"SurrealDB error after {_max_attempts} attempts: {last_exc}")
+    raise RuntimeError(f"SurrealDB error after {_max_attempts} attempts: {last_exc}") from last_exc
 
 
 def run(sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
@@ -907,6 +907,6 @@ from extractor.surreal.surreal_rate_limit import (  # noqa: F401
 )
 from extractor.surreal.surreal_settings import (  # noqa: F401
     SurrealSettings,
-    get_or_create_system_settings,
+    get_or_create_system_settings_record,
     save_system_settings,
 )

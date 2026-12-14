@@ -448,6 +448,13 @@ Do not copy schema statements from this guide: an embedded snapshot previously
 drifted behind `schema.surql` and omitted the spend-ledger, provenance, and
 quiz tables, so following it produced an incomplete database.
 
+For manual SurrealDB work, [`db/queries.surql`](../db/queries.surql) is the
+canonical reference query suite (hybrid retrieval, tombstone-aware reads,
+FSRS scheduling, Markdown export projections) and
+[`db/seed.surql`](../db/seed.surql) is the dev-only seed companion applied
+through the same `/sql` endpoint. Neither file is referenced by application
+code; both are operator-run artifacts.
+
 ---
 
 ## 9. Deploying to Cloud Run

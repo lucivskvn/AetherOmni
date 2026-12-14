@@ -72,7 +72,6 @@ _EXPORTS: dict[str, str] = {
             "reset_password_confirm_view",
         ),
         "view_common": (
-            "MAX_JSON_BODY_BYTES",
             "get_request_actor_id",
             "parse_datetime",
             "wrap_surreal_doc",
@@ -102,6 +101,7 @@ _EXPORTS: dict[str, str] = {
             "release_metadata_view",
             SENTRY_DEBUG_VIEW_NAME,
         ),
+        "view_json": ("MAX_JSON_BODY_BYTES",),
         "view_quiz": (
             "CrystalSynthesizeAPIView",
             "MarkdownCompileAPIView",

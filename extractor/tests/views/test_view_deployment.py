@@ -71,6 +71,34 @@ class DeploymentControllerViewTestCase(TestCase):
         finally:
             self.patchers[0].start()
 
+    def test_staff_get_renders_console_without_logs(self):
+        # Staff pass the is_staff_or_admin gate but container logs can carry
+        # document content — the panels stay empty and no log fetch runs.
+        self.client.force_login(self.staff)
+        self.mocks[3].return_value = [{"timestamp": "2026-06-20", "message": "secret", "severity": "INFO"}]
+        self.patchers[0].stop()
+        try:
+            response = self.client.get(reverse("deployment_controller"))
+        finally:
+            self.patchers[0].start()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.context["can_view_logs"])
+        self.assertEqual(response.context["worker_logs"], [])
+        self.assertEqual(response.context["web_logs"], [])
+        self.mocks[3].assert_not_called()
+
+    def test_staff_post_scaling_forbidden(self):
+        self.client.force_login(self.staff)
+        self.patchers[0].stop()
+        try:
+            response = self.client.post(reverse("deployment_controller"), {"mode": "hibernate"})
+        finally:
+            self.patchers[0].start()
+
+        self.assertEqual(response.status_code, 403)
+        self.mocks[5].assert_not_called()
+
     def test_get_dashboard_gcp_active(self):
         # Configure mocks specifically for this test
         self.mocks[2].side_effect = lambda service: {

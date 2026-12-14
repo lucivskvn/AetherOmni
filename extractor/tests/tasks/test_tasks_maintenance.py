@@ -1,0 +1,330 @@
+"""Direct tests for extractor.tasks.tasks_maintenance cleanup and stale-task reaper."""
+
+from datetime import UTC
+from unittest.mock import patch
+
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase
+
+from extractor.models import SourceDocument
+
+
+class CleanupExpiredDocumentsTestCase(TestCase):
+    """Verifies reference-counted document garbage disposal and query optimization."""
+
+    @patch("extractor.tasks.tasks_maintenance._resolve_local_doc_obj", return_value=None)
+    @patch("extractor.tasks.tasks_maintenance.default_storage.exists", return_value=True)
+    @patch("extractor.tasks.tasks_maintenance.default_storage.delete", side_effect=OSError("storage unavailable"))
+    @patch("extractor.surreal_db.delete_document")
+    @patch("extractor.surreal_db.delete_chunks")
+    def test_cleanup_retains_record_when_storage_delete_fails(self, _del_chunks, _del_doc, _delete, _exists, _resolve):
+        from extractor.tasks.tasks_maintenance import _cleanup_single_expired_doc
+
+        retained = _cleanup_single_expired_doc(
+            {"doc_uuid": "retained-doc", "file_hash": "unique-hash", "file": "documents/retained.pdf"},
+            {"documents/retained.pdf": 1},
+        )
+
+        self.assertFalse(retained)
+        _del_chunks.assert_not_called()
+        _del_doc.assert_not_called()
+
+    @patch("extractor.surreal_db.delete_chunks")
+    @patch("extractor.surreal_db.purge_expired_rag_cache")
+    @patch("django.core.files.storage.default_storage.delete")
+    @patch("django.core.files.storage.default_storage.exists")
+    @patch("django.core.files.storage.default_storage.save")
+    def test_cleanup_expired_documents(self, mock_save, mock_exists, mock_delete, mock_purge_cache, mock_delete_chunks):
+        from django.utils import timezone
+
+        from extractor.tasks.tasks_maintenance import cleanup_expired_documents_task
+
+        mock_save.side_effect = lambda name, content, max_length=None: name
+        now = timezone.now()
+        mock_exists.return_value = False
+
+        # Verify that the optimized implementation runs with very few queries.
+        # Assert the database count/exist queries stay constant and not N+1.
+
+        # Create doc1 (expired, unique hash)
+        doc1 = SourceDocument.objects.create(
+            original_filename="expired_unique.pdf",
+            file_hash="hash1",
+            status="COMPLETED",
+            expires_at=now - timezone.timedelta(hours=1),
+        )
+        doc1.file = SimpleUploadedFile("expired_unique.pdf", b"content1")
+        doc1.save()
+
+        # Create doc2 and doc3 sharing one storage path (dedup clones) — the
+        # refcount is keyed on `file`, so only a same-path sibling preserves
+        # the blob; a same-hash doc with its own path does not.
+        doc2 = SourceDocument.objects.create(
+            original_filename="expired_shared2.pdf",
+            file_hash="hash2",
+            status="COMPLETED",
+            expires_at=now - timezone.timedelta(hours=1),
+        )
+        doc2.file = SimpleUploadedFile("expired_shared2.pdf", b"content2")
+        doc2.save()
+
+        doc3 = SourceDocument.objects.create(
+            original_filename="expired_shared3.pdf",
+            file_hash="hash2",
+            status="COMPLETED",
+            expires_at=now - timezone.timedelta(hours=1),
+        )
+        doc3.file = doc2.file.name
+        doc3.save()
+
+        # Create doc4 (not expired, shares hash with doc1 to prevent deletion of hash1's file if it was still active)
+        # Scenario:
+        # doc5: expired, shares hash with an active (non-expired) doc6.
+        doc5 = SourceDocument.objects.create(
+            original_filename="expired_shared_with_active.pdf",
+            file_hash="hash3",
+            status="COMPLETED",
+            expires_at=now - timezone.timedelta(hours=1),
+        )
+        doc5.file = SimpleUploadedFile("expired_shared_with_active.pdf", b"content5")
+        doc5.save()
+
+        doc6 = SourceDocument.objects.create(
+            original_filename="active.pdf",
+            file_hash="hash3",
+            status="COMPLETED",
+            expires_at=now + timezone.timedelta(hours=1),
+        )
+        doc6.file = SimpleUploadedFile("active.pdf", b"content6")
+        doc6.save()
+
+        # Mock the doc.file.delete method to verify if they get called.
+        # SimpleUploadedFile has no storage backing that deletes files easily unless mocked.
+        with patch("django.db.models.fields.files.FieldFile.delete") as mock_file_delete:
+            # Measure/assert query performance too.
+            # Run the cleanup
+            cleanup_expired_documents_task()
+
+            # Check which files were physically deleted.
+            # For doc1: unique expired path, so it has 0 shared references, so physical delete must be called.
+            # For doc2 & doc3: both expired and share one storage path; the first processed sees a sibling
+            # reference and skips the physical delete, the last referrer deletes the blob once.
+            # For doc5: shares only the content hash with active doc6 — doc6 has its own storage path,
+            # so doc5's blob has no surviving referrer and is deleted.
+
+            # Physical deletes: doc1's blob, the shared doc2/doc3 blob (once, by the last
+            # referrer), and doc5's blob — 3 total.
+            self.assertEqual(mock_file_delete.call_count, 3)
+
+        # Confirm documents 1, 2, 3, 5 are deleted from database.
+        self.assertFalse(SourceDocument.objects.filter(id__in=[doc1.id, doc2.id, doc3.id, doc5.id]).exists())
+        # Confirm document 6 still exists.
+        self.assertTrue(SourceDocument.objects.filter(id=doc6.id).exists())
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    @patch("django.utils.timezone.now")
+    def test_reap_stale_tasks(self, mock_now, mock_enqueue):
+        from datetime import datetime, timedelta
+
+        from extractor.tasks.tasks_maintenance import reap_stale_tasks
+
+        base_time = datetime(2026, 6, 19, 12, 0, 0, tzinfo=UTC)
+        mock_now.return_value = base_time
+
+        # 1. Stuck task (> 5 minutes ago) with retry_count=0 -> should auto-re-enqueue to PENDING
+        doc_stale_retry = SourceDocument.objects.create(
+            original_filename="stuck_booklet.pdf", file_hash="stale-hash", status="EXTRACTING", retry_count=0
+        )
+        SourceDocument.objects.filter(id=doc_stale_retry.id).update(updated_at=base_time - timedelta(minutes=6))
+
+        # 2. Stuck task with retry_count=3 -> should mark FAILED
+        doc_stale_failed = SourceDocument.objects.create(
+            original_filename="exhausted_booklet.pdf", file_hash="exhausted-hash", status="PENDING", retry_count=3
+        )
+        SourceDocument.objects.filter(id=doc_stale_failed.id).update(updated_at=base_time - timedelta(minutes=6))
+
+        # 3. Healthy active task (< 5 minutes ago)
+        doc_healthy = SourceDocument.objects.create(
+            original_filename="healthy_booklet.pdf", file_hash="healthy-hash", status="EXTRACTING", retry_count=0
+        )
+        SourceDocument.objects.filter(id=doc_healthy.id).update(updated_at=base_time - timedelta(minutes=2))
+
+        # Run stale task reaper
+        reaped_count = reap_stale_tasks()
+
+        # Verify stuck task auto-re-enqueued and exhausted task marked FAILED
+        doc_retry_refreshed = SourceDocument.objects.get(id=doc_stale_retry.id)
+        doc_failed_refreshed = SourceDocument.objects.get(id=doc_stale_failed.id)
+        doc_healthy_refreshed = SourceDocument.objects.get(id=doc_healthy.id)
+
+        self.assertEqual(reaped_count, 2)
+        self.assertEqual(doc_retry_refreshed.status, "PENDING")
+        self.assertEqual(doc_retry_refreshed.retry_count, 1)
+        mock_enqueue.assert_called()
+
+        self.assertEqual(doc_failed_refreshed.status, "FAILED")
+        self.assertIn("Task timed out or terminated unexpectedly", doc_failed_refreshed.error_message)
+        self.assertEqual(doc_healthy_refreshed.status, "EXTRACTING")
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    @patch("django.utils.timezone.now")
+    def test_reap_stale_tasks_recovers_completed_doc_with_reembed_marker(self, mock_now, mock_enqueue):
+        from datetime import datetime, timedelta
+
+        from extractor.task_state import REEMBED_DOCUMENT_TASK
+        from extractor.tasks.tasks_maintenance import reap_stale_tasks
+
+        base_time = datetime(2026, 6, 19, 12, 0, 0, tzinfo=UTC)
+        mock_now.return_value = base_time
+
+        doc = SourceDocument.objects.create(
+            original_filename="edited.pdf",
+            file_hash="edited-hash",
+            status="COMPLETED",
+            retry_count=0,
+            pending_operation="reembed",
+        )
+        SourceDocument.objects.filter(id=doc.id).update(updated_at=base_time - timedelta(minutes=6))
+
+        # A stale COMPLETED doc without the marker owes no work and must not be reaped.
+        clean = SourceDocument.objects.create(
+            original_filename="clean.pdf", file_hash="clean-hash", status="COMPLETED", retry_count=0
+        )
+        SourceDocument.objects.filter(id=clean.id).update(updated_at=base_time - timedelta(minutes=6))
+
+        reaped = reap_stale_tasks()
+        doc.refresh_from_db()
+        clean.refresh_from_db()
+
+        self.assertEqual(reaped, 1)
+        self.assertEqual(doc.status, "PENDING")
+        self.assertEqual(doc.retry_count, 1)
+        self.assertEqual(doc.pending_operation, "reembed")
+        self.assertEqual(clean.status, "COMPLETED")
+        self.assertEqual(mock_enqueue.call_args.args[0], REEMBED_DOCUMENT_TASK)
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    @patch("extractor.surreal_db.update_document_lifecycle_if_status")
+    def test_reap_single_stale_doc_skips_cancelled_doc(self, mock_update, mock_enqueue):
+        from extractor.tasks.tasks_maintenance import _reap_single_stale_doc
+
+        mock_update.return_value = {"doc_uuid": "doc-cancelled-123", "status": "FAILED"}
+        doc = {
+            "doc_uuid": "doc-cancelled-123",
+            "status": "EXTRACTING",
+            "retry_count": 0,
+            "cancel_requested": True,
+            "original_filename": "cancelled.pdf",
+        }
+        reaped = _reap_single_stale_doc(doc)
+        self.assertTrue(reaped)
+        # Should NOT enqueue auto-retry
+        mock_enqueue.assert_not_called()
+        # Should mark as FAILED via the status-guarded write
+        mock_update.assert_called_with(
+            "doc-cancelled-123",
+            {
+                "status": "FAILED",
+                "error_message": (
+                    "Task timed out or terminated unexpectedly. "
+                    "The background worker may have scaled down, been preempted, or queue permissions were missing."
+                ),
+            },
+            allowed_statuses=["PENDING", "EXTRACTING", "REFINING", "EMBEDDING"],
+            allowed_pending_operations=[""],
+        )
+
+    @patch("extractor.tasks.cloud_tasks.enqueue_document_task")
+    @patch("extractor.surreal_db.update_document_lifecycle_if_status")
+    def test_reap_single_stale_doc_treats_none_retry_count_as_zero(self, mock_update, mock_enqueue):
+        """Rows predating the schema field carry retry_count=NONE; the reaper
+        must coerce it to 0 instead of raising TypeError on `None < 3`."""
+        from extractor.tasks.tasks_maintenance import _reap_single_stale_doc
+
+        mock_update.return_value = {"doc_uuid": "doc-none-retry", "status": "PENDING"}
+        doc = {
+            "doc_uuid": "doc-none-retry",
+            "status": "EXTRACTING",
+            "retry_count": None,
+            "cancel_requested": False,
+            "original_filename": "legacy.pdf",
+        }
+        reaped = _reap_single_stale_doc(doc)
+        self.assertTrue(reaped)
+        payload = mock_update.call_args[0][1]
+        self.assertEqual(payload["retry_count"], 1)
+        mock_enqueue.assert_called_once()
+
+    @patch("extractor.tasks.tasks_maintenance.log_audit_event")
+    @patch("extractor.documents.document_teardown.purge_document_blob", return_value=True)
+    @patch("extractor.surreal_db.delete_chunks")
+    @patch("extractor.surreal_db.delete_document")
+    def test_cleanup_single_expired_doc_passes_actor_id(
+        self, mock_del_doc, mock_del_chunks, mock_del_file, mock_log_audit
+    ):
+        from extractor.tasks.tasks_maintenance import _cleanup_single_expired_doc
+
+        doc = {
+            "doc_uuid": "doc-expired-456",
+            "file_hash": "hash-exp-456",
+            "file": "uploads/expired.pdf",
+            "original_filename": "expired.pdf",
+            "uploaded_by_id": "supabase-user-uuid-999",
+        }
+        path_counts = {"uploads/expired.pdf": 1}
+
+        cleaned = _cleanup_single_expired_doc(doc, path_counts)
+        self.assertTrue(cleaned)
+        mock_log_audit.assert_called_once()
+        audit_event = mock_log_audit.call_args[0][0]
+        self.assertEqual(audit_event.actor_id, "supabase-user-uuid-999")
+        self.assertEqual(audit_event.action, "DELETE")
+
+    @patch("extractor.utils.broadcast_status_change")
+    @patch("extractor.tasks.cloud_tasks.cancel_document_task")
+    @patch("extractor.tasks.tasks_maintenance.log_audit_event")
+    @patch("extractor.documents.document_teardown.purge_document_blob", return_value=True)
+    @patch("extractor.surreal_db.delete_chunks")
+    @patch("extractor.surreal_db.delete_document")
+    @patch("extractor.surreal_db.get_document", return_value={"cloud_task_name": "task-abc"})
+    def test_cleanup_single_expired_doc_cancels_inflight_task(
+        self,
+        _mock_get_doc,
+        mock_del_doc,
+        mock_del_chunks,
+        mock_del_file,
+        mock_log_audit,
+        mock_cancel_task,
+        mock_bcast_utils,
+    ):
+        from extractor.tasks.tasks_maintenance import _cleanup_single_expired_doc
+
+        doc = {
+            "doc_uuid": "doc-inflight-789",
+            "file_hash": "hash-inf-789",
+            "file": "uploads/inflight.pdf",
+            "original_filename": "inflight.pdf",
+            "status": "EXTRACTING",
+            "uploaded_by_id": "supabase-user-uuid-111",
+        }
+        path_counts = {"uploads/inflight.pdf": 1}
+        mock_cancel_task.return_value = {"status": "FAILED"}
+
+        cleaned = _cleanup_single_expired_doc(doc, path_counts)
+        self.assertTrue(cleaned)
+        mock_cancel_task.assert_called_once_with("doc-inflight-789", {"cloud_task_name": "task-abc"})
+        mock_bcast_utils.assert_any_call("doc-inflight-789", "FAILED", owner_id="supabase-user-uuid-111")
+        mock_bcast_utils.assert_any_call("doc-inflight-789", "DELETED", owner_id="supabase-user-uuid-111")
+
+    @patch("extractor.surreal_db.run")
+    @patch("extractor.surreal_db.first_result", return_value=None)
+    def test_reap_stale_tasks_handles_none_result(self, mock_first_res, mock_run):
+        from extractor.tasks.tasks_maintenance import reap_stale_tasks
+
+        with self.settings(SURREALDB_OFFLINE=False):
+            reaped = reap_stale_tasks()
+            self.assertEqual(reaped, 0)
+            # One fetch for in-flight statuses, one for COMPLETED docs
+            # carrying the reembed marker.
+            self.assertEqual(mock_run.call_count, 2)
+            self.assertEqual(mock_first_res.call_count, 2)

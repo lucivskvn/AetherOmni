@@ -26,7 +26,7 @@ from typing import Any
 
 import yaml
 
-from extractor.documents.document_record import AnchorRecord, CrystalRecord
+from extractor.document_record import AnchorRecord, CrystalRecord
 from extractor.utils import format_datetime
 
 DEFAULT_MAX_WORDS_PER_BUNDLE = 450_000

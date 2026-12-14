@@ -55,6 +55,7 @@ from django.conf import settings
 from django.utils import timezone
 
 from extractor import surreal_db
+from extractor.document_record import DocumentRecord, DocumentWritePayload
 from extractor.documents.document_chunking import build_chunk_payload, chunk_document_semantically
 from extractor.documents.document_projection import (
     DocumentLike,
@@ -62,7 +63,6 @@ from extractor.documents.document_projection import (
     extract_clean_doc_uuid,
     resolve_user_by_id,
 )
-from extractor.documents.document_record import DocumentRecord, DocumentWritePayload
 from extractor.documents.file_ingest import (
     convert_csv_local_to_markdown,
     convert_excel_local_to_markdown,

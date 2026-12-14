@@ -727,7 +727,7 @@ if SENTRY_DSN:
             _sentry_privacy_options(send_pii, supports_data_collection="data_collection" in SENTRY_DEFAULT_OPTIONS)
         )
 
-        sentry_sdk.init(**sentry_kwargs)  # type: ignore[arg-type]
+        sentry_sdk.init(**sentry_kwargs)  # type: ignore[arg-type]  # sentry_kwargs is assembled dynamically from settings; the SDK's TypedDict signature cannot express the optional-key union
         logger.info("[Observability] Sentry release tracking active (release=%s).", release_ver)
     except ImportError:
         logger.debug("[Observability] sentry-sdk not installed; skipping Sentry initialization.")

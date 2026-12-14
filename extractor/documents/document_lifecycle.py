@@ -30,7 +30,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-from extractor.documents.document_record import DocumentRecord
+from extractor.document_record import DocumentRecord
 from extractor.task_state import CANCEL_REQUESTED, PENDING_OP_REEMBED, PENDING_OPERATION
 
 

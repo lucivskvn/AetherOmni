@@ -34,7 +34,7 @@ from django.views.decorators.cache import never_cache
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
-from extractor.documents.document_record import DocumentAggregatesRecord, DocumentRecord
+from extractor.document_record import DocumentAggregatesRecord, DocumentRecord
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.views.view_currency import CurrencyDetails, format_localized_cost, get_locale_currency_details
@@ -78,7 +78,7 @@ class DashboardStats(TypedDict):
     snapshot_capped: bool
 
 
-def get_unbounded_doc_aggregates(request) -> DocumentAggregatesRecord:
+def get_unbounded_doc_aggregates(request: HttpRequest) -> DocumentAggregatesRecord:
     """Spend/token/status aggregates over ALL scoped documents.
 
     The display snapshot is capped for page weight; stats derived from it

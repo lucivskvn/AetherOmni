@@ -31,7 +31,7 @@ import hashlib
 from dataclasses import dataclass
 from typing import cast
 
-from extractor.documents.document_record import SourceRecord
+from extractor.document_record import SourceRecord
 from extractor.provenance_state import (
     GCS_STATUS_ACTIVE,
     GCS_STATUS_PURGED,

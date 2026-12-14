@@ -1,0 +1,97 @@
+"""Direct tests for extractor.views.view_exports download and preview endpoints."""
+
+import uuid
+from decimal import Decimal
+from unittest.mock import patch
+
+from django.contrib.auth.models import User
+from django.test import TestCase
+from django.urls import reverse
+
+from extractor.models import SourceDocument
+
+
+class ExportViewsTestCase(TestCase):
+    """Verifies curated ZIP, SFT JSONL, and dataset-preview export surfaces."""
+
+    def setUp(self):
+        self.user = User.objects.create_superuser(
+            username="exportadmin", email="exportadmin@example.com", password="password123"
+        )
+        self.client.force_login(self.user)
+        self.doc = SourceDocument.objects.create(
+            original_filename="sample_test.txt",
+            file_hash="mock-hash-abc-exports",
+            title="Sample Test Doc",
+            status="COMPLETED",
+            cost_usd=Decimal("0.05"),
+            page_count=2,
+            raw_markdown="Raw Content",
+            refined_markdown="Refined Content",
+        )
+
+    def test_export_zip_view_empty(self):
+        response = self.client.post(reverse("export_zip"))
+        self.assertEqual(response.status_code, 302)
+
+    @patch("extractor.views.view_exports.generate_curated_zip_bundle")
+    def test_export_zip_view_success(self, mock_zip):
+        from django.core.cache import cache
+
+        cache.clear()
+        mock_zip.return_value = b"fake-zip-data"
+        response = self.client.post(reverse("export_zip"), {"selected_documents": [self.doc.pk]})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/zip")
+        self.assertEqual(response.content, b"fake-zip-data")
+
+    def test_export_sft_jsonl_empty(self):
+        response = self.client.post(reverse("export_sft_jsonl"))
+        self.assertEqual(response.status_code, 302)
+
+    @patch("extractor.views.view_exports.generate_sft_jsonl_bundle")
+    def test_export_sft_jsonl_success(self, mock_jsonl):
+        from django.core.cache import cache
+
+        cache.clear()
+        mock_jsonl.return_value = b'{"prompt": "Q", "completion": "A"}\n'
+        response = self.client.post(reverse("export_sft_jsonl"), {"selected_documents": [str(self.doc.uuid)]})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/x-jsonlines")
+        self.assertIn(b'{"prompt": "Q"', response.content)
+
+    @patch("extractor.views.view_exports.generate_sft_dataset_pairs")
+    def test_sft_dataset_preview_success(self, mock_pairs):
+        mock_pairs.return_value = [
+            {"prompt": "Test Question", "completion": "Test Answer", "metadata": {"page_number": 1}}
+        ]
+        response = self.client.get(reverse("sft_dataset_preview", args=[self.doc.uuid]))
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["status"], "success")
+        self.assertEqual(data["count"], 1)
+        self.assertEqual(data["pairs"][0]["prompt"], "Test Question")
+
+    @patch("extractor.views.view_exports.generate_sft_dataset_pairs")
+    def test_sft_dataset_preview_error(self, mock_pairs):
+        mock_pairs.side_effect = ValueError("Document chunk not found")
+        response = self.client.get(reverse("sft_dataset_preview", args=[self.doc.uuid]))
+        self.assertEqual(response.status_code, 503)
+        data = response.json()
+        self.assertEqual(data["error"], "Service temporarily unavailable.")
+
+    def test_sft_dataset_preview_permission_denied(self):
+        other_user = User.objects.create_user(username="other_sft_user", password="Password123!")
+        self.client.force_login(other_user)
+        response = self.client.get(reverse("sft_dataset_preview", args=[self.doc.uuid]))
+        self.assertEqual(response.status_code, 403)
+        data = response.json()
+        self.assertEqual(data["status"], "error")
+        self.assertEqual(data["message"], "Permission denied.")
+
+    def test_sft_dataset_preview_not_found(self):
+        random_uuid = uuid.uuid4()
+        response = self.client.get(reverse("sft_dataset_preview", args=[random_uuid]))
+        self.assertEqual(response.status_code, 404)
+        data = response.json()
+        self.assertEqual(data["status"], "error")

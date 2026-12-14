@@ -4,7 +4,7 @@ import uuid
 from decimal import Decimal
 from types import SimpleNamespace
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 from extractor.documents import document_projection
 
@@ -168,3 +168,26 @@ class RenderSanitizedMarkdownTests(SimpleTestCase):
     def test_empty_input(self):
         result = document_projection.render_sanitized_markdown("")
         self.assertEqual(str(result).strip(), "")
+
+
+class WrapSurrealDocStatusDisplayTests(SimpleTestCase):
+    def test_wrap_surreal_doc_provides_get_status_display(self):
+        """Verify wrap_surreal_doc attaches get_status_display matching Django choices."""
+
+        from extractor.views import wrap_surreal_doc
+
+        doc_dict = {
+            "doc_uuid": "mock-uuid-status-123",
+            "status": "PENDING",
+            "title": "Test Title",
+        }
+        with override_settings(SURREALDB_OFFLINE=False):
+            wrapped = wrap_surreal_doc(doc_dict)
+            self.assertIsNotNone(wrapped)
+            self.assertTrue(callable(getattr(wrapped, "get_status_display", None)))
+            self.assertEqual(wrapped.get_status_display(), "Queued")
+
+            # Test fallback for arbitrary status
+            doc_dict["status"] = "CUSTOM_STAGE"
+            wrapped_custom = wrap_surreal_doc(doc_dict)
+            self.assertEqual(wrapped_custom.get_status_display(), "Custom_Stage")

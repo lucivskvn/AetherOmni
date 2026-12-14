@@ -32,7 +32,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from extractor.documents.document_record import RagCacheRecord
+from extractor.document_record import RagCacheRecord
 from extractor.surreal.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)

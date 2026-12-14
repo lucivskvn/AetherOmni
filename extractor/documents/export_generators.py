@@ -42,8 +42,8 @@ from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict, cast
 
 from django.utils.text import slugify
 
+from extractor.document_record import ChunkRecord
 from extractor.documents.document_projection import doc_field_str, extract_clean_doc_uuid
-from extractor.documents.document_record import ChunkRecord
 from extractor.documents.file_markup import build_yaml_frontmatter
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline

@@ -27,7 +27,7 @@ import logging
 from collections.abc import Mapping
 from typing import Any, cast
 
-from extractor.documents.document_record import SystemSettingsRecord
+from extractor.document_record import SystemSettingsRecord
 from extractor.surreal.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
@@ -68,7 +68,7 @@ _SYSTEM_SETTINGS_CACHE_KEY = "surreal:system_settings"
 _SYSTEM_SETTINGS_CACHE_TTL = 30
 
 
-def get_or_create_system_settings() -> SystemSettingsRecord:
+def get_or_create_system_settings_record() -> SystemSettingsRecord:
     """Get the global system settings record. Creates default if missing."""
 
     from extractor import surreal_db
@@ -150,4 +150,4 @@ def save_system_settings(data: Mapping[str, Any]) -> SystemSettingsRecord:
     if rows:
         return cast(SystemSettingsRecord, rows[0])
     logger.warning("[Settings] UPSERT returned no row; re-reading system_settings:1.")
-    return get_or_create_system_settings()
+    return get_or_create_system_settings_record()

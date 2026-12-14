@@ -241,8 +241,12 @@ from extractor.llm.llm_transport import (  # noqa: F401
     vertex_region_fallback_chain,
 )
 
-# Supported public surface. Private satellite names are intentionally NOT
-# re-exported: tests and callers import them from the defining submodule.
+# ``__all__`` declares the supported public surface. Satellite names bound
+# above but absent from ``__all__`` (e.g. ``call_openrouter``,
+# ``stream_gemini_direct``) remain importable attributes solely as
+# ``mock.patch`` seams for tests — new code should import them from the
+# defining submodule. Patching ``llm_gateway.<name>`` intercepts only
+# callers that resolve the name through this facade.
 __all__ = [
     "APPLICATION_JSON",
     "KNOWN_GEMINI_MODELS",

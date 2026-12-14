@@ -37,9 +37,9 @@ from django.core.files.storage import default_storage
 from django.utils import timezone
 
 from extractor import surreal_db
+from extractor.document_record import DocumentRecord, SourceRecord
 from extractor.documents import document_teardown
 from extractor.documents.document_projection import resolve_user_by_id
-from extractor.documents.document_record import DocumentRecord, SourceRecord
 from extractor.models import AuditAction, DocumentStatus, SourceDocument
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import (

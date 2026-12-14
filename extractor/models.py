@@ -188,7 +188,7 @@ class SystemSettings(models.Model):
             from extractor.surreal.surreal_settings import SurrealSettings
 
             try:
-                raw = surreal_db.get_or_create_system_settings()
+                raw = surreal_db.get_or_create_system_settings_record()
             except Exception as e:
                 logger.exception("[SystemSettings] Failed to fetch settings from SurrealDB.")
                 raise RuntimeError(

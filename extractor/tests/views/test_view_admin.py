@@ -1,5 +1,7 @@
 """Direct tests for extractor.views.view_admin (SaveSettingsView)."""
 
+import uuid
+from decimal import Decimal
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
@@ -7,6 +9,7 @@ from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 
 from extractor.llm.llm_routing import KNOWN_GEMINI_MODELS
+from extractor.models import SystemSettings
 from extractor.views import view_admin
 
 
@@ -131,3 +134,165 @@ class SaveSettingsViewValidationTests(TestCase):
         response = self.client.post(reverse("save_settings"), {"monthly_budget_usd": "5.00"})
         self.assertEqual(response.status_code, 302)
         self.assertIn("/login", response.url)
+
+
+class SaveSettingsPersistenceTests(TestCase):
+    """Real offline-persistence coverage for SaveSettingsView (no save mock)."""
+
+    def setUp(self):
+        self.user = User.objects.create_superuser(
+            username="persistadmin", email="persistadmin@example.com", password="password123"
+        )
+        self.client.force_login(self.user)
+
+    def test_save_settings_view_post_success(self):
+        response = self.client.post(
+            reverse("save_settings"),
+            {
+                "monthly_budget_usd": "25.50",
+                "selected_model": "auto",
+                "csrf_trusted_origins": "https://my-good-domain.com, https://my-second-domain.com",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        settings_refreshed = SystemSettings.get_or_create_settings()
+        self.assertEqual(settings_refreshed.monthly_budget_usd, Decimal("25.50"))
+        self.assertEqual(
+            settings_refreshed.csrf_trusted_origins, "https://my-good-domain.com, https://my-second-domain.com"
+        )
+
+    def test_save_settings_view_post_invalid_budget(self):
+        response = self.client.post(reverse("save_settings"), {"monthly_budget_usd": "-10.00"})
+        self.assertEqual(response.status_code, 302)
+        # Verify it didn't change to negative
+        settings_refreshed = SystemSettings.get_or_create_settings()
+        self.assertGreaterEqual(settings_refreshed.monthly_budget_usd, 0)
+
+
+class SettingsViewRegressionTests(TestCase):
+    def setUp(self):
+        self.username = "test_user_hardening"
+        self.email = "test_hardening@example.com"
+        self.password = uuid.uuid4().hex
+        self.user = User.objects.create_user(username=self.username, email=self.email, password=self.password)
+        self.client.force_login(self.user)
+
+    def test_system_settings_has_no_persisted_provider_credential(self):
+        field_names = {field.name for field in SystemSettings._meta.get_fields()}
+        self.assertNotIn("openrouter_api_key", field_names)
+        settings_obj = SystemSettings.get_or_create_settings()
+        self.assertFalse(hasattr(settings_obj, "openrouter_api_key"))
+        self.assertFalse(hasattr(settings_obj, "openrouter_api_key_masked"))
+
+    def test_save_settings_view_ignores_retired_provider_credential_field(self):
+        """The settings endpoint accepts no persisted provider credentials."""
+        # Global settings are restricted to superusers, not merely Django staff.
+        self.user.is_staff = True
+        self.user.is_superuser = True
+        self.user.save()
+
+        response = self.client.post(
+            reverse("save_settings"),
+            {
+                "monthly_budget_usd": "100.00",
+                "selected_model": "auto",
+                "openrouter_api_key": "a-retired-value",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(hasattr(SystemSettings.get_or_create_settings(), "openrouter_api_key"))
+
+    def test_save_settings_csrf_origin_format_validation(self):
+        """Verify SaveSettingsView rejects origins without http:// or https:// scheme."""
+        user = User.objects.create_superuser(
+            username="settings_admin", password="Password123!", email="admin@example.com"
+        )
+        self.client.force_login(user)
+        # Invalid origin without scheme
+        response = self.client.post(
+            reverse("save_settings"),
+            {
+                "csrf_trusted_origins": "example.com, https://valid.com",
+                "monthly_budget_usd": "20.00",
+                "currency": "USD",
+                "selected_model": "auto",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        # Verify invalid origin was rejected and settings remain default
+        settings_obj = SystemSettings.get_or_create_settings()
+        self.assertNotEqual(settings_obj.csrf_trusted_origins, "example.com, https://valid.com")
+
+        # Valid HTTPS origins (multiline and comma-separated)
+        response = self.client.post(
+            reverse("save_settings"),
+            {
+                "csrf_trusted_origins": "https://example.com, https://localhost:3000\nhttps://sub.domain.org",
+                "monthly_budget_usd": "25.00",
+                "currency": "USD",
+                "selected_model": "auto",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        settings_obj = SystemSettings.get_or_create_settings()
+        self.assertEqual(
+            settings_obj.csrf_trusted_origins,
+            "https://example.com, https://localhost:3000\nhttps://sub.domain.org",
+        )
+
+    def test_save_settings_rejects_malformed_https_origins(self):
+        user = User.objects.create_superuser(username="strict-settings-admin", password="Password123!")
+        self.client.force_login(user)
+        for origin in ("https:///missing-host", "https://example.com/path", "https://user@example.com"):
+            response = self.client.post(
+                reverse("save_settings"),
+                {
+                    "csrf_trusted_origins": origin,
+                    "monthly_budget_usd": "20.00",
+                    "currency": "USD",
+                    "selected_model": "auto",
+                },
+            )
+            self.assertEqual(response.status_code, 302)
+            self.assertNotEqual(SystemSettings.get_or_create_settings().csrf_trusted_origins, origin)
+
+    def test_save_settings_rejects_shared_service_wildcard_origins(self):
+        """Shared-service wildcards are dropped by the middleware at read time;
+        the settings form must reject them instead of persisting dead config."""
+        user = User.objects.create_superuser(username="wildcard-settings-admin", password="Password123!")
+        self.client.force_login(user)
+        for origin in ("https://*.run.app", "https://*.cloudflareaccess.com", "https://*.a.run.app"):
+            response = self.client.post(
+                reverse("save_settings"),
+                {
+                    "csrf_trusted_origins": origin,
+                    "monthly_budget_usd": "20.00",
+                    "currency": "USD",
+                    "selected_model": "auto",
+                },
+            )
+            self.assertEqual(response.status_code, 302)
+            self.assertNotEqual(SystemSettings.get_or_create_settings().csrf_trusted_origins, origin)
+
+        # Custom-domain wildcards and exact team origins remain valid
+        # (AUD-426 contract; only registerable shared-service wildcards drop).
+        response = self.client.post(
+            reverse("save_settings"),
+            {
+                "csrf_trusted_origins": "https://*.customer-example.com, https://team.cloudflareaccess.com",
+                "monthly_budget_usd": "20.00",
+                "currency": "USD",
+                "selected_model": "auto",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            SystemSettings.get_or_create_settings().csrf_trusted_origins,
+            "https://*.customer-example.com, https://team.cloudflareaccess.com",
+        )
+
+    def test_staff_user_cannot_change_global_settings(self):
+        user = User.objects.create_user(username="settings-staff", password="Password123!", is_staff=True)
+        self.client.force_login(user)
+        response = self.client.post(reverse("save_settings"), {"monthly_budget_usd": "99.00"})
+        self.assertEqual(response.status_code, 403)

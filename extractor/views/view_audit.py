@@ -33,7 +33,7 @@ from django.views import View
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
-from extractor.documents.document_record import AuditLogRecord, DocumentRecord
+from extractor.document_record import AuditLogRecord, DocumentRecord
 from extractor.models import AuditAction, AuditLog
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline

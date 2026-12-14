@@ -46,19 +46,19 @@ from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
 from extractor.gcp.oidc import verify_oidc_token
-from extractor.json_security import json_nesting_within_budget, loads_json_within_budget
+from extractor.json_security import MAX_JSON_BODY_BYTES, json_nesting_within_budget, loads_json_within_budget
 from extractor.task_state import DIGITALIZE_GCS_OBJECT_TASK, ENV_CLOUD_TASKS_SA, TaskPayload
 
 logger = logging.getLogger(__name__)
 
-_EVENTARC_MAX_PAYLOAD_BYTES = 1024 * 1024
+_EVENTARC_MAX_MESSAGE_BYTES = 1024 * 1024
 
 
 def _decode_pubsub_message_data(raw_data: str) -> dict[str, Any]:
     """Decode a base64 Pub/Sub ``message.data`` payload under size/depth budgets."""
 
     raw_bytes = base64.b64decode(raw_data, validate=True)
-    if len(raw_bytes) > _EVENTARC_MAX_PAYLOAD_BYTES:
+    if len(raw_bytes) > _EVENTARC_MAX_MESSAGE_BYTES:
         raise ValueError("Decoded Pub/Sub Eventarc payload exceeds 1MB limit")
     if not json_nesting_within_budget(raw_bytes):
         raise ValueError("Decoded Pub/Sub Eventarc payload exceeds JSON nesting depth limit")
@@ -81,7 +81,7 @@ def _unwrap_eventarc_envelope(request: HttpRequest, payload: dict[str, Any]) -> 
 
 def _parse_eventarc_payload(request: HttpRequest) -> tuple[dict[str, Any] | None, str, JsonResponse | None]:
     """Validate Eventarc request size, parse JSON, and unwrap CloudEvent/PubSub envelopes."""
-    if request.body and len(request.body) > _EVENTARC_MAX_PAYLOAD_BYTES:
+    if request.body and len(request.body) > MAX_JSON_BODY_BYTES:
         return None, "", JsonResponse({"error": "Eventarc payload exceeds 1MB limit"}, status=413)
     try:
         payload = loads_json_within_budget(request.body)

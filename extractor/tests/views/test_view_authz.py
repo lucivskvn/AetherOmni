@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 
 from extractor.views import view_authz
 
@@ -143,3 +143,37 @@ class GetAuthorizedWrappedDocTests(SimpleTestCase):
         mock_get.return_value = {"id": "documents:5"}  # ownerless but not public
         _, _, auth, _ = view_authz.get_authorized_wrapped_doc(req, "d5", allow_public=True)
         self.assertFalse(auth)
+
+
+class AuthorizedWrappedDocTest(TestCase):
+    """allow_public must key off the recorded is_public flag, not user resolution."""
+
+    def _check(self, uploaded_by_id, is_public=False, allow_public=True):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from extractor.views import view_common
+
+        request = SimpleNamespace(user=SimpleNamespace(is_authenticated=True, is_staff=False, is_superuser=False, id=1))
+        raw = {"doc_uuid": "doc-1", "uploaded_by_id": uploaded_by_id, "is_public": is_public, "title": "Secret"}
+        with patch("extractor.surreal_db.get_document", return_value=raw):
+            return view_common.get_authorized_wrapped_doc(request, "doc-1", allow_public=allow_public)
+
+    def test_other_tenants_doc_is_not_treated_as_public(self):
+        """Regression: an owner id that cannot resolve to a Django user must NOT
+        count as 'public' — otherwise allow_public exposes it to everyone."""
+        _raw, _doc, is_authorized, _ = self._check("other-tenant-uuid")
+        self.assertFalse(is_authorized)
+
+    def test_genuinely_public_doc_still_viewable(self):
+        _raw, _doc, is_authorized, _ = self._check(None, is_public=True)
+        self.assertTrue(is_authorized)
+
+    def test_unowned_private_doc_denied(self):
+        _raw, _doc, is_authorized, _ = self._check(None, is_public=False)
+        self.assertFalse(is_authorized)
+
+    def test_owner_doc_viewable(self):
+        # Offline actor id is str(user.id) == "1"
+        _raw, _doc, is_authorized, _ = self._check("1")
+        self.assertTrue(is_authorized)

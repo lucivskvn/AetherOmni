@@ -93,7 +93,7 @@ ALLOWED_LITERALS = {
 }
 
 
-def _calc_if_complexity(node: ast.If, current_nesting: int, func_node: ast.AST, is_elif: bool) -> int:
+def _calculate_if_complexity(node: ast.If, current_nesting: int, func_node: ast.AST, is_elif: bool) -> int:
     score = 1 if is_elif else (1 + current_nesting)
     score += _calculate_sub_complexity(node.test, current_nesting, func_node)
     for child in node.body:
@@ -107,7 +107,7 @@ def _calc_if_complexity(node: ast.If, current_nesting: int, func_node: ast.AST, 
     return score
 
 
-def _calc_loop_complexity(node: ast.AST, current_nesting: int, func_node: ast.AST) -> int:
+def _calculate_loop_complexity(node: ast.AST, current_nesting: int, func_node: ast.AST) -> int:
     score = 1 + current_nesting
     for child in ast.iter_child_nodes(node):
         score += _calculate_sub_complexity(child, current_nesting + 1, func_node)
@@ -116,9 +116,9 @@ def _calc_loop_complexity(node: ast.AST, current_nesting: int, func_node: ast.AS
 
 def _calculate_sub_complexity(node: ast.AST, current_nesting: int, func_node: ast.AST, is_elif: bool = False) -> int:
     if isinstance(node, ast.If):
-        return _calc_if_complexity(node, current_nesting, func_node, is_elif)
+        return _calculate_if_complexity(node, current_nesting, func_node, is_elif)
     if isinstance(node, (ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler, ast.With, ast.AsyncWith, ast.IfExp)):
-        return _calc_loop_complexity(node, current_nesting, func_node)
+        return _calculate_loop_complexity(node, current_nesting, func_node)
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)) and node != func_node:
         return sum(
             _calculate_sub_complexity(child, current_nesting + 1, func_node) for child in ast.iter_child_nodes(node)

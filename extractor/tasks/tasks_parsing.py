@@ -20,7 +20,7 @@ reads, YAML metadata extraction, and stage-2 markdown chunk sizing.
 
 Stage-1 support module for ``tasks_entry.py``; consumers import these
 helpers from this module directly — the package ``__init__`` barrel only
-re-exports the four demonstrated ``tasks_entry`` entry points.
+re-exports the ``tasks_entry.__all__`` entry points.
 """
 
 from __future__ import annotations

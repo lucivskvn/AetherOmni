@@ -31,7 +31,7 @@ import os
 from datetime import UTC, datetime, timedelta
 from typing import cast
 
-from extractor.documents.document_record import UserMemorySearchRecord
+from extractor.document_record import UserMemorySearchRecord
 
 logger = logging.getLogger(__name__)
 

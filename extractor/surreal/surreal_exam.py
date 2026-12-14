@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, TypedDict, cast
 
-from extractor.documents.document_record import AnchorRecord, AttemptRecord, ExamItemRecord
+from extractor.document_record import AnchorRecord, AttemptRecord, ExamItemRecord
 from extractor.provenance_state import GCS_STATUS_ACTIVE
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline

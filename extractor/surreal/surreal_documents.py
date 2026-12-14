@@ -41,13 +41,13 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, TypeVar, cast
 
-from extractor.documents.document_projection import DocumentLike, split_document_ids
-from extractor.documents.document_record import (
+from extractor.document_record import (
     DocumentAggregatesRecord,
     DocumentRecord,
     DocumentStatusRecord,
     DocumentWritePayload,
 )
+from extractor.documents.document_projection import DocumentLike, split_document_ids
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.surreal.surreal_tenant_scope import (
@@ -878,6 +878,19 @@ _STATUS_DOC_FIELDS = (
 )
 
 
+# Offline ORM legs emit the same key set as the SurrealDB projection; fields
+# absent here pass through ``getattr`` because the Django model shares the
+# wire name. Overrides cover only genuine shape differences (UUID/str,
+# Decimal/float, FK raw id, nullable timestamps).
+_OFFLINE_STATUS_FIELD_OVERRIDES: dict[str, Callable[[Any], Any]] = {
+    "doc_uuid": lambda doc: str(doc.uuid),
+    "uploaded_by_id": lambda doc: str(doc.uploaded_by_id) if doc.uploaded_by_id else None,
+    "cost_usd": lambda doc: float(doc.cost_usd),
+    "created_at": lambda doc: doc.created_at or None,
+    "updated_at": lambda doc: doc.updated_at or None,
+}
+
+
 def _offline_document_statuses(user_id: str | None, limit: int | None) -> list[DocumentStatusRecord]:
     from extractor.models import SourceDocument
 
@@ -888,28 +901,17 @@ def _offline_document_statuses(user_id: str | None, limit: int | None) -> list[D
     if limit is not None:
         qs = qs[: max(1, int(limit))]
     return [
-        {
-            "id": doc.id,
-            "doc_uuid": str(doc.uuid),
-            "uploaded_by_id": str(doc.uploaded_by_id) if doc.uploaded_by_id else None,
-            "status": doc.status,
-            "error_message": doc.error_message,
-            "title": doc.title,
-            "original_filename": doc.original_filename,
-            "author": doc.author,
-            "language": doc.language,
-            "document_type": doc.document_type,
-            "publisher": doc.publisher,
-            "publication_year": doc.publication_year,
-            "license_type": doc.license_type,
-            "doi": doc.doi,
-            "page_count": doc.page_count,
-            "cost_usd": float(doc.cost_usd),
-            "input_tokens": doc.input_tokens,
-            "output_tokens": doc.output_tokens,
-            "created_at": doc.created_at if doc.created_at else None,
-            "updated_at": doc.updated_at if doc.updated_at else None,
-        }
+        cast(
+            DocumentStatusRecord,
+            {
+                field: (
+                    _OFFLINE_STATUS_FIELD_OVERRIDES[field](doc)
+                    if field in _OFFLINE_STATUS_FIELD_OVERRIDES
+                    else getattr(doc, field)
+                )
+                for field in _STATUS_DOC_FIELDS
+            },
+        )
         for doc in qs
     ]
 

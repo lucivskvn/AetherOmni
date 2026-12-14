@@ -1,13 +1,13 @@
 """Direct tests for extractor.views.view_document_retry retry/cancel gates."""
 
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 from django.contrib.auth.models import User
 from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 
-from extractor.models import DocumentStatus
+from extractor.models import DocumentStatus, SourceDocument
 from extractor.task_state import CANCEL_REQUESTED
 from extractor.views import view_common, view_document_retry as retry_views
 
@@ -158,3 +158,163 @@ class DocumentCancelViewOutcomeTests(TestCase):
         ):
             response = self.client.post(reverse("cancel_document", args=[_DOC_UUID]))
         self.assertEqual(response.status_code, 503)
+
+
+class DocumentRetryViewPostTests(TestCase):
+    """End-to-end retry_document POST: state reset, spend preservation, enqueue."""
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    def test_document_retry_view(self, mock_enqueue):
+        from decimal import Decimal
+
+        from extractor.models import SourceDocument
+
+        user = User.objects.create_user(username="retrytestuser", password="password123")
+        self.client.force_login(user)
+
+        doc = SourceDocument.objects.create(
+            original_filename="failed_booklet.pdf",
+            file_hash="failed-hash",
+            status="FAILED",
+            cost_usd=Decimal("0.18"),
+            input_tokens=1500,
+            output_tokens=750,
+            error_message="Stage 2 Failure: rate limit reached",
+            uploaded_by=user,
+            retry_count=0,
+        )
+
+        retry_url = reverse("retry_document", kwargs={"doc_uuid": doc.uuid})
+
+        # Simulate standard post request
+        response = self.client.post(retry_url)
+
+        # Verify redirection to dashboard, state reset, retry_count increment, and queue re-dispatch
+        self.assertEqual(response.status_code, 302)
+        doc_refreshed = SourceDocument.objects.get(id=doc.id)
+        self.assertEqual(doc_refreshed.status, "PENDING")
+        # Spend fields are preserved on retry: the worker accumulates the new
+        # run's cost on top, and zeroing would undercount monthly spend (AUD-311).
+        self.assertEqual(doc_refreshed.cost_usd, Decimal("0.18"))
+        self.assertEqual(doc_refreshed.input_tokens, 1500)
+        self.assertEqual(doc_refreshed.output_tokens, 750)
+        self.assertEqual(doc_refreshed.error_message, "")
+        self.assertEqual(doc_refreshed.retry_count, 1)
+
+        mock_enqueue.assert_called_once_with("process_document", {"document_id": doc.id}, countdown=0)
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    def test_document_retry_limit_exceeded(self, mock_enqueue):
+        from decimal import Decimal
+
+        from extractor.models import SourceDocument
+
+        user = User.objects.create_user(username="retrytestuser2", password="password123")
+        self.client.force_login(user)
+
+        doc = SourceDocument.objects.create(
+            original_filename="failed_booklet.pdf",
+            file_hash="failed-hash",
+            status="FAILED",
+            cost_usd=Decimal("0.18"),
+            input_tokens=1500,
+            output_tokens=750,
+            error_message="Stage 2 Failure: rate limit reached",
+            uploaded_by=user,
+            retry_count=3,
+        )
+
+        retry_url = reverse("retry_document", kwargs={"doc_uuid": doc.uuid})
+
+        response = self.client.post(retry_url)
+        self.assertEqual(response.status_code, 302)  # redirects to dashboard with error message
+
+        doc_refreshed = SourceDocument.objects.get(id=doc.id)
+        # Should NOT reset or enqueue
+        self.assertEqual(doc_refreshed.status, "FAILED")
+        self.assertEqual(doc_refreshed.retry_count, 3)
+        mock_enqueue.assert_not_called()
+
+
+class DocumentRetryCancelViewRegressionTests(TestCase):
+    def test_document_retry_conflict_on_in_flight_document(self):
+        """Verify DocumentRetryView rejects in-flight documents with 409 Conflict."""
+        user = User.objects.create_user(username="retry_tester", password="Password123!")
+        self.client.force_login(user)
+        in_flight_doc = SourceDocument.objects.create(
+            original_filename="inflight.pdf",
+            file_hash="inflight-hash-409",
+            title="In Flight Doc",
+            status="EXTRACTING",
+            uploaded_by=user,
+        )
+        response = self.client.post(
+            reverse("retry_document", kwargs={"doc_uuid": in_flight_doc.uuid}),
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(response.status_code, 409)
+        data = response.json()
+        self.assertIn("being processed", data.get("error", "").lower())
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    def test_document_retry_pending_document_succeeds(self, mock_enqueue):
+        """Verify DocumentRetryView allows restarting documents stuck in PENDING status and resets retry_count."""
+        user = User.objects.create_user(username="pending_retry_tester", password="Password123!")
+        self.client.force_login(user)
+        pending_doc = SourceDocument.objects.create(
+            original_filename="pending_stuck.pdf",
+            file_hash="pending-hash-123",
+            title="Pending Stuck Doc",
+            status="PENDING",
+            uploaded_by=user,
+        )
+        response = self.client.post(
+            reverse("retry_document", kwargs={"doc_uuid": pending_doc.uuid}),
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data.get("status"), "success")
+        pending_doc.refresh_from_db()
+        self.assertEqual(pending_doc.retry_count, 0)
+        mock_enqueue.assert_called_once()
+
+    def test_document_cancel_terminal_state_rejected(self):
+        """Verify DocumentCancelView rejects cancelling a completed document."""
+        user = User.objects.create_user(username="cancel_term_tester", password="Password123!")
+        self.client.force_login(user)
+        doc = SourceDocument.objects.create(
+            original_filename="completed.pdf",
+            file_hash="term-hash-123",
+            title="Completed Doc",
+            status="COMPLETED",
+            uploaded_by=user,
+        )
+        response = self.client.post(
+            reverse("cancel_document", kwargs={"doc_uuid": doc.uuid}),
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(response.status_code, 400)
+        data = response.json()
+        self.assertIn("Cannot cancel document in terminal state", data.get("error", ""))
+
+    @patch("extractor.views.view_document_retry.broadcast_status_change")
+    def test_document_cancel_inflight_success(self, mock_broadcast):
+        """Verify DocumentCancelView cancels an in-flight extracting document."""
+        user = User.objects.create_user(username="cancel_inflight_tester", password="Password123!")
+        self.client.force_login(user)
+        doc = SourceDocument.objects.create(
+            original_filename="inflight.pdf",
+            file_hash="inflight-hash-123",
+            title="Inflight Doc",
+            status="EXTRACTING",
+            uploaded_by=user,
+        )
+        response = self.client.post(
+            reverse("cancel_document", kwargs={"doc_uuid": doc.uuid}),
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data.get("status"), "success")
+        mock_broadcast.assert_called_once_with(str(doc.uuid), "FAILED", owner_id=ANY)

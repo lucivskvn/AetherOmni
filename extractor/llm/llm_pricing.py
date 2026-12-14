@@ -35,9 +35,12 @@ import os
 import time
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
+
+if TYPE_CHECKING:
+    from django.core.cache.backends.base import BaseCache
 
 from extractor import http_utils, surreal_db
 
@@ -47,8 +50,12 @@ OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 OPENROUTER_REFERER = "https://korda.app"
 
 
-def get_cached_realtime_pricing(cache) -> dict[str, dict[str, Decimal]] | None:
-    """Return realtime pricing from SurrealDB or the Django cache."""
+def get_cached_realtime_pricing(cache: BaseCache) -> dict[str, dict[str, Decimal]] | None:
+    """Return realtime pricing from SurrealDB or the Django cache.
+
+    Side effect: a cached payload that fails Decimal coercion is deleted
+    from both backends so the next fetch can repopulate clean data.
+    """
     cached_pricing = None
     try:
         cached_pricing = surreal_db.kv_cache_get("realtime_model_pricing")
@@ -83,7 +90,7 @@ def get_cached_realtime_pricing(cache) -> dict[str, dict[str, Decimal]] | None:
     return None
 
 
-def _parse_openrouter_pricing_response(data: dict) -> dict[str, dict[str, str]]:
+def _parse_openrouter_pricing_response(data: dict[str, Any]) -> dict[str, dict[str, str]]:
     """Extract model prompt and completion rates from an OpenRouter API payload."""
     pricing_map = {}
     for m in data.get("data", []):

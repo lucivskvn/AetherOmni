@@ -202,3 +202,75 @@ class DashboardFilterRobustnessTest(TestCase):
         self.assertEqual(_filter_dashboard_docs([doc], "2024"), [doc])
         self.assertEqual(_filter_dashboard_docs([doc], "ada"), [doc])
         self.assertEqual(_filter_dashboard_docs([doc], "nomatch"), [])
+
+
+class DashboardViewSmokeTests(TestCase):
+    """End-to-end dashboard render and status-snapshot API coverage."""
+
+    def setUp(self):
+        self.user = User.objects.create_superuser(
+            username="dashadmin", email="dashadmin@example.com", password="password123"
+        )
+        self.client.force_login(self.user)
+        self.doc = SourceDocument.objects.create(
+            original_filename="sample_test.txt",
+            file_hash="mock-hash-abc-dash",
+            title="Sample Test Doc",
+            status="COMPLETED",
+            cost_usd=Decimal("0.05"),
+            page_count=2,
+            raw_markdown="Raw Content",
+            refined_markdown="Refined Content",
+        )
+
+    def test_dashboard_view_get(self):
+        response = self.client.get(reverse("dashboard"))
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("documents", response.context)
+        self.assertIn("stats", response.context)
+        self.assertContains(response, "Quiz Studio", count=1)
+
+    def test_dashboard_view_multiple_status_filtering(self):
+        # Create a pending document in addition to completed self.doc
+        pending_doc = SourceDocument.objects.create(
+            original_filename="pending_doc.pdf",
+            status="PENDING",
+            uploaded_by=self.user,
+        )
+        response = self.client.get(reverse("dashboard") + "?status=COMPLETED&status=PENDING")
+        self.assertEqual(response.status_code, 200)
+        docs = [d["obj"] for d in response.context["documents"]]
+        self.assertIn(self.doc, docs)
+        self.assertIn(pending_doc, docs)
+
+    def test_document_status_api_view_get(self):
+        response = self.client.get(reverse("document_status_api"))
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertIn("documents", data)
+        self.assertIn("stats", data)
+        self.assertEqual(len(data["documents"]), 1)
+        self.assertEqual(data["documents"][0]["id"], self.doc.id)
+        self.assertEqual(data["documents"][0]["status"], "COMPLETED")
+        self.assertEqual(data["stats"]["COMPLETED"], 1)
+        self.assertEqual(data["stats"]["total_docs_count"], 1)
+
+
+class DocumentStatusApiDisplayTests(TestCase):
+    def test_document_status_api_status_display(self):
+        """Verify DocumentStatusAPIView returns mapped status_display for queued and extracting states."""
+        user = User.objects.create_user(username="status_api_tester", password="Password123!")
+        self.client.force_login(user)
+        SourceDocument.objects.create(
+            original_filename="status_test.pdf",
+            file_hash="status-hash-123",
+            title="Status Test Doc",
+            status="EXTRACTING",
+            uploaded_by=user,
+        )
+        response = self.client.get(reverse("document_status_api"))
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        doc_entry = next((d for d in data.get("documents", []) if d.get("title") == "Status Test Doc"), None)
+        self.assertIsNotNone(doc_entry)
+        self.assertEqual(doc_entry.get("status_display"), "OCR & Layout Analysis")
