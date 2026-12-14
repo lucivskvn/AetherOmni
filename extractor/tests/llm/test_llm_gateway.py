@@ -330,6 +330,31 @@ class LLMGatewayTestCase(TestCase):
         with self.assertRaises(GeminiProcessingError):
             call_openrouter("Hello prompt", system_instruction=None, model_name="openrouter/free")
 
+    @patch("extractor.http_utils.request")
+    @patch("extractor.llm.llm_transport.get_openrouter_api_key", return_value="test-key-123")
+    def testcall_openrouter_flattens_list_content_parts(self, mock_key, mock_request):
+        """Providers returning content as typed parts must not break the str contract."""
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            "choices": [
+                {
+                    "message": {
+                        "content": [
+                            {"type": "text", "text": "Hello "},
+                            {"type": "image_url", "image_url": {"url": "..."}},
+                            {"type": "text", "text": "world"},
+                        ]
+                    }
+                }
+            ],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 7},
+        }
+        mock_request.return_value = mock_response
+
+        res = call_openrouter("Hello prompt", system_instruction=None, model_name="openrouter/free")
+
+        self.assertEqual(res.text, "Hello world")
+
     @patch("extractor.models.MonthlySpendLog.add_cost")
     @patch("extractor.llm.llm_transport.stream_gemini_direct")
     @patch("extractor.llm.llm_routing.determine_api_routing", return_value=("gemini-2.5-flash", False))
