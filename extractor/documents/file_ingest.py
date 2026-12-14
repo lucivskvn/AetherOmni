@@ -265,7 +265,10 @@ def convert_csv_local_to_markdown(file_path: str) -> str:
 def convert_txt_local_to_markdown(file_path: str) -> str:
     """
     Read a local TXT or Markdown file, preferring UTF-8 and falling back to
-    latin-1 when UTF-8 decoding fails.
+    latin-1 when UTF-8 decoding fails. Enforces the same rendered-output
+    budget as the CSV/JSON/Excel/PDF converters: without it a max-size
+    upload stores ~30 MiB of raw_markdown and multiplies Stage-2 chunk
+    count past every sibling format's ceiling.
     """
     try:
         with open(file_path, encoding="utf-8") as f:
@@ -273,6 +276,8 @@ def convert_txt_local_to_markdown(file_path: str) -> str:
     except UnicodeDecodeError:
         with open(file_path, encoding="latin-1") as f:
             content = f.read()
+    if len(content.encode("utf-8")) > _LOCAL_MAX_MARKDOWN_BYTES:
+        raise ValueError("Text document exceeds the rendered output limit.")
     return content
 
 

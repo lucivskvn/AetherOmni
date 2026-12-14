@@ -358,6 +358,20 @@ class LocalParsersEncodingFallbackTestCase(TestCase):
         finally:
             os.unlink(temp_path)
 
+    def test_txt_rendered_output_budget_enforced(self):
+        """TXT/Markdown must enforce the same rendered-output budget as sibling converters."""
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as tmp:
+            tmp.write("x" * 20_000)
+            temp_path = tmp.name
+        try:
+            with (
+                patch("extractor.documents.file_ingest._LOCAL_MAX_MARKDOWN_BYTES", 10_000),
+                self.assertRaises(ValueError),
+            ):
+                convert_txt_local_to_markdown(temp_path)
+        finally:
+            os.unlink(temp_path)
+
 
 class ContentAddressingTestCase(TestCase):
     """Verifies SHA-256 hash calculation and de-duplication rules."""
