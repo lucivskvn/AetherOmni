@@ -24,6 +24,7 @@ import threading
 import time
 from typing import Any, cast
 
+import httpx
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
@@ -85,6 +86,14 @@ def _resolve_service_config(service_name: str, default_config: dict[str, Any]) -
         logger.warning("Could not load %s config from GCP (local fallback): %s", service_name, e)
         return default_config, False
     return (real, True) if real else (default_config, False)
+
+
+def _scaling_failure_message(exc: Exception) -> str:
+    # The runtime identity is intentionally read-only (run.viewer); a GCP 403
+    # means scaling must be changed by a deployment operator via gcloud/Pulumi.
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 403:
+        return "The runtime identity cannot modify Cloud Run scaling; use gcloud or Pulumi instead."
+    return "Cloud Run scaling update failed. Please try again later."
 
 
 @method_decorator(never_cache, name="dispatch")
@@ -247,8 +256,8 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
                 ip=get_client_ip(request),
             )
 
-        except Exception:
+        except Exception as exc:
             logger.exception("[Deployment] Cloud Run scaling update failed")
-            messages.error(request, "Cloud Run scaling update failed. Please try again later.")
+            messages.error(request, _scaling_failure_message(exc))
 
         return redirect(view_common.ROUTE_DEPLOYMENT_CONTROLLER)

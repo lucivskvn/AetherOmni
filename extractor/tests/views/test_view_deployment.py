@@ -160,3 +160,17 @@ class DeploymentControllerViewTestCase(TestCase):
         response = self.client.post(reverse("deployment_controller"), {"mode": "invalid-mode"})
         self.assertRedirects(response, reverse("deployment_controller"))
         self.mocks[5].assert_not_called()
+
+    def test_post_scaling_permission_denied_shows_actionable_error(self):
+        import httpx
+        from django.contrib.messages import get_messages
+
+        req = httpx.Request("PUT", "https://korda-worker-123.us-central1.run.app")
+        resp = httpx.Response(403, request=req)
+        self.mocks[5].side_effect = httpx.HTTPStatusError("Forbidden", request=req, response=resp)
+
+        response = self.client.post(reverse("deployment_controller"), {"mode": "hibernate"})
+        self.assertRedirects(response, reverse("deployment_controller"))
+        texts = [str(m) for m in get_messages(response.wsgi_request)]
+        self.assertTrue(any("cannot modify Cloud Run scaling" in t for t in texts))
+        self.assertFalse(any("try again later" in t for t in texts))
