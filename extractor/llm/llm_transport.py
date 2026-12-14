@@ -101,7 +101,7 @@ def get_openrouter_api_key() -> str:
     return os.getenv("OPENROUTER_API_KEY", "").strip()
 
 
-def _call_openrouter(prompt: str, system_instruction: str | None, model_name: str) -> UnifiedResponse:
+def call_openrouter(prompt: str, system_instruction: str | None, model_name: str) -> UnifiedResponse:
     """
     Helper function to dispatch completions requests to OpenRouter over HTTPS.
     """
@@ -354,7 +354,7 @@ def _try_direct_gemini_models(
     return None, last_error
 
 
-def _call_gemini_with_fallback(
+def call_gemini_with_fallback(
     prompt: str,
     system_instruction: str | None,
     final_model: str,
@@ -382,7 +382,7 @@ def _call_gemini_with_fallback(
         )
         try:
             # OpenRouter Free Router dynamically selects the best available free model
-            return _call_openrouter(prompt, system_instruction, MODEL_OPENROUTER_FREE)
+            return call_openrouter(prompt, system_instruction, MODEL_OPENROUTER_FREE)
         except Exception:
             logger.exception("[Gateway CRITICAL] OpenRouter fallback also failed.")
 
@@ -484,7 +484,7 @@ def _try_stream_ai_studio(
                 usage_sink["truncated"] = True
 
 
-def _stream_gemini_direct(model_name: str, prompt: str, system_instruction: str | None, usage_sink: dict | None = None):
+def stream_gemini_direct(model_name: str, prompt: str, system_instruction: str | None, usage_sink: dict | None = None):
     gemini_model = model_name
     if gemini_model.startswith(PREFIX_GOOGLE):
         gemini_model = gemini_model.replace(PREFIX_GOOGLE, "")

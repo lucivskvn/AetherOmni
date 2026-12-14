@@ -202,7 +202,6 @@ class LLMGatewayVertexFallbackTestCase(TestCase):
     ):
         from extractor.llm.llm_stages import execute_generate_content_with_fallback
 
-        # Create a mock File object
         class File:
             def __init__(self, uri, name):
                 self.uri = uri
@@ -214,13 +213,11 @@ class LLMGatewayVertexFallbackTestCase(TestCase):
         mock_ai_studio_client = MagicMock()
         mock_ai_studio_client.models.generate_content.side_effect = Exception("429 RESOURCE_EXHAUSTED")
 
-        # Mock Vertex Client
         mock_vertex_client = MagicMock()
         mock_vertex_response = MagicMock()
         mock_vertex_client.models.generate_content.return_value = mock_vertex_response
         mock_get_vertex_client_for_location.return_value = mock_vertex_client
 
-        # Create a temporary file to load bytes from
         with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as f:
             f.write(b"PDF-1.5 mock data")
             temp_path = f.name

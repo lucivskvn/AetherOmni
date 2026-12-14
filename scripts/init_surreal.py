@@ -254,47 +254,6 @@ def _setup_local_admin(admin_email, admin_password, supabase_url):
         return _create_local_superuser_full(admin_email, admin_password)
 
 
-def _migrate_system_settings():
-    from extractor.models import SystemSettings
-
-    # Migrate stale model name in SurrealDB system_settings
-    try:
-        from extractor.surreal_db import get_or_create_system_settings, save_system_settings
-
-        db_settings = get_or_create_system_settings()
-        if db_settings.get("selected_model") in (
-            "gemini-1.5-flash",
-            "gemini-3.1-flash-lite",
-            "gemini-3.5-flash",
-            "gemini-3.5-flash-lite",
-            "gemini-3.6-flash",
-            "default_llm_model",
-        ):
-            db_settings["selected_model"] = "gemini-2.5-flash"
-            save_system_settings(db_settings)
-            logger.info("System settings migrated: updated SurrealDB model to 'gemini-2.5-flash'")
-    except Exception as me:
-        logger.warning("Failed to migrate SurrealDB settings: %s", me)
-
-    # Migrate stale model name in SQLite SystemSettings
-    try:
-        if SystemSettings.objects.exists():
-            stg = SystemSettings.objects.first()
-            if stg.selected_model in (
-                "gemini-1.5-flash",
-                "google/gemini-1.5-flash",
-                "gemini-3.1-flash-lite",
-                "gemini-3.5-flash",
-                "gemini-3.5-flash-lite",
-                "gemini-3.6-flash",
-            ):
-                stg.selected_model = "gemini-2.5-flash"
-                stg.save()
-                logger.info("System settings migrated: updated SQLite model to 'gemini-2.5-flash'")
-    except Exception as se:
-        logger.warning("Failed to migrate SystemSettings model: %s", se)
-
-
 def init_django_admin() -> None:
     logger.info("Initializing Django administrative superuser...")
     try:
@@ -331,8 +290,10 @@ def init_django_admin() -> None:
                 )
         else:
             logger.info("ADMIN_EMAIL is not configured; skipping local administrator stub creation.")
-        if not getattr(settings, "SURREALDB_OFFLINE", False):
-            _migrate_system_settings()
+        # Persisted-settings drift (stale selected_model, retired credential
+        # fields, CSRF origins) is owned by scripts/normalize_system_settings.py
+        # as a reviewed preflight; llm_routing.resolve_model_name remaps stale
+        # model names at request time, so no boot-time mutation is needed here.
 
     except Exception:
         logger.exception("Failed to initialize Django superuser")

@@ -35,7 +35,6 @@ class ExportGeneratorsTestCase(TestCase):
         manifest = {"documents": []}
         master_content = []
 
-        # Create a mock document
         doc = MagicMock(spec=SourceDocument)
         doc.id = 123
         doc.language = "Arabic"

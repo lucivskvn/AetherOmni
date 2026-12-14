@@ -29,7 +29,6 @@ class DeploymentControllerViewTestCase(TestCase):
         ]
         self.mocks = [p.start() for p in self.patchers]
 
-        # Set default values for mocks
         self.mocks[1].return_value = {"project_id": "test-project-123", "region": "us-central1"}
         self.mocks[2].return_value = {
             "spec": {

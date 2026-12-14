@@ -143,3 +143,80 @@ class AdminLoginTurnstileTests(TestCase):
         response = self.client.get("/admin/login/")
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, "cf-turnstile")
+
+
+class EmailUniquenessTests(TestCase):
+    """Coverage for migration 0024's duplicate-email merge, the LOWER(email)
+    unique index, and the IntegrityError savepoint race fallback (AUD-390/AUD-418)."""
+
+    def _drop_email_unique_index(self):
+        from django.db import connection
+
+        with connection.cursor() as cursor:
+            cursor.execute("DROP INDEX IF EXISTS auth_user_email_lower_uniq")
+
+    def test_get_or_create_binds_duplicate_emails_to_lowest_pk(self):
+        from extractor.auth import _get_or_create_django_user
+
+        self._drop_email_unique_index()
+        canonical = User.objects.create_user(username="canonical", email="Person@Example.com", password="x")
+        User.objects.create_user(username="dup", email="person@example.com", password="x")
+
+        with self.assertLogs("extractor.auth", level="WARNING") as logs:
+            user, created = _get_or_create_django_user("person@example.com", "newuser")
+
+        self.assertFalse(created)
+        self.assertEqual(user.pk, canonical.pk)
+        self.assertTrue(any("Multiple Django users share email" in line for line in logs.output))
+
+    def test_get_or_create_recovers_from_concurrent_insert_race(self):
+        from contextlib import nullcontext
+
+        from django.db import IntegrityError
+
+        from extractor.auth import _get_or_create_django_user
+
+        def racing_create(**kwargs):
+            # Simulate a concurrent first-login winning the LOWER(email)
+            # unique-index insert between our lookup and our create. The rival
+            # row must survive the savepoint rollback a real IntegrityError
+            # triggers, so the inner atomic is neutralized for this test —
+            # in production the rival commits on a different transaction.
+            User.objects.bulk_create(
+                [User(username=f"rival_{kwargs['username'][:40]}", email=kwargs["email"], is_active=True)]
+            )
+            raise IntegrityError('duplicate key value violates unique constraint "auth_user_email_lower_uniq"')
+
+        with (
+            patch("extractor.auth.transaction.atomic", side_effect=lambda *a, **k: nullcontext()),
+            patch.object(User.objects, "create", side_effect=racing_create),
+        ):
+            user, created = _get_or_create_django_user("race@example.com", "raceuser")
+
+        self.assertFalse(created)
+        self.assertEqual(user.email, "race@example.com")
+        self.assertEqual(User.objects.filter(email__iexact="race@example.com").count(), 1)
+
+    def test_dedupe_user_emails_merges_duplicates_onto_lowest_pk(self):
+        import importlib
+
+        from django.apps import apps
+        from django.contrib.auth.models import Group
+
+        from extractor.models import SourceDocument
+
+        migration = importlib.import_module("extractor.migrations.0024_user_email_unique")
+        self._drop_email_unique_index()
+
+        canonical = User.objects.create_user(username="canonical", email="Merge@Example.com", password="x")
+        dup = User.objects.create_user(username="dup", email="merge@example.com", password="x")
+        group = Group.objects.create(name="editors")
+        dup.groups.add(group)
+        doc = SourceDocument.objects.create(uploaded_by=dup, original_filename="owned.txt", file_hash="dedupe-hash-1")
+
+        migration.dedupe_user_emails(apps, None)
+
+        self.assertFalse(User.objects.filter(pk=dup.pk).exists())
+        doc.refresh_from_db()
+        self.assertEqual(doc.uploaded_by_id, canonical.pk)
+        self.assertIn(group, canonical.groups.all())

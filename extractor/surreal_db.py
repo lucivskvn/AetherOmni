@@ -497,9 +497,10 @@ def _connection_is_open(db: _SurrealConnection) -> bool:
     if socket is None:
         return False
     try:
-        # Semi-private import; the websockets<17 ceiling in pyproject.toml
-        # exists for this symbol — re-verify before relaxing the pin.
-        from websockets.protocol import State
+        # Public top-level export (websockets.__all__); the liveness probe
+        # compares socket.state against State.OPEN and treats non-State
+        # values from test doubles as live.
+        from websockets import State
     except Exception:
         return True
     state = getattr(socket, "state", None)

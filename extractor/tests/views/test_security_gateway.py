@@ -20,10 +20,8 @@ class SecurityGatewayAndAuthTestCase(TestCase):
         self.user_email = "scholar.test@example.com"
         self.username = "scholar.test"
 
-        # Create standard test user
         self.user = User.objects.create_user(username=self.username, email=self.user_email, password=self.password)
 
-        # Create a document for view endpoints testing
         self.doc = SourceDocument.objects.create(
             original_filename="security_gate.pdf",
             file_hash="security-hash-123",
@@ -89,7 +87,6 @@ class SecurityGatewayAndAuthTestCase(TestCase):
         from extractor.auth import SupabaseAuthBackend
         from extractor.tests.http_fixtures import json_response
 
-        # Mock GoTrue login response JSON
         mock_request.return_value = json_response(
             {
                 "user": {"id": "supabase-uuid-456", "email": "supabase.test@example.com"},
@@ -210,7 +207,6 @@ class SecurityGatewayAndAuthTestCase(TestCase):
 
     def test_standard_user_isolation_on_document_views(self):
         """Verify that standard (non-staff) users are denied access to other users' documents or system documents they didn't upload."""
-        # Create another user and their document
         other_user = User.objects.create_user(username="otheruser", password="password123")
         other_doc = SourceDocument.objects.create(
             original_filename="other.pdf",

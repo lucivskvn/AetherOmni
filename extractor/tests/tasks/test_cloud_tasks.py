@@ -63,7 +63,6 @@ class CloudTasksTestCase(TestCase):
         mock_client = MagicMock()
         mock_client_class.return_value = mock_client
 
-        # Mock project ID to return dummy
         with self.settings(
             DEBUG=False,
             APP_URL="https://my-app.run.app",

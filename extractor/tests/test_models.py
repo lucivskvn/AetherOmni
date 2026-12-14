@@ -157,7 +157,6 @@ class GdrpReferenceCountingTestCase(TestCase):
 
     @patch("extractor.surreal_db.delete_chunks")
     def test_gdpr_file_deletion_reference_counting(self, mock_delete_chunks):
-        # Create test user & login
         self.password = "T00rP@ssw0rd!"
         self.username = "gdpr.test"
         self.user = User.objects.create_user(username=self.username, password=self.password)
@@ -165,7 +164,6 @@ class GdrpReferenceCountingTestCase(TestCase):
 
         file_hash = "gdpr-sample-hash-abc"
 
-        # Mock a file storage backend for test case
         # First, upload Doc 1
         doc1 = SourceDocument.objects.create(
             original_filename="doc1.pdf",

@@ -154,7 +154,7 @@ def resolve_model_name(model_name: str | None) -> str:
     return model_name
 
 
-def _determine_api_routing(model_name: str, is_vision: bool, openrouter_api_key: str) -> tuple[str, bool]:
+def determine_api_routing(model_name: str, is_vision: bool, openrouter_api_key: str) -> tuple[str, bool]:
     final_model = model_name
     use_openrouter = False
 

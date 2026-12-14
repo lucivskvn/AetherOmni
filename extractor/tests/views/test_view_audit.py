@@ -9,11 +9,9 @@ class AuditLogTestCase(TestCase):
     """Verifies that system audit logs are cleanly queried, filtered, and rendered safely."""
 
     def setUp(self):
-        # Create users
         self.normal_user = User.objects.create_user(username="normaluser", password="password123")
         self.staff_user = User.objects.create_user(username="staffuser", password="password123", is_staff=True)
 
-        # Create documents
         self.doc1 = SourceDocument.objects.create(
             original_filename="doc1.pdf",
             file_hash="hash1",
@@ -27,7 +25,6 @@ class AuditLogTestCase(TestCase):
             status="COMPLETED",
         )
 
-        # Create audit logs
         self.log_normal = AuditLog.objects.create(
             user=self.normal_user,
             action=AuditAction.UPLOAD,

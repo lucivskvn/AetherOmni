@@ -101,7 +101,7 @@ def generate_llm_content_unified(
     model_name = _routing.resolve_model_name(model_name)
     openrouter_api_key = _transport.get_openrouter_api_key()
 
-    final_model, use_openrouter = _routing._determine_api_routing(model_name, bool(files), openrouter_api_key)
+    final_model, use_openrouter = _routing.determine_api_routing(model_name, bool(files), openrouter_api_key)
 
     if use_openrouter:
         if not openrouter_api_key:
@@ -111,7 +111,7 @@ def generate_llm_content_unified(
             return generate_llm_content_unified(prompt, system_instruction, _transport.MODEL_GEMINI_FLASH, files)
 
         try:
-            return _transport._call_openrouter(prompt, system_instruction, final_model)
+            return _transport.call_openrouter(prompt, system_instruction, final_model)
         except Exception as or_err:
             logger.warning(
                 f"[Gateway] OpenRouter request failed for model {final_model}: {or_err}. "
@@ -119,7 +119,7 @@ def generate_llm_content_unified(
             )
             return generate_llm_content_unified(prompt, system_instruction, _transport.MODEL_GEMINI_FLASH, files)
     else:
-        return _transport._call_gemini_with_fallback(prompt, system_instruction, final_model, files, openrouter_api_key)
+        return _transport.call_gemini_with_fallback(prompt, system_instruction, final_model, files, openrouter_api_key)
 
 
 def _record_stream_usage_spend(model_name: str, usage: Any) -> None:
@@ -161,7 +161,7 @@ def generate_llm_stream_unified(
 
     model_name = _routing.resolve_model_name(model_name)
     openrouter_api_key = _transport.get_openrouter_api_key()
-    final_model, use_openrouter = _routing._determine_api_routing(model_name, False, openrouter_api_key)
+    final_model, use_openrouter = _routing.determine_api_routing(model_name, False, openrouter_api_key)
 
     if not use_openrouter:
         streamed = False
@@ -169,7 +169,7 @@ def generate_llm_stream_unified(
         gemini_model = final_model
         if gemini_model.startswith(_transport.PREFIX_GOOGLE):
             gemini_model = gemini_model.replace(_transport.PREFIX_GOOGLE, "")
-        for chunk in _transport._stream_gemini_direct(final_model, prompt, system_instruction, usage_sink):
+        for chunk in _transport.stream_gemini_direct(final_model, prompt, system_instruction, usage_sink):
             yield chunk
             streamed = True
         if streamed:
@@ -219,7 +219,7 @@ from extractor.llm.llm_response_parsing import (  # noqa: F401
 )
 from extractor.llm.llm_routing import (  # noqa: F401
     KNOWN_GEMINI_MODELS,
-    _determine_api_routing,
+    determine_api_routing,
     get_cheapest_regional_gemini_model,
     resolve_model_name,
 )
@@ -243,18 +243,17 @@ from extractor.llm.llm_transport import (  # noqa: F401
     StreamTruncatedError,
     UnifiedResponse,
     _call_direct_gemini,
-    _call_gemini_with_fallback,
-    _call_openrouter,
     _capture_stream_usage,
     _PartialStreamYielded,
     _RegionStreamFailed,
-    _stream_gemini_direct,
     _stream_vertex_region,
     _try_ai_studio_fallback,
     _try_direct_gemini_models,
     _try_stream_ai_studio,
     _try_stream_vertex_fallback_chain,
     _try_vertex_fallback_chain,
+    call_gemini_with_fallback,
+    call_openrouter,
     execute_embed_content_with_fallback,
     execute_with_backoff,
     extract_retry_delay,
@@ -264,6 +263,7 @@ from extractor.llm.llm_transport import (  # noqa: F401
     is_cascadable_error,
     is_quota_cap_error,
     is_rate_limit_error,
+    stream_gemini_direct,
     vertex_region_fallback_chain,
 )
 

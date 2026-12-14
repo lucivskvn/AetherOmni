@@ -100,12 +100,10 @@ class UserIsolationDashboardAndRAGTestCase(TestCase):
         mock_query_resp.embeddings = [mock_emb_val]
         mock_execute.return_value = mock_query_resp
 
-        # Mock SurrealDB chunk search
         mock_search_chunks.return_value = [
             {"doc_uuid": str(self.doc_a.uuid), "content": "sacred-content-a: User A text", "chunk_index": 0}
         ]
 
-        # Mock RAG answer generator
         mock_unified_resp = MagicMock()
         mock_unified_resp.text = "Answer generated using user A context only."
         mock_generate.return_value = mock_unified_resp

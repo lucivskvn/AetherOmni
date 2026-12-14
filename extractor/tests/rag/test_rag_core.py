@@ -12,7 +12,6 @@ class SurrealDBSearchTestCase(TestCase):
     @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")
     @patch("extractor.surreal_db.search_chunks_hnsw")
     def test_surreal_hnsw_search(self, mock_search_chunks, mock_execute, mock_generate):
-        # Create a mock source document
         doc = SourceDocument.objects.create(
             original_filename="test_doc.pdf",
             file_hash="mock-hash-123",
@@ -24,21 +23,18 @@ class SurrealDBSearchTestCase(TestCase):
 
         query_emb = [1.0, 0.0] * 384
 
-        # Mock the SurrealDB search response
         mock_search_chunks.return_value = [
             {"doc_uuid": str(doc.uuid), "content": "Content of chunk 1", "chunk_index": 1},
             {"doc_uuid": str(doc.uuid), "content": "Content of chunk 2", "chunk_index": 2},
             {"doc_uuid": str(doc.uuid), "content": "Content of chunk 3", "chunk_index": 3},
         ]
 
-        # Mock the Gemini API embedding call response
         mock_emb_val = MagicMock()
         mock_emb_val.values = query_emb
         mock_query_resp = MagicMock()
         mock_query_resp.embeddings = [mock_emb_val]
         mock_execute.return_value = mock_query_resp
 
-        # Mock the Unified LLM gateway call response
         mock_unified_resp = MagicMock()
         mock_unified_resp.text = "Mock RAG Answer based on grounded sources."
         mock_generate.return_value = mock_unified_resp

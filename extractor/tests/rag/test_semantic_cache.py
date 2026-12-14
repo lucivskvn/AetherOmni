@@ -12,7 +12,6 @@ class SemanticCacheTestCase(TestCase):
     """
 
     def setUp(self):
-        # Create dummy document
         self.doc = SourceDocument.objects.create(
             original_filename="test_doc.txt",
             file_hash="dummy-hash-999",
@@ -38,7 +37,6 @@ class SemanticCacheTestCase(TestCase):
         mock_query_resp.embeddings = [mock_emb_val]
         mock_execute.return_value = mock_query_resp
 
-        # Mock RAG chunks search response
         mock_search_chunks.return_value = [
             {
                 "id": "chunks:123",
@@ -49,12 +47,10 @@ class SemanticCacheTestCase(TestCase):
             }
         ]
 
-        # Mock unified generator output
         mock_unified_resp = MagicMock()
         mock_unified_resp.text = "Answer about Abbasid Caliphate."
         mock_unified.return_value = mock_unified_resp
 
-        # Mock cache misses
         mock_kv_get.return_value = None
         mock_search_rag.return_value = []
 

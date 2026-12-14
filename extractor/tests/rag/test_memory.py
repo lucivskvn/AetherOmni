@@ -58,7 +58,7 @@ class MultiModelMemoryCachingTestCase(TestCase):
             )
         )
 
-    @patch("extractor.llm.llm_transport._call_openrouter")
+    @patch("extractor.llm.llm_transport.call_openrouter")
     @patch("extractor.llm.llm_transport._call_direct_gemini")
     @patch("os.getenv")
     def test_cross_provider_429_failover(self, mock_getenv, mock_direct_gemini, mock_openrouter):
@@ -101,14 +101,12 @@ class MultiModelMemoryCachingTestCase(TestCase):
             original_filename="sample_rag.txt", file_hash="mock-rag-hash", title="Islamic History", status="COMPLETED"
         )
 
-        # Mock embeddings output
         mock_emb_val = MagicMock()
         mock_emb_val.values = [0.1] * 768
         mock_query_resp = MagicMock()
         mock_query_resp.embeddings = [mock_emb_val]
         mock_execute.return_value = mock_query_resp
 
-        # Mock RAG chunks search response
         mock_search_chunks.return_value = [
             {
                 "id": "chunks:123",
@@ -119,7 +117,6 @@ class MultiModelMemoryCachingTestCase(TestCase):
             }
         ]
 
-        # Mock unified generator output
         mock_unified_resp = MagicMock()
         mock_unified_resp.text = "Calculated history answer."
         mock_unified.return_value = mock_unified_resp

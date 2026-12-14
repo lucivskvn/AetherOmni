@@ -1019,7 +1019,7 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.16.4" },
     { name = "sentry-sdk", specifier = ">=3.0.2,<4" },
     { name = "surrealdb", specifier = ">=2.0.0,<3.0.0" },
-    { name = "websockets", specifier = ">=16,<17" },
+    { name = "websockets", specifier = ">=16" },
     { name = "whitenoise", specifier = ">=6.12.0" },
     { name = "yamllint", marker = "extra == 'dev'", specifier = ">=1.38.0" },
 ]

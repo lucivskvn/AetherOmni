@@ -209,7 +209,6 @@ class LocalParsersTestCase(TestCase):
     """Verifies that offline CSV, Excel, JSON, TXT, and digital PDF local parsers function with $0 API cost."""
 
     def test_csv_parser_success(self):
-        # Create a temp CSV file
         with tempfile.NamedTemporaryFile(mode="w+", delete=False, suffix=".csv", encoding="utf-8") as f:
             f.write("Name,Language,Cost\nBook 1,Arabic,0.02\nBook 2,English,0.05")
             temp_path = f.name
@@ -223,7 +222,6 @@ class LocalParsersTestCase(TestCase):
             os.unlink(temp_path)
 
     def test_txt_parser_success(self):
-        # Create a temp TXT file
         with tempfile.NamedTemporaryFile(mode="w+", delete=False, suffix=".txt", encoding="utf-8") as f:
             f.write("Islamic Knowledge Extract\nPage 1 Content")
             temp_path = f.name
@@ -365,7 +363,6 @@ class ContentAddressingTestCase(TestCase):
     """Verifies SHA-256 hash calculation and de-duplication rules."""
 
     def test_sha256_calculator(self):
-        # Create a temporary file
         content_bytes = b"Sample booklet bytes for hashing"
         with tempfile.NamedTemporaryFile(mode="wb+", delete=False) as f:
             f.write(content_bytes)

@@ -8,11 +8,11 @@ from extractor.llm.llm_gateway import (
     BudgetExceededException,
     GeminiProcessingError,
     UnifiedResponse,
-    _call_openrouter,
     _estimate_embedding_tokens,
     calculate_embedding_cost,
     calculate_gemini_cost,
     calculate_openrouter_cost,
+    call_openrouter,
     enforce_monthly_budget,
     execute_embed_content_with_fallback,
     execute_with_backoff,
@@ -302,7 +302,7 @@ class LLMGatewayTestCase(TestCase):
 
     @patch("extractor.http_utils.request")
     @patch("extractor.llm.llm_transport.get_openrouter_api_key", return_value="test-key-123")
-    def test_call_openrouter_uses_shared_http_boundary(self, mock_key, mock_request):
+    def testcall_openrouter_uses_shared_http_boundary(self, mock_key, mock_request):
         """OpenRouter calls route through the shared http_utils boundary, which
         enforces TLS verification and raises on non-2xx responses."""
         mock_response = MagicMock()
@@ -312,7 +312,7 @@ class LLMGatewayTestCase(TestCase):
         }
         mock_request.return_value = mock_response
 
-        res = _call_openrouter("Hello prompt", "System instruction", "openrouter/free")
+        res = call_openrouter("Hello prompt", "System instruction", "openrouter/free")
 
         mock_request.assert_called_once()
         args, kwargs = mock_request.call_args
@@ -326,13 +326,13 @@ class LLMGatewayTestCase(TestCase):
 
     @patch("extractor.http_utils.request", side_effect=Exception("Connection reset"))
     @patch("extractor.llm.llm_transport.get_openrouter_api_key", return_value="test-key-123")
-    def test_call_openrouter_handles_exception(self, mock_key, mock_request):
+    def testcall_openrouter_handles_exception(self, mock_key, mock_request):
         with self.assertRaises(GeminiProcessingError):
-            _call_openrouter("Hello prompt", None, "openrouter/free")
+            call_openrouter("Hello prompt", None, "openrouter/free")
 
     @patch("extractor.models.MonthlySpendLog.add_cost")
-    @patch("extractor.llm.llm_transport._stream_gemini_direct")
-    @patch("extractor.llm.llm_routing._determine_api_routing", return_value=("gemini-2.5-flash", False))
+    @patch("extractor.llm.llm_transport.stream_gemini_direct")
+    @patch("extractor.llm.llm_routing.determine_api_routing", return_value=("gemini-2.5-flash", False))
     @patch("extractor.llm.llm_routing.resolve_model_name", return_value="gemini-2.5-flash")
     @patch("extractor.llm.llm_transport.get_openrouter_api_key", return_value="")
     def test_stream_unified_records_provider_usage_spend(
@@ -364,8 +364,8 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(kwargs.get("output_tokens"), 300)
 
     @patch("extractor.models.MonthlySpendLog.add_cost")
-    @patch("extractor.llm.llm_transport._stream_gemini_direct")
-    @patch("extractor.llm.llm_routing._determine_api_routing", return_value=("gemini-2.5-flash", False))
+    @patch("extractor.llm.llm_transport.stream_gemini_direct")
+    @patch("extractor.llm.llm_routing.determine_api_routing", return_value=("gemini-2.5-flash", False))
     @patch("extractor.llm.llm_routing.resolve_model_name", return_value="gemini-2.5-flash")
     @patch("extractor.llm.llm_transport.get_openrouter_api_key", return_value="")
     def test_stream_unified_skips_spend_when_no_usage_metadata(
@@ -416,7 +416,7 @@ class LLMGatewayTestCase(TestCase):
     def test_stream_direct_aborts_fallback_after_partial_vertex_yield(self, mock_vertex, mock_studio):
         """If the Vertex chain already yielded chunks then failed, AI Studio must
         not restart the response and duplicate content for the client."""
-        from extractor.llm.llm_gateway import _stream_gemini_direct
+        from extractor.llm.llm_gateway import stream_gemini_direct
 
         def partial_then_fail(*_a, **_k):
             yield "partial "
@@ -425,7 +425,7 @@ class LLMGatewayTestCase(TestCase):
         mock_vertex.side_effect = partial_then_fail
         mock_studio.return_value = iter(["full response"])
 
-        chunks = list(_stream_gemini_direct("gemini-2.5-flash", "p", None, None))
+        chunks = list(stream_gemini_direct("gemini-2.5-flash", "p", None, None))
 
         self.assertEqual(chunks, ["partial "])
         mock_studio.assert_not_called()

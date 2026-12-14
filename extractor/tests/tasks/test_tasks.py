@@ -18,7 +18,6 @@ class ReembeddingTestCase(TestCase):
     @patch("extractor.tasks.tasks_core.generate_surreal_embeddings")
     @patch("extractor.surreal_db.recreate_chunks")
     def test_reembed_edited_document_task(self, mock_recreate, mock_embeddings, mock_log_audit):
-        # Create a document in COMPLETED state
         doc = SourceDocument.objects.create(
             original_filename="sample.txt",
             file_hash="sample-hash",
@@ -34,7 +33,6 @@ class ReembeddingTestCase(TestCase):
         )
         doc.save()
 
-        # Mock the embedding generator to return one synthetic embedding
         mock_embeddings.return_value = [[0.1] * 768]
 
         # Trigger re-embedding task directly
@@ -263,7 +261,6 @@ class ResilienceAndSafetyTestCase(TestCase):
 
         from extractor.tasks.tasks_maintenance import reap_stale_tasks
 
-        # Set base time to 2026-06-19 12:00:00 UTC
         base_time = datetime(2026, 6, 19, 12, 0, 0, tzinfo=UTC)
         mock_now.return_value = base_time
 

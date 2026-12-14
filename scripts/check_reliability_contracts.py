@@ -492,9 +492,13 @@ def _view_authz_violation(node: ast.AST, public_view_names: frozenset[str]) -> s
             and "LoginRequiredMixin" not in base_names
         ):
             return f"View {node.name} must inherit LoginRequiredMixin or be deliberately allowlisted as public."
-    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.endswith("_view"):
-        if node.name not in public_view_names and not _uses_login_required(node):
-            return f"Function-based view {node.name} must use @login_required or be deliberately allowlisted as public."
+    elif (
+        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name.endswith("_view")
+        and node.name not in public_view_names
+        and not _uses_login_required(node)
+    ):
+        return f"Function-based view {node.name} must use @login_required or be deliberately allowlisted as public."
     return None
 
 
