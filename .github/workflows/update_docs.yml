@@ -125,7 +125,7 @@ jobs:
       - name: Run documentation updater
         run: python scripts/update_docs.py --ci
 
-      # ── Check and commit ───────────────────────────────────────────────────
+      # ── Check for changes (read-only; this workflow never commits) ─────────
       - name: Check for changes
         id: diff
         run: |
