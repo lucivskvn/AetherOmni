@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 
 MAX_JSON_NESTING_DEPTH = 64
+MAX_JSON_BODY_BYTES = 1024 * 1024
 
 _QUOTE = 0x22
 _BACKSLASH = 0x5C

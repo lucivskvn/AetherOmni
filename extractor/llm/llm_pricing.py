@@ -48,7 +48,7 @@ OPENROUTER_REFERER = "https://korda.app"
 
 
 def get_cached_realtime_pricing(cache) -> dict[str, dict[str, Decimal]] | None:
-    """Helper to check SurrealDB or Django cache for realtime pricing."""
+    """Return realtime pricing from SurrealDB or the Django cache."""
     cached_pricing = None
     try:
         cached_pricing = surreal_db.kv_cache_get("realtime_model_pricing")
@@ -84,7 +84,7 @@ def get_cached_realtime_pricing(cache) -> dict[str, dict[str, Decimal]] | None:
 
 
 def _parse_openrouter_pricing_response(data: dict) -> dict[str, dict[str, str]]:
-    """Helper to extract model prompt and completion rates from OpenRouter API payload."""
+    """Extract model prompt and completion rates from an OpenRouter API payload."""
     pricing_map = {}
     for m in data.get("data", []):
         m_id = m.get("id", "").lower().strip()
@@ -206,7 +206,7 @@ def resolve_realtime_pricing(model_name: str) -> tuple[Decimal, Decimal] | None:
     return None
 
 
-def _soft_match_pricing(model_name: str, pricing_map: dict) -> tuple[Decimal, Decimal] | None:
+def _soft_match_pricing(model_name: str, pricing_map: dict[str, dict[str, Decimal]]) -> tuple[Decimal, Decimal] | None:
     """Resolve pricing by fuzzy model-name match.
 
     Prefers the candidate whose model tail is closest in length to the
@@ -218,7 +218,7 @@ def _soft_match_pricing(model_name: str, pricing_map: dict) -> tuple[Decimal, De
     map entry "google/gemini-2.5-flash-001").
     """
     request_is_free = "free" in model_name
-    best_match: tuple[int, dict] | None = None
+    best_match: tuple[int, dict[str, Decimal]] | None = None
     for m_id, pricing in pricing_map.items():
         tail = m_id.split("/")[-1]
         if not (model_name in tail or tail in model_name or model_name in m_id or m_id in model_name):

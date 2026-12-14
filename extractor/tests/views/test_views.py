@@ -141,7 +141,7 @@ class ViewsTestCase(TestCase):
             self.assertEqual(self.doc.publication_year, "2025")
             self.assertEqual(self.doc.license_type, "MIT")
             self.assertEqual(self.doc.doi, "10.1017/cup.2025")
-            mock_enqueue.assert_called_once_with("reembed_document", {"document_id": self.doc.id})
+            mock_enqueue.assert_called_once_with("reembed_document", {"document_id": self.doc.id}, countdown=0)
 
     def test_document_delete_view_post_success(self):
         doc_to_delete = SourceDocument.objects.create(
@@ -314,7 +314,7 @@ class ViewsTestCase(TestCase):
             new_doc = SourceDocument.objects.filter(file_hash="mock-hash-fresh-upload").first()
             self.assertIsNotNone(new_doc)
             self.assertEqual(new_doc.status, "PENDING")
-            mock_enqueue.assert_called_once_with("process_document", {"document_id": new_doc.id})
+            mock_enqueue.assert_called_once_with("process_document", {"document_id": new_doc.id}, countdown=0)
 
     @patch("extractor.views.view_common.consume_distributed_rate_limit_slot")
     @patch("extractor.views.view_common.is_budget_exceeded", return_value=True)
@@ -358,7 +358,7 @@ class ViewsTestCase(TestCase):
 
         # A private completed corpus must never be reused by a different tenant.
         mock_clone_chunks.assert_not_called()
-        mock_enqueue.assert_called_once_with("process_document", {"document_id": copy_doc.id})
+        mock_enqueue.assert_called_once_with("process_document", {"document_id": copy_doc.id}, countdown=0)
 
 
 class DatetimeUtilityTestCase(TestCase):

@@ -29,7 +29,7 @@ import json
 import logging
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import NamedTuple, cast
+from typing import Any, NamedTuple, cast
 
 from extractor.documents.document_record import AuditLogRecord, DocumentRecord
 from extractor.surreal.surreal_offline_store import is_offline
@@ -245,7 +245,7 @@ def insert_audit_log_row(
     *,
     user_id: str,
     doc_uuid: str | None = None,
-    metadata: dict | None = None,
+    metadata: dict[str, Any] | None = None,
     ip_address: str = "",
 ) -> None:
     """Write an audit log entry to SurrealDB."""

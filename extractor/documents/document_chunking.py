@@ -34,7 +34,7 @@ from extractor.documents.document_record import ChunkRecord
 def _ingest_paragraph_into_chunks(
     p: str, max_chunk_size: int, current_chunk: list[str], current_size: int, chunks: list[str]
 ) -> tuple[list[str], int]:
-    """Helper to append a paragraph to the active chunk or split long paragraphs."""
+    """Append a paragraph to the active chunk or split long paragraphs."""
     p_len = len(p)
     if current_size + p_len <= max_chunk_size:
         current_chunk.append(p)

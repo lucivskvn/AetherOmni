@@ -149,7 +149,7 @@ class SecurityGatewayAndAuthTestCase(TestCase):
         from extractor.tests.http_fixtures import json_response
 
         # User 1 is already in DB (username='scholar.test', email='scholar.test@example.com')
-        # Let's try to authenticate 'scholar.test@different-domain.com'
+        # Authenticate 'scholar.test@different-domain.com' (different domain than the stored user)
         mock_request.return_value = json_response(
             {
                 "user": {"id": "supabase-uuid-999", "email": "scholar.test@different-domain.com"},

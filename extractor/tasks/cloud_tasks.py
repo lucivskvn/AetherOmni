@@ -136,10 +136,7 @@ def enqueue_document_task(
         payload: TaskPayload = {"document_id": doc_id} if doc_id is not None else {}
     else:
         payload = {"document_uuid": str(surreal_uuid)}
-    if countdown:
-        enqueue(task_name, payload, countdown=countdown)
-    else:
-        enqueue(task_name, payload)
+    enqueue(task_name, payload, countdown=countdown)
 
 
 def _enqueue_local(task_name: str, payload: TaskPayload) -> None:
@@ -344,7 +341,6 @@ def abort_inflight_document(
     owner_id: str | None = None,
 ) -> None:
     """Cancel queued work for an in-flight document and broadcast FAILED."""
-    from extractor import surreal_db
     from extractor.models import DocumentStatus
     from extractor.utils import broadcast_status_change
 

@@ -27,6 +27,7 @@ import logging
 import uuid
 from typing import Any
 
+from extractor.documents.document_record import DocumentRecord
 from extractor.task_state import PENDING_OP_REEMBED, PENDING_OPERATION, REEMBED_DOCUMENT_TASK
 
 logger = logging.getLogger(__name__)
@@ -36,7 +37,7 @@ def _regen_marker_key(doc_uuid_str: str) -> str:
     return f"regen_enqueued:{doc_uuid_str}"
 
 
-def _regenerate_chunks_for_doc(doc: dict, doc_uuid_str: str, surreal_db) -> None:
+def _regenerate_chunks_for_doc(doc: DocumentRecord, doc_uuid_str: str, surreal_db: Any) -> None:
     """Queue chunk+embedding regeneration for a COMPLETED document missing chunks.
 
     Regeneration runs through the re-embed task (Cloud Task in production,

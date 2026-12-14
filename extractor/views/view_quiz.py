@@ -45,7 +45,7 @@ def _apply_markdown_download_headers(resp: HttpResponse, filename: str) -> HttpR
     return resp
 
 
-def _load_quiz_crystals(actor_id: str, body: dict) -> list[CrystalRecord]:
+def _load_quiz_crystals(actor_id: str, body: dict[str, Any]) -> list[CrystalRecord]:
     """Return verified, anchor-grounded crystals for quiz generation.
 
     Client-supplied ad-hoc crystals are intentionally not accepted: quiz items
@@ -65,7 +65,7 @@ def _load_quiz_crystals(actor_id: str, body: dict) -> list[CrystalRecord]:
     return crystals[:20]
 
 
-def _no_verified_crystals_response(body: dict) -> JsonResponse:
+def _no_verified_crystals_response(body: dict[str, Any]) -> JsonResponse:
     raw_cids = body.get("crystal_ids")
     if isinstance(raw_cids, list) and raw_cids:
         return JsonResponse({"error": "No matching verified crystals selected."}, status=400)
@@ -324,7 +324,7 @@ class QuizExportMarkdownView(LoginRequiredMixin, View):
         return _apply_markdown_download_headers(resp, "korda_exam_pack.md")
 
 
-def _parse_crystal_synth_payload(body: dict) -> tuple[dict | None, JsonResponse | None]:
+def _parse_crystal_synth_payload(body: dict[str, Any]) -> tuple[dict[str, Any] | None, JsonResponse | None]:
     title = str(body.get("title") or "").strip()[:200]
     summary = str(body.get("summary") or "").strip()[:5000]
     doc_slug = str(body.get("doc_slug") or "general").strip()[:120] or "general"

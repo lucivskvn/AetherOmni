@@ -95,8 +95,8 @@ def get_unbounded_doc_aggregates(request) -> DocumentAggregatesRecord:
 
 def _get_dashboard_stats(request: HttpRequest, document_limit: int | None = None) -> DashboardStats:
     """
-    Helper to calculate and format dashboard statistics, avoiding duplicate logic
-    between DashboardView and DocumentStatusAPIView.
+    Calculate and format dashboard statistics shared by DashboardView and
+    DocumentStatusAPIView.
     """
     from extractor.models import DocumentStatus
 

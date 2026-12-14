@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import zipfile
+from collections.abc import Iterable
 from typing import IO, Any, NamedTuple, cast
 
 logger = logging.getLogger(__name__)
@@ -209,13 +210,13 @@ def calculate_filepath_sha256(file_path: str) -> str:
         return calculate_file_sha256(f)
 
 
-def _emit_csv_table(reader: Any, headers: list[str], markdown_lines: list[str], state: dict[str, int]) -> None:
+def _emit_csv_table(reader: Any, headers: list[str], markdown_lines: list[str], byte_count: list[int]) -> None:
     """Stream CSV rows into markdown_lines, enforcing the rendered-output budget."""
 
     def _emit_row(cells: list[str]) -> None:
         line = "| " + " | ".join(cells) + " |"
-        state["bytes"] += len(line.encode("utf-8")) + 1
-        if state["bytes"] > _LOCAL_MAX_MARKDOWN_BYTES:
+        byte_count[0] += len(line.encode("utf-8")) + 1
+        if byte_count[0] > _LOCAL_MAX_MARKDOWN_BYTES:
             raise ValueError("CSV document exceeds the rendered output limit.")
         markdown_lines.append(line)
 
@@ -249,7 +250,7 @@ def convert_csv_local_to_markdown(file_path: str) -> str:
                     headers = next(reader)
                 except StopIteration:
                     return "*Empty CSV Document*"
-                _emit_csv_table(reader, headers, markdown_lines, {"bytes": 0})
+                _emit_csv_table(reader, headers, markdown_lines, [0])
             return "\n".join(markdown_lines)
         except UnicodeDecodeError as exc:
             last_error = exc
@@ -402,7 +403,8 @@ def _format_markdown_table_sheet(
 
 # Optional local parsers (openpyxl, PyMuPDF, pypdf) ship as the `parsers`
 # extra in pyproject.toml; when absent these helpers return None/("", 0) and
-# the pipeline falls back to hosted extraction.
+# the pipeline falls back to hosted extraction. Excel parsers return None on
+# failure and "" for a valid workbook with no cell content.
 def _parse_excel_openpyxl(file_path: str) -> str | None:
     """Extracts tables from workbook using openpyxl."""
     try:
@@ -426,7 +428,7 @@ def _parse_excel_openpyxl(file_path: str) -> str | None:
                 formatted = _format_markdown_table_sheet(sheet_name, rows, rendered_bytes)
                 if formatted:
                     sheets_md.append(formatted)
-            return "\n\n".join(sheets_md) if sheets_md else None
+            return "\n\n".join(sheets_md)
         finally:
             wb.close()
     except ValueError:
@@ -466,7 +468,7 @@ def _extract_zipxml_cell_value(c_el: Any, shared_strings: list[str]) -> str:
 def _extract_sheet_rows_from_xml(
     sheet_tree, shared_strings: list[str], parsed_rows: list[int], content_bytes: list[int]
 ) -> list[list[str]]:
-    """Helper to extract non-empty rows from an Excel worksheet XML tree."""
+    """Extract non-empty rows from an Excel worksheet XML tree."""
     rows: list[list[str]] = []
     for row_el in sheet_tree.findall(".//{*}row"):
         row_cells = _bounded_excel_row(
@@ -529,7 +531,7 @@ def _parse_excel_zipxml(file_path: str) -> str | None:
             _validate_xlsx_archive(zf)
             shared_strings = _load_zipxml_shared_strings(zf)
             sheets_md = _parse_zipxml_sheets(zf, shared_strings)
-            return "\n\n".join(sheets_md) if sheets_md else None
+            return "\n\n".join(sheets_md)
     except ValueError:
         # Parser budget violations must fail loudly, not degrade to a
         # placeholder document — mirrors the openpyxl path above.
@@ -543,16 +545,22 @@ def convert_excel_local_to_markdown(file_path: str) -> str:
     """
     Convert an Excel workbook (.xlsx, .xls) to Markdown tables via openpyxl,
     falling back to a pure-XML parser.
+
+    Returns an empty-workbook marker when a parser succeeds but finds no
+    cell content; raises ValueError when every parser fails so a corrupt
+    upload surfaces as FAILED instead of completing with placeholder text.
     """
-    result = _parse_excel_openpyxl(file_path)
-    if result:
-        return result
-
-    result = _parse_excel_zipxml(file_path)
-    if result:
-        return result
-
-    return "*Empty or Unreadable Excel Document*"
+    parsed_empty = False
+    for parser in (_parse_excel_openpyxl, _parse_excel_zipxml):
+        result = parser(file_path)
+        if result is None:
+            continue
+        if result:
+            return result
+        parsed_empty = True
+    if parsed_empty:
+        return "*Empty Excel Document*"
+    raise ValueError("Excel workbook could not be parsed by any local extractor.")
 
 
 class PdfLocalExtraction(NamedTuple):
@@ -562,29 +570,37 @@ class PdfLocalExtraction(NamedTuple):
     page_count: int
 
 
+def _pdf_markdown_from_pages(page_texts: Iterable[tuple[int, str]], page_count: int) -> PdfLocalExtraction:
+    """Shared page-budget and render tail for the local PDF extractors."""
+    if page_count > _LOCAL_MAX_PDF_PAGES:
+        raise ValueError("PDF document exceeds the maximum supported page count.")
+    pages_md: list[str] = []
+    extracted_bytes = 0
+    for page_num, raw_text in page_texts:
+        text = raw_text.strip()
+        if text:
+            extracted_bytes += len(text.encode("utf-8"))
+            if extracted_bytes > _LOCAL_MAX_MARKDOWN_BYTES:
+                raise ValueError("PDF document exceeds the rendered output limit.")
+            pages_md.append(f"## Page {page_num}\n\n{text}")
+    if pages_md and len("".join(pages_md).strip()) > 30:
+        return PdfLocalExtraction("\n\n---\n\n".join(pages_md), page_count)
+    return PdfLocalExtraction("", page_count)
+
+
 def _extract_pdf_pymupdf(file_path: str) -> PdfLocalExtraction:
     """Extract page text via PyMuPDF; returns PdfLocalExtraction(markdown, page_count)."""
     import fitz  # PyMuPDF
 
     doc = fitz.open(file_path)
     try:
-        pages_md: list[str] = []
         page_count = len(doc)
-        if page_count > _LOCAL_MAX_PDF_PAGES:
-            raise ValueError("PDF document exceeds the maximum supported page count.")
-        extracted_bytes = 0
-        for page_num in range(page_count):
-            text = doc[page_num].get_text("text").strip()
-            if text:
-                extracted_bytes += len(text.encode("utf-8"))
-                if extracted_bytes > _LOCAL_MAX_MARKDOWN_BYTES:
-                    raise ValueError("PDF document exceeds the rendered output limit.")
-                pages_md.append(f"## Page {page_num + 1}\n\n{text}")
+        return _pdf_markdown_from_pages(
+            ((i + 1, doc[i].get_text("text")) for i in range(page_count)),
+            page_count,
+        )
     finally:
         doc.close()
-    if pages_md and len("".join(pages_md).strip()) > 30:
-        return PdfLocalExtraction("\n\n---\n\n".join(pages_md), page_count)
-    return PdfLocalExtraction("", page_count)
 
 
 def _extract_pdf_pypdf(file_path: str) -> PdfLocalExtraction:
@@ -593,20 +609,10 @@ def _extract_pdf_pypdf(file_path: str) -> PdfLocalExtraction:
 
     reader = pypdf.PdfReader(file_path)
     page_count = len(reader.pages)
-    if page_count > _LOCAL_MAX_PDF_PAGES:
-        raise ValueError("PDF document exceeds the maximum supported page count.")
-    pages_md = []
-    extracted_bytes = 0
-    for p_idx, page in enumerate(reader.pages, 1):
-        text = (page.extract_text() or "").strip()
-        if text:
-            extracted_bytes += len(text.encode("utf-8"))
-            if extracted_bytes > _LOCAL_MAX_MARKDOWN_BYTES:
-                raise ValueError("PDF document exceeds the rendered output limit.")
-            pages_md.append(f"## Page {p_idx}\n\n{text}")
-    if pages_md and len("".join(pages_md).strip()) > 30:
-        return PdfLocalExtraction("\n\n---\n\n".join(pages_md), page_count)
-    return PdfLocalExtraction("", page_count)
+    return _pdf_markdown_from_pages(
+        ((idx, page.extract_text() or "") for idx, page in enumerate(reader.pages, 1)),
+        page_count,
+    )
 
 
 def extract_pdf_local(file_path: str) -> PdfLocalExtraction:

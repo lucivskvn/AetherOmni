@@ -286,7 +286,7 @@ def _extract_namespaces(root_info_res: Any) -> list[str]:
     return namespaces
 
 
-def _extract_doc_count_from_dict(d: dict) -> int:
+def _extract_doc_count_from_dict(d: dict[str, Any]) -> int:
     res = d.get("result")
     if isinstance(res, list) and res:
         return int(res[0].get("count", 0))
@@ -414,7 +414,7 @@ def _get_surreal_ns_db() -> tuple[str, str]:
 _RPC_LOOP: asyncio.AbstractEventLoop | None = None
 _RPC_LOOP_THREAD: threading.Thread | None = None
 _RPC_LOOP_GUARD = threading.Lock()
-_RPC_DB: Any = None
+_RPC_DB: _SurrealConnection | None = None
 _RPC_DB_NS: str | None = None
 _RPC_DB_NAME: str | None = None
 _RPC_DB_LOCK: asyncio.Lock | None = None
@@ -525,7 +525,7 @@ async def _drop_shared_db() -> None:
             logger.debug("[SurrealDB] Shared connection close failed: %s", close_err)
 
 
-async def _ensure_shared_db(url: str, auth: SurrealAuthCredentials):
+async def _ensure_shared_db(url: str, auth: SurrealAuthCredentials) -> _SurrealConnection:
     """Return a connected, authenticated shared connection (loop-confined)."""
     global _RPC_DB, _RPC_DB_NS, _RPC_DB_NAME
     async with _rpc_db_lock():
@@ -563,7 +563,7 @@ class _SurrealStatementError(RuntimeError):
     """Deterministic SurrealDB statement/protocol error; retrying cannot succeed."""
 
 
-def _extract_statement_results(response: Any) -> list[dict]:
+def _extract_statement_results(response: Any) -> list[dict[str, Any]]:
     if not isinstance(response, dict):
         return []
     rpc_error = response.get("error")
@@ -683,10 +683,10 @@ def permanent_owner_mismatch(message: str) -> Iterator[None]:
         raise
 
 
-def execute_write_transaction(sql: str, variables: dict[str, Any], attempts: int = 5) -> list[dict[str, Any]]:
+def execute_write_transaction(sql: str, params: dict[str, Any], attempts: int = 5) -> list[dict[str, Any]]:
     """Run an idempotent write transaction, retrying snapshot commit conflicts."""
     for attempt in range(attempts):
-        res = run(sql, variables)
+        res = run(sql, params)
         try:
             check_surreal_error(res)
             return res

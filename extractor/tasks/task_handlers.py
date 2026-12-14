@@ -37,7 +37,7 @@ import logging
 import re
 import threading
 from collections.abc import Callable
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import cast
 
 from django.conf import settings
@@ -50,7 +50,7 @@ from django.views.decorators.csrf import csrf_exempt
 from extractor import surreal_db
 from extractor.documents.document_record import DocumentRecord
 from extractor.gcp.oidc import verify_oidc_token
-from extractor.json_security import loads_json_within_budget
+from extractor.json_security import MAX_JSON_BODY_BYTES, loads_json_within_budget
 from extractor.request_utils import is_ip_in_networks, parse_forwarded_for
 from extractor.task_state import (
     CANCEL_REQUESTED,
@@ -93,7 +93,7 @@ TASK_REGISTRY = _TASK_REGISTRY
 _REGISTRY_LOCK = threading.Lock()
 
 
-def _register():
+def _register() -> None:
     """Populate the task registry after apps are fully loaded."""
     if not _TASK_REGISTRY:
         with _REGISTRY_LOCK:
@@ -137,7 +137,7 @@ def _document_task_identity(task_name: str, payload: TaskPayload) -> str:
     return ""
 
 
-def _claim_timestamp(doc: DocumentRecord):
+def _claim_timestamp(doc: DocumentRecord) -> datetime | None:
     """Return the document's claim timestamp as an aware datetime, or None."""
     updated_at = doc.get("updated_at")
     if isinstance(updated_at, str):
@@ -300,7 +300,7 @@ class CloudTaskHandlerView(View):
             return JsonResponse({"error": "Unknown task."}, status=404)
 
         body = request.body
-        if body and len(body) > 1_048_576:
+        if body and len(body) > MAX_JSON_BODY_BYTES:
             return JsonResponse({"error": "Payload exceeds 1MB limit"}, status=400)
 
         try:

@@ -89,8 +89,8 @@ def _get_ann_value(annotations_dicts, keys):
     return None
 
 
-def _collect_annotations(config: dict) -> list[dict]:
-    """Helper to cleanly extract annotation dicts from spec and metadata without deep nesting."""
+def _collect_annotations(config: dict[str, Any]) -> list[dict[str, Any]]:
+    """Extract annotation dicts from spec and metadata without deep nesting."""
     ann_dicts = []
     spec_ann = config.get("spec", {}).get("template", {}).get("metadata", {}).get("annotations", {})
     if isinstance(spec_ann, dict) and spec_ann:
@@ -101,7 +101,7 @@ def _collect_annotations(config: dict) -> list[dict]:
     return ann_dicts
 
 
-def extract_knative_scaling(config: dict | None, default_min: int, default_max: int) -> tuple[int, int]:
+def extract_knative_scaling(config: dict[str, Any] | None, default_min: int, default_max: int) -> tuple[int, int]:
     """Safely extracts min and max scaling values from Knative configuration.
 
     Supports both Knative standards and GCP-native (run.googleapis.com) annotations
@@ -169,7 +169,7 @@ def _fetch_gcp_region():
 # GCP project identity is immutable for the lifetime of a Cloud Run instance;
 # cache the metadata-server lookups so per-task callers (e.g. every Cloud Tasks
 # enqueue) do not pay an extra HTTP round-trip each time.
-_PRODUCTION_GCP_CACHE: dict | None = None
+_PRODUCTION_GCP_CACHE: dict[str, Any] | None = None
 
 
 def _resolve_production_gcp_ids(project_id, region):
@@ -299,14 +299,14 @@ def _resolved_gcp_context(service_name: str) -> _GcpServiceContext:
     """
     safe_service = sanitize_gcp_token(service_name, "korda-web")
     details = get_gcp_project_details()
-    project_id = sanitize_gcp_token(details.get("project_id"))
+    project_id = sanitize_gcp_token(details["project_id"])
     if not project_id:
         raise ValueError("GCP Project ID is not configured.")
     return _GcpServiceContext(
         service=safe_service,
         project_id=project_id,
-        project_namespace=sanitize_gcp_token(details.get("project_number") or details.get("project_id")),
-        region=sanitize_gcp_token(details.get("region"), "asia-southeast1"),
+        project_namespace=sanitize_gcp_token(details["project_number"] or details["project_id"]),
+        region=sanitize_gcp_token(details["region"], "asia-southeast1"),
         token=get_gcp_access_token(),
     )
 
@@ -335,6 +335,10 @@ def get_service_config(service_name: str) -> dict[str, Any] | None:
     """
     Fetches the active Knative service JSON configuration.
     Uses Google REST API in production or falls back to 'gcloud' CLI locally.
+
+    Raises ``ValueError`` when GCP context is unconfigured, ``httpx.HTTPStatusError``
+    on non-2xx REST responses, and re-raises gcloud/transport failures; the
+    ``| None`` covers a literal ``null``/falsy JSON body from the wire.
     """
     ctx = _resolved_gcp_context(service_name)
 
@@ -613,7 +617,7 @@ def _get_service_logs_local(service_name, project_id, region, limit) -> list[dic
         return _fallback_local_run_logs(ids.service, ids.region, ids.project, limit)
 
 
-def get_service_logs(service_name: str, limit: int = 50) -> list[dict]:
+def get_service_logs(service_name: str, limit: int = 50) -> list[dict[str, Any]]:
     """
     Fetches the latest live logs from Google Cloud Logging API (production)
     or falls back to 'gcloud run services logs' (local).

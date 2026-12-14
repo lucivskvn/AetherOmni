@@ -415,7 +415,7 @@ class StreamTruncatedError(Exception):
 
 def _stream_vertex_region(
     client: Any, model_name: str, contents: list[Any], config: Any, usage_sink: StreamUsageSink | None
-):
+) -> Iterator[str]:
     """Yield text chunks for a single Vertex region, classifying failures."""
     emitted = False
     try:
@@ -437,7 +437,7 @@ def _try_stream_vertex_fallback_chain(
     contents: list[Any],
     config: types.GenerateContentConfig,
     usage_sink: StreamUsageSink | None = None,
-):
+) -> Iterator[str]:
     """Attempt streaming content across regional Vertex AI endpoints."""
     for region in vertex_region_fallback_chain():
         vertex_client = get_vertex_client_for_location(region)
@@ -468,7 +468,7 @@ def _try_stream_ai_studio(
     contents: list[Any],
     config: types.GenerateContentConfig,
     usage_sink: StreamUsageSink | None = None,
-):
+) -> Iterator[str]:
     """Attempt streaming content on AI Studio fallback."""
     api_key = getattr(settings, "GEMINI_API_KEY", "")
     if api_key and api_key.strip().lower() not in ["", "none", "your-gemini-api-key", "placeholder"]:

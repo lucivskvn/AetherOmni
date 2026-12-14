@@ -59,7 +59,7 @@ def _count_page_markers(working_path, chunk_size, overlap, pages_pattern) -> int
 
 
 def _extract_count_from_pages_node(content: bytes, pages_idx: int) -> int | None:
-    """Helper to extract /Count digits following a /Type/Pages token."""
+    """Extract /Count digits following a /Type/Pages token."""
     # Strip all standard PDF whitespace characters (ASCII 0, 9, 10, 12, 13, 32)
     type_slice = (
         content[pages_idx : pages_idx + 30]
@@ -107,7 +107,7 @@ def _read_pages_root_count(working_path, chunk_size, overlap) -> int:
 
 
 def determine_actual_page_count(working_path: str, doc_type: str) -> int:
-    """Helper to parse the PDF file structures and extract page count using regex without loading the entire file into memory."""
+    """Parse PDF file structures and extract the page count via regex without loading the file into memory."""
     if doc_type == "VIDEO":
         return 0
     if doc_type != "PDF":
@@ -187,11 +187,14 @@ def extract_cached_ocr(
     return None
 
 
+UNKNOWN_PLACEHOLDER_VALUES = frozenset({"unknown", "n/a", "none", "null", "undefined", ""})
+
+
 def _clean_val(val):
     if val is None:
         return None
     s = str(val).strip()
-    if s.lower() in ("unknown", "n/a", "none", "null", "undefined", ""):
+    if s.lower() in UNKNOWN_PLACEHOLDER_VALUES:
         return None
     return s
 
@@ -235,10 +238,9 @@ def parse_yaml_metadata(
     return _extract_meta_dict(meta, default_title, default_author, default_lang, default_doc_type)
 
 
-# Maximum characters to send to Stage 2 in a single LLM call.
-# Gemini 2.5 Flash has a large context window; keep the conservative character cap below.
-# We use a conservative 600K chars per chunk to stay well within limits and
-# leave room for the system prompt + output.
+# Maximum characters to send to Stage 2 in a single LLM call. Gemini 2.5
+# Flash has a large context window, but stay conservative to leave room for
+# the system prompt + output.
 _STAGE2_CHUNK_CHARS = 600_000
 
 

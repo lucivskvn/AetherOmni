@@ -252,14 +252,14 @@ class LocalParsersTestCase(TestCase):
         finally:
             os.unlink(temp_path)
 
-    def test_excel_parser_empty(self):
+    def test_excel_parser_corrupt_raises(self):
         with tempfile.NamedTemporaryFile(mode="w+", delete=False, suffix=".xlsx") as f:
             f.write("invalid binary data")
             temp_path = f.name
 
         try:
-            result = convert_excel_local_to_markdown(temp_path)
-            self.assertIn("Empty or Unreadable", result)
+            with self.assertRaises(ValueError):
+                convert_excel_local_to_markdown(temp_path)
         finally:
             os.unlink(temp_path)
 
@@ -510,18 +510,18 @@ class OptionalParserPathsTestCase(TestCase):
             broken.load_workbook = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("corrupt xlsx"))
             with parser_stubs(openpyxl=broken):
                 text = convert_excel_local_to_markdown(path)
-            # Plain zip carries no xl/ worksheets, so the XML fallback also
-            # declines and the placeholder string surfaces.
-            self.assertEqual(text, "*Empty or Unreadable Excel Document*")
+            # Plain zip carries no xl/ worksheets, so the XML fallback parses
+            # it as a valid workbook with no cell content.
+            self.assertEqual(text, "*Empty Excel Document*")
         finally:
             os.unlink(path)
 
-    def test_excel_openpyxl_empty_workbook_returns_none(self):
+    def test_excel_openpyxl_empty_workbook_returns_empty_string(self):
         from extractor.tests.documents._parser_stubs import make_openpyxl_module, parser_stubs
 
         path = self._write_zip()
         try:
             with parser_stubs(openpyxl=make_openpyxl_module({})):
-                self.assertIsNone(file_ingest._parse_excel_openpyxl(path))
+                self.assertEqual(file_ingest._parse_excel_openpyxl(path), "")
         finally:
             os.unlink(path)

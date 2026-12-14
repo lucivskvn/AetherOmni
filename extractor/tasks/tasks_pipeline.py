@@ -54,6 +54,7 @@ from extractor.rag.rag_embeddings import generate_surreal_embeddings
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, document_task_name
 from extractor.tasks.stage_results import Stage2Result
 from extractor.tasks.tasks_parsing import (
+    UNKNOWN_PLACEHOLDER_VALUES,
     chunk_size_for_language,
     ocr_cache_owner,
     parse_yaml_metadata,
@@ -79,7 +80,7 @@ def _truncate(value: str | None, max_len: int) -> str:
 
 def _is_unknown_value(val) -> bool:
     """Return True if the value is blank or an 'unknown' placeholder."""
-    return not val or str(val).strip().lower() in ("unknown", "n/a", "none", "null", "undefined", "")
+    return not val or str(val).strip().lower() in UNKNOWN_PLACEHOLDER_VALUES
 
 
 def _resolve_doc_title(parsed_title: Any, orig_filename: str) -> str:
@@ -101,7 +102,7 @@ def _resolve_doc_author(parsed_author: Any, orig_filename: str) -> str:
     return author
 
 
-def _update_doc_metadata(doc_ref: DocumentRecord, parsed_meta: dict) -> None:
+def _update_doc_metadata(doc_ref: DocumentRecord, parsed_meta: dict[str, str | None]) -> None:
     """Apply parsed YAML metadata values to the document record dict (inside atomic block)."""
     orig_filename = doc_ref.get("original_filename", "")
 
@@ -144,7 +145,7 @@ def _update_doc_metadata(doc_ref: DocumentRecord, parsed_meta: dict) -> None:
 
 
 def _execute_stage2_chunks_refinement(raw_markdown: str, selected_model: str, refine_cache_key: str) -> Stage2Result:
-    """Helper to process markdown chunks through LLM editorial refinement."""
+    """Process markdown chunks through LLM editorial refinement."""
 
     chunks = split_markdown_into_chunks(raw_markdown)
     total_chunks = len(chunks)
@@ -272,7 +273,7 @@ def run_refinement_stage(raw_markdown: str, doc_uuid: str) -> DocumentRecord:
 def _persist_stage2_results(
     doc: DocumentRecord,
     doc_uuid: str,
-    parsed_meta: dict,
+    parsed_meta: dict[str, str | None],
     stage2_result: Stage2Result,
 ) -> DocumentRecord:
     """Save stage 2 refined content, token usage, and metadata to SurrealDB."""
@@ -318,6 +319,19 @@ def _persist_stage2_results(
     return cast(DocumentRecord, merged)
 
 
+def _finalize_stage3_completion(doc_uuid: str, page_count: int, retention_days: int) -> DocumentRecord | None:
+    """Write the shared COMPLETED payload (expiry + page count) for stage 3."""
+    expires_at = timezone.now() + timedelta(days=retention_days)
+    return surreal_db.update_document(
+        doc_uuid,
+        {
+            "page_count": page_count,
+            "status": DocumentStatus.COMPLETED,
+            "expires_at": format_datetime(expires_at),
+        },
+    )
+
+
 def _complete_stage3_empty_chunks(doc: DocumentRecord, doc_uuid: str, retention_days: int) -> DocumentRecord | None:
     """Handle stage 3 completion when no semantic chunks are generated."""
     if not check_pipeline_active(doc_uuid):
@@ -325,17 +339,8 @@ def _complete_stage3_empty_chunks(doc: DocumentRecord, doc_uuid: str, retention_
         return None
 
     surreal_db.delete_chunks(doc_uuid)
-    expires_at = timezone.now() + timedelta(days=retention_days)
     existing_page_count = doc.get("page_count") or 0
-    final_page_count = max(0, existing_page_count)
-    return surreal_db.update_document(
-        doc_uuid,
-        {
-            "page_count": final_page_count,
-            "status": DocumentStatus.COMPLETED,
-            "expires_at": format_datetime(expires_at),
-        },
-    )
+    return _finalize_stage3_completion(doc_uuid, max(0, existing_page_count), retention_days)
 
 
 def _complete_stage3_chunks(
@@ -344,17 +349,9 @@ def _complete_stage3_chunks(
     """Handle stage 3 completion when semantic chunks are successfully generated."""
     surreal_db.recreate_chunks(doc_uuid, chunk_payloads)
 
-    expires_at = timezone.now() + timedelta(days=retention_days)
     existing_page_count = doc.get("page_count") or 0
     final_page_count = existing_page_count if existing_page_count > 0 else len(chunks)
-    return surreal_db.update_document(
-        doc_uuid,
-        {
-            "page_count": final_page_count,
-            "status": DocumentStatus.COMPLETED,
-            "expires_at": format_datetime(expires_at),
-        },
-    )
+    return _finalize_stage3_completion(doc_uuid, final_page_count, retention_days)
 
 
 def run_chunking_stage(text_for_chunks: str, doc_uuid: str) -> DocumentRecord | None:

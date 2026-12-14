@@ -33,6 +33,7 @@ import os
 import sqlite3
 import tempfile
 import zipfile
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from html import escape
@@ -118,8 +119,8 @@ def _unique_member_path(directory: str, base_slug: str, seen: set[str]) -> str:
 
 def _write_taxonomic_views(
     base_slug: str, clean_lang: str, clean_author: str, full_content: str, ctx: ZipExportContext
-):
-    """Helper to write duplicate organized views by language and author."""
+) -> None:
+    """Write duplicate organized views by language and author."""
     lang_path = _unique_member_path(f"Language/{clean_lang}", base_slug, ctx.seen_lang_paths)
     author_path = _unique_member_path(f"Author/{clean_author}", base_slug, ctx.seen_author_paths)
 
@@ -129,8 +130,8 @@ def _write_taxonomic_views(
 
 def _append_master_source_block(
     idx: int, doc: SourceDocument | DocumentView, doc_type: str, doc_markdown: str, ctx: ZipExportContext
-):
-    """Helper to append structured markdown source section to master document."""
+) -> None:
+    """Append a structured markdown source section to the master document."""
 
     # Stored doc fields are user-controlled; collapse whitespace so a title or
     # author containing newlines cannot inject extra Markdown structure into
@@ -171,7 +172,7 @@ def _append_master_source_block(
     ctx.master_content.append(f"\n<!-- SOURCE_END_{idx + 1} -->\n\n---\n")
 
 
-def _process_zip_doc(idx: int, doc: SourceDocument | DocumentView, ctx: ZipExportContext):
+def _process_zip_doc(idx: int, doc: SourceDocument | DocumentView, ctx: ZipExportContext) -> None:
     clean_lang = slugify(doc.language or "unknown", allow_unicode=True) or "unknown"
     clean_author = slugify(doc.author or "unknown", allow_unicode=True) or "unknown"
     doc_type = doc.document_type or "PDF"
@@ -290,7 +291,7 @@ def _doc_export_cost_usd(doc: SourceDocument | DocumentView) -> float:
     return _safe_float(getattr(doc, "cost_usd", 0.0) or 0.0)
 
 
-def _enforce_export_doc_budget(docs_list: list) -> None:
+def _enforce_export_doc_budget(docs_list: list[SourceDocument | DocumentView]) -> None:
     total = sum(_doc_export_content_bytes(d) for d in docs_list)
     if total > EXPORT_MAX_TOTAL_CONTENT_BYTES:
         raise ValueError(EXPORT_TOO_LARGE_MSG)
@@ -492,7 +493,7 @@ def _get_doc_chunks(doc: SourceDocument | DocumentView, doc_uuid: str, limit: in
     return surreal_db.get_document_chunks(doc_uuid, limit=limit)
 
 
-def _iter_all_doc_chunks(doc: SourceDocument | DocumentView, doc_uuid: str):
+def _iter_all_doc_chunks(doc: SourceDocument | DocumentView, doc_uuid: str) -> Iterator[ChunkRecord]:
     """Yield every stored chunk for a document from a single consistent read.
 
     Unlike _get_doc_chunks this propagates retrieval errors and applies no
@@ -510,7 +511,7 @@ def _iter_all_doc_chunks(doc: SourceDocument | DocumentView, doc_uuid: str):
 
 
 def _collect_pairs_for_document(doc, limit: int, current_count: int) -> list[SftTrainingPair]:
-    """Helper to retrieve chunks and build SFT pairs for a single document."""
+    """Retrieve chunks and build SFT pairs for a single document."""
     doc_uuid = _doc_export_uuid(doc)
     doc_info = _SftDocInfo(
         doc_uuid=doc_uuid,

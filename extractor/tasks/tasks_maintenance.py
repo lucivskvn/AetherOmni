@@ -40,7 +40,7 @@ from extractor import surreal_db
 from extractor.documents import document_teardown
 from extractor.documents.document_projection import resolve_user_by_id
 from extractor.documents.document_record import DocumentRecord, SourceRecord
-from extractor.models import AuditAction, DocumentStatus
+from extractor.models import AuditAction, DocumentStatus, SourceDocument
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import (
     CANCEL_REQUESTED,
@@ -60,8 +60,6 @@ logger = logging.getLogger(__name__)
 def _resolve_local_doc_obj(doc_uuid):
 
     if is_offline():
-        from extractor.models import SourceDocument
-
         if not doc_uuid:
             return None
         try:
@@ -71,7 +69,7 @@ def _resolve_local_doc_obj(doc_uuid):
     return None
 
 
-def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict) -> bool:
+def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict[str, int]) -> bool:
     """Purge one expired document and retain its record if storage deletion fails."""
     file_hash = doc.get("file_hash")
     doc_uuid = doc.get("doc_uuid")
@@ -131,8 +129,6 @@ def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict) -> bool:
     )
 
     try:
-        from extractor.models import SourceDocument
-
         SourceDocument.objects.filter(uuid=doc_uuid).delete()
     except Exception as sqlite_cleanup_err:
         logger.debug("[Cron] SQLite cleanup for doc_uuid=%s skipped: %s", doc_uuid, sqlite_cleanup_err)

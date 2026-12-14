@@ -25,8 +25,7 @@ from typing import Any
 from django.core.serializers.json import DjangoJSONEncoder
 from django.http import HttpRequest, JsonResponse
 
-from extractor.json_security import loads_json_within_budget
-from extractor.utils import ISO_8601_FORMAT, parse_datetime  # noqa: F401
+from extractor.json_security import MAX_JSON_BODY_BYTES, loads_json_within_budget
 
 
 class KordaJSONEncoder(DjangoJSONEncoder):
@@ -44,8 +43,6 @@ ERR_INVALID_JSON_PAYLOAD = "Invalid JSON payload."
 ERR_SERVICE_UNAVAILABLE = "Service temporarily unavailable."
 ERR_RATE_LIMIT = "Rate limit exceeded."
 ERR_BUDGET_EXCEEDED = "Monthly spend budget exceeded."
-
-MAX_JSON_BODY_BYTES = 1024 * 1024
 
 
 def parse_json_dict_body(request: HttpRequest) -> tuple[dict[str, Any] | None, JsonResponse | None]:

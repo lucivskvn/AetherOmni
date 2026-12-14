@@ -72,7 +72,7 @@ from extractor.documents.file_ingest import (
 )
 from extractor.llm.llm_gateway import enforce_monthly_budget
 from extractor.llm.llm_stages import run_stage1_multimodal_ocr
-from extractor.models import AuditAction, DocumentStatus
+from extractor.models import AuditAction, DocumentStatus, SourceDocument
 from extractor.rag.rag_embeddings import generate_surreal_embeddings
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import (
@@ -249,15 +249,13 @@ def _as_doc_dict(doc: DocumentLike) -> DocumentRecord:
     return surreal_db.model_to_dict(doc)
 
 
-def _resolve_offline_source_doc(doc_or_id: Any):
-    from extractor.models import SourceDocument
-
+def _resolve_offline_source_doc(doc_or_id: Any) -> SourceDocument:
     if isinstance(doc_or_id, SourceDocument):
         return doc_or_id
     doc_id = extract_clean_doc_uuid(doc_or_id) or getattr(doc_or_id, "id", doc_or_id)
     try:
         lookup = surreal_db.offline_document_lookup_kwargs(doc_id)
-        return SourceDocument.objects.get(**lookup)
+        return cast(SourceDocument, SourceDocument.objects.get(**lookup))
     except SourceDocument.DoesNotExist, TypeError, ValueError:
         raise ValueError(f"Document {doc_id} not found in SQLite")
 
@@ -358,8 +356,6 @@ def _get_doc_info_stage1(doc_key):
     """
 
     if is_offline():
-        from extractor.models import SourceDocument
-
         try:
             doc = SourceDocument.objects.get(**surreal_db.offline_document_lookup_kwargs(doc_key))
         except SourceDocument.DoesNotExist, TypeError, ValueError:
@@ -429,7 +425,7 @@ def _local_stage1_result(working_path: str, doc_type: str, raw_md: str) -> Stage
 def _acquire_stage1_raw_markdown(
     working_path: str, lower_name: str, doc: DocumentRecord, file_hash: str, doc_id_display: str
 ) -> Stage1Result:
-    """Helper to route document through cached, local, or multimodal OCR extraction."""
+    """Route the document through cached, local, or multimodal OCR extraction."""
 
     cached_result = _get_existing_or_cached_markdown(doc, file_hash, doc_id_display, working_path, lower_name)
     if cached_result:
@@ -491,8 +487,6 @@ def _acquire_stage1_raw_markdown(
 def _save_stage1_offline(doc_key, fallback_doc, stage1_result):
     """Persist Stage 1 output only while the locked offline row still belongs to this worker."""
     from django.db.models import F
-
-    from extractor.models import SourceDocument
 
     raw_markdown = stage1_result.raw_markdown
     doc_type_detected = stage1_result.doc_type

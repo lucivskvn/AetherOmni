@@ -661,8 +661,8 @@ def update_document_cas(
     doc_uuid: str,
     data: DocumentWritePayload,
     *,
-    allowed_statuses: list[str],
-    allowed_pending_operations: list[str] | None = None,
+    allowed_statuses: Sequence[str],
+    allowed_pending_operations: Sequence[str] | None = None,
 ) -> DocumentRecord | None:
     """Update a document only while its status remains in ``allowed_statuses``.
 

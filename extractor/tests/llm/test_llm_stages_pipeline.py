@@ -34,7 +34,7 @@ class InitOcrClientTests(SimpleTestCase):
     @patch("extractor.llm.llm_gateway.get_vertex_client")
     def test_api_key_client_returned_offline(self, mock_vertex, mock_genai):
         mock_genai.return_value = MagicMock(name="studio-client")
-        client, is_vertex = pipeline.init_ocr_client()
+        client, is_vertex = pipeline.init_ocr_client_handle()
         self.assertIs(client, mock_genai.return_value)
         self.assertFalse(is_vertex)
         mock_vertex.assert_not_called()
@@ -45,7 +45,7 @@ class InitOcrClientTests(SimpleTestCase):
     def test_vertex_fallback_when_no_api_key(self, mock_vertex, mock_genai):
         vertex = MagicMock(name="vertex-client")
         mock_vertex.return_value = vertex
-        client, is_vertex = pipeline.init_ocr_client()
+        client, is_vertex = pipeline.init_ocr_client_handle()
         self.assertIs(client, vertex)
         self.assertTrue(is_vertex)
         mock_genai.assert_not_called()
@@ -54,7 +54,7 @@ class InitOcrClientTests(SimpleTestCase):
     @patch("extractor.llm.llm_gateway.get_vertex_client", return_value=None)
     def test_unavailable_raises_when_no_backend(self, _mock_vertex):
         with self.assertRaises(ValueError) as ctx:
-            pipeline.init_ocr_client()
+            pipeline.init_ocr_client_handle()
         self.assertIn("GEMINI_API_KEY", str(ctx.exception))
 
     @override_settings(GEMINI_API_KEY="test-key")
@@ -64,7 +64,7 @@ class InitOcrClientTests(SimpleTestCase):
     def test_cloud_run_prefers_vertex_adc(self, mock_vertex, mock_genai):
         vertex = MagicMock(name="vertex-client")
         mock_vertex.return_value = vertex
-        client, is_vertex = pipeline.init_ocr_client()
+        client, is_vertex = pipeline.init_ocr_client_handle()
         self.assertIs(client, vertex)
         self.assertTrue(is_vertex)
         mock_genai.assert_not_called()
@@ -75,7 +75,7 @@ class InitOcrClientTests(SimpleTestCase):
     @patch("extractor.llm.llm_gateway.get_vertex_client", return_value=None)
     def test_cloud_run_falls_back_to_api_key_when_vertex_missing(self, _mock_vertex, mock_genai):
         mock_genai.return_value = MagicMock(name="studio-client")
-        client, is_vertex = pipeline.init_ocr_client()
+        client, is_vertex = pipeline.init_ocr_client_handle()
         self.assertIs(client, mock_genai.return_value)
         self.assertFalse(is_vertex)
 
@@ -85,7 +85,7 @@ class InitOcrClientTests(SimpleTestCase):
     def test_genai_init_failure_falls_back_to_vertex(self, mock_vertex, _mock_genai):
         vertex = MagicMock(name="vertex-client")
         mock_vertex.return_value = vertex
-        client, is_vertex = pipeline.init_ocr_client()
+        client, is_vertex = pipeline.init_ocr_client_handle()
         self.assertIs(client, vertex)
         self.assertTrue(is_vertex)
 
@@ -244,7 +244,7 @@ class RunStage1MultimodalOcrTests(SimpleTestCase):
         self.tmp_path = _temp_media_file(self)
 
     @patch("extractor.llm.llm_stages_pipeline.run_ocr_vertex")
-    @patch("extractor.llm.llm_stages_pipeline.init_ocr_client")
+    @patch("extractor.llm.llm_stages_pipeline.init_ocr_client_handle")
     @patch("extractor.llm.llm_gateway.resolve_model_name", side_effect=lambda m: m)
     def test_vertex_direct_path_returns_token_accounting(self, _mock_resolve, mock_init, mock_vertex_ocr):
         client = MagicMock()
@@ -260,7 +260,7 @@ class RunStage1MultimodalOcrTests(SimpleTestCase):
         self.assertIn("OCR and document layout", prompt)
 
     @patch("extractor.llm.llm_stages_pipeline._run_ocr_with_upload")
-    @patch("extractor.llm.llm_stages_pipeline.init_ocr_client")
+    @patch("extractor.llm.llm_stages_pipeline.init_ocr_client_handle")
     @patch("extractor.llm.llm_gateway.resolve_model_name", side_effect=lambda m: m)
     def test_studio_upload_path_and_empty_text_warning(self, _mock_resolve, mock_init, mock_upload):
         mock_init.return_value = (MagicMock(), False)
@@ -270,7 +270,7 @@ class RunStage1MultimodalOcrTests(SimpleTestCase):
         self.assertEqual(result["cost_usd"], 0)
 
     @patch("extractor.llm.llm_stages_pipeline.run_ocr_vertex")
-    @patch("extractor.llm.llm_stages_pipeline.init_ocr_client")
+    @patch("extractor.llm.llm_stages_pipeline.init_ocr_client_handle")
     @patch("extractor.llm.llm_gateway.resolve_model_name", side_effect=lambda m: m)
     def test_video_extension_selects_transcription_prompt(self, _mock_resolve, mock_init, mock_vertex_ocr):
         mock_init.return_value = (MagicMock(), True)
@@ -281,7 +281,7 @@ class RunStage1MultimodalOcrTests(SimpleTestCase):
         self.assertIn("video transcription", prompt)
 
     @patch("extractor.llm.llm_stages_pipeline.run_ocr_vertex")
-    @patch("extractor.llm.llm_stages_pipeline.init_ocr_client")
+    @patch("extractor.llm.llm_stages_pipeline.init_ocr_client_handle")
     @patch("extractor.llm.llm_gateway.resolve_model_name", return_value="auto")
     def test_auto_model_resolves_to_flash_lite(self, _mock_resolve, mock_init, mock_vertex_ocr):
         mock_init.return_value = (MagicMock(), True)

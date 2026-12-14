@@ -250,9 +250,6 @@ def execute_generate_content_with_fallback(
 # here so ``extractor.llm.llm_stages`` remains the single import/patch
 # surface for callers and tests.
 from extractor.llm.llm_stages_anchors import (  # noqa: F401
-    _coerce_optional_number,
-    _normalize_anchor_entry,
-    _parse_anchor_extraction_response,
     extract_anchors_from_gcs_uri,
     generate_query_embedding,
 )

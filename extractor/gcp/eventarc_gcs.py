@@ -68,7 +68,7 @@ def _decode_pubsub_message_data(raw_data: str) -> dict[str, Any]:
     return unwrapped
 
 
-def _unwrap_eventarc_envelope(request: HttpRequest, payload: dict) -> tuple[dict | None, str]:
+def _unwrap_eventarc_envelope(request: HttpRequest, payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
     """Unwrap direct GCS object, Structured CloudEvent (`data`), or Pub/Sub (`message.data`) envelopes."""
     event_type = str(request.headers.get("ce-type") or payload.get("type") or "")
     if isinstance(payload.get("data"), dict):
@@ -79,7 +79,7 @@ def _unwrap_eventarc_envelope(request: HttpRequest, payload: dict) -> tuple[dict
     return payload, event_type
 
 
-def _parse_eventarc_payload(request: HttpRequest) -> tuple[dict | None, str, JsonResponse | None]:
+def _parse_eventarc_payload(request: HttpRequest) -> tuple[dict[str, Any] | None, str, JsonResponse | None]:
     """Validate Eventarc request size, parse JSON, and unwrap CloudEvent/PubSub envelopes."""
     if request.body and len(request.body) > _EVENTARC_MAX_PAYLOAD_BYTES:
         return None, "", JsonResponse({"error": "Eventarc payload exceeds 1MB limit"}, status=413)
@@ -96,7 +96,7 @@ def _parse_eventarc_payload(request: HttpRequest) -> tuple[dict | None, str, Jso
     return unwrapped, event_type, None
 
 
-def _attach_anchor_embeddings(anchors: list[dict], llm_stages) -> None:
+def _attach_anchor_embeddings(anchors: list[dict[str, Any]], llm_stages) -> None:
     embedded = 0
     for anc in anchors:
         if embedded >= MAX_ANCHOR_EMBEDDINGS:
@@ -144,7 +144,7 @@ def _first_nonblank(*values: Any, default: str = "") -> str:
     return default
 
 
-def _parse_object_generation(payload: dict) -> int:
+def _parse_object_generation(payload: dict[str, Any]) -> int:
     try:
         generation = int(str(payload.get("generation") or ""))
     except (TypeError, ValueError) as exc:
@@ -183,7 +183,7 @@ class DigitalizeResult(TypedDict, total=False):
     anchors_created: int
 
 
-def _parse_gcs_event_fields(payload: dict, bucket_name: str, object_name: str) -> GcsEventMeta:
+def _parse_gcs_event_fields(payload: dict[str, Any], bucket_name: str, object_name: str) -> GcsEventMeta:
     parts = [p for p in object_name.split("/") if p]
     raw_metadata = payload.get("metadata")
     metadata: dict[str, Any] = raw_metadata if isinstance(raw_metadata, dict) else {}
@@ -236,7 +236,7 @@ def _stale_generation_result(
     }
 
 
-def _digitalize_gcs_object(payload: dict, bucket_name: str, object_name: str) -> DigitalizeResult:
+def _digitalize_gcs_object(payload: dict[str, Any], bucket_name: str, object_name: str) -> DigitalizeResult:
     """Upsert source metadata and extract verbatim anchors from a raw/ GCS object."""
     from extractor import surreal_db
     from extractor.llm import llm_gateway, llm_stages
@@ -336,7 +336,7 @@ def _eventarc_service_accounts() -> tuple[str, ...]:
 DEFERRED_DIGITALIZATION_COUNTDOWN = 6 * 60 * 60
 
 
-def _enqueue_digitalization_retry(bucket_name: str, object_name: str, event: dict) -> None:
+def _enqueue_digitalization_retry(bucket_name: str, object_name: str, event: dict[str, Any]) -> None:
     """Dispatch a budget-deferred digitalization on the long countdown.
 
     The defer is the only durable retry path for a budget-deferred raw/
@@ -356,7 +356,7 @@ def _enqueue_digitalization_retry(bucket_name: str, object_name: str, event: dic
         raise
 
 
-def _defer_digitalization(payload: dict, bucket_name: str, object_name: str) -> None:
+def _defer_digitalization(payload: dict[str, Any], bucket_name: str, object_name: str) -> None:
     """Re-drive a budget-deferred Eventarc object on a long countdown.
 
     A 202 acknowledgement tells Eventarc not to retry, so without this the

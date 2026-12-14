@@ -39,12 +39,15 @@ load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 # Configure private per-process cache directories. Cloud Run exposes /tmp, but
 # fixed paths there are shared by concurrent processes and are not safe defaults.
+# mkdtemp must stay lazy: setdefault evaluates its argument eagerly, which would
+# orphan a fresh directory on every process start when the variable is preset.
 for cache_variable, cache_prefix in (
     ("HF_HOME", "korda-hf-"),
     ("XDG_CACHE_HOME", "korda-xdg-"),
     ("MPLCONFIGDIR", "korda-mpl-"),
 ):
-    os.environ.setdefault(cache_variable, tempfile.mkdtemp(prefix=cache_prefix))
+    if cache_variable not in os.environ:
+        os.environ[cache_variable] = tempfile.mkdtemp(prefix=cache_prefix)
 
 TESTING = "test" in sys.argv
 SURREALDB_OFFLINE = TESTING or os.getenv("SURREALDB_OFFLINE", "False").lower() in ("true", "1", "t")

@@ -56,6 +56,7 @@ from extractor.utils import (
     ISO_8601_FORMAT as ISO_8601_FORMAT,
     VALUE_XML_HTTP_REQUEST,
     format_datetime as format_datetime,
+    parse_datetime as parse_datetime,
 )
 from extractor.views.view_authz import (  # noqa: F401
     AuthorizedDocument,
@@ -76,7 +77,6 @@ from extractor.views.view_json import (  # noqa: F401
     ERR_SERVICE_UNAVAILABLE,
     MAX_JSON_BODY_BYTES,
     KordaJSONEncoder,
-    parse_datetime,
     parse_json_dict_body,
     parse_positive_int,
 )
@@ -142,7 +142,7 @@ def document_row_display_fields(
 def record_view_audit(
     request: HttpRequest, action: AuditActionValue, details: str, document: DocumentLike = None, ip: str | None = None
 ) -> None:
-    """Helper to record standardized view-level audit trail events without repetitive boilerplate."""
+    """Record a standardized view-level audit trail event without repetitive boilerplate."""
     from extractor.utils import AuditEvent, log_audit_event
 
     log_audit_event(

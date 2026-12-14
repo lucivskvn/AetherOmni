@@ -26,7 +26,7 @@ import time
 import urllib.parse
 from collections import defaultdict
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 from django.conf import settings
 from django.core.exceptions import DisallowedHost
@@ -409,9 +409,9 @@ class DynamicCsrfTrustedOriginsMiddleware:
         raw_get_host = request.get_host
         db_hosts = self._db_allowed_hosts
 
-        def _get_host_with_db_hosts():
+        def _get_host_with_db_hosts() -> str:
             try:
-                return raw_get_host()
+                return cast(str, raw_get_host())
             except DisallowedHost:
                 allowed_hosts = list(settings.ALLOWED_HOSTS)
                 if settings.DEBUG and not allowed_hosts:
@@ -420,7 +420,7 @@ class DynamicCsrfTrustedOriginsMiddleware:
                 host = request._get_raw_host()
                 domain, _port = split_domain_port(host)
                 if domain and validate_host(domain, allowed_hosts):
-                    return host
+                    return cast(str, host)
                 raise
 
         request.get_host = _get_host_with_db_hosts

@@ -144,7 +144,7 @@ def _init_llm_client(stage_label: str) -> LlmClientHandle:
     return LlmClientHandle(client, True)
 
 
-def init_ocr_client() -> LlmClientHandle:
+def init_ocr_client_handle() -> LlmClientHandle:
     """Return the OCR stage client handle; ``is_vertex`` gates the Files-API path."""
     return _init_llm_client("OCR Stage 1")
 
@@ -236,7 +236,7 @@ def run_stage1_multimodal_ocr(file_path: str, model_name: str = _llm.MODEL_GEMIN
     if model_name == "auto":
         model_name = _llm.MODEL_GEMINI_FLASH_LITE
 
-    client, use_vertex_directly = init_ocr_client()
+    client, use_vertex_directly = init_ocr_client_handle()
 
     ocr_prompt = _OCR_VIDEO_PROMPT if file_path.lower().endswith(VIDEO_FILE_EXTENSIONS) else _OCR_DOCUMENT_PROMPT
 
@@ -296,7 +296,7 @@ def run_stage2_editorial_refinement(raw_markdown: str, model_name: str = _llm.MO
 
 def get_ocr_vertex_client() -> Any | None:
     """Return the Vertex-backed OCR client, or None for non-Vertex OCR backends."""
-    handle = init_ocr_client()
+    handle = init_ocr_client_handle()
     if not handle.is_vertex:
         return None
     return handle.client

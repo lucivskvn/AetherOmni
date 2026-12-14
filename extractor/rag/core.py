@@ -109,6 +109,9 @@ def lookup_semantic_cache(
     them. Cached answers are untrusted input: every cited source UUID is
     re-validated against ``allowed_uuids`` before the hit is served, and a
     hit outside the caller's document scope is treated as a miss.
+
+    Side effect: on a validated hit the answer is also written to the exact-match
+    KV tier (``kv_cache_set``, 24h TTL) so repeat queries skip the HNSW scan.
     """
     from extractor import surreal_db
 
@@ -514,7 +517,7 @@ def _stream_query_rag_events(
     top_k: int = 5,
     user: Any = None,
     actor_id: str | None = None,
-):
+) -> Iterator[str]:
     """
     Streams grounded RAG answers as Server-Sent Events (SSE).
     Yields initial JSON metadata event with sources, followed by incremental tokens, and a final done event.

@@ -25,6 +25,7 @@ for token verification.
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from django.conf import settings
 from django.http import HttpRequest
@@ -37,8 +38,8 @@ logger = logging.getLogger(__name__)
 # ── OIDC Bearer token verification ───────────────────────────────────────────
 
 
-def _validate_oidc_claims(id_info: dict, expected_service_accounts: tuple[str, ...] | None = None) -> bool:
-    """Helper to validate issuer and email claims on verified OIDC token."""
+def _validate_oidc_claims(id_info: dict[str, Any], expected_service_accounts: tuple[str, ...] | None = None) -> bool:
+    """Validate issuer and email claims on a verified OIDC token."""
     if id_info.get("iss") not in ("accounts.google.com", "https://accounts.google.com"):
         logger.warning("[CloudTasksHandler] OIDC issuer unexpected: %s", id_info.get("iss"))
         return False

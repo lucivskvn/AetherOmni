@@ -617,7 +617,9 @@ def _check_settings_write_contracts(errors: list[str], sources: dict[str, str]) 
 # Deferred-import boundaries: cycle-closing edges that must stay
 # function-local. ``exact`` matches the module path itself (``from extractor
 # import surreal_db`` resolves through the ``module.name`` composite);
-# ``prefix`` also rejects every submodule under the root.
+# ``prefix`` also rejects every submodule under the root. Entries may name a
+# package directory (every ``*.py`` inside is checked) or a single file for
+# file-scoped seams that would false-positive under a naive directory rule.
 _DEFERRED_IMPORT_BOUNDARIES: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
     (
         "extractor/surreal",
@@ -636,6 +638,18 @@ _DEFERRED_IMPORT_BOUNDARIES: tuple[tuple[str, tuple[str, ...], str, str], ...] =
         ("extractor",),
         "prefix",
         "the Django project layer must keep extractor imports function-local",
+    ),
+    (
+        "extractor/utils.py",
+        ("extractor.documents.document_projection", "extractor.surreal_db"),
+        "exact",
+        "utils must keep document_projection and the surreal_db facade function-local to avoid import cycles",
+    ),
+    (
+        "extractor/documents/document_projection.py",
+        ("extractor.documents.file_markup",),
+        "exact",
+        "document_projection must keep file_markup function-local to avoid import cycles",
     ),
 )
 
@@ -658,9 +672,10 @@ def _check_deferred_import_boundaries(errors: list[str]) -> None:
     ``extractor.*`` module. Top-level imports on these edges are contract
     violations; function-local imports stay required.
     """
-    for relative_dir, forbidden, mode, guidance in _DEFERRED_IMPORT_BOUNDARIES:
-        directory = ROOT / relative_dir
-        for path in sorted(directory.glob("*.py")):
+    for relative_path, forbidden, mode, guidance in _DEFERRED_IMPORT_BOUNDARIES:
+        target = ROOT / relative_path
+        paths = [target] if target.is_file() else sorted(target.glob("*.py"))
+        for path in paths:
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in tree.body:
                 if isinstance(node, ast.ImportFrom):

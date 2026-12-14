@@ -28,7 +28,7 @@ class MultiModelMemoryCachingTestCase(TestCase):
 
     @patch("extractor.llm.llm_transport._call_direct_gemini")
     def test_progressive_deprecation_fallback_chain(self, mock_direct_gemini):
-        # We simulate a "Not Found" error for the first model attempt, triggering a fallback cascade
+        # Simulate a "Not Found" error for the first model attempt, triggering a fallback cascade
         mock_response = MagicMock()
         mock_response.text = "Grounded answer from stable fallback."
         mock_response.input_tokens = 100
@@ -62,12 +62,12 @@ class MultiModelMemoryCachingTestCase(TestCase):
     @patch("extractor.llm.llm_transport._call_direct_gemini")
     @patch("os.getenv")
     def test_cross_provider_429_failover(self, mock_getenv, mock_direct_gemini, mock_openrouter):
-        # We simulate that the OPENROUTER_API_KEY is configured
+        # Configure OPENROUTER_API_KEY through the env mock
         mock_getenv.side_effect = lambda key, default=None: (
             "mock-openrouter-key" if key == "OPENROUTER_API_KEY" else default
         )
 
-        # We simulate a "429 Resource Exhausted" rate-limit error for all direct Gemini attempts
+        # Simulate a "429 Resource Exhausted" rate-limit error for all direct Gemini attempts
         mock_direct_gemini.side_effect = Exception("API Error: 429 Resource Exhausted. Daily quota exceeded.")
 
         # We mock a successful OpenRouter reply from Free Router

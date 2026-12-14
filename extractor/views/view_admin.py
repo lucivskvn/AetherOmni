@@ -45,7 +45,7 @@ class SaveSettingsView(LoginRequiredMixin, UserPassesTestMixin, View):
     Saves the configurable Monthly Budget, Source Library URI, LLM Model, and Custom Public Domains dynamically in SystemSettings.
     """
 
-    def test_func(self):
+    def test_func(self) -> bool:
         return is_superuser_only(self.request.user)
 
     @staticmethod

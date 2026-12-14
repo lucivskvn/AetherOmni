@@ -35,7 +35,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
 from django.core.exceptions import ValidationError
 
@@ -176,7 +176,7 @@ class DocumentView:
 # Document-shaped input accepted by projection helpers and view authz:
 # raw SurrealDB record dict, Django ``SourceDocument`` mirror row,
 # ``DocumentView`` read projection, plain mapping, or ``None``.
-type DocumentLike = DocumentRecord | SourceDocument | DocumentView | dict[str, Any] | None
+DocumentLike: TypeAlias = "DocumentRecord | SourceDocument | DocumentView | dict[str, Any] | None"  # noqa: UP040  # semgrep cannot parse the PEP 695 `type` statement
 
 
 def build_users_map(user_ids: Iterable[Any], fallback_user: Any = None) -> dict[str, Any]:

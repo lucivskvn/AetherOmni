@@ -27,9 +27,10 @@ from __future__ import annotations
 import logging
 import re
 from decimal import Decimal
-from typing import Any, TypedDict, cast
+from typing import TypedDict, cast
 
 import httpx
+from django.http import HttpRequest
 
 from extractor import http_utils
 from extractor.views.view_logging import VIEWS_LOGGER_NAME
@@ -196,7 +197,7 @@ def _get_exchange_rates() -> dict[str, float] | None:
     return rates
 
 
-def get_locale_currency_details(request: Any) -> CurrencyDetails:
+def get_locale_currency_details(request: HttpRequest | None) -> CurrencyDetails:
     """
     Resolves target currency, local currency name, and current exchange rate from USD
     by parsing browser settings (HTTP_ACCEPT_LANGUAGE) or system settings override.

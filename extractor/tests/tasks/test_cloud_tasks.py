@@ -21,7 +21,7 @@ class CloudTasksTestCase(TestCase):
         with self.settings(DEBUG=True), patch("extractor.tasks.cloud_tasks.get_gcp_project_details") as mock_details:
             mock_details.return_value = {"project_id": None, "region": "us-central1"}
 
-            # Let's mock the actual target task runner in extractor.tasks
+            # Mock the actual target task runner in extractor.tasks
             # to verify it gets invoked inside the fallback thread
             mock_target = MagicMock()
             document = SourceDocument.objects.create(original_filename="local-queued.txt")

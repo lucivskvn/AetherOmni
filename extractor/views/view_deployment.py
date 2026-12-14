@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any
+from typing import Any, cast
 
 from django.conf import settings
 from django.contrib import messages
@@ -57,12 +57,15 @@ def _cached_gcp_console_call(name: str, fn, *args, **kwargs):
     return result
 
 
-def _fetch_service_logs_or_error(service_name: str):
+def _fetch_service_logs_or_error(service_name: str) -> list[dict[str, Any]]:
     """Fetch the last 50 log rows for a Cloud Run service, or an error entry."""
     from extractor.gcp.deployment import get_service_logs
 
     try:
-        return _cached_gcp_console_call(f"svc_logs:{service_name}", get_service_logs, service_name, limit=50)
+        return cast(
+            list[dict[str, Any]],
+            _cached_gcp_console_call(f"svc_logs:{service_name}", get_service_logs, service_name, limit=50),
+        )
     except Exception as e:
         return [{"timestamp": "", "message": f"Log retrieval error: {e}", "severity": "ERROR"}]
 
@@ -90,10 +93,10 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
     - View live aggregated container logs (superuser-only; staff see the console without logs).
     """
 
-    def test_func(self):
+    def test_func(self) -> bool:
         return is_staff_or_admin(self.request.user)
 
-    def handle_no_permission(self):
+    def handle_no_permission(self) -> HttpResponse:
         if self.request.user.is_authenticated:
             messages.error(self.request, "Access restricted to system administrators.")
             return redirect("dashboard")

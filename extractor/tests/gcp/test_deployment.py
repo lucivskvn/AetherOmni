@@ -109,7 +109,13 @@ class DeploymentFunctionsTestCase(TestCase):
     @patch("extractor.gcp.deployment.get_gcp_access_token")
     @patch("extractor.http_utils.request")
     def test_get_service_config_api(self, mock_request, mock_get_token, mock_get_details):
-        mock_get_details.return_value = {"project_id": "test-project", "region": "asia-southeast1"}
+        mock_get_details.return_value = {
+            "project_id": "test-project",
+            "project_number": None,
+            "region": "asia-southeast1",
+            "web_service": "korda-web",
+            "worker_service": "korda-worker",
+        }
         mock_get_token.return_value = "mock-token"
         mock_request.return_value = json_response({"kind": "Service", "metadata": {"name": "test-service"}})
 
@@ -120,7 +126,13 @@ class DeploymentFunctionsTestCase(TestCase):
     @patch("extractor.gcp.deployment.get_gcp_access_token")
     @patch("subprocess.check_output")
     def test_get_service_config_gcloud(self, mock_check_output, mock_get_token, mock_get_details):
-        mock_get_details.return_value = {"project_id": "test-project", "region": "asia-southeast1"}
+        mock_get_details.return_value = {
+            "project_id": "test-project",
+            "project_number": None,
+            "region": "asia-southeast1",
+            "web_service": "korda-web",
+            "worker_service": "korda-worker",
+        }
         mock_get_token.return_value = None
         mock_check_output.return_value = b'{"kind": "Service", "metadata": {"name": "test-service-local"}}'
 
@@ -136,7 +148,13 @@ class DeploymentFunctionsTestCase(TestCase):
     @patch("extractor.gcp.deployment.get_service_config")
     @patch("extractor.http_utils.request")
     def test_update_service_scale_api(self, mock_request, mock_get_config, mock_get_token, mock_get_details):
-        mock_get_details.return_value = {"project_id": "test-project", "region": "asia-southeast1"}
+        mock_get_details.return_value = {
+            "project_id": "test-project",
+            "project_number": None,
+            "region": "asia-southeast1",
+            "web_service": "korda-web",
+            "worker_service": "korda-worker",
+        }
         mock_get_token.return_value = "mock-token"
         mock_get_config.return_value = {
             "metadata": {"name": "worker", "uid": "123", "resourceVersion": "abc"},
@@ -164,7 +182,13 @@ class DeploymentFunctionsTestCase(TestCase):
     @patch("extractor.gcp.deployment.get_service_config")
     @patch("subprocess.check_output")
     def test_update_service_scale_gcloud(self, mock_check_output, mock_get_config, mock_get_token, mock_get_details):
-        mock_get_details.return_value = {"project_id": "test-project", "region": "asia-southeast1"}
+        mock_get_details.return_value = {
+            "project_id": "test-project",
+            "project_number": None,
+            "region": "asia-southeast1",
+            "web_service": "korda-web",
+            "worker_service": "korda-worker",
+        }
         mock_get_token.return_value = None
         mock_get_config.return_value = {
             "metadata": {"name": "worker"},
@@ -185,7 +209,13 @@ class DeploymentFunctionsTestCase(TestCase):
     @patch("extractor.gcp.deployment.get_gcp_access_token")
     @patch("extractor.http_utils.request")
     def test_get_service_logs_api(self, mock_request, mock_get_token, mock_get_details):
-        mock_get_details.return_value = {"project_id": "test-project", "region": "asia-southeast1"}
+        mock_get_details.return_value = {
+            "project_id": "test-project",
+            "project_number": None,
+            "region": "asia-southeast1",
+            "web_service": "korda-web",
+            "worker_service": "korda-worker",
+        }
         mock_get_token.return_value = "mock-token"
         mock_request.return_value = json_response(
             {"entries": [{"timestamp": "2026", "textPayload": "Hello Log", "severity": "INFO"}]}
@@ -201,7 +231,13 @@ class DeploymentFunctionsTestCase(TestCase):
     def test_get_service_logs_orders_the_latest_entry_at_the_bottom(
         self, mock_request, mock_get_token, mock_get_details
     ):
-        mock_get_details.return_value = {"project_id": "test-project", "region": "asia-southeast1"}
+        mock_get_details.return_value = {
+            "project_id": "test-project",
+            "project_number": None,
+            "region": "asia-southeast1",
+            "web_service": "korda-web",
+            "worker_service": "korda-worker",
+        }
         mock_get_token.return_value = "mock-token"
         mock_request.return_value = json_response(
             {
@@ -223,7 +259,13 @@ class DeploymentFunctionsTestCase(TestCase):
     def test_get_service_logs_gcp_failure_uses_configured_region(
         self, mock_request, mock_get_token, mock_get_details, mock_local_logs
     ):
-        mock_get_details.return_value = {"project_id": "test-project", "region": "europe-west1"}
+        mock_get_details.return_value = {
+            "project_id": "test-project",
+            "project_number": None,
+            "region": "europe-west1",
+            "web_service": "korda-web",
+            "worker_service": "korda-worker",
+        }
         mock_get_token.return_value = "mock-token"
         mock_request.side_effect = Exception("logging api down")
         mock_local_logs.return_value = []
@@ -239,7 +281,13 @@ class DeploymentFunctionsTestCase(TestCase):
     def test_get_service_logs_gcp_fallback_uses_configured_region(
         self, _request, mock_local, mock_get_token, mock_get_details
     ):
-        mock_get_details.return_value = {"project_id": "test-project", "region": "europe-west1"}
+        mock_get_details.return_value = {
+            "project_id": "test-project",
+            "project_number": None,
+            "region": "europe-west1",
+            "web_service": "korda-web",
+            "worker_service": "korda-worker",
+        }
         mock_get_token.return_value = "mock-token"
         mock_local.return_value = []
 
@@ -251,7 +299,13 @@ class DeploymentFunctionsTestCase(TestCase):
     @patch("extractor.gcp.deployment.get_gcp_access_token")
     @patch("subprocess.check_output")
     def test_get_service_logs_gcloud(self, mock_check_output, mock_get_token, mock_get_details):
-        mock_get_details.return_value = {"project_id": "test-project", "region": "asia-southeast1"}
+        mock_get_details.return_value = {
+            "project_id": "test-project",
+            "project_number": None,
+            "region": "asia-southeast1",
+            "web_service": "korda-web",
+            "worker_service": "korda-worker",
+        }
         mock_get_token.return_value = None
         mock_check_output.side_effect = [b'[{"timestamp": "2026", "textPayload": "Local Log", "severity": "INFO"}]']
 

@@ -113,7 +113,7 @@ def _get_or_create_django_user(user_email: str, django_username: str) -> tuple[U
     raise RuntimeError(f"Django user creation failed for {user_email}")
 
 
-def _evaluate_admin_claim(user_email: str, user_info: dict) -> bool:
+def _evaluate_admin_claim(user_email: str, user_info: dict[str, Any]) -> bool:
     admin_email = getattr(settings, "ADMIN_EMAIL", "").strip()
     # SEC-04: Only ADMIN_EMAIL server-side env var grants Django superuser.
     # app_metadata.is_admin is NOT trusted — any Supabase service-role holder
@@ -129,7 +129,7 @@ def _evaluate_admin_claim(user_email: str, user_info: dict) -> bool:
     return bool(admin_emails) and user_email.lower() in admin_emails
 
 
-def _attach_supabase_session(request: HttpRequest | None, user_info: dict) -> None:
+def _attach_supabase_session(request: HttpRequest | None, user_info: dict[str, Any]) -> None:
     supabase_user_id = user_info.get("id", "")
     if request and supabase_user_id:
         try:
@@ -140,7 +140,7 @@ def _attach_supabase_session(request: HttpRequest | None, user_info: dict) -> No
 
 def sync_supabase_user(
     request: HttpRequest | None,
-    resp_data: dict,
+    resp_data: dict[str, Any],
     username: str | None,
 ) -> User | None:
     """
@@ -206,7 +206,7 @@ class SupabaseAuthBackend(ModelBackend):
         target_email = (username or "").strip()
         is_email = "@" in target_email
 
-        def _fallback_local_auth():
+        def _fallback_local_auth() -> User | None:
             if is_email:
                 user = User.objects.filter(email=target_email).first()
                 if user:
@@ -288,7 +288,7 @@ def _mark_auth_unavailable(request: HttpRequest | None) -> None:
 
 
 def _request_supabase_token(
-    request: HttpRequest | None, supabase_url: str, supabase_key: str, body: dict
+    request: HttpRequest | None, supabase_url: str, supabase_key: str, body: dict[str, Any]
 ) -> dict[str, Any] | None:
     """POST the password grant to GoTrue; returns the token response or None."""
     url = f"{supabase_url.rstrip('/')}/auth/v1/token?grant_type=password"

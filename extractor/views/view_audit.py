@@ -33,7 +33,7 @@ from django.views import View
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
-from extractor.documents.document_record import AuditLogRecord
+from extractor.documents.document_record import AuditLogRecord, DocumentRecord
 from extractor.models import AuditAction, AuditLog
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
@@ -224,7 +224,7 @@ def _filter_audit_logs(logs, is_staff_or_superuser, action_filter, user_query, s
     return logs
 
 
-def _build_audit_docs_map(raw_logs: list[AuditLogRecord]):
+def _build_audit_docs_map(raw_logs: list[AuditLogRecord]) -> dict[str, DocumentRecord]:
     """Retrieve and map documents for the given audit logs in a single batch query."""
     doc_uuids = list({doc_uuid for raw_log in raw_logs if (doc_uuid := raw_log.get("doc_uuid"))})
     if not doc_uuids:

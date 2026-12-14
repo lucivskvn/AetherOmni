@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 from django.test import SimpleTestCase
 
-from extractor.llm import llm_stages
+from extractor.llm import llm_stages, llm_stages_anchors
 
 
 class GetMimeTypeTests(SimpleTestCase):
@@ -36,33 +36,33 @@ class IsFileRefTests(SimpleTestCase):
 
 class CoerceOptionalNumberTests(SimpleTestCase):
     def test_none_passthrough(self):
-        self.assertIsNone(llm_stages._coerce_optional_number(None, int))
+        self.assertIsNone(llm_stages_anchors._coerce_optional_number(None, int))
 
     def test_numeric_string_coerced(self):
-        self.assertEqual(llm_stages._coerce_optional_number("42", int), 42)
+        self.assertEqual(llm_stages_anchors._coerce_optional_number("42", int), 42)
 
     def test_float_caster(self):
-        self.assertAlmostEqual(llm_stages._coerce_optional_number("1.5", float), 1.5)
+        self.assertAlmostEqual(llm_stages_anchors._coerce_optional_number("1.5", float), 1.5)
 
     def test_unparseable_returns_none(self):
-        self.assertIsNone(llm_stages._coerce_optional_number("abc", int))
+        self.assertIsNone(llm_stages_anchors._coerce_optional_number("abc", int))
 
 
 class NormalizeAnchorEntryTests(SimpleTestCase):
     def test_non_dict_rejected(self):
-        self.assertIsNone(llm_stages._normalize_anchor_entry("nope"))
+        self.assertIsNone(llm_stages_anchors._normalize_anchor_entry("nope"))
 
     def test_missing_quote_rejected(self):
-        self.assertIsNone(llm_stages._normalize_anchor_entry({"page_num": 1}))
+        self.assertIsNone(llm_stages_anchors._normalize_anchor_entry({"page_num": 1}))
 
     def test_model_supplied_anchor_id_is_stripped(self):
         # AUD-263: model-supplied anchor_id would collide on UNIQUE index.
-        result = llm_stages._normalize_anchor_entry({"quote": "text", "anchor_id": "fixed"})
+        result = llm_stages_anchors._normalize_anchor_entry({"quote": "text", "anchor_id": "fixed"})
         self.assertIsNotNone(result)
         self.assertNotIn("anchor_id", result)
 
     def test_numeric_fields_coerced(self):
-        result = llm_stages._normalize_anchor_entry(
+        result = llm_stages_anchors._normalize_anchor_entry(
             {"quote": "q", "page_num": "3", "start_sec": "1.5", "end_sec": None}
         )
         self.assertEqual(result["page_num"], 3)
@@ -72,7 +72,7 @@ class NormalizeAnchorEntryTests(SimpleTestCase):
     def test_non_finite_seconds_coerced_to_none(self):
         # json.loads admits 1e999 -> inf and the NaN/Infinity literals; a
         # non-finite timestamp must not reach schemafull anchor writes.
-        result = llm_stages._normalize_anchor_entry({"quote": "q", "start_sec": "nan", "end_sec": "inf"})
+        result = llm_stages_anchors._normalize_anchor_entry({"quote": "q", "start_sec": "nan", "end_sec": "inf"})
         self.assertIsNone(result["start_sec"])
         self.assertIsNone(result["end_sec"])
 
@@ -85,7 +85,7 @@ class ParseAnchorExtractionResponseTests(SimpleTestCase):
         return resp
 
     def test_invalid_json_returns_empty_result(self):
-        result = llm_stages._parse_anchor_extraction_response(
+        result = llm_stages_anchors._parse_anchor_extraction_response(
             self._response("{not json"), "model-x", "doc-slug", "gs://b/o"
         )
         self.assertEqual(result["title"], "doc-slug")
@@ -93,12 +93,14 @@ class ParseAnchorExtractionResponseTests(SimpleTestCase):
         self.assertEqual(result["model_used"], "model-x")
 
     def test_non_dict_json_returns_empty_result(self):
-        result = llm_stages._parse_anchor_extraction_response(self._response('["a", "b"]'), "model-x", "", "gs://b/o")
+        result = llm_stages_anchors._parse_anchor_extraction_response(
+            self._response('["a", "b"]'), "model-x", "", "gs://b/o"
+        )
         self.assertEqual(result["title"], "Untitled")
         self.assertEqual(result["anchors"], [])
 
     def test_anchors_normalized_and_invalid_dropped(self):
-        result = llm_stages._parse_anchor_extraction_response(
+        result = llm_stages_anchors._parse_anchor_extraction_response(
             self._response(
                 {
                     "title": "My Doc",
@@ -119,7 +121,7 @@ class ParseAnchorExtractionResponseTests(SimpleTestCase):
         self.assertEqual(result["anchors"][0]["page_num"], 2)
 
     def test_title_falls_back_to_slug_then_untitled(self):
-        result = llm_stages._parse_anchor_extraction_response(
+        result = llm_stages_anchors._parse_anchor_extraction_response(
             self._response({"anchors": []}), "m", "slug-name", "gs://b/o"
         )
         self.assertEqual(result["title"], "slug-name")

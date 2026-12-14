@@ -370,7 +370,7 @@ class ResilienceAndSafetyTestCase(TestCase):
         self.assertEqual(doc_refreshed.error_message, "")
         self.assertEqual(doc_refreshed.retry_count, 1)
 
-        mock_enqueue.assert_called_once_with("process_document", {"document_id": doc.id})
+        mock_enqueue.assert_called_once_with("process_document", {"document_id": doc.id}, countdown=0)
 
     @patch("extractor.tasks.cloud_tasks.enqueue")
     def test_document_retry_limit_exceeded(self, mock_enqueue):
@@ -510,7 +510,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         doc3.save()
 
         # Create doc4 (not expired, shares hash with doc1 to prevent deletion of hash1's file if it was still active)
-        # Wait, let's make a clear scenario:
+        # Scenario:
         # doc5: expired, shares hash with an active (non-expired) doc6.
         doc5 = SourceDocument.objects.create(
             original_filename="expired_shared_with_active.pdf",
@@ -537,7 +537,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
             # Run the cleanup
             cleanup_expired_documents_task()
 
-            # Let's check which files were physically deleted.
+            # Check which files were physically deleted.
             # For doc1: unique expired path, so it has 0 shared references, so physical delete must be called.
             # For doc2 & doc3: both expired and share one storage path; the first processed sees a sibling
             # reference and skips the physical delete, the last referrer deletes the blob once.
