@@ -786,6 +786,15 @@ def _record_reembed_completion(doc_uuid: str, doc: DocumentRecord, final_page_co
     return True
 
 
+def _rebuild_reembed_chunks(doc_uuid: str, doc: DocumentRecord) -> int | None:
+    """Re-chunk edited content and replace stored chunks, returning the final page count."""
+    text_for_chunks = doc.get("refined_markdown") or doc.get("raw_markdown") or ""
+    chunk_size = chunk_size_for_language(doc.get("language") or "")
+    chunks = chunk_document_semantically(text_for_chunks, max_chunk_size=chunk_size)
+    existing_pages = doc.get("page_count") or 0
+    return _recreate_and_embed_chunks(doc_uuid, doc, chunks, existing_pages)
+
+
 def reembed_edited_document_task(payload: TaskPayload) -> None:
     """
     Lightweight task to re-chunk and re-embed a document after manual user edits.
@@ -815,13 +824,8 @@ def reembed_edited_document_task(payload: TaskPayload) -> None:
     try:
         from extractor.llm.llm_gateway import BudgetExceededException
 
-        text_for_chunks = doc.get("refined_markdown") or doc.get("raw_markdown") or ""
-        chunk_size = chunk_size_for_language(doc.get("language") or "")
-        chunks = chunk_document_semantically(text_for_chunks, max_chunk_size=chunk_size)
-
-        existing_pages = doc.get("page_count") or 0
         try:
-            final_page_count = _recreate_and_embed_chunks(doc_uuid, doc, chunks, existing_pages)
+            final_page_count = _rebuild_reembed_chunks(doc_uuid, doc)
         except _ChunkWriteFailedError:
             # recreate_chunks may have partially written; treat as replaced.
             chunks_replaced = True
@@ -851,7 +855,9 @@ def reembed_edited_document_task(payload: TaskPayload) -> None:
         heartbeat_stop.set()
 
 
-def _handle_reembed_failure(doc_uuid, doc, exc, prior_status, chunks_replaced) -> None:
+def _handle_reembed_failure(
+    doc_uuid: str, doc: DocumentRecord, exc: Exception, prior_status: str | None, chunks_replaced: bool
+) -> None:
     logger.error("[Worker] Exception in re-embedding for %s", doc_uuid, exc_info=exc)
     if prior_status == DocumentStatus.COMPLETED and not chunks_replaced:
         # The previous chunk set is still intact (replacement never ran or

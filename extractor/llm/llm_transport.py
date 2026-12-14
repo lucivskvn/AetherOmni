@@ -35,7 +35,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, TypeVar, cast
@@ -488,8 +488,11 @@ def _try_stream_ai_studio(
 
 
 def stream_gemini_direct(
-    model_name: str, prompt: str, system_instruction: str | None, usage_sink: StreamUsageSink | None = None
-):
+    model_name: str,
+    prompt: str,
+    system_instruction: str | None,
+    usage_sink: StreamUsageSink | None = None,
+) -> Iterator[str]:
     gemini_model = model_name
     if gemini_model.startswith(PREFIX_GOOGLE):
         gemini_model = gemini_model.replace(PREFIX_GOOGLE, "")
