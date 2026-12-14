@@ -35,7 +35,7 @@ from extractor.models import DocumentStatus, SourceDocument
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import PROCESS_DOCUMENT_TASK
 from extractor.tasks import cloud_tasks
-from extractor.tasks.tasks_core import process_document_task
+from extractor.tasks.tasks_entry import process_document_task
 
 
 class Command(BaseCommand):

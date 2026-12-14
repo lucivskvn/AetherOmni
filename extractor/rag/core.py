@@ -94,27 +94,24 @@ def _rag_scope_key(allowed_uuids: list[str] | None) -> str:
 
 def lookup_semantic_cache(
     cache_key: str,
-    user: Any,
-    document_ids: list[str] | list[int] | None,
     *,
     query_embedding: list[float],
     user_part: str,
-    actor_id: str | None = None,
-    allowed_uuids: list[str] | None = None,
+    allowed_uuids: list[str] | None,
 ) -> RagAnswerRecord | None:
     """Return a semantic-cache hit for ``cache_key``, or ``None`` on any miss path.
 
-    ``None`` deliberately conflates cache miss, access-control denial, and
-    backend failure — every outcome falls through to a live RAG call, so
-    callers must not distinguish them. Cached answers are untrusted input:
-    every cited source UUID is re-validated against ``allowed_uuids`` before
-    the hit is served, and a hit outside the caller's document scope is
-    treated as a miss.
+    ``allowed_uuids`` is the caller's already-resolved document scope
+    (``None`` = unrestricted staff scope, resolved upstream by
+    ``rag_request_context``/``_get_allowed_doc_uuids``). ``None`` deliberately
+    conflates cache miss, access-control denial, and backend failure — every
+    outcome falls through to a live RAG call, so callers must not distinguish
+    them. Cached answers are untrusted input: every cited source UUID is
+    re-validated against ``allowed_uuids`` before the hit is served, and a
+    hit outside the caller's document scope is treated as a miss.
     """
     from extractor import surreal_db
 
-    if allowed_uuids is None:
-        allowed_uuids = _get_allowed_doc_uuids(user, document_ids, actor_id=actor_id)
     try:
         sem_hits = surreal_db.search_rag_cache_hnsw(user_part, query_embedding, threshold=0.15)
         if sem_hits:
@@ -167,19 +164,18 @@ def _save_caches(
 
 def lookup_kv_cache(
     cache_key: str,
-    user: Any,
-    document_ids: list[str] | list[int] | None,
     *,
-    actor_id: str | None = None,
-    allowed_uuids: list[str] | None = None,
+    allowed_uuids: list[str] | None,
 ) -> RagAnswerRecord | None:
     """Return the KV-cached answer for ``cache_key``, or ``None`` on any miss path.
 
-    ``None`` conflates miss, access-control denial, and backend failure —
-    all fall through to a live RAG call. The cached payload is re-authorized
-    on read: cited source UUIDs must all sit inside ``allowed_uuids`` or the
-    entry is treated as a miss, so a scope change after caching cannot leak
-    answers across document boundaries.
+    ``allowed_uuids`` is the caller's already-resolved document scope
+    (``None`` = unrestricted staff scope). ``None`` conflates miss,
+    access-control denial, and backend failure — all fall through to a live
+    RAG call. The cached payload is re-authorized on read: cited source UUIDs
+    must all sit inside ``allowed_uuids`` or the entry is treated as a miss,
+    so a scope change after caching cannot leak answers across document
+    boundaries.
     """
     from extractor import surreal_db
 
@@ -187,8 +183,6 @@ def lookup_kv_cache(
         cached_result = surreal_db.kv_cache_get(cache_key)
         if cached_result:
             # Enforce access control and filter boundaries on cached KV result
-            if allowed_uuids is None:
-                allowed_uuids = _get_allowed_doc_uuids(user, document_ids, actor_id=actor_id)
             cached_sources = [s.get("uuid") for s in cached_result.get("sources", [])]
             if allowed_uuids is None or all(s in allowed_uuids for s in cached_sources):
                 logger.info("[Cache Hit] KV cache hit for key '%s' ($0.00 LLM cost)", cache_key)
@@ -628,7 +622,7 @@ def _offline_document_id_filter(document_ids: list[str] | list[int] | None) -> Q
 
 def _get_offline_uuids(user, document_ids) -> list[str] | None:
     from extractor.models import SourceDocument
-    from extractor.surreal.tenant_scope import offline_document_visibility_q
+    from extractor.surreal.surreal_tenant_scope import offline_document_visibility_q
 
     visibility_q = offline_document_visibility_q(user)
     qs = SourceDocument.objects.all() if visibility_q is None else SourceDocument.objects.filter(visibility_q)

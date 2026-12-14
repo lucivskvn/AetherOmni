@@ -16,7 +16,7 @@ class SonarCloudScopeConfigurationTestCase(SimpleTestCase):
         scope = scope_sync.load_scope()
         self.assertEqual(
             scope["sonar.test.inclusions"],
-            ["extractor/tests/**/*.py", "core/tests/**/*.py", "static/js/tests/**/*.js"],
+            ["extractor/tests/**/*.py", "core/tests/**/*.py", "tests/js/**/*.js"],
         )
 
     def test_repository_scope_does_not_hide_engineering_sources(self):

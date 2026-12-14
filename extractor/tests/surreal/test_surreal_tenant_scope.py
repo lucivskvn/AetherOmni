@@ -1,8 +1,8 @@
-"""Direct unit tests for extractor.surreal.tenant_scope visibility predicates."""
+"""Direct unit tests for extractor.surreal.surreal_tenant_scope visibility predicates."""
 
 from django.test import SimpleTestCase
 
-from extractor.surreal.tenant_scope import (
+from extractor.surreal.surreal_tenant_scope import (
     anonymous_document_visibility_q,
     document_visibility_q,
     surreal_document_visibility_clause,

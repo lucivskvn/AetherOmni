@@ -368,7 +368,7 @@ class ProductionDeploymentContractTestCase(TestCase):
         script = " ".join(str(validate_step.get("args", [""])[-1]).split())
         for token in (
             "python3",
-            "scripts/verify_gcp_prerequisites.py",
+            "scripts/ops/verify_gcp_prerequisites.py",
             '--project="${PROJECT_ID}"',
             '--project-number="${PROJECT_NUMBER}"',
             '--region="${_REGION}"',
@@ -376,7 +376,7 @@ class ProductionDeploymentContractTestCase(TestCase):
         ):
             self.assertIn(token, script)
 
-        preflight_tree = self._repo_ast("scripts", "verify_gcp_prerequisites.py")
+        preflight_tree = self._repo_ast("scripts", "ops", "verify_gcp_prerequisites.py")
         metadata_calls = [
             tuple(arg.value for arg in node.args[1:] if isinstance(arg, ast.Constant))
             for node in ast.walk(preflight_tree)

@@ -257,7 +257,7 @@ def _setup_local_admin(admin_email, admin_password, supabase_url):
 def init_django_admin() -> None:
     logger.info("Initializing Django administrative superuser...")
     try:
-        repo_root = str(Path(__file__).resolve().parents[1])
+        repo_root = str(Path(__file__).resolve().parents[2])
         if repo_root not in sys.path:
             sys.path.insert(0, repo_root)
 
@@ -291,7 +291,7 @@ def init_django_admin() -> None:
         else:
             logger.info("ADMIN_EMAIL is not configured; skipping local administrator stub creation.")
         # Persisted-settings drift (stale selected_model, retired credential
-        # fields, CSRF origins) is owned by scripts/normalize_system_settings.py
+        # fields, CSRF origins) is owned by scripts/ops/normalize_system_settings.py
         # as a reviewed preflight; llm_routing.resolve_model_name remaps stale
         # model names at request time, so no boot-time mutation is needed here.
 

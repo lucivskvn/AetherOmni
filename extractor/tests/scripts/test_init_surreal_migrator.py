@@ -3,7 +3,7 @@ from django.test import TestCase
 
 class InitSurrealAndMigratorTestCase(TestCase):
     def test_create_local_superuser_stub_unusable_password(self):
-        import scripts.init_surreal as init_surreal
+        import scripts.ops.init_surreal as init_surreal
 
         admin_email = "bootstrap-admin@example.com"
         user = init_surreal._create_local_superuser_stub(admin_email)
@@ -12,7 +12,7 @@ class InitSurrealAndMigratorTestCase(TestCase):
         self.assertFalse(user.has_usable_password())
 
     def test_namespace_migrator_url_scheme_conversion(self):
-        from scripts.migrate_surreal_namespace import SurrealNamespaceMigrator
+        from scripts.ops.migrate_surreal_namespace import SurrealNamespaceMigrator
 
         migrator_ws = SurrealNamespaceMigrator(
             surreal_url="ws://127.0.0.1:8000/rpc",

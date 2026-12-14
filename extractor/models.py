@@ -102,7 +102,7 @@ class SourceDocument(models.Model):
     )
     # Explicit shared-corpus marker: non-staff users may read is_public
     # documents regardless of owner. Ownerless alone does NOT imply shared
-    # visibility — see extractor/surreal/tenant_scope.py and schema.surql.
+    # visibility — see extractor/surreal/surreal_tenant_scope.py and schema.surql.
     is_public = models.BooleanField(default=False)
 
     # File storage

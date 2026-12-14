@@ -128,7 +128,7 @@ ignore = [
 "extractor/tests/**" = ["S105", "S106", "S101"]
 "extractor/tests.py" = ["S105", "S106", "S101"]
 "core/settings.py" = ["S105", "S106"]
-"scripts/init_surreal.py" = ["S105", "S106"]
+"scripts/ops/init_surreal.py" = ["S105", "S106"]
 "extractor/views/view_auth.py" = ["S105"]  # S105 triggers on TEMPLATE_FORGOT_PASSWORD template path constant
 
 

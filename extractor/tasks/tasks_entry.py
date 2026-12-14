@@ -99,7 +99,7 @@ logger = logging.getLogger(__name__)
 # demonstrated package-level consumers — the two task entry points used by
 # the task_handlers registry and tests, ``fallback_doc_type`` (test import),
 # and ``surreal_db`` (mock.patch target ``extractor.tasks.surreal_db.*``).
-# Everything else is imported from ``tasks_core`` or its satellites directly.
+# Everything else is imported from ``tasks_entry`` or its satellites directly.
 __all__ = [
     "fallback_doc_type",
     "process_document_task",

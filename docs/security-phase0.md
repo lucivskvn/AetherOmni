@@ -2,7 +2,7 @@
 
 This document records the trust boundaries enforced by the KORDA stack and the
 static checks that keep them from drifting. It describes the **implemented**
-controls; `scripts/check_security_boundaries.py` fails CI/local gates when the
+controls; `scripts/checks/check_security_boundaries.py` fails CI/local gates when the
 code or manifests stop matching this document.
 
 > Spec mapping note: the reference design called for `infra/index.ts`
@@ -61,7 +61,7 @@ prefixes. Same intent — hot data expires, cold data is versioned.
   Plaintext is permitted only in debug/offline (`SURREALDB_OFFLINE=True`,
   `TESTING`).
 - Credentials: `SURREAL_USER`/`SURREAL_PASS` are mandatory outside debug; empty
-  credentials raise `ImproperlyConfigured`. `scripts/init_surreal.py` aborts in
+  credentials raise `ImproperlyConfigured`. `scripts/ops/init_surreal.py` aborts in
   production when the password is empty or `root`.
 - Scope: namespace `korda`, database `extractor` (set by Pulumi env
   `SURREAL_NS`/`SURREAL_DB`); identifiers are validated against an allowlist
@@ -126,8 +126,8 @@ exists before building, using the same project-derived names as Pulumi.
 ## 7. Verification
 
 ```bash
-python3 scripts/check_security_boundaries.py   # static boundary assertions
-python3 scripts/check_reliability_contracts.py  # JSON parser and reliability assertions
+python3 scripts/checks/check_security_boundaries.py   # static boundary assertions
+python3 scripts/checks/check_reliability_contracts.py  # JSON parser and reliability assertions
 bash run_checks.sh                              # canonical full gate
 ```
 

@@ -232,7 +232,6 @@ def _abort_inflight_processing(doc, doc_uuid, *, document=None) -> None:
         view_common.doc_field(doc, "status"),
         owner_id=view_common.doc_owner_id(doc),
         document=document,
-        surreal_db=surreal_db,
         log_prefix="[Bulk Delete]",
     )
 

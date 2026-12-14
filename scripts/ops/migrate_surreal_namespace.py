@@ -194,7 +194,7 @@ class SurrealNamespaceMigrator:
         if filename != SCHEMA_FILENAME:
             raise ValueError(f"Unauthorized schema file '{filename}'. Only '{SCHEMA_FILENAME}' is allowed.")
 
-        root_dir = Path(__file__).resolve().parents[1]
+        root_dir = Path(__file__).resolve().parents[2]
         safe_schema_path = root_dir / SCHEMA_FILENAME
         app_schema_path = Path("/app") / SCHEMA_FILENAME
         if not safe_schema_path.exists() and app_schema_path.exists():

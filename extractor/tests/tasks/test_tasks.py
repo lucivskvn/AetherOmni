@@ -14,8 +14,8 @@ from extractor.models import SourceDocument
 class ReembeddingTestCase(TestCase):
     """Verifies that manually edited documents can be successfully re-chunked and re-embedded in the background."""
 
-    @patch("extractor.tasks.tasks_core.log_audit_event")
-    @patch("extractor.tasks.tasks_core.generate_surreal_embeddings")
+    @patch("extractor.tasks.tasks_entry.log_audit_event")
+    @patch("extractor.tasks.tasks_entry.generate_surreal_embeddings")
     @patch("extractor.surreal_db.recreate_chunks")
     def test_reembed_edited_document_task(self, mock_recreate, mock_embeddings, mock_log_audit):
         doc = SourceDocument.objects.create(
@@ -51,7 +51,7 @@ class ReembeddingTestCase(TestCase):
         event = mock_log_audit.call_args[0][0]
         self.assertEqual(event.action, "DOCUMENT_EDITED")
 
-    @patch("extractor.tasks.tasks_core.enforce_monthly_budget")
+    @patch("extractor.tasks.tasks_entry.enforce_monthly_budget")
     @patch("extractor.surreal_db.recreate_chunks")
     def test_reembed_edited_document_budget_exceeded(self, mock_recreate, mock_budget):
         from extractor.llm.llm_gateway import BudgetExceededException
@@ -76,8 +76,8 @@ class ReembeddingTestCase(TestCase):
         self.assertIn("Monthly budget limit reached", doc.error_message)
         mock_recreate.assert_not_called()
 
-    @patch("extractor.tasks.tasks_core.log_audit_event")
-    @patch("extractor.tasks.tasks_core.chunk_document_semantically", return_value=[])
+    @patch("extractor.tasks.tasks_entry.log_audit_event")
+    @patch("extractor.tasks.tasks_entry.chunk_document_semantically", return_value=[])
     @patch("extractor.surreal_db.recreate_chunks")
     def test_reembed_edited_document_purges_chunks_when_content_emptied(
         self, mock_recreate, _mock_chunk, _mock_log_audit
@@ -101,8 +101,8 @@ class ReembeddingTestCase(TestCase):
         mock_recreate.assert_called_once()
         self.assertEqual(mock_recreate.call_args[0][1], [])
 
-    @patch("extractor.tasks.tasks_core.broadcast_status_change")
-    @patch("extractor.tasks.tasks_core.generate_surreal_embeddings")
+    @patch("extractor.tasks.tasks_entry.broadcast_status_change")
+    @patch("extractor.tasks.tasks_entry.generate_surreal_embeddings")
     def test_reembed_failure_does_not_restore_cancelled_document(self, mock_embeddings, mock_broadcast):
         """A user cancel during re-embed must not be flapped back to COMPLETED."""
         doc = SourceDocument.objects.create(
@@ -137,7 +137,7 @@ class ResilienceAndSafetyTestCase(TestCase):
     """
 
     def test_get_working_path_local_missing_fallback(self):
-        from extractor.tasks.tasks_core import _get_working_path
+        from extractor.tasks.tasks_entry import _get_working_path
 
         doc = SourceDocument.objects.create(
             original_filename="staged_booklet.pdf",
@@ -171,12 +171,12 @@ class ResilienceAndSafetyTestCase(TestCase):
             if os.path.exists(working_path):
                 os.unlink(working_path)
 
-    @patch("extractor.tasks.tasks_core.broadcast_status_change")
-    @patch("extractor.tasks.tasks_core._acquire_stage1_raw_markdown")
+    @patch("extractor.tasks.tasks_entry.broadcast_status_change")
+    @patch("extractor.tasks.tasks_entry._acquire_stage1_raw_markdown")
     def test_run_stage1_offline_broadcasts_refining_without_crashing(self, mock_acquire, mock_bcast):
         """Offline _run_extraction_stage gets a SourceDocument model, not a dict — the
         REFINING broadcast must not call .get() on it (AUD-397)."""
-        from extractor.tasks.tasks_core import _run_extraction_stage
+        from extractor.tasks.tasks_entry import _run_extraction_stage
 
         doc = SourceDocument.objects.create(original_filename="paper.txt", status="EXTRACTING")
         from extractor.tasks.stage_results import Stage1Result
@@ -200,9 +200,9 @@ class ResilienceAndSafetyTestCase(TestCase):
         self.assertEqual(mock_bcast.call_args.args[1], "REFINING")
         self.assertIsNotNone(result)
 
-    @patch("extractor.tasks.tasks_core.broadcast_status_change")
-    @patch("extractor.tasks.tasks_core._acquire_stage1_raw_markdown")
-    @patch("extractor.tasks.tasks_core._get_doc_info_stage1")
+    @patch("extractor.tasks.tasks_entry.broadcast_status_change")
+    @patch("extractor.tasks.tasks_entry._acquire_stage1_raw_markdown")
+    @patch("extractor.tasks.tasks_entry._get_doc_info_stage1")
     @patch("extractor.surreal_db.update_document")
     def test_run_stage1_online_returns_post_write_doc_for_stage2(
         self, mock_update, mock_info, mock_acquire, mock_bcast
@@ -211,7 +211,7 @@ class ResilienceAndSafetyTestCase(TestCase):
         Stage 1 still holds the upload-time empty value, so the stage must
         return the post-write row (or the merged write) — not the stale doc."""
         from extractor.tasks.stage_results import Stage1Result
-        from extractor.tasks.tasks_core import _run_extraction_stage
+        from extractor.tasks.tasks_entry import _run_extraction_stage
 
         stale_doc = {"doc_uuid": "doc-1", "raw_markdown": None, "uploaded_by_id": "u1"}
         mock_info.return_value = (stale_doc, "doc.pdf", "doc-1")
@@ -238,7 +238,7 @@ class ResilienceAndSafetyTestCase(TestCase):
     @patch("extractor.gcp.gcs.get_gcs_bucket")
     @patch("extractor.tasks.surreal_db.get_document")
     def test_get_working_path_surreal_accepts_django_storage_object_key(self, mock_get_document, mock_get_bucket):
-        from extractor.tasks.tasks_core import _get_working_path_surreal
+        from extractor.tasks.tasks_entry import _get_working_path_surreal
 
         mock_get_document.return_value = {"doc_uuid": "doc-1", "file": "uploads/2026/08/24/document.pdf"}
         bucket = MagicMock()
@@ -400,11 +400,11 @@ class ResilienceAndSafetyTestCase(TestCase):
         self.assertEqual(doc_refreshed.retry_count, 3)
         mock_enqueue.assert_not_called()
 
-    @patch("extractor.tasks.tasks_core.enforce_monthly_budget")
-    @patch("extractor.tasks.tasks_core._run_extraction_stage")
-    @patch("extractor.tasks.tasks_core._get_working_path")
-    @patch("extractor.tasks.tasks_core._prepare_document_for_processing")
-    @patch("extractor.tasks.tasks_core.run_refinement_stage")
+    @patch("extractor.tasks.tasks_entry.enforce_monthly_budget")
+    @patch("extractor.tasks.tasks_entry._run_extraction_stage")
+    @patch("extractor.tasks.tasks_entry._get_working_path")
+    @patch("extractor.tasks.tasks_entry._prepare_document_for_processing")
+    @patch("extractor.tasks.tasks_entry.run_refinement_stage")
     def test_mid_pipeline_budget_circuit_breaker(self, mock_stage2, mock_prep, mock_working, mock_stage1, mock_check):
         from extractor.tasks import process_document_task
 
@@ -447,19 +447,19 @@ class CleanupExpiredDocumentsTestCase(TestCase):
     @patch("extractor.tasks.tasks_maintenance._resolve_local_doc_obj", return_value=None)
     @patch("extractor.tasks.tasks_maintenance.default_storage.exists", return_value=True)
     @patch("extractor.tasks.tasks_maintenance.default_storage.delete", side_effect=OSError("storage unavailable"))
-    def test_cleanup_retains_record_when_storage_delete_fails(self, _delete, _exists, _resolve):
+    @patch("extractor.surreal_db.delete_document")
+    @patch("extractor.surreal_db.delete_chunks")
+    def test_cleanup_retains_record_when_storage_delete_fails(self, _del_chunks, _del_doc, _delete, _exists, _resolve):
         from extractor.tasks.tasks_maintenance import _cleanup_single_expired_doc
 
-        surreal = MagicMock()
         retained = _cleanup_single_expired_doc(
             {"doc_uuid": "retained-doc", "file_hash": "unique-hash", "file": "documents/retained.pdf"},
             {"documents/retained.pdf": 1},
-            surreal,
         )
 
         self.assertFalse(retained)
-        surreal.delete_chunks.assert_not_called()
-        surreal.delete_document.assert_not_called()
+        _del_chunks.assert_not_called()
+        _del_doc.assert_not_called()
 
     @patch("extractor.surreal_db.delete_chunks")
     @patch("extractor.surreal_db.purge_expired_rag_cache")
@@ -553,11 +553,11 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         # Confirm document 6 still exists.
         self.assertTrue(SourceDocument.objects.filter(id=doc6.id).exists())
 
-    @patch("extractor.tasks.tasks_core.enforce_monthly_budget")
+    @patch("extractor.tasks.tasks_entry.enforce_monthly_budget")
     @patch("extractor.surreal_db.claim_document_for_processing")
     def test_prepare_document_skips_unclaimed_when_budget_exceeded(self, mock_claim, mock_budget):
         from extractor.llm.llm_gateway import BudgetExceededException
-        from extractor.tasks.tasks_core import _prepare_document_for_processing
+        from extractor.tasks.tasks_entry import _prepare_document_for_processing
 
         # Simulate document already claimed / running
         mock_claim.return_value = None
@@ -568,12 +568,12 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         # Budget check shouldn't even be reached if document cannot be claimed
         mock_budget.assert_not_called()
 
-    @patch("extractor.tasks.tasks_core._run_extraction_stage")
-    @patch("extractor.tasks.tasks_core.run_refinement_stage")
-    @patch("extractor.tasks.tasks_core.run_chunking_stage")
+    @patch("extractor.tasks.tasks_entry._run_extraction_stage")
+    @patch("extractor.tasks.tasks_entry.run_refinement_stage")
+    @patch("extractor.tasks.tasks_entry.run_chunking_stage")
     @patch("extractor.surreal_db.get_document")
     def test_pipeline_aborts_when_cancelled_or_deleted(self, mock_get_doc, mock_s3, mock_s2, mock_s1):
-        from extractor.tasks.tasks_core import _run_pipeline_stages
+        from extractor.tasks.tasks_entry import _run_pipeline_stages
 
         mock_s1.return_value = {"doc_uuid": "doc-123", "raw_markdown": "# Stage 1 text"}
         # Simulate document was cancelled (status=FAILED) right after Stage 1
@@ -651,7 +651,6 @@ class CleanupExpiredDocumentsTestCase(TestCase):
     ):
         from extractor.tasks.tasks_maintenance import _cleanup_single_expired_doc
 
-        mock_db = MagicMock()
         doc = {
             "doc_uuid": "doc-expired-456",
             "file_hash": "hash-exp-456",
@@ -661,7 +660,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         }
         path_counts = {"uploads/expired.pdf": 1}
 
-        cleaned = _cleanup_single_expired_doc(doc, path_counts, mock_db)
+        cleaned = _cleanup_single_expired_doc(doc, path_counts)
         self.assertTrue(cleaned)
         mock_log_audit.assert_called_once()
         audit_event = mock_log_audit.call_args[0][0]
@@ -669,14 +668,14 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         self.assertEqual(audit_event.action, "DELETE")
 
     @patch("extractor.documents.document_teardown.purge_document_blob", return_value=True)
-    def test_sweep_orphaned_expired_file_deletes_when_unreferenced(self, mock_purge):
+    @patch("extractor.surreal_db.count_documents_by_file_path")
+    def test_sweep_orphaned_expired_file_deletes_when_unreferenced(self, mock_count, mock_purge):
         """Post-delete recount of zero means a concurrent same-path delete left
         the blob orphaned; the sweep must remove it."""
         from extractor.documents import document_teardown
 
-        mock_db = MagicMock()
-        mock_db.count_documents_by_file_path.return_value = {"uploads/x.pdf": 0}
-        document_teardown.sweep_orphaned_blob("uploads/x.pdf", file_hash="uploads/x.pdf", surreal_db=mock_db)
+        mock_count.return_value = {"uploads/x.pdf": 0}
+        document_teardown.sweep_orphaned_blob("uploads/x.pdf", file_hash="uploads/x.pdf")
         mock_purge.assert_called_once()
         args, kwargs = mock_purge.call_args
         self.assertEqual(args[0], "uploads/x.pdf")
@@ -684,23 +683,23 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         self.assertEqual(kwargs["shared_references"], 0)
 
     @patch("extractor.documents.document_teardown.purge_document_blob", return_value=True)
-    def test_sweep_orphaned_expired_file_keeps_blob_while_referenced(self, mock_purge):
+    @patch("extractor.surreal_db.count_documents_by_file_path")
+    def test_sweep_orphaned_expired_file_keeps_blob_while_referenced(self, mock_count, mock_purge):
         from extractor.documents import document_teardown
 
-        mock_db = MagicMock()
-        mock_db.count_documents_by_file_path.return_value = {"uploads/x.pdf": 2}
-        document_teardown.sweep_orphaned_blob("uploads/x.pdf", file_hash="uploads/x.pdf", surreal_db=mock_db)
+        mock_count.return_value = {"uploads/x.pdf": 2}
+        document_teardown.sweep_orphaned_blob("uploads/x.pdf", file_hash="uploads/x.pdf")
         mock_purge.assert_not_called()
 
     @patch("extractor.documents.document_teardown.purge_document_blob", return_value=True)
-    def test_sweep_orphaned_expired_file_swallows_errors(self, mock_purge):
+    @patch("extractor.surreal_db.count_documents_by_file_path")
+    def test_sweep_orphaned_expired_file_swallows_errors(self, mock_count, mock_purge):
         """The record is already deleted; a recount/storage failure must not
         propagate into the sweep loop."""
         from extractor.documents import document_teardown
 
-        mock_db = MagicMock()
-        mock_db.count_documents_by_file_path.side_effect = RuntimeError("surreal down")
-        document_teardown.sweep_orphaned_blob("uploads/x.pdf", file_hash="uploads/x.pdf", surreal_db=mock_db)
+        mock_count.side_effect = RuntimeError("surreal down")
+        document_teardown.sweep_orphaned_blob("uploads/x.pdf", file_hash="uploads/x.pdf")
         mock_purge.assert_not_called()
 
     @patch("django.core.files.storage.default_storage.delete")
@@ -725,8 +724,10 @@ class CleanupExpiredDocumentsTestCase(TestCase):
     @patch("extractor.documents.document_teardown.purge_document_blob", return_value=True)
     @patch("extractor.surreal_db.delete_chunks")
     @patch("extractor.surreal_db.delete_document")
+    @patch("extractor.surreal_db.get_document", return_value={"cloud_task_name": "task-abc"})
     def test_cleanup_single_expired_doc_cancels_inflight_task(
         self,
+        _mock_get_doc,
         mock_del_doc,
         mock_del_chunks,
         mock_del_file,
@@ -736,8 +737,6 @@ class CleanupExpiredDocumentsTestCase(TestCase):
     ):
         from extractor.tasks.tasks_maintenance import _cleanup_single_expired_doc
 
-        mock_db = MagicMock()
-        mock_db.get_document.return_value = {"cloud_task_name": "task-abc"}
         doc = {
             "doc_uuid": "doc-inflight-789",
             "file_hash": "hash-inf-789",
@@ -749,7 +748,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         path_counts = {"uploads/inflight.pdf": 1}
         mock_cancel_task.return_value = {"status": "FAILED"}
 
-        cleaned = _cleanup_single_expired_doc(doc, path_counts, mock_db)
+        cleaned = _cleanup_single_expired_doc(doc, path_counts)
         self.assertTrue(cleaned)
         mock_cancel_task.assert_called_once_with("doc-inflight-789", {"cloud_task_name": "task-abc"})
         mock_bcast_utils.assert_any_call("doc-inflight-789", "FAILED", owner_id="supabase-user-uuid-111")

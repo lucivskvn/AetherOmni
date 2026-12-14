@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 import httpx
 from django.test import TestCase
 
-from scripts import init_surreal
+from scripts.ops import init_surreal
 
 _TEST_CONFIG = init_surreal.SurrealInitConfig(
     url="",
@@ -16,9 +16,9 @@ _TEST_CONFIG = init_surreal.SurrealInitConfig(
 
 
 class InitSurrealTestCase(TestCase):
-    """Direct unit tests for scripts/init_surreal.py functions."""
+    """Direct unit tests for scripts/ops/init_surreal.py functions."""
 
-    @patch("scripts.init_surreal.time.sleep")
+    @patch("scripts.ops.init_surreal.time.sleep")
     def test_wait_for_surreal_success(self, mock_sleep):
         mock_client = MagicMock(spec=httpx.Client)
         mock_resp = MagicMock(spec=httpx.Response)
@@ -29,7 +29,7 @@ class InitSurrealTestCase(TestCase):
         self.assertTrue(ready)
         self.assertEqual(mock_client.get.call_count, 1)
 
-    @patch("scripts.init_surreal.time.sleep")
+    @patch("scripts.ops.init_surreal.time.sleep")
     def test_wait_for_surreal_retry_then_success(self, mock_sleep):
         mock_client = MagicMock(spec=httpx.Client)
         mock_resp_fail = MagicMock(spec=httpx.Response)
@@ -43,7 +43,7 @@ class InitSurrealTestCase(TestCase):
         self.assertTrue(ready)
         self.assertEqual(mock_client.get.call_count, 3)
 
-    @patch("scripts.init_surreal.time.sleep")
+    @patch("scripts.ops.init_surreal.time.sleep")
     def test_wait_for_surreal_timeout(self, mock_sleep):
         mock_client = MagicMock(spec=httpx.Client)
         mock_client.get.side_effect = Exception("Refused")
@@ -83,7 +83,7 @@ class InitSurrealTestCase(TestCase):
         self.assertEqual(mock_client.post.call_count, 3)
 
     @patch.dict(os.environ, {"SURREALDB_OFFLINE": "True"})
-    @patch("scripts.init_surreal.httpx.Client")
+    @patch("scripts.ops.init_surreal.httpx.Client")
     def test_main_offline(self, mock_httpx_client):
         # Should return immediately and not initialize httpx client
         init_surreal.main()
@@ -128,7 +128,7 @@ class InitSurrealTestCase(TestCase):
         self.assertNotIn(admin_email, "\n".join(logs.output))
 
     def test_init_django_admin_has_no_settings_mutation_shim(self):
-        # Settings drift is owned by scripts/normalize_system_settings.py as a
+        # Settings drift is owned by scripts/ops/normalize_system_settings.py as a
         # reviewed preflight; llm_routing.resolve_model_name remaps stale model
         # names at request time, so the boot path must not carry a second,
         # unversioned migration.

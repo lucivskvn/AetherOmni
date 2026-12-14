@@ -20,9 +20,9 @@
 Owns editorial refinement (Stage 2), semantic chunking and embedding
 (Stage 3), document metadata normalization, and pipeline liveness checks
 (cancellation fence + heartbeat) — everything after Stage-1 acquisition,
-which lives in ``tasks_core.py``. ``tasks_core`` imports the stage entry
+which lives in ``tasks_entry.py``. ``tasks_entry`` imports the stage entry
 points from this module directly; the package ``__init__`` barrel exports
-only the four ``tasks_core.__all__`` names, so patch targets are
+only the four ``tasks_entry.__all__`` names, so patch targets are
 ``extractor.tasks.tasks_pipeline.<name>`` or the defining module.
 
 Error contract: raises contract/backend failures routed to the task failure
@@ -308,7 +308,7 @@ def _persist_stage2_results(
     updated = surreal_db.update_document(doc_uuid, updated_data)
 
     # A fenced-out write yields None — do not broadcast a status the write
-    # never applied; fall back to the merged view like tasks_core does. The
+    # never applied; fall back to the merged view like tasks_entry does. The
     # pipeline's next check_pipeline_active fence still aborts cancelled work.
     if updated:
         broadcast_status_change(doc_uuid, DocumentStatus.EMBEDDING, owner_id=doc.get("uploaded_by_id"))

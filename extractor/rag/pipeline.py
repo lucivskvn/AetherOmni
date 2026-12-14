@@ -86,9 +86,7 @@ def prepare_rag_plan(
     plan.allowed_uuids = request_ctx.allowed_uuids
 
     # 1. Exact-match KV cache lookup (SurrealDB)
-    kv_hit = core.lookup_kv_cache(
-        plan.cache_key, user, document_ids, actor_id=actor_id, allowed_uuids=plan.allowed_uuids
-    )
+    kv_hit = core.lookup_kv_cache(plan.cache_key, allowed_uuids=plan.allowed_uuids)
     if kv_hit:
         plan.status = "cache_hit"
         plan.result = kv_hit
@@ -110,11 +108,8 @@ def prepare_rag_plan(
     # 4. Semantic cache lookup (SurrealDB HNSW)
     semantic_hit = core.lookup_semantic_cache(
         plan.cache_key,
-        user,
-        document_ids,
         query_embedding=plan.query_embedding,
         user_part=plan.scope_part,
-        actor_id=actor_id,
         allowed_uuids=plan.allowed_uuids,
     )
     if semantic_hit:

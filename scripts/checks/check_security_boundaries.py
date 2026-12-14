@@ -23,7 +23,7 @@ docs/security-phase0.md directly against the Pulumi components, deploy
 manifests, and application security code. Fails closed: any missing or
 weakened control exits non-zero.
 
-Run: python3 scripts/check_security_boundaries.py
+Run: python3 scripts/checks/check_security_boundaries.py
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 
 FAILURES: list[str] = []
 
@@ -97,7 +97,7 @@ def main() -> int:
     check("must use a ws or wss scheme" in surreal_db or "ws_schemes" in surreal_db, "scheme allowlist enforced")
     check("Production SURREAL_URL must use encrypted wss" in surreal_db, "wss-only transport in production")
     check("SURREAL_USER and SURREAL_PASS cannot be empty" in surreal_db, "credentials mandatory outside offline mode")
-    check("default 'root'" in read("scripts/init_surreal.py"), "init script rejects root password in production")
+    check("default 'root'" in read("scripts/ops/init_surreal.py"), "init script rejects root password in production")
 
     print("[5] Application config guards")
     check("SUPABASE_DATABASE_URL" in cloudbuild, "Cloud Build requires Supabase database secret")

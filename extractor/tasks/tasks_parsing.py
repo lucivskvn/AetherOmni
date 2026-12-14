@@ -18,9 +18,9 @@
 """Parsing helpers for the document pipeline: page counting, OCR KV-cache
 reads, YAML metadata extraction, and stage-2 markdown chunk sizing.
 
-Stage-1 support module for ``tasks_core.py``; consumers import these
+Stage-1 support module for ``tasks_entry.py``; consumers import these
 helpers from this module directly — the package ``__init__`` barrel only
-re-exports the four demonstrated ``tasks_core`` entry points.
+re-exports the four demonstrated ``tasks_entry`` entry points.
 """
 
 from __future__ import annotations

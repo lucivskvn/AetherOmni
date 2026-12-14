@@ -39,7 +39,7 @@ from django.utils import timezone
 from extractor import surreal_db
 from extractor.documents import document_teardown
 from extractor.documents.document_projection import resolve_user_by_id
-from extractor.documents.document_record import DocumentRecord
+from extractor.documents.document_record import DocumentRecord, SourceRecord
 from extractor.models import AuditAction, DocumentStatus
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import (
@@ -71,7 +71,7 @@ def _resolve_local_doc_obj(doc_uuid):
     return None
 
 
-def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict, surreal_db) -> bool:
+def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict) -> bool:
     """Purge one expired document and retain its record if storage deletion fails."""
     file_hash = doc.get("file_hash")
     doc_uuid = doc.get("doc_uuid")
@@ -88,7 +88,6 @@ def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict, surreal_
         doc.get("status"),
         owner_id=doc.get("uploaded_by_id"),
         document=doc,
-        surreal_db=surreal_db,
         log_level=logging.DEBUG,
         log_prefix="[Cron]",
     )
@@ -110,11 +109,11 @@ def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict, surreal_
 
     # Cascade delete SurrealDB chunks for compliance
     try:
-        surreal_db.delete_chunks(doc_uuid)
+        surreal_db.delete_chunks(str(doc_uuid))
     except Exception as exc:
         logger.warning("[Cron] Failed to delete SurrealDB chunks for %s: %s", doc_uuid, exc)
 
-    document_teardown.delete_document_record(str(doc_uuid), surreal_db=surreal_db)
+    document_teardown.delete_document_record(str(doc_uuid))
 
     # Write audit log only after the delete succeeds; auditing first would
     # record a DELETE event for a document that survived a failed delete and
@@ -139,9 +138,7 @@ def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict, surreal_
         logger.debug("[Cron] SQLite cleanup for doc_uuid=%s skipped: %s", doc_uuid, sqlite_cleanup_err)
 
     if shared_references != 0 and file_path:
-        document_teardown.sweep_orphaned_blob(
-            file_path, file_hash=str(file_hash or ""), surreal_db=surreal_db, log_prefix="[Cron]"
-        )
+        document_teardown.sweep_orphaned_blob(file_path, file_hash=str(file_hash or ""), log_prefix="[Cron]")
 
     document_teardown.broadcast_document_deleted(str(doc_uuid), owner_id=doc.get("uploaded_by_id"), swallow_errors=True)
     return True
@@ -168,7 +165,7 @@ def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:
     purged_count = 0
     for doc in expired_docs:
         try:
-            if _cleanup_single_expired_doc(doc, path_counts, surreal_db):
+            if _cleanup_single_expired_doc(doc, path_counts):
                 purged_count += 1
         except Exception as doc_err:
             # One persistently-failing document must not poison the whole
@@ -201,12 +198,12 @@ def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:
         except Exception as exc:
             logger.warning("[Cron] Failed to purge expired %s rows: %s", label, exc)
 
-    _reconcile_source_assets(surreal_db)
+    _reconcile_source_assets()
 
     logger.info("[Cron] Cleanup finished. Deleted %s expired records.", purged_count)
 
 
-def _reconcile_source_assets(surreal_db, limit: int = 200) -> None:
+def _reconcile_source_assets(limit: int = 200) -> None:
     """Tombstone provenance sources whose backing GCS object no longer exists.
 
     raw/ephemeral objects are deleted by the bucket lifecycle rule without any
@@ -227,7 +224,7 @@ def _reconcile_source_assets(surreal_db, limit: int = 200) -> None:
     tombstoned = 0
     for src in sources:
         try:
-            if _tombstone_source_if_missing(src, surreal_db, default_storage):
+            if _tombstone_source_if_missing(src, default_storage):
                 tombstoned += 1
         except Exception as exc:
             logger.warning("[Cron] Failed to reconcile provenance source %s: %s", src.get("source_id"), exc)
@@ -235,7 +232,7 @@ def _reconcile_source_assets(surreal_db, limit: int = 200) -> None:
         logger.info("[Cron] Tombstoned %s provenance sources with missing GCS assets.", tombstoned)
 
 
-def _tombstone_source_if_missing(src: dict, surreal_db, default_storage) -> bool:
+def _tombstone_source_if_missing(src: SourceRecord, default_storage) -> bool:
     """Return True when the source's GCS object is gone and it was tombstoned."""
     gcs_uri = str(src.get("gcs_uri") or "")
     # gs://<bucket>/<key> -> storage key; skip unparsable URIs rather than

@@ -88,16 +88,13 @@ class PrepareRagPlanTests(SimpleTestCase):
         self.assertEqual(plan.sources, [{"title": "doc"}])
         self.assertEqual(plan.selected_model, "gemini-test")
 
-        # Request context and both cache lookups receive the caller's scope.
+        # Request context resolves the scope; both cache lookups consume it.
         self.mocks["context"].assert_called_once_with("  spaced query  ", ["d1"], user, "actor")
-        self.mocks["kv"].assert_called_once_with("cache-key", user, ["d1"], actor_id="actor", allowed_uuids=["uuid-1"])
+        self.mocks["kv"].assert_called_once_with("cache-key", allowed_uuids=["uuid-1"])
         self.mocks["semantic"].assert_called_once_with(
             "cache-key",
-            user,
-            ["d1"],
             query_embedding=[0.1, 0.2],
             user_part="scope:",
-            actor_id="actor",
             allowed_uuids=["uuid-1"],
         )
         self.mocks["retrieve"].assert_called_once_with([0.1, 0.2], "clean query", ["uuid-1"], 3)

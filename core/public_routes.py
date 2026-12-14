@@ -20,7 +20,7 @@
 Single source of truth for endpoints reachable without a Supabase-bound
 session or while a default-password change is pending. Consumed by
 ``core.middleware`` (session-repair and force-password-change gates) and
-``scripts/check_reliability_contracts.py`` (view-authorization audit).
+``scripts/checks/check_reliability_contracts.py`` (view-authorization audit).
 
 This module must stay import-safe without Django so the standalone
 contract checker can load it directly; keep it free of project imports.

@@ -25,7 +25,7 @@ import re
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def _read(relative_path: str) -> str:
@@ -212,7 +212,7 @@ def _check_task_authentication(errors: list[str], cloudbuild: str) -> None:
     _require(
         errors,
         cloudbuild,
-        ("require_enabled_secret", "scripts/verify_gcp_prerequisites.py", "korda-tasks-invoker@${PROJECT_ID}"),
+        ("require_enabled_secret", "scripts/ops/verify_gcp_prerequisites.py", "korda-tasks-invoker@${PROJECT_ID}"),
         "Deployment must verify enabled secrets and task invocation prerequisites.",
     )
 
@@ -247,7 +247,7 @@ def _load_contract_sources() -> dict[str, str]:
         "worker_manifest": _read("infra/gcp/service-worker.yaml"),
         "cloudbuild": _read("infra/gcp/cloudbuild.yaml"),
         "pulumi": _read("infra/pulumi/__main__.py"),
-        "settings_normalizer": _read("scripts/normalize_system_settings.py"),
+        "settings_normalizer": _read("scripts/ops/normalize_system_settings.py"),
         "surreal_schema": _read("schema.surql"),
         "sonar_autoscan": _read(".sonarcloud.properties"),
         "json_security": _read("extractor/json_security.py"),
@@ -605,37 +605,73 @@ def _check_settings_write_contracts(errors: list[str], sources: dict[str, str]) 
     )
 
 
-def _check_surreal_facade_import_order(errors: list[str]) -> None:
-    """Surreal satellites must reach the facade through function-local imports only.
+# Deferred-import boundaries: cycle-closing edges that must stay
+# function-local. ``exact`` matches the module path itself (``from extractor
+# import surreal_db`` resolves through the ``module.name`` composite);
+# ``prefix`` also rejects every submodule under the root.
+_DEFERRED_IMPORT_BOUNDARIES: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
+    (
+        "extractor/surreal",
+        ("extractor.surreal_db", "extractor.models"),
+        "exact",
+        "surreal satellites must reach the facade and the Django ORM through function-local imports",
+    ),
+    (
+        "extractor/tasks",
+        ("extractor.tasks", "extractor.tasks.tasks_entry"),
+        "exact",
+        "task satellites must not top-import the package facade or tasks_entry orchestration",
+    ),
+    (
+        "core",
+        ("extractor",),
+        "prefix",
+        "the Django project layer must keep extractor imports function-local",
+    ),
+)
+
+
+def _module_is_forbidden(module: str, forbidden: tuple[str, ...], mode: str) -> bool:
+    if mode == "prefix":
+        return any(module == root or module.startswith(root + ".") for root in forbidden)
+    return module in forbidden
+
+
+def _check_deferred_import_boundaries(errors: list[str]) -> None:
+    """Cycle-closing imports must stay function-local, not just the facade seam.
 
     ``extractor.surreal_db`` eagerly re-exports every satellite at module
     bottom, so a satellite that top-imports the facade creates an
-    order-dependent circular ImportError. Top-level imports of the facade
-    (or ``from extractor import surreal_db``) inside ``extractor/surreal/``
-    are therefore contract violations; function-local imports stay required.
+    order-dependent circular ImportError. The same hazard applies to the
+    other documented deferred seams: surreal satellites reaching Django
+    models, task satellites reaching the ``extractor.tasks`` facade or the
+    ``tasks_entry`` orchestration module, and ``core/`` reaching any
+    ``extractor.*`` module. Top-level imports on these edges are contract
+    violations; function-local imports stay required.
     """
-    satellite_dir = ROOT / "extractor" / "surreal"
-    for path in sorted(satellite_dir.glob("surreal_*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in tree.body:
-            if isinstance(node, ast.ImportFrom):
-                hits_facade = node.module == "extractor.surreal_db" or (
-                    node.module == "extractor" and any(alias.name == "surreal_db" for alias in node.names)
-                )
-            elif isinstance(node, ast.Import):
-                hits_facade = any(alias.name == "extractor.surreal_db" for alias in node.names)
-            else:
-                continue
-            if hits_facade:
-                errors.append(
-                    f"{path.relative_to(ROOT)} must not top-level import the surreal_db facade; "
-                    "use a function-local 'from extractor import surreal_db' instead."
-                )
+    for relative_dir, forbidden, mode, guidance in _DEFERRED_IMPORT_BOUNDARIES:
+        directory = ROOT / relative_dir
+        for path in sorted(directory.glob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in tree.body:
+                if isinstance(node, ast.ImportFrom):
+                    module = node.module or ""
+                    targets = [module] + [f"{module}.{alias.name}" for alias in node.names]
+                    hit = next((t for t in targets if _module_is_forbidden(t, forbidden, mode)), None)
+                elif isinstance(node, ast.Import):
+                    hit = next(
+                        (alias.name for alias in node.names if _module_is_forbidden(alias.name, forbidden, mode)),
+                        None,
+                    )
+                else:
+                    continue
+                if hit is not None:
+                    errors.append(f"{path.relative_to(ROOT)} must not top-level import '{hit}'; {guidance}.")
 
 
 def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> None:
     """Run all application-level reliability contract checks in stable order."""
-    _check_surreal_facade_import_order(errors)
+    _check_deferred_import_boundaries(errors)
     _check_runtime_config_contracts(errors, sources)
     _check_task_lifecycle_contracts(errors, sources)
     _check_export_contracts(errors, sources)
@@ -650,7 +686,7 @@ def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> 
 
 
 def _check_migration_contract(errors: list[str], surreal_schema: str) -> None:
-    migrator = _read("scripts/migrate_surreal_namespace.py")
+    migrator = _read("scripts/ops/migrate_surreal_namespace.py")
     schema_tables = set(re.findall(r"DEFINE TABLE IF NOT EXISTS (\w+)", surreal_schema))
     _, marker, table_list_section = migrator.partition("TABLES_TO_MIGRATE")
     if not marker:

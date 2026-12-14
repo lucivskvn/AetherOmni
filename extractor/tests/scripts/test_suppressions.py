@@ -2,13 +2,13 @@ from unittest.mock import patch
 
 from django.test import TestCase
 
-from scripts import check_suppressions
+from scripts.checks import check_suppressions
 
 
 class CheckSuppressionsTestCase(TestCase):
-    """Tests for scripts/check_suppressions.py static analysis suppression validator."""
+    """Tests for scripts/checks/check_suppressions.py static analysis suppression validator."""
 
-    @patch("scripts.check_suppressions.changed_lines")
+    @patch("scripts.checks.check_suppressions.changed_lines")
     def test_valid_suppressions_pass(self, mock_changed):
         mock_changed.return_value = [
             ("file.py", 10, f"url = 'http://test'  #{'nosec'} B310"),
@@ -23,7 +23,7 @@ class CheckSuppressionsTestCase(TestCase):
         result = check_suppressions.main()
         self.assertEqual(result, 0)
 
-    @patch("scripts.check_suppressions.changed_lines")
+    @patch("scripts.checks.check_suppressions.changed_lines")
     def test_invalid_suppressions_fail(self, mock_changed):
         mock_changed.return_value = [
             ("file.py", 10, f"url = 'http://test'  #{'nosec'}"),
@@ -54,7 +54,7 @@ class CheckSuppressionsTestCase(TestCase):
         self.assertEqual(lines[0], ("test.py", 6, "added line 1"))
         self.assertEqual(lines[1], ("test.py", 7, "added line 2"))
 
-    @patch("scripts.check_suppressions.subprocess.run")
+    @patch("scripts.checks.check_suppressions.subprocess.run")
     def test_read_untracked_files(self, mock_subproc):
         from unittest.mock import MagicMock
 
@@ -62,7 +62,7 @@ class CheckSuppressionsTestCase(TestCase):
         lines = check_suppressions._read_untracked_files()
         self.assertIsInstance(lines, list)
 
-    @patch("scripts.check_suppressions.GIT", None)
+    @patch("scripts.checks.check_suppressions.GIT", None)
     def test_changed_lines_requires_git(self):
         with self.assertRaises(RuntimeError):
             check_suppressions.changed_lines()

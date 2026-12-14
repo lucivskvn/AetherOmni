@@ -19,11 +19,11 @@ The production system consists of:
 
 `SURREAL_EXECUTOR_WORKERS` is a non-secret positive integer configuration value. Set it with Cloud Run runtime configuration to bound synchronous SurrealDB RPC dispatch for the available instance CPU and concurrency.
 
-The release gate also runs `scripts/check_reliability_contracts.py`. Keep it blocking: it verifies durable Cloud Task ownership/cancellation, limits password-recovery credential lifetime to the page closure, protects YAML exports from line-break injection, prevents hidden dashboard tabs from polling continuously, keeps production deletion-spend accounting exclusively in SurrealDB rather than the mirrored Django row, and prevents a dashboard streaming client from treating SSE tokens as HTML.
+The release gate also runs `scripts/checks/check_reliability_contracts.py`. Keep it blocking: it verifies durable Cloud Task ownership/cancellation, limits password-recovery credential lifetime to the page closure, protects YAML exports from line-break injection, prevents hidden dashboard tabs from polling continuously, keeps production deletion-spend accounting exclusively in SurrealDB rather than the mirrored Django row, and prevents a dashboard streaming client from treating SSE tokens as HTML.
 
 XLSX ingestion has dedicated archive, worksheet, row, cell, and rendered-output limits. Keep these parser budgets aligned with the worker memory allocation; the generic upload size ceiling is not a parser-memory guarantee.
 
-Before a deployment that changes the `system_settings` contract, run `python scripts/normalize_system_settings.py` against a non-production copy. Review only its boolean status output; use `--apply` only in an approved change after confirming valid CSRF origins will be preserved. The command never displays persisted settings values and fails if its postcondition readback is not normalized. For the retired `openrouter_api_key` field, run the approved purge before applying the Surreal schema and Django migration that remove the field.
+Before a deployment that changes the `system_settings` contract, run `python scripts/ops/normalize_system_settings.py` against a non-production copy. Review only its boolean status output; use `--apply` only in an approved change after confirming valid CSRF origins will be preserved. The command never displays persisted settings values and fails if its postcondition readback is not normalized. For the retired `openrouter_api_key` field, run the approved purge before applying the Surreal schema and Django migration that remove the field.
 
 Use `bash run_checks.sh` for local delivery verification. Required linters,
 type checks, and security scanners must fail closed when missing; skipped tools
@@ -415,7 +415,7 @@ complete; required conversation resolution means green checks alone do not
 merge while unresolved scanner or review threads remain.
 
 The container entrypoint applies `schema.surql` automatically through
-`scripts/init_surreal.py`, which also defines the `korda` namespace and
+`scripts/ops/init_surreal.py`, which also defines the `korda` namespace and
 `extractor` database idempotently. Do not apply the file with
 `surreal import`: SurrealDB v3 requires a leading `OPTION IMPORT;`
 directive for the `/import` endpoint, and `schema.surql` omits it on

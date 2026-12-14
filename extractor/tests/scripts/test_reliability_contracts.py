@@ -1,4 +1,4 @@
-"""Tests for scripts/check_reliability_contracts.py — the deployment-safety gate.
+"""Tests for scripts/checks/check_reliability_contracts.py — the deployment-safety gate.
 
 The checker asserts substring contracts over repository files. These tests
 verify the gate passes on the real tree, fails closed on missing files, and
@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
-from scripts import check_reliability_contracts as contracts
+from scripts.checks import check_reliability_contracts as contracts
 
 
 class RequireHelperTestCase(SimpleTestCase):

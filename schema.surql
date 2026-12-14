@@ -1,6 +1,6 @@
 -- ============================================================
 -- KORDA — SurrealDB Schema (v3.x compatible)
--- Applied automatically at container startup by scripts/init_surreal.py
+-- Applied automatically at container startup by scripts/ops/init_surreal.py
 -- through the /sql endpoint. For a manual bootstrap, POST this file to
 -- <rest-origin>/sql with surreal-ns/surreal-db headers — do NOT use
 -- `surreal import`: SurrealDB v3 requires a leading `OPTION IMPORT;`

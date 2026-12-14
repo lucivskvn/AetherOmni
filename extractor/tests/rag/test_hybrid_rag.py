@@ -224,39 +224,47 @@ class HybridRAGTestCase(TestCase):
         with self.assertRaises(GeminiProcessingError):
             get_query_embedding("query")
 
-    @patch("extractor.rag.core._get_allowed_doc_uuids")
-    def test_rag_cache_lookups_forward_actor_id(self, mock_allowed_uuids):
+    def test_rag_cache_lookups_enforce_resolved_scope(self):
+        """Lookups consume the caller-resolved scope: hits outside
+        ``allowed_uuids`` are treated as misses, and ``None`` (unrestricted
+        staff scope) serves them."""
         from extractor.rag.core import lookup_kv_cache, lookup_semantic_cache
 
-        mock_allowed_uuids.return_value = ["allowed-uuid-1"]
         mock_db = MagicMock()
-        mock_db.kv_cache_get.return_value = {"sources": [{"uuid": "allowed-uuid-1"}]}
-        mock_db.search_rag_cache_hnsw.return_value = [{"sources": ["allowed-uuid-1"], "answer_text": "Answer"}]
+        mock_db.kv_cache_get.return_value = {"sources": [{"uuid": "outside-scope"}]}
+        mock_db.search_rag_cache_hnsw.return_value = [{"sources": ["outside-scope"], "answer_text": "Answer"}]
 
-        # 1. Test lookup_kv_cache forwards actor_id
         with patch("extractor.surreal_db.kv_cache_get", mock_db.kv_cache_get):
-            res_kv = lookup_kv_cache("cache_key", None, ["doc-1"], actor_id="actor-123")
-        self.assertIsNotNone(res_kv)
-        mock_allowed_uuids.assert_called_with(None, ["doc-1"], actor_id="actor-123")
+            self.assertIsNone(lookup_kv_cache("cache_key", allowed_uuids=["allowed-uuid-1"]))
+        with patch("extractor.surreal_db.kv_cache_get", mock_db.kv_cache_get):
+            self.assertIsNotNone(lookup_kv_cache("cache_key", allowed_uuids=None))
 
-        mock_allowed_uuids.reset_mock()
-
-        # 2. Test lookup_semantic_cache forwards actor_id
         with (
             patch("extractor.surreal_db.search_rag_cache_hnsw", mock_db.search_rag_cache_hnsw),
             patch("extractor.surreal_db.kv_cache_set"),
             patch("extractor.rag.core._hydrate_source_from_uuid", return_value={}),
         ):
-            res_sem = lookup_semantic_cache(
-                "cache_key",
-                None,
-                ["doc-1"],
-                query_embedding=[0.1] * 768,
-                user_part="user_part",
-                actor_id="actor-123",
+            self.assertIsNone(
+                lookup_semantic_cache(
+                    "cache_key",
+                    query_embedding=[0.1] * 768,
+                    user_part="user_part",
+                    allowed_uuids=["allowed-uuid-1"],
+                )
             )
-            self.assertIsNotNone(res_sem)
-            mock_allowed_uuids.assert_called_with(None, ["doc-1"], actor_id="actor-123")
+        with (
+            patch("extractor.surreal_db.search_rag_cache_hnsw", mock_db.search_rag_cache_hnsw),
+            patch("extractor.surreal_db.kv_cache_set"),
+            patch("extractor.rag.core._hydrate_source_from_uuid", return_value={}),
+        ):
+            self.assertIsNotNone(
+                lookup_semantic_cache(
+                    "cache_key",
+                    query_embedding=[0.1] * 768,
+                    user_part="user_part",
+                    allowed_uuids=None,
+                )
+            )
 
     def test_stream_query_rag_wraps_prestream_failures_as_sse_error(self):
         """Pre-stream failures must surface as an SSE error event, not a dropped connection."""

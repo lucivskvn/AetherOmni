@@ -1,7 +1,7 @@
 -- ============================================================
 -- KORDA — SurrealDB Seed Data (dev/test only)
 -- Apply AFTER schema.surql via the /sql endpoint (same path as
--- scripts/init_surreal.py; `surreal import` requires a leading
+-- scripts/ops/init_surreal.py; `surreal import` requires a leading
 -- OPTION IMPORT; directive this file does not carry):
 --   curl -fsS -X POST "http://localhost:8001/sql" \
 --     -H "surreal-ns: korda" -H "surreal-db: extractor" \

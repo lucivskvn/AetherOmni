@@ -51,7 +51,7 @@ def _run_sql(endpoint: str, namespace: str, database: str, query: str) -> list[d
         timeout=30.0,
     )
     response.raise_for_status()
-    result = response.json()
+    result: list[dict] = response.json()
     if any(item.get("status") == "ERR" for item in result):
         raise RuntimeError("SurrealDB rejected the settings normalization query.")
     return result

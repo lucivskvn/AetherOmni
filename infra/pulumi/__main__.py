@@ -280,7 +280,7 @@ backup_staging_binding = gcp.storage.BucketIAMMember(
 )
 
 # The GitHub-connected Cloud Build trigger runs as the default compute service
-# account. scripts/verify_gcp_prerequisites.py performs get/getIamPolicy reads
+# account. scripts/ops/verify_gcp_prerequisites.py performs get/getIamPolicy reads
 # on the media bucket, runtime/invoker service accounts, worker service, and
 # tasks queue; without these permissions every deploy fails at the
 # validate-prerequisites step. Grant a narrow custom role covering exactly
@@ -291,7 +291,7 @@ deployer_preflight_role = gcp.projects.IAMCustomRole(
     role_id="kordaDeployPreflight",
     title="KORDA Deploy Preflight Reader",
     description=(
-        "Read-only resource and IAM-policy access required by scripts/verify_gcp_prerequisites.py during Cloud Build."
+        "Read-only resource and IAM-policy access required by scripts/ops/verify_gcp_prerequisites.py during Cloud Build."
     ),
     permissions=[
         "storage.buckets.get",

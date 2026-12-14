@@ -27,7 +27,7 @@ import sys
 from pathlib import Path
 
 # Safe: fixed Git-only subprocess calls below are audited individually.
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 GIT = shutil.which("git")
 RULES = (
     (

@@ -36,7 +36,7 @@ import json
 import logging
 import threading
 import uuid
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, cast
 
 from django.conf import settings
 from google.cloud import tasks_v2
@@ -341,20 +341,12 @@ def abort_inflight_document(
     document: DocumentRecord | None = None,
     *,
     owner_id: str | None = None,
-    surreal_db: Any | None = None,
 ) -> None:
-    """Cancel queued work for an in-flight document and broadcast FAILED.
-
-    ``surreal_db`` accepts the facade module or a test double for the fresh
-    document fetch; it defaults to the real facade for production callers.
-    """
+    """Cancel queued work for an in-flight document and broadcast FAILED."""
+    from extractor import surreal_db
     from extractor.models import DocumentStatus
     from extractor.utils import broadcast_status_change
 
-    if surreal_db is None:
-        from extractor import surreal_db as _surreal_db
-
-        surreal_db = _surreal_db
     raw_document = surreal_db.get_document(doc_uuid) or cast(DocumentRecord, dict(document or {}))
     cancelled = cancel_document_task(doc_uuid, raw_document)
     cancelled_status = cancelled.get("status")

@@ -52,7 +52,7 @@ _SUBMODULES = frozenset(
         "view_guards",
         "view_json",
         "view_logging",
-        "view_misc",
+        "view_meta",
         "view_quiz",
         "view_rag",
         "view_upload",
@@ -96,7 +96,7 @@ _EXPORTS: dict[str, str] = {
             "ExportZipView",
             "SFTDatasetPreviewView",
         ),
-        "view_misc": (
+        "view_meta": (
             "favicon_view",
             "healthz_view",
             "release_metadata_view",

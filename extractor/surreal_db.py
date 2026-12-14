@@ -72,7 +72,7 @@ logger = logging.getLogger(__name__)
 # Import-order contract: satellites reach this facade exclusively through
 # function-local ``from extractor import surreal_db`` imports. A top-level
 # facade import inside extractor/surreal/ is an order-dependent circular
-# ImportError — enforced by scripts/check_reliability_contracts.py.
+# ImportError — enforced by scripts/checks/check_reliability_contracts.py.
 
 
 def parse_datetime_field(value: Any) -> Any:

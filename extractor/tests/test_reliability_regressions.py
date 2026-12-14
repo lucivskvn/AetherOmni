@@ -93,7 +93,7 @@ class OfflineAtomicWriteTests(TransactionTestCase):
         )
 
         _, saved = self._separate_connection(
-            lambda: tasks.tasks_core._save_stage1_offline(str(doc.uuid), {}, stage1_result)
+            lambda: tasks.tasks_entry._save_stage1_offline(str(doc.uuid), {}, stage1_result)
         )
 
         self.assertFalse(saved)
@@ -590,12 +590,12 @@ class DashboardReliabilityTests(TestCase):
         try:
             with (
                 patch.object(
-                    tasks.tasks_core,
+                    tasks.tasks_entry,
                     "_get_doc_info_stage1",
                     return_value=(surreal_db.get_document(str(doc.uuid)), "txt", str(doc.uuid)),
                 ),
                 patch.object(
-                    tasks.tasks_core,
+                    tasks.tasks_entry,
                     "_acquire_stage1_raw_markdown",
                     return_value=Stage1Result(
                         raw_markdown="content",
@@ -606,9 +606,9 @@ class DashboardReliabilityTests(TestCase):
                         output_tokens=0,
                     ),
                 ),
-                patch.object(tasks.tasks_core, "broadcast_status_change") as broadcast,
+                patch.object(tasks.tasks_entry, "broadcast_status_change") as broadcast,
             ):
-                tasks.tasks_core._run_extraction_stage("unused", str(doc.uuid))
+                tasks.tasks_entry._run_extraction_stage("unused", str(doc.uuid))
         finally:
             surreal_db.document_task_name.reset(token)
 
@@ -625,12 +625,12 @@ class DashboardReliabilityTests(TestCase):
         )
         with (
             patch.object(
-                tasks.tasks_core,
+                tasks.tasks_entry,
                 "_get_doc_info_stage1",
                 return_value=(surreal_db.get_document(str(doc.uuid)), "txt", str(doc.uuid)),
             ),
             patch.object(
-                tasks.tasks_core,
+                tasks.tasks_entry,
                 "_acquire_stage1_raw_markdown",
                 return_value=Stage1Result(
                     raw_markdown="content",
@@ -641,9 +641,9 @@ class DashboardReliabilityTests(TestCase):
                     output_tokens=0,
                 ),
             ),
-            patch.object(tasks.tasks_core, "broadcast_status_change") as broadcast,
+            patch.object(tasks.tasks_entry, "broadcast_status_change") as broadcast,
         ):
-            tasks.tasks_core._run_extraction_stage("unused", str(doc.uuid))
+            tasks.tasks_entry._run_extraction_stage("unused", str(doc.uuid))
 
         doc.refresh_from_db()
         self.assertEqual(doc.status, "EXTRACTING")
@@ -797,15 +797,15 @@ class DurableDeliveryTests(SimpleTestCase):
         from extractor import tasks
 
         with (
-            patch.object(tasks.tasks_core, "check_pipeline_active", return_value=True),
-            patch.object(tasks.tasks_core, "enforce_monthly_budget"),
-            patch.object(tasks.tasks_core, "_run_extraction_stage", return_value={}),
-            patch.object(tasks.tasks_core, "run_refinement_stage", return_value={}),
-            patch.object(tasks.tasks_core, "run_chunking_stage", return_value=None),
-            patch.object(tasks.tasks_core, "log_audit_event") as audit,
-            patch.object(tasks.tasks_core, "_handle_stage_failure") as failure,
+            patch.object(tasks.tasks_entry, "check_pipeline_active", return_value=True),
+            patch.object(tasks.tasks_entry, "enforce_monthly_budget"),
+            patch.object(tasks.tasks_entry, "_run_extraction_stage", return_value={}),
+            patch.object(tasks.tasks_entry, "run_refinement_stage", return_value={}),
+            patch.object(tasks.tasks_entry, "run_chunking_stage", return_value=None),
+            patch.object(tasks.tasks_entry, "log_audit_event") as audit,
+            patch.object(tasks.tasks_entry, "_handle_stage_failure") as failure,
         ):
-            self.assertFalse(tasks.tasks_core._run_pipeline_stages({}, "/unused", "doc-1"))
+            self.assertFalse(tasks.tasks_entry._run_pipeline_stages({}, "/unused", "doc-1"))
         audit.assert_not_called()
         failure.assert_not_called()
 

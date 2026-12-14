@@ -32,7 +32,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 MAX_COGNITIVE_COMPLEXITY = 15
 
 # Directories to scan (production core and extractor source trees)

@@ -96,7 +96,7 @@ def python_syntax_error_paths(payload: dict[str, Any]) -> list[str]:
     return sorted(paths)
 
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 TEMP_ROOT = Path(tempfile.gettempdir()).resolve()
 SARIF_FILENAME = "semgrep.sarif"
 

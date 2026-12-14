@@ -1,9 +1,9 @@
-"""Direct tests for extractor.views.view_misc liveness/release/sentry endpoints."""
+"""Direct tests for extractor.views.view_meta liveness/release/sentry endpoints."""
 
 from django.test import TestCase
 from django.urls import reverse
 
-from extractor.views import view_misc
+from extractor.views import view_meta
 
 
 class FaviconViewTests(TestCase):
@@ -52,5 +52,5 @@ class SentryDebugViewTests(TestCase):
             self.client.get(reverse("sentry_debug"))
 
     def test_view_module_importable(self):
-        self.assertTrue(callable(view_misc.sentry_debug_view))
-        self.assertTrue(callable(view_misc.favicon_view))
+        self.assertTrue(callable(view_meta.sentry_debug_view))
+        self.assertTrue(callable(view_meta.favicon_view))

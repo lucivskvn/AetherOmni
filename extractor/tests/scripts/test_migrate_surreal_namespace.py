@@ -2,7 +2,7 @@ from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
 
-from scripts.migrate_surreal_namespace import _RECORD_ID_VALUE, SurrealNamespaceMigrator
+from scripts.ops.migrate_surreal_namespace import _RECORD_ID_VALUE, SurrealNamespaceMigrator
 
 
 class MigrateSurrealNamespaceTestCase(SimpleTestCase):
@@ -18,7 +18,7 @@ class MigrateSurrealNamespaceTestCase(SimpleTestCase):
             target_ns="korda",
         )
 
-    @patch("scripts.migrate_surreal_namespace.httpx.Client")
+    @patch("scripts.ops.migrate_surreal_namespace.httpx.Client")
     def test_count_records(self, mock_client_cls):
         mock_client = MagicMock()
         mock_client.__enter__.return_value = mock_client
