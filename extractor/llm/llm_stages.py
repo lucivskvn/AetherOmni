@@ -38,6 +38,7 @@ from google.genai import types
 from google.genai.errors import APIError  # noqa: F401
 
 from extractor.llm import llm_gateway as _llm
+from extractor.llm.llm_results import GenerateContentOutcome
 
 logger = logging.getLogger(__name__)
 
@@ -125,7 +126,9 @@ def _log_vertex_model_failure(attempt_model: str, region: str, ve: Exception) ->
         )
 
 
-def _execute_vertex_fallback(fallback_list: list[str], config: Any, vertex_contents: list[Any]) -> tuple[Any, str]:
+def _execute_vertex_fallback(
+    fallback_list: list[str], config: Any, vertex_contents: list[Any]
+) -> GenerateContentOutcome:
     """
     Attempts generate_content across both model names AND Vertex AI regions.
 
@@ -146,9 +149,10 @@ def _execute_vertex_fallback(fallback_list: list[str], config: Any, vertex_conte
 
         for attempt_model in fallback_list:
             try:
-                return _attempt_vertex_model(
-                    region_client, region, attempt_model, vertex_contents, config
-                ), attempt_model
+                return GenerateContentOutcome(
+                    _attempt_vertex_model(region_client, region, attempt_model, vertex_contents, config),
+                    attempt_model,
+                )
             except Exception as ve:
                 if _llm.is_quota_cap_error(ve):
                     # Every region/model shares the same project quota; stop the
@@ -168,10 +172,12 @@ class _AiStudioRateLimited(Exception):
     """AI Studio quota exhausted; the cascade must fall through to Vertex AI."""
 
 
-def _attempt_generate_content(client: Any, attempt_model: str, contents: list[Any], config: Any) -> tuple[Any, str]:
+def _attempt_generate_content(
+    client: Any, attempt_model: str, contents: list[Any], config: Any
+) -> GenerateContentOutcome:
     """
     Attempts to generate content using a single model.
-    Returns (response, model) on success.
+    Returns GenerateContentOutcome(response, model) on success.
     Raises _AiStudioRateLimited if rate-limited (stops cascade to trigger Vertex fallback).
     Raises CascadableModelError if model failed with a temporary/cascadable error.
     """
@@ -180,7 +186,7 @@ def _attempt_generate_content(client: Any, attempt_model: str, contents: list[An
         response = _llm.execute_with_backoff(
             client.models.generate_content, model=attempt_model, contents=contents, config=config
         )
-        return response, attempt_model
+        return GenerateContentOutcome(response, attempt_model)
     except Exception as e:
         if _llm.is_rate_limit_error(e):
             logger.warning("[Gateway] AI Studio model '%s' rate-limited or exhausted: %s.", attempt_model, e)
@@ -200,13 +206,13 @@ def execute_generate_content_with_fallback(
     contents: list[Any],
     config: Any = None,
     file_path_for_vertex: str | None = None,
-) -> tuple[Any, str]:
+) -> GenerateContentOutcome:
     """
     Executes client.models.generate_content with fallback candidates
     if the main model fails due to deprecation, quota, or network errors.
     If the active client is rate-limited or exhausted (429), it automatically
     attempts Vertex AI fallback.
-    Returns a tuple of (response_object, actual_model_used).
+    Returns GenerateContentOutcome(response_object, actual_model_used).
     """
     model_name = _llm.resolve_model_name(model_name)
     if model_name == "auto":

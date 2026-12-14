@@ -29,7 +29,7 @@ from decimal import Decimal
 from typing import Any, TypedDict
 
 from extractor.provenance_state import AnchorStatus, CrystalStatus, GcsStatus, SourceStatus
-from extractor.task_state import DocumentStatusValue
+from extractor.task_state import DocumentStatusValue, PendingOperationValue
 
 
 class DocumentRecord(TypedDict, total=False):
@@ -66,7 +66,7 @@ class DocumentRecord(TypedDict, total=False):
     cost_usd: float
     semantic_signature: str
     retry_count: int
-    pending_operation: str
+    pending_operation: PendingOperationValue
     expires_at: Any
     created_at: Any
     updated_at: Any
@@ -113,7 +113,7 @@ class DocumentWritePayload(TypedDict, total=False):
     publication_year: Any
     license_type: Any
     doi: Any
-    pending_operation: Any
+    pending_operation: PendingOperationValue
 
 
 class UserMemorySearchRecord(TypedDict, total=False):

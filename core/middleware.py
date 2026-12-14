@@ -512,10 +512,7 @@ class ForcePasswordChangeMiddleware:
             except NoReverseMatch as rev_err:
                 logger.debug("[Middleware] Could not resolve URL name '%s': %s", name, rev_err)
         return (
-            any(path == p for p in allowed_paths)
-            or path.startswith(PUBLIC_PATH_PREFIXES)
-            or path in PUBLIC_EXACT_PATHS
-            or "favicon.ico" in path
+            any(path == p for p in allowed_paths) or path.startswith(PUBLIC_PATH_PREFIXES) or path in PUBLIC_EXACT_PATHS
         )
 
     def __call__(self, request):

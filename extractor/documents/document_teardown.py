@@ -131,8 +131,8 @@ def sweep_orphaned_blob(
 
 def abort_inflight_for_delete(
     doc_uuid: str,
-    doc_status: Any,
-    owner_id: Any = None,
+    doc_status: str | None,
+    owner_id: str | None = None,
     *,
     document: DocumentRecord | None = None,
     surreal_db: Any = None,

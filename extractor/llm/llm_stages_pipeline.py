@@ -29,7 +29,7 @@ from __future__ import annotations
 import logging
 import os
 import time
-from typing import Any
+from typing import Any, NamedTuple
 
 from django.conf import settings
 from google import genai
@@ -39,37 +39,49 @@ from extractor.documents.file_ingest import VIDEO_FILE_EXTENSIONS
 from extractor.llm import llm_gateway as _llm
 from extractor.llm.llm_pricing import calculate_gemini_cost, usage_token_counts
 from extractor.llm.llm_response_parsing import parse_refinement_output
-from extractor.llm.llm_results import OcrResult, RefinementResult
+from extractor.llm.llm_results import GenerateContentOutcome, OcrResult, RefinementResult
 
 logger = logging.getLogger(__name__)
 
 
-def _init_llm_client(stage_label: str) -> tuple[Any, bool]:
+class LlmClientHandle(NamedTuple):
+    """Bootstrapped stage client: the genai client plus whether it is Vertex-backed.
+
+    ``is_vertex`` selects the Files-API upload path versus direct
+    ``generate_content`` routing in the OCR stage.
+    """
+
+    client: Any
+    is_vertex: bool
+
+
+def _init_llm_client(stage_label: str) -> LlmClientHandle:
     """Bootstrap the stage LLM client: Vertex ADC on Cloud Run, else AI Studio key, else Vertex."""
     if os.getenv("K_SERVICE"):
         logger.info("[%s] Running on GCP Cloud Run. Initializing Vertex AI via ADC.", stage_label)
         client = _llm.get_vertex_client()
         if client:
-            return client, True
+            return LlmClientHandle(client, True)
 
     api_key = settings.GEMINI_API_KEY
     if api_key:
         try:
-            return genai.Client(api_key=api_key), False
+            return LlmClientHandle(genai.Client(api_key=api_key), False)
         except Exception as ce:
             logger.warning("[%s] Failed to initialize AI Studio client: %s. Trying Vertex.", stage_label, ce)
 
     client = _llm.get_vertex_client()
     if not client:
         raise ValueError(_llm.VAL_ERROR_UNAVAILABLE)
-    return client, True
+    return LlmClientHandle(client, True)
 
 
-def init_ocr_client() -> tuple[Any, bool]:
+def init_ocr_client() -> LlmClientHandle:
+    """Return the OCR stage client handle; ``is_vertex`` gates the Files-API path."""
     return _init_llm_client("OCR Stage 1")
 
 
-def run_ocr_vertex(client: Any, file_path: str, model_name: str, ocr_prompt: str) -> tuple[Any, str]:
+def run_ocr_vertex(client: Any, file_path: str, model_name: str, ocr_prompt: str) -> GenerateContentOutcome:
     from extractor.llm import llm_stages
 
     mime_type = llm_stages.get_mime_type(file_path)
@@ -104,7 +116,7 @@ def _poll_gemini_file(client: Any, file_ref: Any, file_path: str) -> Any:
     return file_ref
 
 
-def _run_ocr_with_upload(client: Any, file_path: str, model_name: str, ocr_prompt: str) -> tuple[Any, str]:
+def _run_ocr_with_upload(client: Any, file_path: str, model_name: str, ocr_prompt: str) -> GenerateContentOutcome:
     """Uploads the file to Gemini Files API and runs OCR, with Vertex AI fallback on rate limits."""
     from extractor.llm import llm_stages
 
@@ -210,7 +222,8 @@ def run_stage1_multimodal_ocr(file_path: str, model_name: str = _llm.MODEL_GEMIN
 
 
 def init_refinement_client() -> Any:
-    return _init_llm_client("Refinement Pass 2")[0]
+    """Return the raw genai client for the refinement stage (Vertex flag unused)."""
+    return _init_llm_client("Refinement Pass 2").client
 
 
 def run_stage2_editorial_refinement(raw_markdown: str, model_name: str = _llm.MODEL_GEMINI_FLASH) -> RefinementResult:
@@ -282,7 +295,7 @@ def run_stage2_editorial_refinement(raw_markdown: str, model_name: str = _llm.MO
 
 def get_ocr_vertex_client() -> Any | None:
     """Return the Vertex-backed OCR client, or None for non-Vertex OCR backends."""
-    client, is_vertex = init_ocr_client()
-    if not is_vertex:
+    handle = init_ocr_client()
+    if not handle.is_vertex:
         return None
-    return client
+    return handle.client

@@ -66,7 +66,7 @@ _tasks_client = None
 _tasks_client_lock = threading.Lock()
 
 
-def _get_tasks_client():
+def get_tasks_client():
     """Return a shared Cloud Tasks client, initialised once."""
     global _tasks_client
     if _tasks_client is None:
@@ -250,7 +250,7 @@ def _enqueue_cloud(task_name: str, payload: TaskPayload, countdown: int) -> None
 
     try:
         _persist_document_task(task_name, payload)
-        client = _get_tasks_client()
+        client = get_tasks_client()
         response = client.create_task(parent=queue_path, task=task)
         logger.info("[CloudTasks] Task '%s' enqueued: %s", task_name, response.name)
     except Exception as exc:
@@ -273,7 +273,7 @@ def document_task_still_queued(task_name: str | None) -> bool:
     try:
         from google.api_core.exceptions import NotFound
 
-        _get_tasks_client().get_task(name=task_name)
+        get_tasks_client().get_task(name=task_name)
         return True
     except NotFound:
         return False
@@ -328,7 +328,7 @@ def cancel_document_task(doc_uuid: str, document: DocumentRecord | None = None) 
     if not task_name or settings.DEBUG:
         return cast(DocumentRecord, updated)
     try:
-        _get_tasks_client().delete_task(name=task_name)
+        get_tasks_client().delete_task(name=task_name)
     except NotFound:
         # Already dispatched or deleted; cooperative worker checks remain necessary.
         return cast(DocumentRecord, updated)

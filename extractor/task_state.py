@@ -58,7 +58,8 @@ PENDING_OPERATION: Literal["pending_operation"] = "pending_operation"
 
 # pending_operation marker values: "reembed" is the durable re-embed-owed
 # marker; "" clears it. Single source for Python guards and embedded SurrealQL.
-PENDING_OP_REEMBED = "reembed"
+PENDING_OP_REEMBED: Literal["reembed"] = "reembed"
+PendingOperationValue = Literal["", "reembed"]
 
 # Document statuses that indicate pipeline work is still in flight; used by
 # failure paths and stale-task reaping to fence status-guarded updates.

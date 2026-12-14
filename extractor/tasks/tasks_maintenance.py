@@ -318,7 +318,7 @@ def _reap_auto_retry(doc: DocumentRecord, doc_uuid: str, task_name: str, retry_c
     # The status guard alone reads the scan snapshot: a re-embed that completed
     # after the scan clears pending_operation while status stays COMPLETED, so
     # pin the observed marker too or the write would resurrect a finished doc.
-    marker_guard = [doc.get(PENDING_OPERATION) or ""]
+    marker_guard: list[str] = [doc.get(PENDING_OPERATION) or ""]
     claimed = surreal_db.update_document_lifecycle_if_status(
         doc_uuid,
         {

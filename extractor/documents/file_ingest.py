@@ -25,7 +25,7 @@ import json
 import logging
 import os
 import zipfile
-from typing import IO, Any, cast
+from typing import IO, Any, NamedTuple, cast
 
 logger = logging.getLogger(__name__)
 
@@ -555,8 +555,15 @@ def convert_excel_local_to_markdown(file_path: str) -> str:
     return "*Empty or Unreadable Excel Document*"
 
 
-def _extract_pdf_pymupdf(file_path: str) -> tuple[str, int]:
-    """Extract page text via PyMuPDF; returns (markdown, page_count)."""
+class PdfLocalExtraction(NamedTuple):
+    """Zero-cost local PDF extraction result: markdown text plus detected page count."""
+
+    markdown: str
+    page_count: int
+
+
+def _extract_pdf_pymupdf(file_path: str) -> PdfLocalExtraction:
+    """Extract page text via PyMuPDF; returns PdfLocalExtraction(markdown, page_count)."""
     import fitz  # PyMuPDF
 
     doc = fitz.open(file_path)
@@ -576,12 +583,12 @@ def _extract_pdf_pymupdf(file_path: str) -> tuple[str, int]:
     finally:
         doc.close()
     if pages_md and len("".join(pages_md).strip()) > 30:
-        return "\n\n---\n\n".join(pages_md), page_count
-    return "", page_count
+        return PdfLocalExtraction("\n\n---\n\n".join(pages_md), page_count)
+    return PdfLocalExtraction("", page_count)
 
 
-def _extract_pdf_pypdf(file_path: str) -> tuple[str, int]:
-    """Extract page text via pypdf; returns (markdown, page_count)."""
+def _extract_pdf_pypdf(file_path: str) -> PdfLocalExtraction:
+    """Extract page text via pypdf; returns PdfLocalExtraction(markdown, page_count)."""
     import pypdf
 
     reader = pypdf.PdfReader(file_path)
@@ -598,15 +605,16 @@ def _extract_pdf_pypdf(file_path: str) -> tuple[str, int]:
                 raise ValueError("PDF document exceeds the rendered output limit.")
             pages_md.append(f"## Page {p_idx}\n\n{text}")
     if pages_md and len("".join(pages_md).strip()) > 30:
-        return "\n\n---\n\n".join(pages_md), page_count
-    return "", page_count
+        return PdfLocalExtraction("\n\n---\n\n".join(pages_md), page_count)
+    return PdfLocalExtraction("", page_count)
 
 
-def convert_pdf_local_to_markdown(file_path: str) -> tuple[str, int]:
+def convert_pdf_local_to_markdown(file_path: str) -> PdfLocalExtraction:
     """
     Extract native digital text and page structure from PDF pages locally.
-    Returns (extracted_markdown, page_count); returns ("", 0) when neither
-    the PyMuPDF nor pypdf extractor succeeds.
+    Returns PdfLocalExtraction(extracted_markdown, page_count); returns an
+    empty-markdown result when neither the PyMuPDF nor pypdf extractor
+    succeeds.
 
     Two parsers are kept deliberately: PyMuPDF is a compiled wheel that can
     be unavailable on platforms without a compatible build, while pypdf is
@@ -621,4 +629,4 @@ def convert_pdf_local_to_markdown(file_path: str) -> tuple[str, int]:
             raise
         except Exception as exc:
             logger.debug("[PDF Local] %s extraction skipped (%s)", extractor.__name__, exc)
-    return "", 0
+    return PdfLocalExtraction("", 0)

@@ -99,6 +99,15 @@ def lookup_semantic_cache(
     actor_id: str | None = None,
     allowed_uuids: list[str] | None = None,
 ) -> RagAnswerRecord | None:
+    """Return a semantic-cache hit for ``cache_key``, or ``None`` on any miss path.
+
+    ``None`` deliberately conflates cache miss, access-control denial, and
+    backend failure — every outcome falls through to a live RAG call, so
+    callers must not distinguish them. Cached answers are untrusted input:
+    every cited source UUID is re-validated against ``allowed_uuids`` before
+    the hit is served, and a hit outside the caller's document scope is
+    treated as a miss.
+    """
     from extractor import surreal_db
 
     if allowed_uuids is None:
@@ -161,6 +170,14 @@ def lookup_kv_cache(
     actor_id: str | None = None,
     allowed_uuids: list[str] | None = None,
 ) -> RagAnswerRecord | None:
+    """Return the KV-cached answer for ``cache_key``, or ``None`` on any miss path.
+
+    ``None`` conflates miss, access-control denial, and backend failure —
+    all fall through to a live RAG call. The cached payload is re-authorized
+    on read: cited source UUIDs must all sit inside ``allowed_uuids`` or the
+    entry is treated as a miss, so a scope change after caching cannot leak
+    answers across document boundaries.
+    """
     from extractor import surreal_db
 
     try:
@@ -295,7 +312,19 @@ def rag_request_context(
 
     query_cleaned = query.strip()
     query_hash = hashlib.sha256(query_cleaned.lower().encode("utf-8")).hexdigest()
-    user_part = actor_id or (str(user.id) if (user and user.is_authenticated) else "guest")
+    if actor_id:
+        user_part = actor_id
+    elif is_offline():
+        # Offline mode has no Supabase subject; the local Django PK is the
+        # only durable owner key (mirrors get_request_actor_id).
+        user_part = str(user.id) if (user and user.is_authenticated) else "guest"
+    elif user and user.is_authenticated:
+        # Production sessions scope cache identity by the Supabase subject
+        # only; a missing actor id fails closed rather than minting a
+        # Django-PK namespace parallel to the subject keys (AUD-377).
+        user_part = ""
+    else:
+        user_part = "guest"
     allowed_uuids = _get_allowed_doc_uuids(user, document_ids, actor_id=actor_id)
     scope_part = f"{user_part}:{_rag_scope_key(allowed_uuids)}"
     cache_key = f"{surreal_db.RAG_SEARCH_CACHE_PREFIX}{scope_part}:{query_hash}"

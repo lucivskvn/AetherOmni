@@ -27,7 +27,14 @@ pipeline translates them into the stage-level NamedTuples in
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Any, TypedDict
+from typing import Any, NamedTuple, TypedDict
+
+
+class GenerateContentOutcome(NamedTuple):
+    """Result of a ``generate_content`` cascade: provider response plus the model that produced it."""
+
+    response: Any
+    model_used: str
 
 
 class OcrResult(TypedDict):

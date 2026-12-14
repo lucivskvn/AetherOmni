@@ -809,6 +809,7 @@ from extractor.surreal.surreal_audit import (  # noqa: F401
 )
 from extractor.surreal.surreal_cache import (  # noqa: F401
     delete_rag_cache_for_document,
+    invalidate_document_rag_caches,
     purge_all_rag_cache,
     purge_expired_rag_cache,
     search_rag_cache_hnsw,
@@ -911,6 +912,7 @@ from extractor.surreal.surreal_rate_limit import (  # noqa: F401
     purge_expired_rate_limits,
 )
 from extractor.surreal.surreal_settings import (  # noqa: F401
+    SurrealSettings,
     get_or_create_system_settings,
     save_system_settings,
 )

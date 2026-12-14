@@ -122,7 +122,7 @@ class CloudTasksTestCase(TestCase):
             cloud_tasks.enqueue("process_document", {"document_id": 99})
 
     @patch("extractor.tasks.cloud_tasks._persist_document_task")
-    @patch("extractor.tasks.cloud_tasks._get_tasks_client")
+    @patch("extractor.tasks.cloud_tasks.get_tasks_client")
     @patch("extractor.tasks.cloud_tasks.get_gcp_project_details")
     def test_missing_task_identity_fails_before_persistence_or_api_calls(self, mock_details, mock_client, mock_persist):
         mock_details.return_value = {"project_id": "my-gcp-project", "region": "asia-southeast1"}

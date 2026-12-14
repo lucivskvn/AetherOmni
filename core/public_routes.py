@@ -39,7 +39,7 @@ SENTRY_DEBUG_VIEW_NAME = "sentry_debug_view"
 PUBLIC_PATH_PREFIXES = ("/static/", "/media/", "/internal/tasks/", "/internal/events/")
 
 # Exact paths reachable on every authentication gate.
-PUBLIC_EXACT_PATHS = (HEALTHCHECK_PATH, "/release/")
+PUBLIC_EXACT_PATHS = (HEALTHCHECK_PATH, "/release/", "/favicon.ico")
 
 # URL route names reachable without a Supabase-bound session; the
 # session-repair middleware reverses these into path allowlists.

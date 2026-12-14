@@ -51,17 +51,20 @@ def requeue_document_for_reprocessing(
     *,
     retry_count: int,
     is_restart: bool,
+    allowed_statuses: list[str] | None = None,
 ) -> RequeueOutcome | None:
     """CAS a document back to PENDING, preserving a pending re-embed marker.
 
     ``retry_count``/``is_restart`` describe the validated row the caller
     already authorized; the CAS fences on the non-active status set and the
-    observed ``pending_operation`` marker. Spend fields (``cost_usd``,
-    token counts) are deliberately absent from the payload so incurred spend
-    is never erased (AUD-311). ``retry_count`` resets to 0 on a manual
-    restart (COMPLETED/PENDING) and increments on a FAILED retry. Returns
-    ``None`` when the CAS guard rejected the write — the document changed
-    state concurrently and the caller must surface a conflict.
+    observed ``pending_operation`` marker. ``allowed_statuses`` narrows the
+    status fence for callers whose semantics demand a stricter gate (the
+    upload retry path only resurrects FAILED rows). Spend fields
+    (``cost_usd``, token counts) are deliberately absent from the payload so
+    incurred spend is never erased (AUD-311). ``retry_count`` resets to 0 on
+    a manual restart (COMPLETED/PENDING) and increments on a FAILED retry.
+    Returns ``None`` when the CAS guard rejected the write — the document
+    changed state concurrently and the caller must surface a conflict.
     """
     from django.utils import timezone
 
@@ -81,7 +84,11 @@ def requeue_document_for_reprocessing(
             CANCEL_REQUESTED: False,
             "updated_at": format_datetime(timezone.now()),
         },
-        allowed_statuses=[DocumentStatus.PENDING, DocumentStatus.FAILED, DocumentStatus.COMPLETED],
+        allowed_statuses=(
+            allowed_statuses
+            if allowed_statuses is not None
+            else [DocumentStatus.PENDING, DocumentStatus.FAILED, DocumentStatus.COMPLETED]
+        ),
         # A save that lands between the read and this write flips the doc to
         # PENDING with pending_operation="reembed"; matching only on status
         # would clobber that marker and queue full re-extraction over the

@@ -36,6 +36,7 @@ from django.views import View
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
+from extractor.documents import document_lifecycle
 from extractor.documents.document_record import DocumentRecord, DocumentWritePayload
 from extractor.documents.file_ingest import (
     ALLOWED_UPLOAD_EXTENSIONS,
@@ -45,10 +46,7 @@ from extractor.documents.file_ingest import (
 from extractor.models import AuditAction, DocumentStatus
 from extractor.request_utils import get_client_ip
 from extractor.task_state import (
-    CANCEL_REQUESTED,
     IN_FLIGHT_STATUSES,
-    PENDING_OP_REEMBED,
-    PENDING_OPERATION,
     PROCESS_DOCUMENT_TASK,
 )
 from extractor.utils import broadcast_status_change
@@ -116,31 +114,24 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
     # them (AUD-355). Keep the marker and re-enqueue only the re-embed,
     # mirroring the documents-view retry path. The marker is also pinned in
     # the CAS so a concurrent state change cannot be clobbered (AUD-433).
-    pending_marker = view_common.doc_field(existing_doc, PENDING_OPERATION) or ""
-    pending_reembed = pending_marker == PENDING_OP_REEMBED
-    # CAS on FAILED: a concurrent retry/reaper/cancel between the dedup read and
-    # this write must not be clobbered back to PENDING. Spend fields are left
-    # untouched — zeroing them would erase already-incurred cost from budget
-    # accounting (see AUD-311). update_document_cas (not update_document_lifecycle_if_status)
-    # is required: the reaper whitelist drops pending_operation writes.
-    doc_ref = surreal_db.update_document_cas(
+    # CAS on FAILED only: a concurrent retry/reaper/cancel between the dedup
+    # read and this write must not be clobbered back to PENDING, and a doc
+    # that reached COMPLETED concurrently must not be bounced backwards.
+    outcome = document_lifecycle.requeue_document_for_reprocessing(
         doc_uuid,
-        {
-            "status": DocumentStatus.PENDING,
-            PENDING_OPERATION: PENDING_OP_REEMBED if pending_reembed else "",
-            "error_message": "",
-            CANCEL_REQUESTED: False,
-            "retry_count": retry_cnt + 1,
-        },
+        existing_doc,
+        retry_count=retry_cnt,
+        is_restart=False,
         allowed_statuses=[DocumentStatus.FAILED],
-        allowed_pending_operations=[pending_marker],
     )
-    if doc_ref is None:
+    if outcome is None:
         return {
             "status": "error",
             "name": orig_name,
             "error": f"File '{orig_name}' changed state while retrying; refresh and try again.",
         }
+    doc_ref = outcome.doc_ref
+    pending_reembed = outcome.reembed_only
 
     view_common.record_view_audit(
         request,

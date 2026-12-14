@@ -713,7 +713,7 @@ class DashboardReliabilityTests(TestCase):
         self.assertTrue(any("Preflight alert" in str(m) for m in messages))
 
     @override_settings(DEBUG=False)
-    @patch("extractor.tasks.cloud_tasks._get_tasks_client")
+    @patch("extractor.tasks.cloud_tasks.get_tasks_client")
     def test_cancel_persists_marker_and_deletes_queue_task(self, client):
         doc = SourceDocument.objects.create(
             original_filename="cancel.txt", status="PENDING", cloud_task_name="projects/test/tasks/task-1"
@@ -726,7 +726,7 @@ class DashboardReliabilityTests(TestCase):
         client.return_value.delete_task.assert_called_once_with(name=doc.cloud_task_name)
 
     @override_settings(DEBUG=False)
-    @patch("extractor.tasks.cloud_tasks._get_tasks_client")
+    @patch("extractor.tasks.cloud_tasks.get_tasks_client")
     def test_queue_cleanup_failure_remains_retryable(self, client):
         doc = SourceDocument.objects.create(original_filename="cancel.txt", cloud_task_name="task-1")
         client.return_value.delete_task.side_effect = RuntimeError("Queue unavailable")
