@@ -134,7 +134,14 @@ def call_openrouter(prompt: str, *, system_instruction: str | None, model_name: 
         if not choice_list:
             raise GeminiProcessingError("OpenRouter response contained no choices.")
         choice = choice_list[0].get("message", {})
-        text_content = choice.get("content", "")
+        text_content = choice.get("content") or ""
+        if isinstance(text_content, list):
+            # OpenRouter-compatible providers may return content as an array
+            # of typed parts; flatten text parts so UnifiedResponse.text
+            # keeps its str contract.
+            text_content = "".join(str(part.get("text") or "") for part in text_content if isinstance(part, dict))
+        elif not isinstance(text_content, str):
+            text_content = str(text_content)
 
         usage = result.get("usage", {})
         input_tokens = usage.get("prompt_tokens", 0)

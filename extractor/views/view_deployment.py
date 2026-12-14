@@ -118,8 +118,10 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
     def get(self, request: HttpRequest) -> HttpResponse:
 
         from extractor.gcp.deployment import (
+            GCP_TOKEN_RE,
             extract_knative_scaling,
             get_gcp_project_details,
+            sanitize_gcp_token,
         )
 
         details = get_gcp_project_details()
@@ -154,8 +156,19 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
         worker_logs = []
         web_logs = []
         worker_service_name = settings.WORKER_SERVICE_NAME
+        # Mirror the POST guard: an invalid WORKER_SERVICE_NAME must not let
+        # sanitize_gcp_token's "korda-web" default substitute the web service
+        # into the worker scaling panel or its log feed.
+        worker_name_valid = bool(GCP_TOKEN_RE.match(sanitize_gcp_token(worker_service_name, "")))
 
-        worker_config, gcp_active = _resolve_service_config(worker_service_name, worker_config)
+        if worker_name_valid:
+            worker_config, gcp_active = _resolve_service_config(worker_service_name, worker_config)
+        else:
+            gcp_active = False
+            messages.warning(
+                request,
+                "WORKER_SERVICE_NAME is not a valid Cloud Run service name; worker scaling shows local defaults.",
+            )
         web_config, _ = _resolve_service_config(settings.WEB_SERVICE_NAME, web_config)
 
         # Extract scaling values (default worker fallback: min=0, max=5 for on-demand)
@@ -175,7 +188,8 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
         # see the console without the log panels (AUD-312).
         can_view_logs = is_superuser_only(request.user)
         if can_view_logs:
-            worker_logs = _fetch_service_logs_or_error(worker_service_name)
+            if worker_name_valid:
+                worker_logs = _fetch_service_logs_or_error(worker_service_name)
             web_logs = _fetch_service_logs_or_error(settings.WEB_SERVICE_NAME)
 
         from extractor.gcp.controller_checks import check_service_dependencies_health

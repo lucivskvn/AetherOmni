@@ -1,7 +1,7 @@
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 
 
@@ -140,6 +140,21 @@ class DeploymentControllerViewTestCase(TestCase):
         self.assertEqual(response.context["current_mode"], "on-demand")
         self.assertTrue(any("Could not load korda-worker config from GCP" in message for message in log_capture.output))
         self.assertTrue(any("Could not load korda-web config from GCP" in message for message in log_capture.output))
+
+    @override_settings(WORKER_SERVICE_NAME="")
+    def test_get_invalid_worker_service_name_shows_defaults(self):
+        # An empty/invalid WORKER_SERVICE_NAME must not let the sanitizer's
+        # "korda-web" default pull the web service into the worker panel.
+        response = self.client.get(reverse("deployment_controller"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.context["gcp_active"])
+        self.assertEqual(response.context["worker_min"], 0)
+        self.assertEqual(response.context["worker_max"], 5)
+        # Only the web service config/log fetches run; the worker panel keeps
+        # its local defaults instead of displaying the web service's scaling.
+        self.mocks[2].assert_called_once_with("korda-web")
+        self.mocks[3].assert_called_once_with("korda-web", limit=50)
 
     def test_post_hibernate(self):
         response = self.client.post(reverse("deployment_controller"), {"mode": "hibernate"})

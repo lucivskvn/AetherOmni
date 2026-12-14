@@ -104,14 +104,19 @@ def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict[str, int]
     ):
         return False
 
-    if file_path in path_counts:
-        path_counts[file_path] = max(0, path_counts[file_path] - 1)
-
-    # Cascade delete SurrealDB chunks for compliance
+    # Cascade delete SurrealDB chunks for compliance. A failure retains the
+    # record — like a blob-purge failure — so the next sweep retries the purge
+    # instead of orphaning chunk content past the document record. This runs
+    # before the refcount decrement so a retained doc still counts as a
+    # referrer for shared-path siblings later in the same sweep.
     try:
         surreal_db.delete_chunks(str(doc_uuid))
     except Exception as exc:
         logger.warning("[Cron] Failed to delete SurrealDB chunks for %s: %s", doc_uuid, exc)
+        return False
+
+    if file_path in path_counts:
+        path_counts[file_path] = max(0, path_counts[file_path] - 1)
 
     document_teardown.delete_document_record(str(doc_uuid))
 

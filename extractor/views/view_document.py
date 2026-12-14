@@ -196,7 +196,7 @@ class DocumentSaveView(LoginRequiredMixin, View):
             messages.error(request, view_common.ERR_RATE_LIMIT)
             return redirect(view_common.ROUTE_DOCUMENT_DETAIL, doc_uuid=doc_uuid)
 
-        # Strip control null bytes and normalize unicode without destroying raw Markdown link/comparison syntax
+        # Strip NUL control bytes and outer whitespace without destroying raw Markdown link/comparison syntax
         cleaned_markdown = new_markdown.replace("\x00", "").strip()
         payload = _build_document_save_payload(request, cleaned_markdown)
 
@@ -258,8 +258,10 @@ def _finalize_document_save(request, doc_uuid, doc_wrapped) -> None:
 class DocumentDeleteView(LoginRequiredMixin, View):
     """
     Reference-counted document deletion.
-    If multiple DB entries point to the same content address (SHA-256),
-    the GCS file is preserved. Otherwise, it is deleted cleanly.
+    If multiple DB entries reference the same storage path, the GCS
+    object is preserved. Otherwise, it is deleted cleanly. Refcounting is
+    path-keyed (not content-addressed) so identical content uploaded under
+    different paths never shares a physical object across tenants.
     """
 
     @staticmethod
