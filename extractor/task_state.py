@@ -81,6 +81,25 @@ IN_FLIGHT_STATUSES: list[DocumentStatusValue] = [
     STATUS_EMBEDDING,
 ]
 
+# Audit-action vocabulary bound to models.AuditAction constants; audit fields
+# accept only these values rather than arbitrary strings.
+AuditActionValue = Literal[
+    "LOGIN",
+    "LOGOUT",
+    "UPLOAD",
+    "UPLOAD_CACHED",
+    "EXTRACTION_START",
+    "EXTRACTION_COMPLETED",
+    "EXTRACTION_FAILED",
+    "DELETE",
+    "PURGE_ALL",
+    "DOCUMENT_EDITED",
+    "DOCUMENT_REQUEUED",
+    "DOCUMENT_CANCELLED",
+    "SYSTEM_CONTROL",
+    "EXPORT",
+]
+
 # Cloud Tasks queue names for the document pipeline. Producers and consumers
 # must share these constants instead of raw literals so the wire vocabulary
 # has a single source of truth.

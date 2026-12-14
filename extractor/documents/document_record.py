@@ -29,7 +29,7 @@ from decimal import Decimal
 from typing import Any, TypedDict
 
 from extractor.provenance_state import AnchorStatus, CrystalStatus, GcsStatus, SourceStatus
-from extractor.task_state import DocumentStatusValue, PendingOperationValue
+from extractor.task_state import AuditActionValue, DocumentStatusValue, PendingOperationValue
 
 
 class DocumentRecord(TypedDict, total=False):
@@ -238,7 +238,7 @@ class AuditLogRecord(TypedDict, total=False):
     """
 
     id: Any
-    action: str
+    action: AuditActionValue
     user_id: str
     doc_uuid: str | None
     metadata: str

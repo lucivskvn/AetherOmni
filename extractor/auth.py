@@ -260,7 +260,7 @@ class SupabaseAuthBackend(ModelBackend):
         captcha_token = request.POST.get("cf-turnstile-response", "") if request else ""
         if not _supabase_captcha_allows(captcha_token):
             return None
-        body: dict = {"email": target_email, "password": password}
+        body: dict[str, Any] = {"email": target_email, "password": password}
         if captcha_token:
             body["gotrue_meta_security"] = {"captcha_token": captcha_token}
 

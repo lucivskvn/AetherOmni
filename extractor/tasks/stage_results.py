@@ -25,7 +25,7 @@ field a name so consumers stop depending on positional order.
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 
 class Stage1Result(NamedTuple):
@@ -44,7 +44,7 @@ class Stage2Result(NamedTuple):
 
     refined_markdown: str
     yaml_metadata: str
-    qa_dataset: list
+    qa_dataset: list[Any]
     cost_usd: Decimal
     input_tokens: int
     output_tokens: int

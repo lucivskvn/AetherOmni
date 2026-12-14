@@ -50,6 +50,7 @@ from extractor.request_utils import APPLICATION_JSON, get_client_ip
 
 if TYPE_CHECKING:
     from extractor.models import SourceDocument
+    from extractor.task_state import AuditActionValue
 from extractor.utils import (
     HEADER_X_REQUESTED_WITH,
     ISO_8601_FORMAT as ISO_8601_FORMAT,
@@ -139,7 +140,7 @@ def document_row_display_fields(
 
 
 def record_view_audit(
-    request: HttpRequest, action: str, details: str, document: DocumentLike = None, ip: str | None = None
+    request: HttpRequest, action: AuditActionValue, details: str, document: DocumentLike = None, ip: str | None = None
 ) -> None:
     """Helper to record standardized view-level audit trail events without repetitive boilerplate."""
     from extractor.utils import AuditEvent, log_audit_event

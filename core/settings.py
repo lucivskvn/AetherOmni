@@ -23,6 +23,7 @@ import sys
 import tempfile
 import urllib.parse
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 from django.core.exceptions import ImproperlyConfigured
@@ -263,7 +264,9 @@ ASGI_APPLICATION = "core.asgi.application"
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 
 
-def _database_config_for_runtime(database_url: str, *, is_cloud_run: bool, offline: bool, base_dir: Path) -> dict:
+def _database_config_for_runtime(
+    database_url: str, *, is_cloud_run: bool, offline: bool, base_dir: Path
+) -> dict[str, Any]:
     if is_cloud_run and offline:
         raise ImproperlyConfigured("SURREALDB_OFFLINE cannot be enabled for production Cloud Run deployments.")
 

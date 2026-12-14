@@ -1037,7 +1037,7 @@ def _document_aggregates_offline(user_id: str | None) -> DocumentAggregatesRecor
     )
 
 
-def _aggregate_row(rows: list) -> dict:
+def _aggregate_row(rows: list[Any]) -> dict[str, Any]:
     return rows[0] if rows and isinstance(rows[0], dict) else {}
 
 

@@ -27,7 +27,7 @@ import re
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, TypedDict, cast
+from typing import Any, Literal, TypedDict, cast
 
 from django.conf import settings
 
@@ -46,13 +46,13 @@ class ExamSessionQuestion(TypedDict):
     """One answer-stripped question row inside a mock exam session payload."""
 
     index: int
-    item_id: Any
-    topic: Any
-    difficulty: Any
-    item_format: Any
-    stem: Any
-    choices: list[Any]
-    hint: Any
+    item_id: str | None
+    topic: str
+    difficulty: str
+    item_format: str
+    stem: str
+    choices: list[str]
+    hint: str
 
 
 class ExamSession(TypedDict):
@@ -64,16 +64,19 @@ class ExamSession(TypedDict):
     questions: list[ExamSessionQuestion]
 
 
+ExamEvidenceCardType = Literal["tombstone", "superseded", "live_gcs"]
+
+
 class ExamEvidenceCard(TypedDict):
     """Cited-review evidence card attached to a graded exam result row."""
 
-    anchor_id: Any
-    source_id: Any
+    anchor_id: str | None
+    source_id: str | None
     anchor_status: AnchorStatus
     coord: str
-    quote: Any
-    card_type: str
-    sha256: Any
+    quote: str
+    card_type: ExamEvidenceCardType
+    sha256: str
     signed_url: str | None
 
 
@@ -81,11 +84,11 @@ class ExamGradeRow(TypedDict):
     """Per-item grading outcome inside grade_mock_exam_submission."""
 
     item_id: str
-    stem: Any
+    stem: str
     submitted: Any
-    correct_answer: Any
+    correct_answer: str | list[str] | None
     is_correct: bool
-    distractor_rationales: Any
+    distractor_rationales: dict[str, str]
     evidence: list[ExamEvidenceCard]
 
 
@@ -449,6 +452,7 @@ def _build_evidence_card(anchor: AnchorRecord) -> ExamEvidenceCard:
     is_purged = anchor.get("gcs_status") == GCS_STATUS_PURGED or not gcs_uri
     generation = anchor.get("gcs_generation")
     signed_url = None
+    card_type: ExamEvidenceCardType
     if is_purged:
         card_type = "tombstone"
     elif anchor_status != ANCHOR_STATUS_ACTIVE:

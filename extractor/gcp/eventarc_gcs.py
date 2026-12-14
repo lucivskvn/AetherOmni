@@ -54,7 +54,7 @@ logger = logging.getLogger(__name__)
 _EVENTARC_MAX_PAYLOAD_BYTES = 1024 * 1024
 
 
-def _decode_pubsub_message_data(raw_data: str) -> dict:
+def _decode_pubsub_message_data(raw_data: str) -> dict[str, Any]:
     """Decode a base64 Pub/Sub ``message.data`` payload under size/depth budgets."""
 
     raw_bytes = base64.b64decode(raw_data, validate=True)
@@ -186,7 +186,7 @@ class DigitalizeResult(TypedDict, total=False):
 def _parse_gcs_event_fields(payload: dict, bucket_name: str, object_name: str) -> GcsEventMeta:
     parts = [p for p in object_name.split("/") if p]
     raw_metadata = payload.get("metadata")
-    metadata: dict = raw_metadata if isinstance(raw_metadata, dict) else {}
+    metadata: dict[str, Any] = raw_metadata if isinstance(raw_metadata, dict) else {}
     # The raw/{scope}/{owner}/{slug}/ path is server-controlled; object custom
     # metadata is caller-influenced and must not override it (AUD-281).
     path_owner = parts[2] if len(parts) >= 5 else ""

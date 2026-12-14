@@ -52,6 +52,7 @@ from extractor.task_state import (
     STATUS_FAILED,
     STATUS_PENDING,
     STATUS_REFINING,
+    AuditActionValue,
 )
 
 logger = logging.getLogger(__name__)
@@ -215,20 +216,20 @@ class SystemSettings(models.Model):
 class AuditAction:
     """Shared string constants for AuditLog.action to eliminate magic strings."""
 
-    LOGIN = "LOGIN"
-    LOGOUT = "LOGOUT"
-    UPLOAD = "UPLOAD"
-    UPLOAD_CACHED = "UPLOAD_CACHED"
-    EXTRACTION_START = "EXTRACTION_START"
-    EXTRACTION_COMPLETED = "EXTRACTION_COMPLETED"
-    EXTRACTION_FAILED = "EXTRACTION_FAILED"
-    DELETE = "DELETE"
-    PURGE_ALL = "PURGE_ALL"
-    DOCUMENT_EDITED = "DOCUMENT_EDITED"
-    DOCUMENT_REQUEUED = "DOCUMENT_REQUEUED"
-    DOCUMENT_CANCELLED = "DOCUMENT_CANCELLED"
-    SYSTEM_CONTROL = "SYSTEM_CONTROL"
-    EXPORT = "EXPORT"
+    LOGIN: AuditActionValue = "LOGIN"
+    LOGOUT: AuditActionValue = "LOGOUT"
+    UPLOAD: AuditActionValue = "UPLOAD"
+    UPLOAD_CACHED: AuditActionValue = "UPLOAD_CACHED"
+    EXTRACTION_START: AuditActionValue = "EXTRACTION_START"
+    EXTRACTION_COMPLETED: AuditActionValue = "EXTRACTION_COMPLETED"
+    EXTRACTION_FAILED: AuditActionValue = "EXTRACTION_FAILED"
+    DELETE: AuditActionValue = "DELETE"
+    PURGE_ALL: AuditActionValue = "PURGE_ALL"
+    DOCUMENT_EDITED: AuditActionValue = "DOCUMENT_EDITED"
+    DOCUMENT_REQUEUED: AuditActionValue = "DOCUMENT_REQUEUED"
+    DOCUMENT_CANCELLED: AuditActionValue = "DOCUMENT_CANCELLED"
+    SYSTEM_CONTROL: AuditActionValue = "SYSTEM_CONTROL"
+    EXPORT: AuditActionValue = "EXPORT"
 
 
 class AuditLog(models.Model):
@@ -417,7 +418,7 @@ def _resolve_audit_context(request: HttpRequest | None) -> tuple[str | None, str
     return get_client_ip(request), getattr(request, "session", {}).get("supabase_user_id")
 
 
-def _emit_auth_audit(action: str, user: User, request: HttpRequest | None, details: str) -> None:
+def _emit_auth_audit(action: AuditActionValue, user: User, request: HttpRequest | None, details: str) -> None:
     from extractor.utils import AuditEvent, log_audit_event
 
     ip_address, actor_id = _resolve_audit_context(request)

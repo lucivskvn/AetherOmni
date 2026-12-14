@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from extractor.request_utils import APPLICATION_JSON
 from extractor.surreal.surreal_offline_store import is_offline
+from extractor.task_state import AuditActionValue
 
 if TYPE_CHECKING:
     from extractor.documents.document_projection import DocumentLike
@@ -106,12 +107,12 @@ KNATIVE_MAX_SCALE = "autoscaling.knative.dev/maxScale"
 class AuditEvent:
     """Encapsulates data for an audit log entry."""
 
-    action: str
+    action: AuditActionValue
     user: Any = None
     document: DocumentLike = None
     details: str = ""
     ip_address: str | None = None
-    metadata: dict | None = None
+    metadata: dict[str, Any] | None = None
     actor_id: str | None = None
 
 

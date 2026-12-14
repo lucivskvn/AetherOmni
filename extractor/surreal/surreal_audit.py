@@ -33,6 +33,7 @@ from typing import NamedTuple, cast
 
 from extractor.documents.document_record import AuditLogRecord, DocumentRecord
 from extractor.surreal.surreal_offline_store import is_offline
+from extractor.task_state import AuditActionValue
 
 logger = logging.getLogger(__name__)
 
@@ -240,7 +241,12 @@ def list_audit_logs(*, user_id: str | None = None, limit: int = 500) -> list[Aud
 
 
 def insert_audit_log_row(
-    action: str, *, user_id: str, doc_uuid: str | None = None, metadata: dict | None = None, ip_address: str = ""
+    action: AuditActionValue,
+    *,
+    user_id: str,
+    doc_uuid: str | None = None,
+    metadata: dict | None = None,
+    ip_address: str = "",
 ) -> None:
     """Write an audit log entry to SurrealDB."""
     from extractor import surreal_db

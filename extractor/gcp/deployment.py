@@ -38,7 +38,7 @@ import httpx
 
 from extractor import http_utils
 from extractor.request_utils import APPLICATION_JSON
-from extractor.utils import KNATIVE_MIN_SCALE
+from extractor.utils import KNATIVE_MAX_SCALE, KNATIVE_MIN_SCALE
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +113,7 @@ def extract_knative_scaling(config: dict | None, default_min: int, default_max: 
     annotations_dicts = _collect_annotations(config)
 
     min_keys = [KNATIVE_MIN_SCALE, "run.googleapis.com/minScale"]
-    max_keys = ["autoscaling.knative.dev/maxScale", "run.googleapis.com/maxScale"]
+    max_keys = [KNATIVE_MAX_SCALE, "run.googleapis.com/maxScale"]
 
     min_val = _get_ann_value(annotations_dicts, min_keys)
     max_val = _get_ann_value(annotations_dicts, max_keys)
@@ -432,7 +432,7 @@ def update_service_scale(service_name: str, min_scale: int, max_scale: int) -> d
     annotations = _ensure_annotations_spec(service_json)
 
     annotations[KNATIVE_MIN_SCALE] = str(min_scale)
-    annotations["autoscaling.knative.dev/maxScale"] = str(max_scale)
+    annotations[KNATIVE_MAX_SCALE] = str(max_scale)
     annotations["run.googleapis.com/minScale"] = str(min_scale)
     annotations["run.googleapis.com/maxScale"] = str(max_scale)
 

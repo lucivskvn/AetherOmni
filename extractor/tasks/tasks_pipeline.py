@@ -151,7 +151,7 @@ def _execute_stage2_chunks_refinement(raw_markdown: str, selected_model: str, re
 
     refined_parts: list[str] = []
     yaml_metadata_block = ""
-    qa_dataset: list = []
+    qa_dataset: list[Any] = []
     stage2_cost = Decimal("0.0")
     stage2_input_tokens = 0
     stage2_output_tokens = 0

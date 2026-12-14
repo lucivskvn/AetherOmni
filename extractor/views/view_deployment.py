@@ -36,7 +36,7 @@ import extractor.views.view_common as view_common
 from extractor.models import AuditAction
 from extractor.request_utils import get_client_ip, is_staff_or_admin, is_superuser_only
 from extractor.surreal.surreal_offline_store import is_offline
-from extractor.utils import KNATIVE_MIN_SCALE
+from extractor.utils import KNATIVE_MAX_SCALE, KNATIVE_MIN_SCALE
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
@@ -117,7 +117,7 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
                     "metadata": {
                         "annotations": {
                             KNATIVE_MIN_SCALE: "0",
-                            "autoscaling.knative.dev/maxScale": "5",
+                            KNATIVE_MAX_SCALE: "5",
                         }
                     }
                 }
@@ -129,7 +129,7 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
                     "metadata": {
                         "annotations": {
                             KNATIVE_MIN_SCALE: "1",
-                            "autoscaling.knative.dev/maxScale": "5",
+                            KNATIVE_MAX_SCALE: "5",
                         }
                     }
                 }

@@ -116,15 +116,15 @@ class KordaCsrfViewMiddleware(CsrfViewMiddleware):
         return [*settings.CSRF_TRUSTED_ORIGINS, *_EXTRA_TRUSTED_ORIGINS.get()]
 
     @property
-    def csrf_trusted_origins_hosts(self):
+    def csrf_trusted_origins_hosts(self) -> list[str]:
         return [urllib.parse.urlsplit(origin).netloc.lstrip("*") for origin in self._trusted_origins()]
 
     @property
-    def allowed_origins_exact(self):
+    def allowed_origins_exact(self) -> set[str]:
         return {origin for origin in self._trusted_origins() if "*" not in origin}
 
     @property
-    def allowed_origin_subdomains(self):
+    def allowed_origin_subdomains(self) -> defaultdict[str, list[str]]:
         """Allowed schemes to netlocs whose subdomains are trusted (Django parity)."""
         allowed_origin_subdomains = defaultdict(list)
         for parsed in (urllib.parse.urlsplit(origin) for origin in self._trusted_origins() if "*" in origin):
