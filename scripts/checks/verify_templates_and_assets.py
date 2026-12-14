@@ -36,14 +36,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# URLconf resolution requires Django settings; offline mode keeps this check
-# independent of SurrealDB credentials, matching run_checks.sh test invocations.
-os.environ.setdefault("SURREALDB_OFFLINE", "True")
-# No DATABASE_URL default: offline mode must not silently select SQLite when
-# a developer has SURREALDB_OFFLINE unset but no database configured.
-# Same local-verification key run_checks.sh exports; never a production value.
-os.environ.setdefault("DJANGO_SECRET_KEY", "local-verification-only-dummy-key")
-
 TEMPLATES_DIR = ROOT / "extractor" / "templates"
 STATIC_DIR = ROOT / "static"
 HTML_SUFFIX = ".html"
@@ -101,6 +93,13 @@ def _get_registered_url_names() -> set[str]:
         import django
         from django.apps import apps
 
+        # URLconf resolution requires Django settings; offline mode keeps this
+        # check independent of SurrealDB credentials, matching run_checks.sh.
+        # No DATABASE_URL default: offline mode must not silently select SQLite
+        # when SURREALDB_OFFLINE is unset but no database is configured.
+        os.environ.setdefault("SURREALDB_OFFLINE", "True")
+        # Same local-verification key run_checks.sh exports; never a production value.
+        os.environ.setdefault("DJANGO_SECRET_KEY", "local-verification-only-dummy-key")
         os.environ.setdefault("DJANGO_SETTINGS_MODULE", "core.settings")
         if not apps.ready:
             try:
