@@ -1232,7 +1232,7 @@ function initializeRAGSearch() {
     }
 
     function _renderFallbackRagAnswer(data) {
-        ragAnswer.textContent = String(data?.answer || data?.answer_html || '');
+        ragAnswer.innerHTML = getRagAnswerHtml(data);
         renderRagSources(data?.sources);
     }
 
@@ -1925,6 +1925,25 @@ function getStatusBadgeHTML(status, display) {
 }
 
 
+/**
+ * Returns HTML safe for innerHTML insertion: the server's nh3-sanitized
+ * answer_html when present, otherwise the plain answer entity-encoded via
+ * the DOM text-node roundtrip (same idiom as getStatusBadgeHTML).
+ * @param {object} data - Parsed /rag-search/ JSON response.
+ * @returns {string} Sanitized or entity-encoded HTML.
+ */
+function getRagAnswerHtml(data) {
+    const serverHtml = data?.answer_html;
+    if (typeof serverHtml === 'string' && serverHtml) {
+        return serverHtml;
+    }
+    const tn = document.createTextNode(String(data?.answer || ''));
+    const div = document.createElement('div');
+    div.appendChild(tn);
+    return div.innerHTML;
+}
+
+
 function _setButtonLoading(btn, isLoading) {
     const icon = btn?.querySelector?.('[data-lucide]') || btn?.querySelector?.('i');
     if (icon) {
@@ -2139,6 +2158,7 @@ if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
         formatCompact,
         getStatusBadgeHTML,
+        getRagAnswerHtml,
         showClientSideAlert,
         dismissCard,
         initializeAlerts,

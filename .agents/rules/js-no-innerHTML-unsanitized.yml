@@ -26,6 +26,8 @@ rule:
       - pattern: $EL.innerHTML = compileMarkdown($$$)
       # Safe: known helper that returns sanitized badge HTML
       - pattern: $EL.innerHTML = getStatusBadgeHTML($$$)
+      # Safe: RAG answer HTML — nh3-sanitized server-side, entity-encoded fallback
+      - pattern: $EL.innerHTML = getRagAnswerHtml($$$)
       # Safe: explicit empty string clears
       - pattern: $EL.innerHTML = ''
       - pattern: $EL.innerHTML = ""
