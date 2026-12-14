@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, patch
 
 from django.test import RequestFactory, TestCase, override_settings
 
-from extractor.documents import compiler
+from extractor.documents import markdown_compiler
 from extractor.gcp import eventarc_gcs
 from extractor.llm import llm_stages
 from extractor.rag import strict_librarian as rag
@@ -115,7 +115,7 @@ class ProvenanceIngestTests(TestCase):
                 ],
             },
         ]
-        bundles = compiler.compile_markdown_bundles(crystals, bundle_title="KORDA KB", max_words_per_bundle=40)
+        bundles = markdown_compiler.compile_markdown_bundles(crystals, bundle_title="KORDA KB", max_words_per_bundle=40)
         self.assertGreaterEqual(len(bundles), 2)
         for bundle in bundles:
             self.assertTrue(bundle.startswith("---\n"))
@@ -125,7 +125,7 @@ class ProvenanceIngestTests(TestCase):
     def test_oversized_crystal_split_preserves_markdown_structure(self):
         """Splitting an oversized section must keep line breaks — collapsing all
         whitespace destroys headings, blockquotes, and lists."""
-        from extractor.documents.compiler import _split_oversized_section
+        from extractor.documents.markdown_compiler import _split_oversized_section
 
         section = "## Heading\n\n- item one\n- item two\n\n> quoted evidence\n" + "word " * 30
         chunks = _split_oversized_section(section, max_words=20)
@@ -138,7 +138,7 @@ class ProvenanceIngestTests(TestCase):
         self.assertIn("> quoted evidence", joined)
 
     def test_crystal_title_newlines_cannot_inject_headings(self):
-        from extractor.documents.compiler import compile_markdown_bundles
+        from extractor.documents.markdown_compiler import compile_markdown_bundles
 
         bundles = compile_markdown_bundles(
             [
@@ -156,20 +156,20 @@ class ProvenanceIngestTests(TestCase):
         self.assertNotIn("\n## Injected Heading\n", body)
 
     def test_format_anchor_coord_tolerates_non_numeric_timestamps(self):
-        coord = compiler.format_anchor_coord(
+        coord = markdown_compiler.format_anchor_coord(
             {"start_sec": "12.5", "end_sec": "not-a-number", "page_num": 2, "section_heading": "Intro"}
         )
         self.assertIn("p.2", coord)
         self.assertIn("Intro", coord)
         self.assertIn("12.5s", coord)
         self.assertNotIn("nan", coord)
-        self.assertEqual(compiler.format_anchor_coord({"start_sec": True}), "loc:unindexed")
-        self.assertEqual(compiler.format_anchor_coord({}), "loc:unindexed")
+        self.assertEqual(markdown_compiler.format_anchor_coord({"start_sec": True}), "loc:unindexed")
+        self.assertEqual(markdown_compiler.format_anchor_coord({}), "loc:unindexed")
 
     def test_multiline_quote_stays_inside_evidence_list_item(self):
         # A bare "\n> " continuation would restart the blockquote at column 0
         # and break the evidence lines out of the bullet list.
-        from extractor.documents.compiler import _render_crystal_section
+        from extractor.documents.markdown_compiler import _render_crystal_section
 
         section = _render_crystal_section(
             {
@@ -185,8 +185,8 @@ class ProvenanceIngestTests(TestCase):
         # float() accepts "nan"/"inf"/overflow strings; they are not valid
         # seconds and must not leak into citation coordinates.
         for bad in ("nan", "inf", "-inf", "1e999"):
-            self.assertEqual(compiler.format_anchor_coord({"start_sec": bad}), "loc:unindexed")
-        self.assertIn("12.5s", compiler.format_anchor_coord({"start_sec": "12.5"}))
+            self.assertEqual(markdown_compiler.format_anchor_coord({"start_sec": bad}), "loc:unindexed")
+        self.assertIn("12.5s", markdown_compiler.format_anchor_coord({"start_sec": "12.5"}))
 
     @override_settings(DEBUG=False)
     def test_eventarc_gcs_raw_view_ignores_non_raw_prefix_with_valid_oidc(self):
@@ -390,7 +390,7 @@ class ProvenanceIngestTests(TestCase):
                 self.assertIn("GCS Zero Copy", comp_resp.content.decode("utf-8"))
 
     def test_compiler_splits_oversized_single_crystal(self):
-        from extractor.documents.compiler import compile_markdown_bundles
+        from extractor.documents.markdown_compiler import compile_markdown_bundles
 
         long_summary = " ".join(f"word{i}" for i in range(40))
         bundles = compile_markdown_bundles(

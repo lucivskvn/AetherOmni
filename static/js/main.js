@@ -35,6 +35,9 @@ document.addEventListener('DOMContentLoaded', () => {
     initializeCancelActions();
     initializeDeleteActions();
 
+    // 9b. Dashboard page controls (upload triggers, library sort)
+    initializeDashboardPageControls();
+
     // 10. Auto-convert UTC timestamps to user/browser local timezone
     initializeLocalTimezones();
 
@@ -986,6 +989,31 @@ function selectAllCheckbox(select) {
 /**
  * Dynamic instant client-side filtering for the Library documents table with accessible clear control.
  */
+/**
+ * Dashboard page controls: upload trigger buttons and the library sort select.
+ * Replaces former inline onclick/onchange handlers so the CSP can tighten.
+ */
+function initializeDashboardPageControls() {
+    const fileInput = document.getElementById('file-input');
+    document.querySelectorAll('.js-upload-trigger').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            if (fileInput) fileInput.click();
+        });
+    });
+
+    const sortSelect = document.getElementById('sort-select');
+    if (sortSelect) {
+        sortSelect.addEventListener('change', () => {
+            const val = sortSelect.value;
+            if (/^[-a-zA-Z0-9_]+$/.test(val)) {
+                const url = new URL(window.location.href);
+                url.searchParams.set('sort_by', val);
+                window.location.href = url.pathname + url.search;
+            }
+        });
+    }
+}
+
 function initializeLibraryFilter() {
     const filterInput = document.getElementById('table-filter');
     if (!filterInput) return;
@@ -1028,8 +1056,12 @@ function initializeLibraryFilter() {
         filterInput.focus();
     });
 
-    // Support Escape key to clear or blur
+    // Support Escape key to clear or blur; Enter must not submit a surrounding form
     filterInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            return;
+        }
         if (e.key === 'Escape') {
             if (filterInput.value !== '') {
                 e.preventDefault();

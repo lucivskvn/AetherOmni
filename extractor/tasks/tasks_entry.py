@@ -274,6 +274,10 @@ def _read_offline_file_bytes(doc_file) -> bytes:
         res = doc_file.read()
         if isinstance(res, (bytes, bytearray)):
             return bytes(res)
+        logger.warning(
+            "[Worker] doc_file.read() returned %s instead of bytes; treating as empty content.",
+            type(res).__name__,
+        )
         return b""
     except Exception:
         logger.exception("[Worker] Failed to read file from SQLite storage")
@@ -569,19 +573,21 @@ def _run_extraction_stage(working_path: str, doc_key: str | int) -> Any:
 def _run_pipeline_stage(
     doc_uuid: str,
     stage_label: str,
-    budget_stage: str | None,
     run_fn: Callable[[], Any],
+    *,
+    budget_gated: bool = False,
 ) -> tuple[bool, Any]:
     """Fence, run, and fault-handle one pipeline stage.
 
-    ``budget_stage`` names the upcoming stage for the mid-pipeline budget
-    gate; pass ``None`` for Stage 1 which has no mid-pipeline budget check.
-    Returns ``(proceed, result)`` — ``proceed=False`` means abort the pipeline.
+    ``budget_gated`` enables the mid-pipeline budget check named by
+    ``stage_label``; Stage 1 passes ``False`` as it has no mid-pipeline
+    budget check. Returns ``(proceed, result)`` — ``proceed=False`` means
+    abort the pipeline.
     """
     if not check_pipeline_active(doc_uuid):
         return False, None
-    if budget_stage is not None:
-        if not _budget_gate(doc_uuid, budget_stage):
+    if budget_gated:
+        if not _budget_gate(doc_uuid, stage_label):
             return False, None
         if not check_pipeline_active(doc_uuid):
             return False, None
@@ -629,7 +635,6 @@ def _run_pipeline_stages(initial_doc: DocumentRecord, working_path: str, doc_uui
     proceed, doc = _run_pipeline_stage(
         doc_uuid,
         "Stage 1",
-        None,
         lambda: _as_doc_dict(_run_extraction_stage(working_path, doc_uuid)),
     )
     if not proceed:
@@ -638,8 +643,8 @@ def _run_pipeline_stages(initial_doc: DocumentRecord, working_path: str, doc_uui
     proceed, doc = _run_pipeline_stage(
         doc_uuid,
         "Stage 2",
-        "Stage 2",
         lambda: _as_doc_dict(run_refinement_stage(doc.get("raw_markdown", ""), doc_uuid)),
+        budget_gated=True,
     )
     if not proceed:
         return False
@@ -647,8 +652,8 @@ def _run_pipeline_stages(initial_doc: DocumentRecord, working_path: str, doc_uui
     proceed, stage3_ok = _run_pipeline_stage(
         doc_uuid,
         "Stage 3",
-        "Stage 3",
         lambda: _finalize_stage3(doc, doc_uuid),
+        budget_gated=True,
     )
     return proceed and bool(stage3_ok)
 

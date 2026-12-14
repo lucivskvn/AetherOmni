@@ -290,7 +290,7 @@ class QuizApiClientTests(TestCase):
         return [
             patch("extractor.surreal_db.list_crystals_with_anchors", return_value=[]),
             patch(
-                "extractor.documents.compiler.compile_markdown_bundles",
+                "extractor.documents.markdown_compiler.compile_markdown_bundles",
                 return_value=["# KORDA Knowledge Bundle\ncontent"],
             ),
         ]

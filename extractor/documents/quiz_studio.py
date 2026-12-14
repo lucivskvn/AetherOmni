@@ -27,13 +27,15 @@ import re
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 
 from django.conf import settings
 
-from extractor import surreal_db
+if TYPE_CHECKING:
+    from extractor import surreal_db
+
 from extractor.document_record import AnchorRecord, CrystalRecord, ExamItemRecord
-from extractor.documents import compiler
+from extractor.documents import markdown_compiler
 from extractor.llm import llm_gateway, llm_stages
 from extractor.provenance_state import ANCHOR_STATUS_ACTIVE, GCS_STATUS_PURGED, AnchorStatus
 
@@ -216,6 +218,8 @@ def _normalize_generated_item(
     fallback_anchor_ids: list[str],
     valid_anchor_ids: set[str] | None = None,
 ) -> ExamItemRecord:
+    from extractor import surreal_db
+
     # LLM output is untrusted: near-miss enums ("multi-select", "MCQ ") would
     # silently break grading, and hallucinated anchor_ids yield empty evidence
     # cards — normalize both against known-good sets (AUD-291).
@@ -313,6 +317,8 @@ def _record_quiz_generation_spend(model_name: str, response: Any) -> None:
 
 def generate_and_persist_quiz(request: QuizGenerationRequest) -> list[ExamItemRecord]:
     """Generate persistent quiz items grounded in crystals + anchors (two-tier Gemini routing)."""
+    from extractor import surreal_db
+
     owner_id = request.owner_id
     crystals = request.crystals
     difficulty = request.difficulty
@@ -464,7 +470,7 @@ def _build_evidence_card(anchor: AnchorRecord) -> ExamEvidenceCard:
         "anchor_id": anchor.get("anchor_id"),
         "source_id": anchor.get("source_id"),
         "anchor_status": anchor_status,
-        "coord": compiler.format_anchor_coord(anchor),
+        "coord": markdown_compiler.format_anchor_coord(anchor),
         "quote": anchor.get("quote", ""),
         "card_type": card_type,
         "sha256": anchor.get("sha256", ""),
@@ -481,6 +487,8 @@ def _grade_single_item(
     rating_map: dict[str, int],
     anchor_map: Mapping[str, AnchorRecord],
 ) -> tuple[bool, ExamGradeRow]:
+    from extractor import surreal_db
+
     item_id = str(item.get("item_id") or "")
     submitted = answers.get(item_id)
     expected = item.get("correct_answer")

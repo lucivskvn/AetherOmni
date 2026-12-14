@@ -168,6 +168,30 @@ def verify_output_elements() -> list[str]:
     return errors
 
 
+SCRIPT_BLOCK_PATTERN = re.compile(r"<script\b[^>]*>.*?</script>", re.IGNORECASE | re.DOTALL)
+INLINE_HANDLER_PATTERN = re.compile(r"<[a-zA-Z][^>]*?\son[a-z]+\s*=\s*[\"']", re.DOTALL)
+
+
+def verify_no_inline_event_handlers() -> list[str]:
+    """Block inline event-handler attributes so the CSP can drop 'unsafe-inline'."""
+    errors: list[str] = []
+    for root, _, files in os.walk(TEMPLATES_DIR):
+        for file in files:
+            if not file.endswith(HTML_SUFFIX):
+                continue
+            path = Path(root) / file
+            rel_path = path.relative_to(ROOT)
+            content = SCRIPT_BLOCK_PATTERN.sub("", path.read_text(encoding="utf-8"))
+            for match in INLINE_HANDLER_PATTERN.finditer(content):
+                tag = match.group(0)
+                attr = re.search(r"\son([a-z]+)\s*=", tag)
+                errors.append(
+                    f"{rel_path}: inline on{attr.group(1) if attr else '?'} handler attribute; "
+                    "bind the behavior in static/js instead so script-src can drop 'unsafe-inline'"
+                )
+    return errors
+
+
 def verify_sri_attributes() -> list[str]:
     errors: list[str] = []
     allowed_unhashed = ("challenges.cloudflare.com/turnstile/v0/api.js",)
@@ -184,8 +208,9 @@ def main() -> int:
     url_errors = verify_named_urls()
     sri_errors = verify_sri_attributes()
     output_errors = verify_output_elements()
+    handler_errors = verify_no_inline_event_handlers()
 
-    all_errors = static_errors + url_errors + sri_errors + output_errors
+    all_errors = static_errors + url_errors + sri_errors + output_errors + handler_errors
     if all_errors:
         print(f"FAILED: Found {len(all_errors)} template/asset error(s):", file=sys.stderr)
         for err in all_errors:

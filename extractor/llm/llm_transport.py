@@ -102,7 +102,7 @@ def get_openrouter_api_key() -> str:
     return os.getenv("OPENROUTER_API_KEY", "").strip()
 
 
-def call_openrouter(prompt: str, system_instruction: str | None, model_name: str) -> UnifiedResponse:
+def call_openrouter(prompt: str, *, system_instruction: str | None, model_name: str) -> UnifiedResponse:
     """
     Helper function to dispatch completions requests to OpenRouter over HTTPS.
     """
@@ -357,6 +357,7 @@ def _try_direct_gemini_models(
 
 def call_gemini_with_fallback(
     prompt: str,
+    *,
     system_instruction: str | None,
     final_model: str,
     files: list[Any] | None,
@@ -383,7 +384,7 @@ def call_gemini_with_fallback(
         )
         try:
             # OpenRouter Free Router dynamically selects the best available free model
-            return call_openrouter(prompt, system_instruction, MODEL_OPENROUTER_FREE)
+            return call_openrouter(prompt, system_instruction=system_instruction, model_name=MODEL_OPENROUTER_FREE)
         except Exception:
             logger.exception("[Gateway CRITICAL] OpenRouter fallback also failed.")
 

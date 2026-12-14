@@ -89,7 +89,7 @@ def _find_existing_doc_by_hash(file_hash: str, user_id: str | None = None) -> Do
     """Return only a same-tenant duplicate; private documents are never globally shared."""
     if not user_id:
         return None
-    return surreal_db.get_document_by_hash(file_hash, str(user_id))
+    return surreal_db.get_document_by_hash(file_hash, user_id=str(user_id))
 
 
 def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:

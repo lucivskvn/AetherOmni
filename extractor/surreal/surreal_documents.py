@@ -821,7 +821,7 @@ def get_documents(doc_uuids: list[str]) -> list[DocumentRecord]:
     return cast(list[DocumentRecord], surreal_db.first_result(results))
 
 
-def list_documents(user_id: str | None = None, limit: int | None = None) -> list[DocumentRecord]:
+def list_documents(*, user_id: str | None = None, limit: int | None = None) -> list[DocumentRecord]:
     """Retrieve documents from SurrealDB (user-specific + public)."""
 
     from extractor import surreal_db
@@ -916,7 +916,7 @@ def _offline_document_statuses(user_id: str | None, limit: int | None) -> list[D
     ]
 
 
-def list_document_statuses(user_id: str | None = None, limit: int | None = None) -> list[DocumentStatusRecord]:
+def list_document_statuses(*, user_id: str | None = None, limit: int | None = None) -> list[DocumentStatusRecord]:
     """Lightweight document listing for dashboard/status snapshots.
 
     Same tenant scoping and ordering as ``surreal_db.list_documents`` but projects only
@@ -1139,7 +1139,7 @@ def list_stale_documents(*, states: Sequence[str], threshold: datetime) -> list[
     return cast(list[DocumentRecord], (in_flight or []) + (marked or []))
 
 
-def get_user_total_spend(user_id: str | None = None, since: datetime | None = None) -> Decimal:
+def get_user_total_spend(*, user_id: str | None = None, since: datetime | None = None) -> Decimal:
     """Aggregate monthly/live document spend in SurrealDB without loading document blobs."""
 
     from extractor import surreal_db
@@ -1176,7 +1176,7 @@ def get_user_total_spend(user_id: str | None = None, since: datetime | None = No
     return Decimal(0)
 
 
-def get_document_by_hash(file_hash: str, user_id: str | None = None) -> DocumentRecord | None:
+def get_document_by_hash(file_hash: str, *, user_id: str | None = None) -> DocumentRecord | None:
     """Find document by file_hash (optionally for a specific user)."""
 
     from extractor import surreal_db

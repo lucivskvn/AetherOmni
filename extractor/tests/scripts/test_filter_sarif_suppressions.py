@@ -58,9 +58,7 @@ class FilterSarifSuppressionsTests(SimpleTestCase):
                             "toolExecutionNotifications": [
                                 {
                                     "descriptor": {"id": "Syntax error"},
-                                    "message": {
-                                        "text": "Syntax error at line extractor/views/view_currency.py:197:\n `x`"
-                                    },
+                                    "message": {"text": "Syntax error at line extractor/currency.py:197:\n `x`"},
                                 },
                                 {
                                     "descriptor": {"id": "Syntax error"},
@@ -73,7 +71,7 @@ class FilterSarifSuppressionsTests(SimpleTestCase):
             ]
         }
 
-        self.assertEqual(sarif_filter.python_syntax_error_paths(payload), ["extractor/views/view_currency.py"])
+        self.assertEqual(sarif_filter.python_syntax_error_paths(payload), ["extractor/currency.py"])
 
     def test_main_fails_when_python_source_cannot_be_parsed(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmpdir:

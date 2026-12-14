@@ -58,7 +58,7 @@ def strict_librarian_search(
 ) -> StrictLibrarianResult:
     """Zero-LLM Strict Librarian Mode: returns verbatim evidence + deterministic coordinates."""
     from extractor import surreal_db
-    from extractor.documents import compiler
+    from extractor.documents import markdown_compiler
     from extractor.llm import llm_stages
 
     if query_embedding is None:
@@ -83,7 +83,7 @@ def strict_librarian_search(
             "source_id": anc.get("source_id"),
             "doc_slug": anc.get("doc_slug"),
             "quote": anc.get("quote", ""),
-            "coord": compiler.format_anchor_coord(anc),
+            "coord": markdown_compiler.format_anchor_coord(anc),
             "rrf_score": anc.get("rrf_score", 0.0),
         }
         for anc in anchors

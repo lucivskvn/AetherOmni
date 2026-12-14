@@ -170,8 +170,7 @@ def list_exam_items(
             due_rows = [
                 it
                 for it in all_rows
-                if it.get("fsrs_due_at") is None
-                or (isinstance(it.get("fsrs_due_at"), datetime) and it["fsrs_due_at"] <= now_dt)
+                if (due_at := it.get("fsrs_due_at")) is None or (isinstance(due_at, datetime) and due_at <= now_dt)
             ]
             if due_rows:
                 return due_rows[:k_limit]

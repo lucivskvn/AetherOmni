@@ -349,9 +349,9 @@ async def _detect_active_namespace(url: str, auth: SurrealAuthCredentials, db_na
     if _detected_ns is not None and _detected_ns_key == ns_key:
         return _detected_ns
 
-    # BUG-09: Previously, env_ns values like "aetheromni" or "korda" were silently
-    # ignored due to a hardcoded blacklist, falling back to auto-detection.
-    # Now we respect the explicit SURREAL_NS configuration unconditionally.
+    # BUG-09: an explicit SURREAL_NS is honored unconditionally; earlier a
+    # hardcoded blacklist silently ignored values like "aetheromni"/"korda"
+    # and fell back to auto-detection.
     if env_ns:
         _detected_ns = env_ns
         _detected_ns_key = ns_key

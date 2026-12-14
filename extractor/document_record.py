@@ -25,11 +25,18 @@ sparse and offline ORM conversions omit unset fields.
 
 from __future__ import annotations
 
+from datetime import datetime
 from decimal import Decimal
 from typing import Any, TypedDict
 
 from extractor.provenance_state import AnchorStatus, CrystalStatus, GcsStatus, SourceStatus
 from extractor.task_state import AuditActionValue, DocumentStatusValue, PendingOperationValue
+
+# Wire union for temporal columns: the SurrealDB leg yields ``datetime`` while
+# offline/JSON projections carry ISO-8601 strings, and absent keys read as
+# ``None``. Consumers must still normalize via ``parse_datetime``/
+# ``coerce_datetime_field`` before arithmetic.
+TemporalValue = datetime | str | None
 
 
 class DocumentRecord(TypedDict, total=False):
@@ -67,9 +74,9 @@ class DocumentRecord(TypedDict, total=False):
     semantic_signature: str
     retry_count: int
     pending_operation: PendingOperationValue
-    expires_at: Any
-    created_at: Any
-    updated_at: Any
+    expires_at: TemporalValue
+    created_at: TemporalValue
+    updated_at: TemporalValue
 
 
 class DocumentWritePayload(TypedDict, total=False):
@@ -104,9 +111,9 @@ class DocumentWritePayload(TypedDict, total=False):
     cost_usd: Any
     semantic_signature: Any
     retry_count: Any
-    created_at: Any
-    updated_at: Any
-    expires_at: Any
+    created_at: TemporalValue
+    updated_at: TemporalValue
+    expires_at: TemporalValue
     input_tokens: Any
     output_tokens: Any
     publisher: Any
@@ -149,8 +156,8 @@ class DocumentStatusRecord(TypedDict, total=False):
     cost_usd: float
     input_tokens: int
     output_tokens: int
-    created_at: Any
-    updated_at: Any
+    created_at: TemporalValue
+    updated_at: TemporalValue
 
 
 class ChunkRecord(TypedDict, total=False):
@@ -165,7 +172,7 @@ class ChunkRecord(TypedDict, total=False):
     chapter_title: str | None
     anchor_id: str | None
     embedding: list[float] | None
-    created_at: Any
+    created_at: TemporalValue
 
 
 class ChunkSearchRecord(ChunkRecord, total=False):
@@ -210,8 +217,8 @@ class RagCacheRecord(TypedDict, total=False):
     query_embedding: list[float]
     answer_text: str
     sources: list[str]
-    created_at: Any
-    expires_at: Any
+    created_at: TemporalValue
+    expires_at: TemporalValue
     score: float
 
 
@@ -244,7 +251,7 @@ class AuditLogRecord(TypedDict, total=False):
     metadata: str
     details: str
     ip_address: str
-    timestamp: Any
+    timestamp: TemporalValue
 
 
 class SystemSettingsRecord(TypedDict, total=False):
@@ -271,9 +278,9 @@ class SourceRecord(TypedDict, total=False):
     gcs_generation: int | None
     version: int
     status: SourceStatus
-    custom_time: Any
-    created_at: Any
-    updated_at: Any
+    custom_time: str | None
+    created_at: TemporalValue
+    updated_at: TemporalValue
 
 
 class AnchorRecord(TypedDict, total=False):
@@ -293,7 +300,7 @@ class AnchorRecord(TypedDict, total=False):
     end_sec: float | None
     figure_id: str | None
     embedding: list[float] | None
-    created_at: Any
+    created_at: TemporalValue
     # Enrichment fields merged in by get_anchors_by_ids from the parent source.
     gcs_uri: str
     gcs_status: GcsStatus
@@ -321,8 +328,8 @@ class CrystalRecord(TypedDict, total=False):
     status: CrystalStatus
     tags: list[str]
     embedding: list[float] | None
-    created_at: Any
-    updated_at: Any
+    created_at: TemporalValue
+    updated_at: TemporalValue
     # Grounded anchor ids, populated by list queries via RELATE traversal.
     anchor_ids: list[str]
     # Enriched anchor records attached by list_crystals_with_anchors.
@@ -342,7 +349,7 @@ class AttemptRecord(TypedDict, total=False):
     response_ms: int
     pre_stability: float | None
     pre_difficulty: float | None
-    submitted_at: Any
+    submitted_at: TemporalValue
 
 
 class ExamItemRecord(TypedDict, total=False):
@@ -364,5 +371,5 @@ class ExamItemRecord(TypedDict, total=False):
     fsrs_stability: float
     fsrs_difficulty: float
     fsrs_reps: int
-    fsrs_due_at: Any
-    created_at: Any
+    fsrs_due_at: TemporalValue
+    created_at: TemporalValue

@@ -408,7 +408,7 @@ class MarkdownCompileAPIView(LoginRequiredMixin, View):
     """Compile verified crystals & verbatim anchors into NotebookLM-optimized Markdown bundles."""
 
     def get(self, request: HttpRequest) -> HttpResponse:
-        from extractor.documents import compiler
+        from extractor.documents import markdown_compiler
 
         actor_id = view_common.get_request_actor_id(request)
         rl_key = f"compile_md:{actor_id}"
@@ -423,7 +423,7 @@ class MarkdownCompileAPIView(LoginRequiredMixin, View):
         except Exception as exc:
             logger.exception("[MarkdownCompile] Failed for actor=%s: %s", actor_id, exc)
             return JsonResponse({"error": view_common.ERR_SERVICE_UNAVAILABLE}, status=503)
-        bundles = compiler.compile_markdown_bundles(crystals)
+        bundles = markdown_compiler.compile_markdown_bundles(crystals)
         if request.GET.get("download") == "1":
             return _serve_markdown_download(request, bundles)
         # Return bundle metadata only — each bundle can be ~3MB and the client

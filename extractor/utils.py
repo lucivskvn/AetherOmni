@@ -20,7 +20,7 @@
 Owns ``format_datetime``, route/header/knative constants,
 ``AuditEvent``/``log_audit_event``/``broadcast_status_change``, and URL
 validation. Domain symbols live in their canonical satellite modules
-(``views.view_currency``, ``documents.file_ingest``, ``documents.file_markup``,
+(``currency``, ``documents.file_ingest``, ``documents.file_markup``,
 ``documents.export_generators``, ``request_utils``, ``llm.llm_gateway``,
 ``rag``, ``documents.document_chunking``, ``task_state``) — import them from
 there, not through this module.

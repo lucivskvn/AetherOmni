@@ -312,7 +312,7 @@ class LLMGatewayTestCase(TestCase):
         }
         mock_request.return_value = mock_response
 
-        res = call_openrouter("Hello prompt", "System instruction", "openrouter/free")
+        res = call_openrouter("Hello prompt", system_instruction="System instruction", model_name="openrouter/free")
 
         mock_request.assert_called_once()
         args, kwargs = mock_request.call_args
@@ -328,7 +328,7 @@ class LLMGatewayTestCase(TestCase):
     @patch("extractor.llm.llm_transport.get_openrouter_api_key", return_value="test-key-123")
     def testcall_openrouter_handles_exception(self, mock_key, mock_request):
         with self.assertRaises(GeminiProcessingError):
-            call_openrouter("Hello prompt", None, "openrouter/free")
+            call_openrouter("Hello prompt", system_instruction=None, model_name="openrouter/free")
 
     @patch("extractor.models.MonthlySpendLog.add_cost")
     @patch("extractor.llm.llm_transport.stream_gemini_direct")

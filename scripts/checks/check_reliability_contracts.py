@@ -289,7 +289,10 @@ def _check_runtime_config_contracts(errors: list[str], sources: dict[str, str]) 
         ("Cloud Tasks", tasks_source),
         ("Eventarc", eventarc),
     ):
-        if "json_nesting_within_budget" not in boundary_source and "loads_json_within_budget" not in boundary_source:
+        if not any(
+            token in boundary_source
+            for token in ("json_nesting_within_budget", "loads_json_within_budget", "read_json_dict_body")
+        ):
             errors.append(f"{boundary_name} must apply the shared JSON nesting-depth budget before json.loads.")
 
 
@@ -644,6 +647,12 @@ _DEFERRED_IMPORT_BOUNDARIES: tuple[tuple[str, tuple[str, ...], str, str], ...] =
         ("extractor.documents.document_projection", "extractor.surreal_db"),
         "exact",
         "utils must keep document_projection and the surreal_db facade function-local to avoid import cycles",
+    ),
+    (
+        "extractor/documents",
+        ("extractor.surreal_db", "extractor.models"),
+        "exact",
+        "documents satellites must reach the surreal_db facade and the Django ORM through function-local imports",
     ),
     (
         "extractor/documents/document_projection.py",

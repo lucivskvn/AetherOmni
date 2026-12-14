@@ -19,7 +19,7 @@
 
 Exchange-rate fetching with SurrealDB KV
 / Django cache fallback, Accept-Language currency detection, and USD→local
-price formatting. Import via ``extractor.views.view_currency``.
+price formatting. Import via ``extractor.currency``.
 """
 
 from __future__ import annotations
@@ -33,9 +33,8 @@ import httpx
 from django.http import HttpRequest
 
 from extractor import http_utils
-from extractor.views.view_logging import VIEWS_LOGGER_NAME
 
-logger = logging.getLogger(VIEWS_LOGGER_NAME)
+logger = logging.getLogger(__name__)
 
 
 class CurrencyDetails(TypedDict):

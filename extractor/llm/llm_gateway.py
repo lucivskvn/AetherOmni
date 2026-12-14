@@ -76,6 +76,7 @@ def enforce_monthly_budget() -> None:
 
 def generate_llm_content_unified(
     prompt: str,
+    *,
     system_instruction: str | None = None,
     model_name: str | None = None,
     files: list[Any] | None = None,
@@ -107,18 +108,28 @@ def generate_llm_content_unified(
             logger.warning(
                 "[Gateway] OpenRouter model selected but OPENROUTER_API_KEY is missing. Falling back to Gemini."
             )
-            return generate_llm_content_unified(prompt, system_instruction, _transport.MODEL_GEMINI_FLASH, files)
+            return generate_llm_content_unified(
+                prompt, system_instruction=system_instruction, model_name=_transport.MODEL_GEMINI_FLASH, files=files
+            )
 
         try:
-            return _transport.call_openrouter(prompt, system_instruction, final_model)
+            return _transport.call_openrouter(prompt, system_instruction=system_instruction, model_name=final_model)
         except Exception as or_err:
             logger.warning(
                 f"[Gateway] OpenRouter request failed for model {final_model}: {or_err}. "
                 f"Falling back to direct Gemini model {_transport.MODEL_GEMINI_FLASH} for resilience."
             )
-            return generate_llm_content_unified(prompt, system_instruction, _transport.MODEL_GEMINI_FLASH, files)
+            return generate_llm_content_unified(
+                prompt, system_instruction=system_instruction, model_name=_transport.MODEL_GEMINI_FLASH, files=files
+            )
     else:
-        return _transport.call_gemini_with_fallback(prompt, system_instruction, final_model, files, openrouter_api_key)
+        return _transport.call_gemini_with_fallback(
+            prompt,
+            system_instruction=system_instruction,
+            final_model=final_model,
+            files=files,
+            openrouter_api_key=openrouter_api_key,
+        )
 
 
 def _record_stream_usage_spend(model_name: str, usage: Any) -> None:
@@ -143,6 +154,7 @@ def record_unified_response_spend(resp: UnifiedResponse) -> None:
 
 def generate_llm_stream_unified(
     prompt: str,
+    *,
     system_instruction: str | None = None,
     model_name: str | None = None,
 ) -> Iterator[str]:
@@ -185,7 +197,7 @@ def generate_llm_stream_unified(
     # Fallback: non-streaming unified generation yielded as a single block.
     # Record spend whenever a response exists — an empty-text reply can still
     # carry provider-reported usage that must reach the monthly ledger.
-    full_resp = generate_llm_content_unified(prompt, system_instruction, final_model)
+    full_resp = generate_llm_content_unified(prompt, system_instruction=system_instruction, model_name=final_model)
     if full_resp:
         record_unified_response_spend(full_resp)
         if full_resp.text:

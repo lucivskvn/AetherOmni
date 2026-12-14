@@ -48,6 +48,7 @@ from extractor.request_utils import APPLICATION_JSON, get_client_ip
 if TYPE_CHECKING:
     from extractor.models import SourceDocument
     from extractor.task_state import AuditActionValue
+from extractor.currency import CurrencyDetails, format_localized_cost
 from extractor.utils import (
     HEADER_X_REQUESTED_WITH,
     ISO_8601_FORMAT as ISO_8601_FORMAT,
@@ -60,7 +61,6 @@ from extractor.views.view_authz import (  # noqa: F401
     get_request_actor_id,
     is_doc_owner_or_staff,
 )
-from extractor.views.view_currency import CurrencyDetails, format_localized_cost
 from extractor.views.view_guards import (  # noqa: F401
     consume_distributed_rate_limit_slot,
     is_budget_exceeded,

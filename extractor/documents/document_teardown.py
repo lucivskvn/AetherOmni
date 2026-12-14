@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def count_path_references(file_path: str, *, excluding_doc_uuid: str | None = None) -> int:
+def count_path_references(file_path: str, *, exclude_doc_uuid: str | None = None) -> int:
     """Count documents referencing a storage path, optionally excluding one.
 
     Refcounts key on the storage path, not the content hash: identical
@@ -49,8 +49,8 @@ def count_path_references(file_path: str, *, excluding_doc_uuid: str | None = No
     """
     from extractor import surreal_db
 
-    if excluding_doc_uuid is not None:
-        return int(surreal_db.count_documents_with_path_excluding(file_path, str(excluding_doc_uuid)))
+    if exclude_doc_uuid is not None:
+        return int(surreal_db.count_documents_with_path_excluding(file_path, str(exclude_doc_uuid)))
     return int(surreal_db.count_documents_by_file_path([file_path]).get(file_path, 0))
 
 

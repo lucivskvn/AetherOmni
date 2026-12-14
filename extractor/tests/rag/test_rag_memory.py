@@ -86,7 +86,7 @@ class MultiModelMemoryCachingTestCase(TestCase):
         self.assertEqual(result.model_used, "openrouter/free")
         # Direct Gemini should have been tried for fallback candidates
         self.assertTrue(mock_direct_gemini.call_count > 1)
-        mock_openrouter.assert_called_once_with("Hello", None, "openrouter/free")
+        mock_openrouter.assert_called_once_with("Hello", system_instruction=None, model_name="openrouter/free")
 
     @patch("extractor.rag.core.generate_llm_content_unified")
     @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")

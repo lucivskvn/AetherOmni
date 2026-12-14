@@ -45,8 +45,9 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
+from extractor import json_security
 from extractor.gcp.oidc import verify_oidc_token
-from extractor.json_security import MAX_JSON_BODY_BYTES, json_nesting_within_budget, loads_json_within_budget
+from extractor.json_security import json_nesting_within_budget
 from extractor.task_state import DIGITALIZE_GCS_OBJECT_TASK, ENV_CLOUD_TASKS_SA, TaskPayload
 
 logger = logging.getLogger(__name__)
@@ -81,13 +82,12 @@ def _unwrap_eventarc_envelope(request: HttpRequest, payload: dict[str, Any]) -> 
 
 def _parse_eventarc_payload(request: HttpRequest) -> tuple[dict[str, Any] | None, str, JsonResponse | None]:
     """Validate Eventarc request size, parse JSON, and unwrap CloudEvent/PubSub envelopes."""
-    if request.body and len(request.body) > MAX_JSON_BODY_BYTES:
+    payload, reject = json_security.read_json_dict_body(request)
+    if reject == "too_large":
         return None, "", JsonResponse({"error": "Eventarc payload exceeds 1MB limit"}, status=413)
-    try:
-        payload = loads_json_within_budget(request.body)
-    except UnicodeDecodeError, json.JSONDecodeError, RecursionError:
+    if reject == "invalid":
         return None, "", JsonResponse({"error": "Invalid Eventarc JSON payload"}, status=400)
-    if not isinstance(payload, dict):
+    if reject == "not_object" or payload is None:
         return None, "", JsonResponse({"error": "Eventarc payload must be a JSON object"}, status=400)
     try:
         unwrapped, event_type = _unwrap_eventarc_envelope(request, payload)
@@ -441,7 +441,7 @@ class EventarcGCSRawView(View):
     http_method_names = ["post"]
 
     def post(self, request: HttpRequest) -> JsonResponse:
-        if not settings.DEBUG and not verify_oidc_token(
+        if not verify_oidc_token(
             request,
             _build_eventarc_audiences(request),
             expected_service_accounts=_eventarc_service_accounts(),

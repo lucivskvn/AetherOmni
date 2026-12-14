@@ -19,13 +19,13 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from django.core.serializers.json import DjangoJSONEncoder
 from django.http import HttpRequest, JsonResponse
 
-from extractor.json_security import MAX_JSON_BODY_BYTES, loads_json_within_budget
+from extractor import json_security
+from extractor.json_security import MAX_JSON_BODY_BYTES as MAX_JSON_BODY_BYTES
 
 
 class KordaJSONEncoder(DjangoJSONEncoder):
@@ -52,23 +52,12 @@ def parse_json_dict_body(request: HttpRequest) -> tuple[dict[str, Any] | None, J
     413 for oversized bodies, 400 for malformed JSON or non-object payloads.
     """
 
-    content_length = request.META.get("CONTENT_LENGTH", "")
-    if content_length.isdigit() and int(content_length) > MAX_JSON_BODY_BYTES:
+    body, reject = json_security.read_json_dict_body(request)
+    if reject == "too_large":
         return None, JsonResponse({"error": "Request body too large."}, status=413)
-
-    try:
-        if content_length.isdigit():
-            raw_body = request.body
-        else:
-            # Chunked or missing Content-Length: bound the read ourselves so the
-            # 1 MiB cap still applies instead of relying on DATA_UPLOAD_MAX_MEMORY_SIZE.
-            raw_body = request.read(MAX_JSON_BODY_BYTES + 1)
-            if len(raw_body) > MAX_JSON_BODY_BYTES:
-                return None, JsonResponse({"error": "Request body too large."}, status=413)
-        body = loads_json_within_budget(raw_body)
-    except UnicodeDecodeError, json.JSONDecodeError, RecursionError:
+    if reject == "invalid":
         return None, JsonResponse({"error": ERR_INVALID_JSON_PAYLOAD}, status=400)
-    if not isinstance(body, dict):
+    if reject == "not_object":
         return None, JsonResponse({"error": "JSON object required."}, status=400)
     return body, None
 

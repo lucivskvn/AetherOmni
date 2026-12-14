@@ -24,9 +24,10 @@ Pipeline: Stage 1 (Gemini Multimodal OCR) → Stage 2 (Editorial Refinement)
 All task functions receive a `payload` dict (as dispatched by cloud_tasks.enqueue).
 The task_handlers.TASK_REGISTRY maps task_name → function.
 
-Orchestration bodies live in ``extractor.tasks.tasks_entry``; this package
-re-exports its public ``__all__`` surface so ``extractor.tasks.*`` imports
-keep resolving. Resolution is lazy (PEP 562 ``__getattr__``): importing the
+``tasks_entry`` is the package's orchestration hub and public surface: it
+hosts the stage-1 OCR pipeline plus the top-level task entry points, and this
+package re-exports its ``__all__`` so ``extractor.tasks.*`` imports keep
+resolving. Resolution is lazy (PEP 562 ``__getattr__``): importing the
 package stays cheap and safe before Django apps are ready, and each symbol
 or submodule is imported on first access. ``_``-private helpers are
 intentionally NOT re-exported — tests and callers must import them from

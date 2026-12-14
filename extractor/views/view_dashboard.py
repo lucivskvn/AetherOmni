@@ -34,10 +34,10 @@ from django.views.decorators.cache import never_cache
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
+from extractor.currency import CurrencyDetails, format_localized_cost, get_locale_currency_details
 from extractor.document_record import DocumentAggregatesRecord, DocumentRecord
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
-from extractor.views.view_currency import CurrencyDetails, format_localized_cost, get_locale_currency_details
 
 if TYPE_CHECKING:
     from extractor.documents.document_projection import DocumentView
@@ -107,7 +107,9 @@ def _get_dashboard_stats(request: HttpRequest, document_limit: int | None = None
     if is_staff_or_admin(user):
         raw_docs = surreal_db.list_document_statuses(limit=document_limit)
     else:
-        raw_docs = surreal_db.list_document_statuses(view_common.get_request_actor_id(request), limit=document_limit)
+        raw_docs = surreal_db.list_document_statuses(
+            user_id=view_common.get_request_actor_id(request), limit=document_limit
+        )
     snapshot_capped = bool(document_limit and len(raw_docs) == document_limit)
     if snapshot_capped:
         raw_docs = raw_docs[:-1]

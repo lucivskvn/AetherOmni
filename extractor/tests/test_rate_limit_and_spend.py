@@ -53,7 +53,7 @@ class DistributedRateLimitAndSpendTestCase(SimpleTestCase):
     def test_get_user_total_spend_uses_aggregate_query(self):
         since = datetime(2026, 11, 1, tzinfo=UTC)
         with patch("extractor.surreal_db.run", return_value=[{"total": 4.25}]) as mock_run:
-            total = surreal_documents.get_user_total_spend("user-123", since=since)
+            total = surreal_documents.get_user_total_spend(user_id="user-123", since=since)
 
         self.assertEqual(total, Decimal("4.25"))
         sql_sent = mock_run.call_args[0][0]

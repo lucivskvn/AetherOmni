@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -124,6 +125,7 @@ def _parse_openrouter_pricing_response(data: dict[str, Any]) -> dict[str, dict[s
 # OpenRouter request whenever the endpoint is unreachable.
 _PRICING_FETCH_RETRY_AFTER = 300.0
 _pricing_fetch_failed_at = 0.0
+_pricing_fetch_lock = threading.Lock()
 
 
 def fetch_realtime_model_pricing() -> dict[str, dict[str, Decimal]] | None:
@@ -139,7 +141,9 @@ def fetch_realtime_model_pricing() -> dict[str, dict[str, Decimal]] | None:
     if cached:
         return cached
 
-    if time.time() - _pricing_fetch_failed_at < _PRICING_FETCH_RETRY_AFTER:
+    with _pricing_fetch_lock:
+        fetch_cooling_down = time.time() - _pricing_fetch_failed_at < _PRICING_FETCH_RETRY_AFTER
+    if fetch_cooling_down:
         return None
 
     # SEC-05 fix: TLS verification is enforced inside the shared http_utils
@@ -171,10 +175,12 @@ def fetch_realtime_model_pricing() -> dict[str, dict[str, Decimal]] | None:
         # 5s request while the endpoint stays degraded. Non-2xx responses
         # (429/5xx) take the same path via httpx.HTTPStatusError below.
         logger.warning("[Pricing API] OpenRouter pricing endpoint returned no usable model rates.")
-        _pricing_fetch_failed_at = time.time()
+        with _pricing_fetch_lock:
+            _pricing_fetch_failed_at = time.time()
     except (httpx.HTTPError, httpx.InvalidURL, ArithmeticError, ValueError, TypeError, KeyError, OSError) as exc:
         logger.exception("[Pricing API] Failed to fetch real-time model pricing: %s. Falling back.", exc)
-        _pricing_fetch_failed_at = time.time()
+        with _pricing_fetch_lock:
+            _pricing_fetch_failed_at = time.time()
 
     return None
 

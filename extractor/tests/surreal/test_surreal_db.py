@@ -621,13 +621,13 @@ class SurrealDBClientTestCase(TestCase):
             self.assertEqual(params["user_id"], "")
 
         mock_run.reset_mock()
-        surreal_documents.get_user_total_spend("")
+        surreal_documents.get_user_total_spend(user_id="")
         sql, params = mock_run.call_args.args
         self.assertIn("uploaded_by_id = $user_id", sql)
         self.assertEqual(params["user_id"], "")
 
         mock_run.reset_mock()
-        surreal_db.get_document_by_hash("deadbeef", "")
+        surreal_db.get_document_by_hash("deadbeef", user_id="")
         sql, params = mock_run.call_args.args
         self.assertIn("uploaded_by_id = $user_id", sql)
         self.assertEqual(params["user_id"], "")

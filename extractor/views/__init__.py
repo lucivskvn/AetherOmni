@@ -37,7 +37,6 @@ from core.public_routes import SENTRY_DEBUG_VIEW_NAME
 
 _SUBMODULES = frozenset(
     {
-        "view_currency",
         "view_admin",
         "view_audit",
         "view_auth",

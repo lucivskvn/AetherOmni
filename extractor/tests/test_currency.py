@@ -3,7 +3,7 @@ from unittest.mock import patch
 from django.core.cache import cache
 from django.test import RequestFactory, TestCase
 
-from extractor.views.view_currency import (
+from extractor.currency import (
     _fetch_live_rates_with_fallback,
     format_localized_cost,
     get_locale_currency_details,

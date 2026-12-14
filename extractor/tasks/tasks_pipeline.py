@@ -69,6 +69,10 @@ _MAX_AUTHOR_LEN = 255
 _MAX_LANGUAGE_LEN = 100
 _MAX_DOCTYPE_LEN = 100
 _MAX_SIG_LEN = 255
+# Minimum prior-output length for the Stage-2 reuse gate: shorter values are
+# treated as absent so a stub/whitespace refinement cannot suppress re-runs.
+_MIN_REUSABLE_REFINED_CHARS = 20
+_MIN_REUSABLE_YAML_CHARS = 5
 
 
 def _truncate(value: str | None, max_len: int) -> str:
@@ -235,7 +239,10 @@ def run_refinement_stage(raw_markdown: str, doc_uuid: str) -> DocumentRecord:
     refine_key = f"refine:{ocr_cache_owner(doc)}:{file_hash}" if file_hash else ""
     cached_refine = surreal_db.kv_cache_get(refine_key) if refine_key else None
 
-    if len(existing_refined.strip()) > 20 and len(existing_yaml.strip()) > 5:
+    if (
+        len(existing_refined.strip()) > _MIN_REUSABLE_REFINED_CHARS
+        and len(existing_yaml.strip()) > _MIN_REUSABLE_YAML_CHARS
+    ):
         logger.info("[Worker/Stage 2] Reusing existing refined_markdown for Document UUID: %s", doc_uuid)
         return doc
 

@@ -32,7 +32,6 @@ Security:
 from __future__ import annotations
 
 import ipaddress
-import json
 import logging
 import re
 import threading
@@ -47,10 +46,9 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
-from extractor import surreal_db
+from extractor import json_security, surreal_db
 from extractor.document_record import DocumentRecord
 from extractor.gcp.oidc import verify_oidc_token
-from extractor.json_security import MAX_JSON_BODY_BYTES, loads_json_within_budget
 from extractor.request_utils import is_ip_in_networks, parse_forwarded_for
 from extractor.task_state import (
     CANCEL_REQUESTED,
@@ -299,27 +297,25 @@ class CloudTaskHandlerView(View):
             logger.error("[CloudTasksHandler] Unknown task name: '%s'", safe_task_name)
             return JsonResponse({"error": "Unknown task."}, status=404)
 
-        body = request.body
-        if body and len(body) > MAX_JSON_BODY_BYTES:
+        payload, reject = json_security.read_json_dict_body(request)
+        if reject == "too_large":
             return JsonResponse({"error": "Payload exceeds 1MB limit"}, status=400)
-
-        try:
-            payload = loads_json_within_budget(body)
-        except UnicodeDecodeError, json.JSONDecodeError, RecursionError:
+        if reject == "invalid":
             return JsonResponse({"error": "Invalid JSON payload"}, status=400)
-
-        if not isinstance(payload, dict):
+        if reject == "not_object" or payload is None:
             return JsonResponse({"error": "Task payload must be a JSON object"}, status=400)
 
-        payload = cast(TaskPayload, payload)
+        task_payload = cast(TaskPayload, payload)
 
-        logger.info("[CloudTasksHandler] Dispatching task '%s' with payload keys: %s", task_name, list(payload.keys()))
+        logger.info(
+            "[CloudTasksHandler] Dispatching task '%s' with payload keys: %s", task_name, list(task_payload.keys())
+        )
 
-        token = document_task_name.set(_document_task_identity(task_name, payload))
+        token = document_task_name.set(_document_task_identity(task_name, task_payload))
         try:
             delivery_started = timezone.now()
-            handler(payload)
-            _confirm_document_outcome(task_name, payload, delivery_started=delivery_started)
+            handler(task_payload)
+            _confirm_document_outcome(task_name, task_payload, delivery_started=delivery_started)
         except Exception:
             logger.exception("[CloudTasksHandler] Task '%s' raised an unhandled exception", task_name)
             # A normal pipeline failure is persisted by the handler and returns normally.

@@ -32,6 +32,7 @@ from django.views.decorators.cache import never_cache
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
+from extractor.currency import format_localized_cost, get_locale_currency_details
 from extractor.document_record import DocumentWritePayload
 from extractor.documents import document_teardown
 from extractor.models import AuditAction, DocumentStatus
@@ -45,7 +46,6 @@ from extractor.task_state import (
 )
 from extractor.utils import broadcast_status_change
 from extractor.views.view_authz import AuthorizedDocument
-from extractor.views.view_currency import format_localized_cost, get_locale_currency_details
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
@@ -290,7 +290,7 @@ class DocumentDeleteView(LoginRequiredMixin, View):
         orig_name = doc.original_filename
         file_path = str(raw_doc.get("file") or "").strip()
         shared_references = (
-            document_teardown.count_path_references(file_path, excluding_doc_uuid=doc_uuid) if file_path else 0
+            document_teardown.count_path_references(file_path, exclude_doc_uuid=doc_uuid) if file_path else 0
         )
 
         try:
