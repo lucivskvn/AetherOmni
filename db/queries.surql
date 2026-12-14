@@ -6,6 +6,10 @@
 -- tombstone-aware reads, FSRS exam scheduling, attempt recording,
 -- and NotebookLM-style Markdown export projections.
 --
+-- Layout: manual reference queries run on demand via /sql. The bootstrapped
+-- schema lives at ../schema.surql (applied by scripts/ops/init_surreal.py);
+-- db/seed.surql is the dev-only seed companion to this file.
+--
 -- Parameters used below (bind via SDK / surrealql params):
 --   $owner      string  — Supabase auth subject UUID (tenant key)
 --   $embedding  array<float> — 768-dim query embedding

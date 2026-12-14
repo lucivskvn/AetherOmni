@@ -7,6 +7,10 @@
 -- directive for /import, and import semantics skip the field DEFAULT
 -- clauses and DEFINE EVENT side effects this schema relies on.
 -- See docs/gcp_deployment_guide.md for the exact curl invocation.
+--
+-- Layout: this root file is the bootstrapped schema applied automatically at
+-- startup. db/queries.surql and db/seed.surql are manual reference/dev assets
+-- applied on demand via /sql — they are intentionally NOT part of boot.
 -- ============================================================
 
 -- Shared BM25 analyzer for all full-text indexes (chunks, anchor,

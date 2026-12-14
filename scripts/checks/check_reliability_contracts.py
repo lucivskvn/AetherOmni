@@ -487,12 +487,17 @@ def _uses_login_required(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
 def _view_authz_violation(node: ast.AST, public_view_names: frozenset[str]) -> str | None:
     if isinstance(node, ast.ClassDef) and not node.name.startswith("_"):
         base_names = [ast.unparse(base) for base in node.bases]
-        if (
-            any(name.endswith("View") for name in base_names)
-            and node.name not in public_view_names
-            and "LoginRequiredMixin" not in base_names
-        ):
-            return f"View {node.name} must inherit LoginRequiredMixin or be deliberately allowlisted as public."
+        view_base_idx = next((i for i, name in enumerate(base_names) if name.endswith("View")), None)
+        if view_base_idx is not None and node.name not in public_view_names:
+            if "LoginRequiredMixin" not in base_names:
+                return f"View {node.name} must inherit LoginRequiredMixin or be deliberately allowlisted as public."
+            # Django CBV dispatch resolves via MRO: LoginRequiredMixin placed
+            # after a View base is shadowed and never runs.
+            if base_names.index("LoginRequiredMixin") > view_base_idx:
+                return (
+                    f"View {node.name} must place LoginRequiredMixin before "
+                    f"{base_names[view_base_idx]} so its dispatch() wins the MRO."
+                )
     elif (
         isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         and node.name.endswith("_view")

@@ -133,12 +133,9 @@ def _resolve_audit_user_id(event: AuditEvent) -> str:
 def _resolve_audit_doc_uuid(document: DocumentLike) -> str | None:
     if not document:
         return None
-    doc_uuid = getattr(document, "uuid", None)
-    if doc_uuid is not None:
-        return str(doc_uuid)
-    if isinstance(document, dict):
-        return document.get("doc_uuid")
-    return None
+    from extractor.documents.document_projection import extract_clean_doc_uuid
+
+    return extract_clean_doc_uuid(document) or None
 
 
 def _write_sqlite_audit(event: AuditEvent, audit_log_model) -> None:

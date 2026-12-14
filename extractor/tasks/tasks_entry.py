@@ -56,14 +56,19 @@ from django.utils import timezone
 
 from extractor import surreal_db
 from extractor.documents.document_chunking import build_chunk_payload, chunk_document_semantically
-from extractor.documents.document_projection import DocumentLike, DocumentView, resolve_user_by_id
+from extractor.documents.document_projection import (
+    DocumentLike,
+    DocumentView,
+    extract_clean_doc_uuid,
+    resolve_user_by_id,
+)
 from extractor.documents.document_record import DocumentRecord, DocumentWritePayload
 from extractor.documents.file_ingest import (
     convert_csv_local_to_markdown,
     convert_excel_local_to_markdown,
     convert_json_local_to_markdown,
-    convert_pdf_local_to_markdown,
     convert_txt_local_to_markdown,
+    extract_pdf_local,
 )
 from extractor.llm.llm_gateway import enforce_monthly_budget
 from extractor.llm.llm_stages import run_stage1_multimodal_ocr
@@ -249,12 +254,9 @@ def _resolve_offline_source_doc(doc_or_id: Any):
 
     if isinstance(doc_or_id, SourceDocument):
         return doc_or_id
-    if isinstance(doc_or_id, dict):
-        doc_id = doc_or_id.get("doc_uuid") or doc_or_id.get("id")
-    else:
-        doc_id = doc_or_id
+    doc_id = extract_clean_doc_uuid(doc_or_id) or getattr(doc_or_id, "id", doc_or_id)
     try:
-        lookup = surreal_db.offline_document_lookup_kwargs(getattr(doc_id, "id", doc_id))
+        lookup = surreal_db.offline_document_lookup_kwargs(doc_id)
         return SourceDocument.objects.get(**lookup)
     except SourceDocument.DoesNotExist, TypeError, ValueError:
         raise ValueError(f"Document {doc_id} not found in SQLite")
@@ -300,9 +302,8 @@ def _get_working_path_offline(doc_or_id: Any, download: bool) -> str:
 def _resolve_surreal_document(doc_or_id: Any) -> tuple[str, DocumentRecord | dict[Any, Any] | None]:
     """Resolve a document reference (record dict, record object, or bare id) to ``(doc_id, record)``."""
     if isinstance(doc_or_id, dict):
-        doc = doc_or_id
-        return str(doc.get("doc_uuid") or doc.get("id", "")), doc
-    doc_id = str(doc_or_id.doc_uuid) if hasattr(doc_or_id, "doc_uuid") else str(doc_or_id)
+        return extract_clean_doc_uuid(doc_or_id), doc_or_id
+    doc_id = extract_clean_doc_uuid(doc_or_id)
     return doc_id, surreal_db.get_document(doc_id)
 
 
@@ -344,7 +345,7 @@ def _get_working_path_surreal(doc_or_id: Any, download: bool) -> str:
     return temp_path
 
 
-def _get_doc_info_stage1(document_id):
+def _get_doc_info_stage1(doc_key):
     """Fetch the document and display identity for Stage 1.
 
     Accepts either a SurrealDB uuid string or (offline only) a Django
@@ -360,15 +361,15 @@ def _get_doc_info_stage1(document_id):
         from extractor.models import SourceDocument
 
         try:
-            doc = SourceDocument.objects.get(**surreal_db.offline_document_lookup_kwargs(document_id))
+            doc = SourceDocument.objects.get(**surreal_db.offline_document_lookup_kwargs(doc_key))
         except SourceDocument.DoesNotExist, TypeError, ValueError:
-            logger.exception("[Worker] Document ID/UUID %s not found in SQLite", document_id)
+            logger.exception("[Worker] Document ID/UUID %s not found in SQLite", doc_key)
             raise
         return doc, doc.original_filename.lower(), doc.id
     else:
-        doc = surreal_db.get_document(str(document_id))
+        doc = surreal_db.get_document(str(doc_key))
         if not doc:
-            raise ValueError(f"Document {document_id} not found in SurrealDB")
+            raise ValueError(f"Document {doc_key} not found in SurrealDB")
         return doc, doc.get("original_filename", "").lower(), doc.get("doc_uuid")
 
 
@@ -440,7 +441,7 @@ def _acquire_stage1_raw_markdown(
 
     if lower_name.endswith(".pdf"):
         # 1. Try zero-cost native digital text extraction first
-        local_pdf_text, pdf_pages = convert_pdf_local_to_markdown(working_path)
+        local_pdf_text, pdf_pages = extract_pdf_local(working_path)
         if local_pdf_text:
             logger.info(
                 "[Worker/Stage 1] Extracted native digital text from PDF at $0.00 cost (Doc: %s, Pages: %d)",
@@ -487,7 +488,7 @@ def _acquire_stage1_raw_markdown(
     )
 
 
-def _save_stage1_offline(document_id, fallback_doc, stage1_result):
+def _save_stage1_offline(doc_key, fallback_doc, stage1_result):
     """Persist Stage 1 output only while the locked offline row still belongs to this worker."""
     from django.db.models import F
 
@@ -500,7 +501,7 @@ def _save_stage1_offline(document_id, fallback_doc, stage1_result):
     input_tokens = stage1_result.input_tokens
     output_tokens = stage1_result.output_tokens
     try:
-        lookup = surreal_db.offline_document_lookup_kwargs(document_id)
+        lookup = surreal_db.offline_document_lookup_kwargs(doc_key)
     except ValueError:
         return fallback_doc, False
 
@@ -526,16 +527,16 @@ def _save_stage1_offline(document_id, fallback_doc, stage1_result):
     return surreal_db.retry_sqlite_lock(conditional_update)
 
 
-def _run_extraction_stage(working_path: str, doc_ref: str | int) -> Any:
+def _run_extraction_stage(working_path: str, doc_key: str | int) -> Any:
     """Stage 1: OCR / local parsing."""
-    doc_raw, lower_name, doc_id_display = _get_doc_info_stage1(doc_ref)
+    doc_raw, lower_name, doc_id_display = _get_doc_info_stage1(doc_key)
     doc = _as_doc_dict(doc_raw)
     file_hash = doc.get("file_hash") or ""
 
     stage1_result = _acquire_stage1_raw_markdown(working_path, lower_name, doc, file_hash, doc_id_display)
 
     if is_offline():
-        saved_doc, saved = _save_stage1_offline(doc_ref, doc, stage1_result)
+        saved_doc, saved = _save_stage1_offline(doc_key, doc, stage1_result)
         if saved:
             broadcast_status_change(str(saved_doc.uuid), DocumentStatus.REFINING, owner_id=doc.get("uploaded_by_id"))
         return saved_doc

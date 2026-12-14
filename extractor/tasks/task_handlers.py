@@ -43,7 +43,6 @@ from typing import cast
 from django.conf import settings
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.utils import timezone
-from django.utils.dateparse import parse_datetime
 from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
@@ -67,6 +66,7 @@ from extractor.task_state import (
     document_task_name,
     payload_document_ref,
 )
+from extractor.utils import parse_datetime
 
 logger = logging.getLogger(__name__)
 

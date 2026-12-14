@@ -299,6 +299,20 @@ class MonthlySpendSnapshot(NamedTuple):
     cap: Decimal
     complete: bool
 
+    @property
+    def total_spent(self) -> Decimal:
+        """Sum of the live, ledger, and deleted-reconciliation spend legs."""
+        return self.live_spent + self.logged_spent + self.deleted_spent
+
+    @property
+    def budget_exceeded(self) -> bool:
+        """Cap verdict shared by enforcement callers.
+
+        A configured cap of 0 (or less) halts all spend, matching the worker
+        gate's halt semantics; otherwise the total must reach the cap.
+        """
+        return self.cap <= 0 or self.total_spent >= self.cap
+
 
 def monthly_spend_snapshot(*, now: datetime, offline: bool) -> MonthlySpendSnapshot:
     """Assemble the monthly spend legs once for every budget consumer.

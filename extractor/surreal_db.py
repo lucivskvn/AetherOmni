@@ -75,11 +75,14 @@ logger = logging.getLogger(__name__)
 # ImportError — enforced by scripts/checks/check_reliability_contracts.py.
 
 
-def parse_datetime_field(value: Any) -> Any:
-    """Convert an ISO-8601 string to an aware datetime.
+def coerce_datetime_field(value: Any) -> Any:
+    """Coerce an ISO-8601 string or naive datetime to an aware datetime.
 
-    Returns ``value`` unchanged when it is already a datetime, fails to
-    parse, or is any other type — the return type is therefore ``Any``.
+    Unlike the ``parse_datetime`` None-sentinel parsers, this returns
+    ``value`` unchanged when it is already a datetime, fails to parse, or
+    is any other type — the return type is therefore ``Any``. Named
+    ``coerce_*`` to keep the passthrough contract distinct from parsers
+    that signal failure with ``None``.
     """
     if isinstance(value, datetime):
         return value if value.tzinfo is not None else value.replace(tzinfo=UTC)

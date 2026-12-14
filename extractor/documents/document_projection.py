@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Any, cast
 from django.core.exceptions import ValidationError
 
 from extractor.documents.document_record import DocumentRecord
+from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.utils import parse_datetime
 
@@ -53,16 +54,17 @@ def extract_clean_doc_uuid(doc_or_id: Any) -> str:
     """Safely extract clean UUID string from dict, model, RecordID, or prefixed string."""
     if not doc_or_id:
         return ""
-    if hasattr(doc_or_id, "uuid"):
-        raw = str(doc_or_id.uuid)
-    elif hasattr(doc_or_id, "doc_uuid"):
-        raw = str(doc_or_id.doc_uuid)
-    elif hasattr(doc_or_id, "id"):
-        raw = str(doc_or_id.id)
-    elif isinstance(doc_or_id, dict):
+    if isinstance(doc_or_id, dict):
         raw = str(doc_or_id.get("doc_uuid") or doc_or_id.get("uuid") or doc_or_id.get("id") or "")
     else:
-        raw = str(doc_or_id).strip()
+        raw = ""
+        for attr in ("uuid", "doc_uuid", "id"):
+            value = getattr(doc_or_id, attr, None)
+            if value is not None:
+                raw = str(value)
+                break
+        if not raw:
+            raw = str(doc_or_id).strip()
     if ":" in raw:
         raw = raw.split(":", 1)[1]
     return raw.strip()
@@ -311,6 +313,40 @@ def doc_field(doc: DocumentLike, attr: str, default: Any = None) -> Any:
 def doc_owner_id(doc: DocumentLike) -> str | None:
     """Return the uploaded_by_id owner key from a raw dict or wrapped document."""
     return cast("str | None", doc_field(doc, "uploaded_by_id"))
+
+
+def doc_field_str(doc: DocumentLike, attr: str, default: str = "") -> str:
+    """Read a document field coerced to ``str``, falling back on ``None``/empty."""
+    val = doc_field(doc, attr)
+    return str(val) if val is not None and val != "" else default
+
+
+def is_document_owner_or_staff(
+    user: Any,
+    actor_id: str | None,
+    doc: DocumentLike,
+    *,
+    offline: bool,
+) -> bool:
+    """Canonical owner-or-staff rule shared by view and export paths.
+
+    Staff/superuser always pass; owners match on the durable actor id plus
+    the local Django pk fallback in offline mode, and on the resolved
+    ``uploaded_by`` User object for wrapped docs (offline only).
+    """
+    if is_staff_or_admin(user):
+        return True
+    uploaded_by_id = doc_owner_id(doc)
+    uploaded_by = None if isinstance(doc, dict) else getattr(doc, "uploaded_by", None)
+    owner_ids = {actor_id} if actor_id else set()
+    if offline:
+        owner_ids.add(str(getattr(user, "id", "") or ""))
+    if uploaded_by_id and str(uploaded_by_id) in owner_ids:
+        return True
+    # The resolved Django User object is an offline compatibility projection
+    # for numeric local IDs only. In production it must not reintroduce local
+    # PK authority alongside the Supabase subject.
+    return offline and uploaded_by is not None and uploaded_by == user
 
 
 def wrap_surreal_doc(

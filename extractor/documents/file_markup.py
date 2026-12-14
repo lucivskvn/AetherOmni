@@ -28,6 +28,8 @@ import markdown as md_lib
 import nh3
 import yaml
 
+from extractor.documents.document_projection import doc_field_str
+
 if TYPE_CHECKING:
     from extractor.documents.document_projection import DocumentLike
 
@@ -187,11 +189,6 @@ def build_yaml_frontmatter(doc: DocumentLike) -> str:
         f'exported_at: "{datetime.now(UTC).isoformat()}"\n'
         "---\n\n"
     )
-
-
-def doc_field_str(doc: DocumentLike, attr: str, default: str = "") -> str:
-    val = doc.get(attr) if isinstance(doc, dict) else getattr(doc, attr, None)
-    return str(val) if val is not None and val != "" else default
 
 
 def sanitize_yaml_block(raw: str) -> str:

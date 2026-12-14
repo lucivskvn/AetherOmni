@@ -76,7 +76,7 @@ class StrictLibrarianAPIView(LoginRequiredMixin, View):
     """Zero-LLM Strict Librarian Mode returning verbatim anchors + deterministic coordinates."""
 
     def post(self, request: HttpRequest) -> JsonResponse:
-        from extractor.rag import core as rag
+        from extractor.rag import strict_librarian
 
         body, err = view_common.parse_json_dict_body(request)
         if err is not None:
@@ -101,7 +101,9 @@ class StrictLibrarianAPIView(LoginRequiredMixin, View):
             return JsonResponse({"error": view_common.ERR_RATE_LIMIT}, status=429)
 
         try:
-            return JsonResponse(rag.strict_librarian_search(query, owner_id=actor_id, limit=limit, doc_slug=doc_slug))
+            return JsonResponse(
+                strict_librarian.strict_librarian_search(query, owner_id=actor_id, limit=limit, doc_slug=doc_slug)
+            )
         except Exception as exc:
             logger.exception("[StrictLibrarian] Search failed for actor=%s: %s", actor_id, exc)
             return JsonResponse({"error": view_common.ERR_SERVICE_UNAVAILABLE}, status=503)

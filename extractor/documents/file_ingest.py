@@ -609,7 +609,7 @@ def _extract_pdf_pypdf(file_path: str) -> PdfLocalExtraction:
     return PdfLocalExtraction("", page_count)
 
 
-def convert_pdf_local_to_markdown(file_path: str) -> PdfLocalExtraction:
+def extract_pdf_local(file_path: str) -> PdfLocalExtraction:
     """
     Extract native digital text and page structure from PDF pages locally.
     Returns PdfLocalExtraction(extracted_markdown, page_count); returns an

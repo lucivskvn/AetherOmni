@@ -59,18 +59,15 @@ def is_budget_exceeded(user: Any) -> bool:
         # assembly, so the three surfaces cannot diverge (AUD-394/AUD-402).
         snapshot = surreal_db.monthly_spend_snapshot(now=timezone.now(), offline=is_offline())
 
-        # Mirror the worker gate: a configured cap of 0 halts all spend; only
-        # a missing value defaults to the fallback cap (resolved in-snapshot).
-        if snapshot.cap <= 0:
-            return True
         # Mirror the worker gate: an incomplete spend read must fail closed in
         # production rather than under-report the monthly total (AUD-402).
         # Offline dev mode proceeds on partial legs, relying on the ledger.
         if not is_offline() and not snapshot.complete:
             return True
 
-        monthly_total = snapshot.live_spent + snapshot.logged_spent + snapshot.deleted_spent
-        return monthly_total >= snapshot.cap
+        # The snapshot owns the cap<=0 halt and total>=cap verdict shared with
+        # the worker gate (AUD-402).
+        return snapshot.budget_exceeded
     except Exception as exc:
         if is_offline():
             logger.warning("[Budget Check] Offline budget evaluation failed; allowing local-only request: %s", exc)

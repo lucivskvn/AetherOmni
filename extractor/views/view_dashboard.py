@@ -128,10 +128,10 @@ def _get_dashboard_stats(request: HttpRequest, document_limit: int | None = None
     # could not be read flags the total incomplete instead of silently
     # under-reporting.
     snapshot = surreal_db.monthly_spend_snapshot(now=now, offline=is_offline())
-    monthly_spent = snapshot.live_spent + snapshot.logged_spent + snapshot.deleted_spent
+    monthly_spent = snapshot.total_spent
     spend_read_incomplete = not snapshot.complete
     budget_cap = snapshot.cap
-    budget_exceeded = monthly_spent >= budget_cap
+    budget_exceeded = snapshot.budget_exceeded
 
     total_spent_usd = agg["total_cost"]
     prompt_tokens = agg["total_in"]

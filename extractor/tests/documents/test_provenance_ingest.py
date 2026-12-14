@@ -6,7 +6,7 @@ from django.test import RequestFactory, TestCase, override_settings
 from extractor.documents import compiler
 from extractor.gcp import eventarc_gcs
 from extractor.llm import llm_stages
-from extractor.rag import core as rag
+from extractor.rag import strict_librarian as rag
 from extractor.surreal import surreal_offline_store
 
 

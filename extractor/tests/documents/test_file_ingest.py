@@ -13,8 +13,8 @@ from extractor.documents.file_ingest import (
     convert_csv_local_to_markdown,
     convert_excel_local_to_markdown,
     convert_json_local_to_markdown,
-    convert_pdf_local_to_markdown,
     convert_txt_local_to_markdown,
+    extract_pdf_local,
 )
 
 
@@ -269,7 +269,7 @@ class LocalParsersTestCase(TestCase):
             temp_path = f.name
 
         try:
-            text, _pages = convert_pdf_local_to_markdown(temp_path)
+            text, _pages = extract_pdf_local(temp_path)
             self.assertEqual(text, "")
         finally:
             os.unlink(temp_path)
@@ -407,7 +407,7 @@ class OptionalParserPathsTestCase(TestCase):
         try:
             fitz_stub = make_fitz_module(["Alpha page text content.", "Beta page text content."])
             with parser_stubs(fitz=fitz_stub):
-                text, pages = convert_pdf_local_to_markdown(path)
+                text, pages = extract_pdf_local(path)
             self.assertEqual(pages, 2)
             self.assertIn("## Page 1", text)
             self.assertIn("Alpha page text content.", text)
@@ -427,7 +427,7 @@ class OptionalParserPathsTestCase(TestCase):
                 patch.object(file_ingest, "_LOCAL_MAX_PDF_PAGES", 2),
                 self.assertRaises(ValueError),
             ):
-                convert_pdf_local_to_markdown(path)
+                extract_pdf_local(path)
         finally:
             os.unlink(path)
 
@@ -454,7 +454,7 @@ class OptionalParserPathsTestCase(TestCase):
             fitz_stub = make_fitz_module(RuntimeError("no fitz build"))
             pypdf_stub = make_pypdf_module(["Fallback parser text content."])
             with parser_stubs(fitz=fitz_stub, pypdf=pypdf_stub):
-                text, pages = convert_pdf_local_to_markdown(path)
+                text, pages = extract_pdf_local(path)
             self.assertEqual(pages, 1)
             self.assertIn("Fallback parser text content.", text)
         finally:
@@ -468,7 +468,7 @@ class OptionalParserPathsTestCase(TestCase):
             fitz_stub = make_fitz_module(ImportError("no fitz"))
             pypdf_stub = make_pypdf_module(RuntimeError("no pypdf"))
             with parser_stubs(fitz=fitz_stub, pypdf=pypdf_stub):
-                text, pages = convert_pdf_local_to_markdown(path)
+                text, pages = extract_pdf_local(path)
             self.assertEqual((text, pages), ("", 0))
         finally:
             os.unlink(path)
@@ -481,7 +481,7 @@ class OptionalParserPathsTestCase(TestCase):
             fitz_stub = make_fitz_module(ValueError("corrupt pdf"))
             pypdf_stub = make_pypdf_module(["would succeed if reached"])  # must not be consulted
             with parser_stubs(fitz=fitz_stub, pypdf=pypdf_stub), self.assertRaises(ValueError):
-                convert_pdf_local_to_markdown(path)
+                extract_pdf_local(path)
         finally:
             os.unlink(path)
 

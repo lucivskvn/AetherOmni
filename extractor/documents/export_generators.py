@@ -41,8 +41,9 @@ from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict, cast
 
 from django.utils.text import slugify
 
+from extractor.documents.document_projection import doc_field_str, extract_clean_doc_uuid
 from extractor.documents.document_record import ChunkRecord
-from extractor.documents.file_markup import build_yaml_frontmatter, doc_field_str
+from extractor.documents.file_markup import build_yaml_frontmatter
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
 
@@ -232,24 +233,17 @@ def _get_offline_docs(document_ids, user):
 
 
 def _surreal_doc_to_export(raw_doc, user, actor_id: str | None, users_map):
-    from extractor.documents.document_projection import wrap_surreal_doc
+    from extractor.documents.document_projection import is_document_owner_or_staff, wrap_surreal_doc
     from extractor.models import DocumentStatus
 
     if not raw_doc or raw_doc.get("status") != DocumentStatus.COMPLETED:
         return None
 
-    uploaded_by_id = raw_doc.get("uploaded_by_id")
     # Non-staff users can only export documents they own. Production matches
     # only the durable Supabase actor id; the local Django pk is an explicit
     # offline compatibility fallback. Unowned docs are excluded.
-    if user and not is_staff_or_admin(user):
-        owner_ids = set()
-        if actor_id:
-            owner_ids.add(str(actor_id))
-        if is_offline():
-            owner_ids.add(str(user.id))
-        if not uploaded_by_id or str(uploaded_by_id) not in owner_ids:
-            return None
+    if user and not is_document_owner_or_staff(user, actor_id, raw_doc, offline=is_offline()):
+        return None
 
     return wrap_surreal_doc(raw_doc, users_map)
 
@@ -288,8 +282,8 @@ def _doc_export_content_bytes(doc: SourceDocument | DocumentView) -> int:
 
 
 def _doc_export_uuid(doc: SourceDocument | DocumentView) -> str:
-    """Document uuid across ORM/record/view shapes (``doc_uuid`` → ``uuid`` → ``id``)."""
-    return str(getattr(doc, "doc_uuid", None) or getattr(doc, "uuid", None) or doc.id)
+    """Document uuid across ORM/record/view shapes via the canonical extractor."""
+    return extract_clean_doc_uuid(doc)
 
 
 def _doc_export_cost_usd(doc: SourceDocument | DocumentView) -> float:

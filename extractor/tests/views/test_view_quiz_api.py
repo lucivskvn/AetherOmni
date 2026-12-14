@@ -233,7 +233,7 @@ class QuizApiClientTests(TestCase):
             {"query": "where is X defined?"},
             patches=[
                 patch(
-                    "extractor.rag.core.strict_librarian_search",
+                    "extractor.rag.strict_librarian.strict_librarian_search",
                     return_value={"results": [{"anchor_id": "a1"}]},
                 )
             ],

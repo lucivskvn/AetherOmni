@@ -157,7 +157,7 @@ def create_document(data: DocumentWritePayload) -> DocumentRecord:
     # as opaque strings, which would fail the schema's type-coercion check on INSERT.
     for dt_field in _DATETIME_FIELDS:
         if dt_field in payload:
-            payload[dt_field] = surreal_db.parse_datetime_field(payload[dt_field])
+            payload[dt_field] = surreal_db.coerce_datetime_field(payload[dt_field])
     for k in payload:
         _validate_field_name(k)
     sql = "INSERT INTO documents $payload;"
@@ -177,9 +177,9 @@ def _apply_user_update(doc, v, user_model):
 
 def _apply_expires_update(doc, v):
     if v:
-        from django.utils.dateparse import parse_datetime as django_parse
+        from extractor.utils import parse_datetime
 
-        doc.expires_at = django_parse(v)
+        doc.expires_at = parse_datetime(v)
     else:
         doc.expires_at = None
 
@@ -312,9 +312,9 @@ def _offline_update_values(data: DocumentWritePayload, user_model):
         elif key == "uploaded_by_id":
             values[key] = _resolve_offline_owner_id(value, user_model)
         elif key == "expires_at":
-            from django.utils.dateparse import parse_datetime
+            from extractor.utils import parse_datetime
 
-            values[key] = parse_datetime(value) if value else None
+            values[key] = parse_datetime(value)
         else:
             values[key] = value
     return {key: val for key, val in values.items() if val is not _KEEP_STORED_OWNER}

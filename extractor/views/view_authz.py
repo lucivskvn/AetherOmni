@@ -31,8 +31,11 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from django.http import HttpRequest
 
 from extractor import surreal_db
-from extractor.documents.document_projection import build_users_map, doc_owner_id, wrap_surreal_doc
-from extractor.request_utils import is_staff_or_admin
+from extractor.documents.document_projection import (
+    build_users_map,
+    is_document_owner_or_staff,
+    wrap_surreal_doc,
+)
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.views.view_logging import VIEWS_LOGGER_NAME
 
@@ -71,21 +74,12 @@ def is_doc_owner_or_staff(
     (``get_request_actor_id``) or the local Django pk fallback, plus the
     resolved ``uploaded_by`` User object for wrapped docs.
     """
-    if is_staff_or_admin(request.user):
-        return True
-    uploaded_by_id = doc_owner_id(doc)
-    uploaded_by = None if isinstance(doc, dict) else getattr(doc, "uploaded_by", None)
-    actor_id = get_request_actor_id(request)
-    offline = is_offline()
-    owner_ids = {actor_id} if actor_id else set()
-    if offline:
-        owner_ids.add(str(getattr(request.user, "id", "") or ""))
-    if uploaded_by_id and str(uploaded_by_id) in owner_ids:
-        return True
-    # The resolved Django User object is an offline compatibility projection
-    # for numeric local IDs only. In production it must not reintroduce local
-    # PK authority alongside the Supabase subject.
-    return offline and uploaded_by is not None and uploaded_by == request.user
+    return is_document_owner_or_staff(
+        request.user,
+        get_request_actor_id(request),
+        doc,
+        offline=is_offline(),
+    )
 
 
 class AuthorizedDocument(NamedTuple):

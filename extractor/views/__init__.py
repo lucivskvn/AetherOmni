@@ -45,9 +45,9 @@ _SUBMODULES = frozenset(
         "view_common",
         "view_dashboard",
         "view_deployment",
+        "view_document",
         "view_document_bulk",
         "view_document_retry",
-        "view_documents",
         "view_exports",
         "view_guards",
         "view_json",
@@ -84,7 +84,7 @@ _EXPORTS: dict[str, str] = {
             "DocumentCancelView",
             "DocumentRetryView",
         ),
-        "view_documents": (
+        "view_document": (
             "DocumentDeleteView",
             "DocumentDetailView",
             "DocumentSaveView",

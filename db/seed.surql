@@ -8,6 +8,10 @@
 --     -H "Accept: application/json" -H "Content-Type: text/plain" \
 --     -u "root:root" --data-binary @db/seed.surql
 --
+-- Layout: dev/test seed data applied manually — never part of container
+-- boot. The bootstrapped schema is ../schema.surql; db/queries.surql holds
+-- the manual reference query suite.
+--
 -- /sql answers HTTP 200 with a per-statement JSON array, so `curl -f`
 -- alone cannot detect failure: a second run hits the UNIQUE indexes
 -- and returns "status":"ERR" entries. Scan the response body for ERR

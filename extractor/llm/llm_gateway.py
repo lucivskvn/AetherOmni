@@ -67,10 +67,10 @@ def enforce_monthly_budget() -> None:
     if not is_offline() and not snapshot.complete:
         raise RuntimeError("Monthly spend read is incomplete; failing closed on budget check.")
 
-    total_spent = snapshot.live_spent + snapshot.logged_spent + snapshot.deleted_spent
-    if total_spent >= snapshot.cap:
+    if snapshot.budget_exceeded:
         raise BudgetExceededException(
-            f"Monthly budget limit of ${snapshot.cap:.2f} USD has been reached. Current usage: ${total_spent:.4f} USD."
+            f"Monthly budget limit of ${snapshot.cap:.2f} USD has been reached. "
+            f"Current usage: ${snapshot.total_spent:.4f} USD."
         )
 
 

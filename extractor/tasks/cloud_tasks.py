@@ -42,6 +42,7 @@ from django.conf import settings
 from google.cloud import tasks_v2
 
 from extractor import surreal_db
+from extractor.documents.document_projection import doc_field
 from extractor.documents.document_record import DocumentRecord
 from extractor.gcp.deployment import get_gcp_project_details
 from extractor.surreal.surreal_offline_store import is_offline
@@ -99,8 +100,8 @@ def enqueue(task_name: str, payload: TaskPayload, *, countdown: int = 0) -> None
     # workers to log "missing document_uuid" and silently return.
 
     if task_name in DOCUMENT_TASK_NAMES:
-        doc_ref = payload_document_ref(payload)
-        if not doc_ref:
+        doc_key = payload_document_ref(payload)
+        if not doc_key:
             raise ValueError(
                 f"enqueue('{task_name}') called with missing document_uuid/document_id. "
                 "Payload must include a non-null document identifier."
@@ -131,7 +132,7 @@ def enqueue_document_task(
     of view/task call sites.
     """
     if is_offline():
-        doc_id = offline_doc.get("id") if isinstance(offline_doc, dict) else getattr(offline_doc, "id", None)
+        doc_id = doc_field(offline_doc, "id")
         payload: TaskPayload = {"document_id": doc_id} if doc_id is not None else {}
     else:
         payload = {"document_uuid": str(surreal_uuid)}
