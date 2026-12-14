@@ -36,7 +36,7 @@ import logging
 import re
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, TypeVar, cast
@@ -558,8 +558,8 @@ def update_document_lifecycle_if_status(
     doc_uuid: str,
     data: DocumentWritePayload,
     *,
-    allowed_statuses: list[str],
-    allowed_pending_operations: list[str] | None = None,
+    allowed_statuses: Sequence[str],
+    allowed_pending_operations: Sequence[str] | None = None,
 ) -> DocumentRecord | None:
     """Conditionally update lifecycle fields only while status remains in allowed_statuses.
 
@@ -1103,7 +1103,7 @@ def list_expired_documents(now: datetime) -> list[DocumentRecord]:
     return cast(list[DocumentRecord], rows)
 
 
-def list_stale_documents(*, states: list[str], threshold: datetime) -> list[DocumentRecord]:
+def list_stale_documents(*, states: Sequence[str], threshold: datetime) -> list[DocumentRecord]:
     """In-flight documents stale before ``threshold`` plus COMPLETED docs
     carrying a pending ``reembed`` marker past the same threshold.
 

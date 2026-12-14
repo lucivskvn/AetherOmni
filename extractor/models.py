@@ -521,9 +521,9 @@ def invalidate_rag_cache_on_save(sender: type[models.Model], instance: SourceDoc
     if is_offline():
         return
     try:
-        from extractor.surreal import surreal_cache
+        from extractor import surreal_db
 
-        surreal_cache.invalidate_document_rag_caches(
+        surreal_db.invalidate_document_rag_caches(
             str(instance.uuid),
             actor_id=getattr(instance, "uploaded_by_id", None),
             shared_corpus=bool(getattr(instance, "is_public", False)),
@@ -540,14 +540,13 @@ def invalidate_rag_cache_on_delete(sender: type[models.Model], instance: SourceD
     surreal_deleted = False
     try:
         from extractor import surreal_db
-        from extractor.surreal import surreal_cache
 
         try:
             surreal_db.delete_document(str(instance.uuid))
             surreal_deleted = True
         except Exception as exc:
             logger.warning("[Cleanup] Failed to delete SurrealDB document: %s", exc)
-        surreal_cache.invalidate_document_rag_caches(
+        surreal_db.invalidate_document_rag_caches(
             str(instance.uuid),
             actor_id=getattr(instance, "uploaded_by_id", None),
             shared_corpus=bool(getattr(instance, "is_public", False)),

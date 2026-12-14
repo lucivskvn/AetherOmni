@@ -46,6 +46,33 @@ from core.url_security import is_shared_service_wildcard
 
 logger = logging.getLogger(__name__)
 
+# Seeded first-login credential sentinel; the password-change gate compares
+# against this single definition so the default cannot drift between checks.
+DEFAULT_ADMIN_PASSWORD = "admin"  # noqa: S105  # nosec B105 -- seeded first-login sentinel, not a credential
+
+
+def _resolve_exempt_url_paths(url_names) -> list[str]:
+    """Resolve exempt URL names to concrete request paths.
+
+    Names that fail to resolve (e.g. a route not registered in this URLconf)
+    are skipped so one missing route cannot break the gate for the rest.
+    """
+    from django.urls import NoReverseMatch, reverse
+
+    paths = []
+    for name in url_names:
+        try:
+            paths.append(reverse(name))
+        except NoReverseMatch as exc:
+            logger.debug("[Middleware] Could not resolve exempt URL name '%s': %s", name, exc)
+    return paths
+
+
+def _is_public_or_exempt_path(path: str, resolved_exempt_paths: list[str]) -> bool:
+    """True when path matches a resolved exempt path or the shared public allowlist."""
+    return path in resolved_exempt_paths or path.startswith(PUBLIC_PATH_PREFIXES) or path in PUBLIC_EXACT_PATHS
+
+
 # Per-request CSRF trusted-origin extras stashed by
 # DynamicCsrfTrustedOriginsMiddleware and consumed by KordaCsrfViewMiddleware.
 # A ContextVar keeps the extras scoped to the in-flight request on the current
@@ -453,15 +480,7 @@ class SupabaseSubjectSessionMiddleware:
 
     @staticmethod
     def _repair_or_public_path(path: str) -> bool:
-        from django.urls import NoReverseMatch, reverse
-
-        repair_paths = []
-        for name in PUBLIC_SESSION_REPAIR_URL_NAMES:
-            try:
-                repair_paths.append(reverse(name))
-            except NoReverseMatch:
-                continue
-        return path in repair_paths or path.startswith(PUBLIC_PATH_PREFIXES) or path in PUBLIC_EXACT_PATHS
+        return _is_public_or_exempt_path(path, _resolve_exempt_url_paths(PUBLIC_SESSION_REPAIR_URL_NAMES))
 
     def __call__(self, request):
         from extractor.surreal.surreal_offline_store import is_offline
@@ -503,17 +522,7 @@ class ForcePasswordChangeMiddleware:
         self.get_response = get_response
 
     def _is_allowed_path(self, path):
-        from django.urls import NoReverseMatch, reverse
-
-        allowed_paths = []
-        for name in PASSWORD_CHANGE_EXEMPT_URL_NAMES:
-            try:
-                allowed_paths.append(reverse(name))
-            except NoReverseMatch as rev_err:
-                logger.debug("[Middleware] Could not resolve URL name '%s': %s", name, rev_err)
-        return (
-            any(path == p for p in allowed_paths) or path.startswith(PUBLIC_PATH_PREFIXES) or path in PUBLIC_EXACT_PATHS
-        )
+        return _is_public_or_exempt_path(path, _resolve_exempt_url_paths(PASSWORD_CHANGE_EXEMPT_URL_NAMES))
 
     def __call__(self, request):
         if not getattr(request, "session", None) or not request.user.is_authenticated:
@@ -522,7 +531,7 @@ class ForcePasswordChangeMiddleware:
         path = request.path
         if not self._is_allowed_path(path):
             if "is_default_password" not in request.session:
-                request.session["is_default_password"] = request.user.check_password("admin")
+                request.session["is_default_password"] = request.user.check_password(DEFAULT_ADMIN_PASSWORD)
 
             if request.session.get("is_default_password"):
                 from extractor.utils import HEADER_X_REQUESTED_WITH, VALUE_XML_HTTP_REQUEST
@@ -547,7 +556,7 @@ class ForcePasswordChangeMiddleware:
             if path == reverse(ROUTE_PW_CHANGE_DONE):
                 # Re-verify the password to prevent bypassing the change
                 # by resetting back to the default 'admin' password.
-                still_default = request.user.check_password("admin")
+                still_default = request.user.check_password(DEFAULT_ADMIN_PASSWORD)
                 request.session["is_default_password"] = still_default
                 if still_default:
                     # User reset their password back to 'admin' — redirect again!

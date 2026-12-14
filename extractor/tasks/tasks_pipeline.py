@@ -405,7 +405,10 @@ def run_chunking_stage(text_for_chunks: str, doc_uuid: str) -> DocumentRecord | 
 def check_pipeline_active(doc_uuid: str) -> bool:
     """
     Check if a document pipeline is still active and valid to continue.
-    Returns False if document was deleted or marked FAILED/canceled by user.
+    Returns False if the document was deleted, marked FAILED/canceled by the
+    user, or superseded — when this delivery's task name no longer matches the
+    document's cloud_task_name a newer delivery owns the pipeline and this
+    worker must stop fencing writes.
     """
     doc = surreal_db.get_document(doc_uuid)
     if not doc:

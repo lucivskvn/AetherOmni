@@ -74,7 +74,12 @@ STATUS_EMBEDDING: DocumentStatusValue = "EMBEDDING"
 STATUS_COMPLETED: DocumentStatusValue = "COMPLETED"
 STATUS_FAILED: DocumentStatusValue = "FAILED"
 
-IN_FLIGHT_STATUSES: list[str] = [STATUS_PENDING, STATUS_EXTRACTING, STATUS_REFINING, STATUS_EMBEDDING]
+IN_FLIGHT_STATUSES: list[DocumentStatusValue] = [
+    STATUS_PENDING,
+    STATUS_EXTRACTING,
+    STATUS_REFINING,
+    STATUS_EMBEDDING,
+]
 
 # Cloud Tasks queue names for the document pipeline. Producers and consumers
 # must share these constants instead of raw literals so the wire vocabulary

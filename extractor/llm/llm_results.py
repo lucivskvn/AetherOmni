@@ -22,6 +22,11 @@ key presence and value types are checked at the boundary. The document
 pipeline translates them into the stage-level NamedTuples in
 ``extractor.tasks.stage_results`` (which carry pipeline-only fields like
 ``doc_type``/``page_count`` that providers do not produce).
+
+Layering rule: TypedDicts model provider/JSON-shaped payloads constructed as
+dicts at the transport boundary; NamedTuples model task-layer named results
+consumed by attribute. Provider results stay dict-shaped because they mirror
+the wire payload; the task layer promotes them to attribute access once.
 """
 
 from __future__ import annotations

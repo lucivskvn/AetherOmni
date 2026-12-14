@@ -167,6 +167,22 @@ class GcsEventMeta(TypedDict):
     title: str
 
 
+class DigitalizeResult(TypedDict, total=False):
+    """Eventarc digitalization outcome serialized as the receiver's ack body.
+
+    ``reason`` appears only on ignored outcomes; every other key is always
+    present. ``status`` is ``"accepted"`` or ``"ignored"``.
+    """
+
+    status: str
+    reason: str
+    bucket: str
+    name: str
+    source_id: str
+    version: int
+    anchors_created: int
+
+
 def _parse_gcs_event_fields(payload: dict, bucket_name: str, object_name: str) -> GcsEventMeta:
     parts = [p for p in object_name.split("/") if p]
     raw_metadata = payload.get("metadata")
@@ -202,7 +218,7 @@ def _parse_gcs_event_fields(payload: dict, bucket_name: str, object_name: str) -
 
 def _stale_generation_result(
     meta: GcsEventMeta, bucket_name: str, object_name: str, persisted_version: int, persisted_generation: int
-) -> dict[str, Any]:
+) -> DigitalizeResult:
     logger.info(
         "[EventarcGCSRaw] Ignored stale generation %d for %s; persisted generation is %d",
         int(meta["gcs_generation"]),
@@ -220,7 +236,7 @@ def _stale_generation_result(
     }
 
 
-def _digitalize_gcs_object(payload: dict, bucket_name: str, object_name: str) -> dict[str, Any]:
+def _digitalize_gcs_object(payload: dict, bucket_name: str, object_name: str) -> DigitalizeResult:
     """Upsert source metadata and extract verbatim anchors from a raw/ GCS object."""
     from extractor import surreal_db
     from extractor.llm import llm_gateway, llm_stages

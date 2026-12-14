@@ -527,19 +527,19 @@ def _save_stage1_offline(document_id, fallback_doc, stage1_result):
     return surreal_db.retry_sqlite_lock(conditional_update)
 
 
-def _run_extraction_stage(working_path: str, document_id: str | int) -> Any:
+def _run_extraction_stage(working_path: str, doc_ref: str | int) -> Any:
     """Stage 1: OCR / local parsing."""
-    doc_raw, lower_name, doc_id_display = _get_doc_info_stage1(document_id)
+    doc_raw, lower_name, doc_id_display = _get_doc_info_stage1(doc_ref)
     doc = _as_doc_dict(doc_raw)
     file_hash = doc.get("file_hash") or ""
 
     stage1_result = _acquire_stage1_raw_markdown(working_path, lower_name, doc, file_hash, doc_id_display)
 
     if is_offline():
-        doc_ref, saved = _save_stage1_offline(document_id, doc, stage1_result)
+        saved_doc, saved = _save_stage1_offline(doc_ref, doc, stage1_result)
         if saved:
-            broadcast_status_change(str(doc_ref.uuid), DocumentStatus.REFINING, owner_id=doc.get("uploaded_by_id"))
-        return doc_ref
+            broadcast_status_change(str(saved_doc.uuid), DocumentStatus.REFINING, owner_id=doc.get("uploaded_by_id"))
+        return saved_doc
 
     raw_markdown = stage1_result.raw_markdown
     doc_type_detected = stage1_result.doc_type
@@ -717,13 +717,16 @@ class _ChunkWriteFailedError(Exception):
     """recreate_chunks raised; the previous chunk set may be partially replaced."""
 
 
-def _recreate_and_embed_chunks(doc_uuid: str, doc: DocumentRecord, chunks: list[str], existing_pages: int) -> int:
+def _recreate_and_embed_chunks(
+    doc_uuid: str, doc: DocumentRecord, chunks: list[str], existing_pages: int
+) -> int | None:
+    """Replace chunks and embeddings; returns the final page count, or None when aborted."""
     if not chunks:
         # Same cancellation fence as the non-empty path: legacy deliveries may
         # carry no cloud_task_name, so the delete must not run unfenced.
         if not check_pipeline_active(doc_uuid):
             logger.info("[Worker] Document %s cancelled during re-embedding, aborting.", doc_uuid)
-            return -1
+            return None
         # Edited content may chunk to nothing (e.g. emptied document). Purge the
         # previous vectors anyway — otherwise stale chunks stay searchable.
         try:
@@ -735,7 +738,7 @@ def _recreate_and_embed_chunks(doc_uuid: str, doc: DocumentRecord, chunks: list[
     enforce_monthly_budget()
     if not check_pipeline_active(doc_uuid):
         logger.info("[Worker] Document %s deleted during re-embedding, aborting.", doc_uuid)
-        return -1
+        return None
 
     embeddings = generate_surreal_embeddings(chunks, model_name="text-embedding-004")
     # Re-check after the embedding call: the document may have been deleted or
@@ -743,7 +746,7 @@ def _recreate_and_embed_chunks(doc_uuid: str, doc: DocumentRecord, chunks: list[
     # recreate_chunks would write orphaned vector chunks for a dead document.
     if not check_pipeline_active(doc_uuid):
         logger.info("[Worker] Document %s deleted during re-embedding, aborting.", doc_uuid)
-        return -1
+        return None
     doc_language = doc.get("language") or ""
     chunk_payloads = [
         build_chunk_payload(i, ct, emb, doc_language) for i, (ct, emb) in enumerate(zip(chunks, embeddings))
@@ -795,8 +798,8 @@ def reembed_edited_document_task(payload: TaskPayload) -> None:
             # recreate_chunks may have partially written; treat as replaced.
             chunks_replaced = True
             raise
-        chunks_replaced = final_page_count >= 0
-        if final_page_count < 0:
+        chunks_replaced = final_page_count is not None
+        if final_page_count is None:
             return
 
         # CAS on the claimed EMBEDDING state: a cancel/delete landing between

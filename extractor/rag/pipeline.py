@@ -79,9 +79,11 @@ def prepare_rag_plan(
     """Run the shared RAG preparation sequence and return a renderable plan."""
     plan = RagPlan()
 
-    plan.query_cleaned, plan.scope_part, plan.cache_key, plan.allowed_uuids = core.rag_request_context(
-        query, document_ids, user, actor_id
-    )
+    request_ctx = core.rag_request_context(query, document_ids, user, actor_id)
+    plan.query_cleaned = request_ctx.query_cleaned
+    plan.scope_part = request_ctx.scope_part
+    plan.cache_key = request_ctx.cache_key
+    plan.allowed_uuids = request_ctx.allowed_uuids
 
     # 1. Exact-match KV cache lookup (SurrealDB)
     kv_hit = core.lookup_kv_cache(
@@ -124,9 +126,10 @@ def prepare_rag_plan(
     plan.user_memories_block = rag_memory.fetch_user_memories_block(user, plan.query_embedding, actor_id=actor_id)
 
     # 6-7. Hybrid Dense-Sparse chunk search + grounded context assembly
-    matching_chunks, plan.context_str, plan.sources = core.retrieve_grounded_context(
-        plan.query_embedding, plan.query_cleaned, plan.allowed_uuids, top_k
-    )
+    grounded = core.retrieve_grounded_context(plan.query_embedding, plan.query_cleaned, plan.allowed_uuids, top_k)
+    matching_chunks = grounded.matching_chunks
+    plan.context_str = grounded.context_str
+    plan.sources = grounded.sources
     if matching_chunks is None:
         plan.status = "unavailable"
         return plan

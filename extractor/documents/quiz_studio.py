@@ -36,11 +36,6 @@ from extractor.documents import compiler
 from extractor.documents.document_record import AnchorRecord, CrystalRecord, ExamItemRecord
 from extractor.llm import llm_gateway, llm_stages
 from extractor.provenance_state import ANCHOR_STATUS_ACTIVE, GCS_STATUS_PURGED, AnchorStatus
-from extractor.surreal.surreal_exam import (
-    FIELD_DISTRACTOR_RATIONALES,
-    SUPPORTED_DIFFICULTIES,
-    GeneratedExamItemRaw,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -211,7 +206,7 @@ class QuizGenerationRequest:
 
 
 def _normalize_generated_item(
-    raw: GeneratedExamItemRaw,
+    raw: surreal_db.GeneratedExamItemRaw,
     *,
     diff: str,
     default_format: str,
@@ -224,7 +219,7 @@ def _normalize_generated_item(
     raw_format = str(raw.get("item_format") or "").strip()
     item_format = raw_format if raw_format in SUPPORTED_FORMATS else default_format
     raw_diff = str(raw.get("difficulty") or "").strip()
-    difficulty = raw_diff if raw_diff in SUPPORTED_DIFFICULTIES else diff
+    difficulty = raw_diff if raw_diff in surreal_db.SUPPORTED_DIFFICULTIES else diff
     choices = _str_list(raw.get("choices"))
     raw_anchor_ids = _str_list(raw.get("anchor_ids")) or fallback_anchor_ids[:1]
     if valid_anchor_ids is not None:
@@ -244,14 +239,14 @@ def _normalize_generated_item(
         "choices": choices,
         "correct_answer": correct_answer,
         "hint": str(raw.get("hint") or ""),
-        "distractor_rationales": _str_dict(raw.get(FIELD_DISTRACTOR_RATIONALES)),
+        "distractor_rationales": _str_dict(raw.get(surreal_db.FIELD_DISTRACTOR_RATIONALES)),
         "anchor_ids": anchor_ids,
     }
     return item
 
 
 def _normalize_generated_items(
-    raw_items: list[GeneratedExamItemRaw],
+    raw_items: list[surreal_db.GeneratedExamItemRaw],
     *,
     diff: str,
     fmt_list: list[str],
@@ -325,7 +320,7 @@ def generate_and_persist_quiz(request: QuizGenerationRequest) -> list[ExamItemRe
     if not crystals:
         return []
 
-    diff = difficulty if difficulty in SUPPORTED_DIFFICULTIES else "Medium"
+    diff = difficulty if difficulty in surreal_db.SUPPORTED_DIFFICULTIES else "Medium"
     fmt_list = [f for f in (formats or ["MCQ"]) if f in SUPPORTED_FORMATS] or ["MCQ"]
     n_items = max(1, min(int(count), 30))
 
@@ -366,7 +361,7 @@ def generate_and_persist_quiz(request: QuizGenerationRequest) -> list[ExamItemRe
         raise RuntimeError("Quiz generation returned invalid JSON.") from exc
     items_field = parsed.get("items") if isinstance(parsed, dict) else None
     raw_items = (
-        [cast(GeneratedExamItemRaw, it) for it in items_field if isinstance(it, dict)]
+        [cast(surreal_db.GeneratedExamItemRaw, it) for it in items_field if isinstance(it, dict)]
         if isinstance(items_field, list)
         else []
     )
@@ -510,7 +505,7 @@ def _grade_single_item(
         "submitted": submitted,
         "correct_answer": expected,
         "is_correct": is_correct,
-        FIELD_DISTRACTOR_RATIONALES: item.get(FIELD_DISTRACTOR_RATIONALES) or {},
+        surreal_db.FIELD_DISTRACTOR_RATIONALES: item.get(surreal_db.FIELD_DISTRACTOR_RATIONALES) or {},
         "evidence": evidence,
     }
 

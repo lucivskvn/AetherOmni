@@ -35,7 +35,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Iterator
-from typing import Any, Literal, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict, cast
 
 from extractor.documents.document_projection import split_document_ids
 from extractor.documents.document_record import ChunkSearchRecord, DocumentMetadataRecord
@@ -48,6 +48,9 @@ from extractor.rag import rag_chunks, rag_embeddings
 from extractor.rag.rag_record import RagAnswerRecord, RagSourceRecord
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
+
+if TYPE_CHECKING:
+    from django.db.models import Q
 
 logger = logging.getLogger(__name__)
 
@@ -195,7 +198,7 @@ def lookup_kv_cache(
     return None
 
 
-def _ensure_chunks_loaded(allowed_uuids):
+def _ensure_chunks_loaded(allowed_uuids: list[str] | None) -> None:
     if allowed_uuids is not None:
         rag_chunks.ensure_document_chunks_loaded(allowed_uuids)
         return
@@ -297,12 +300,33 @@ def get_selected_rag_model() -> str:
         return "auto"
 
 
+class RagRequestContext(NamedTuple):
+    """Resolved RAG request scope shared by sync and streaming pipelines."""
+
+    query_cleaned: str
+    scope_part: str
+    cache_key: str
+    allowed_uuids: list[str] | None
+
+
+class GroundedContext(NamedTuple):
+    """Chunk retrieval plus assembled grounding context.
+
+    ``matching_chunks`` is ``None`` when the retrieval backend is unavailable,
+    which is the outage signal callers must distinguish from an empty result.
+    """
+
+    matching_chunks: list[ChunkSearchRecord] | None
+    context_str: str
+    sources: list[RagSourceRecord]
+
+
 def rag_request_context(
     query: str,
     document_ids: list[str] | list[int] | None,
     user: Any,
     actor_id: str | None,
-) -> tuple[str, str, str, list[str] | None]:
+) -> RagRequestContext:
     """Resolve the shared RAG scope, cache key, and allowed-document filter.
 
     The cache key must distinguish scoped from unscoped searches or a
@@ -328,7 +352,7 @@ def rag_request_context(
     allowed_uuids = _get_allowed_doc_uuids(user, document_ids, actor_id=actor_id)
     scope_part = f"{user_part}:{_rag_scope_key(allowed_uuids)}"
     cache_key = f"{surreal_db.RAG_SEARCH_CACHE_PREFIX}{scope_part}:{query_hash}"
-    return query_cleaned, scope_part, cache_key, allowed_uuids
+    return RagRequestContext(query_cleaned, scope_part, cache_key, allowed_uuids)
 
 
 def retrieve_grounded_context(
@@ -336,18 +360,17 @@ def retrieve_grounded_context(
     query_cleaned: str,
     allowed_uuids: list[str] | None,
     top_k: int,
-) -> tuple[list[ChunkSearchRecord] | None, str, list[RagSourceRecord]]:
+) -> GroundedContext:
     """Run chunk retrieval and context assembly shared by sync and streaming RAG.
 
-    Returns ``(matching_chunks, context_str, sources)``; ``matching_chunks`` is
-    ``None`` when the retrieval backend is unavailable.
+    ``matching_chunks`` is ``None`` when the retrieval backend is unavailable.
     """
     _ensure_chunks_loaded(allowed_uuids)
     matching_chunks = _retrieve_matching_chunks(query_embedding, query_cleaned, allowed_uuids, top_k)
     if not matching_chunks:
-        return matching_chunks, "", []
+        return GroundedContext(matching_chunks, "", [])
     context_str, sources = _get_grounded_context_and_sources(matching_chunks)
-    return matching_chunks, context_str, sources
+    return GroundedContext(matching_chunks, context_str, sources)
 
 
 def query_semantic_knowledge_rag(
@@ -582,7 +605,7 @@ def stream_query_rag(
         yield f"data: {json.dumps({'error': 'Search is temporarily unavailable. Please try again.'})}\n\n"
 
 
-def _offline_document_id_filter(document_ids):
+def _offline_document_id_filter(document_ids: list[str] | list[int] | None) -> Q | None:
     """Build a Q filter for explicit document_ids, or None when none resolve.
 
     Returns a Q that matches nothing when the caller supplied IDs but none
@@ -590,6 +613,8 @@ def _offline_document_id_filter(document_ids):
     """
     from django.db.models import Q
 
+    if document_ids is None:
+        return None
     uuid_strs, int_ids, _unparsed = split_document_ids(document_ids)
     if not uuid_strs and not int_ids:
         return Q(pk__in=[])

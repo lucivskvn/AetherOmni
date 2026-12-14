@@ -222,20 +222,8 @@ def parse_yaml_metadata(
     default_doc_type: str | None,
 ) -> dict[str, str | None]:
     """Parse YAML metadata block, fallback to defaults on error."""
-    parsed = {
-        "title": default_title,
-        "author": default_author,
-        "language": default_lang,
-        "document_type": default_doc_type,
-        "semantic_signature": None,
-        "isbn": None,
-        "source_link": None,
-        "translator": None,
-        "publisher": None,
-        "publication_year": None,
-        "license_type": None,
-        "doi": None,
-    }
+    # _extract_meta_dict owns the 12-key shape; an empty meta yields the defaults.
+    parsed = _extract_meta_dict({}, default_title, default_author, default_lang, default_doc_type)
 
     if not yaml_metadata_block:
         return parsed

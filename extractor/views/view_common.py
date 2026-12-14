@@ -99,9 +99,9 @@ def invalidate_doc_rag_caches(doc_uuid: str, actor_id: str | None = None, *, sha
     KV prefix is invalidated, not just the actor's. Failure-isolated inside
     the store-level helper: cache purge errors are logged, never raised.
     """
-    from extractor.surreal import surreal_cache
+    from extractor import surreal_db
 
-    surreal_cache.invalidate_document_rag_caches(str(doc_uuid), actor_id=actor_id, shared_corpus=shared_corpus)
+    surreal_db.invalidate_document_rag_caches(str(doc_uuid), actor_id=actor_id, shared_corpus=shared_corpus)
 
 
 def is_ajax_request(request: HttpRequest) -> bool:

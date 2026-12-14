@@ -62,18 +62,18 @@ logger = logging.getLogger(__name__)
 _LOG_FORMAT = "[CloudTasks] %s"
 
 # ── Production: Google Cloud Tasks client (lazy singleton) ────────────────────
-_tasks_client = None
+_tasks_client: tasks_v2.CloudTasksClient | None = None
 _tasks_client_lock = threading.Lock()
 
 
-def get_tasks_client():
+def get_tasks_client() -> tasks_v2.CloudTasksClient:
     """Return a shared Cloud Tasks client, initialised once."""
     global _tasks_client
     if _tasks_client is None:
         with _tasks_client_lock:
             if _tasks_client is None:
                 _tasks_client = tasks_v2.CloudTasksClient()
-    return _tasks_client
+    return cast(tasks_v2.CloudTasksClient, _tasks_client)
 
 
 # ── Core dispatcher ───────────────────────────────────────────────────────────
@@ -219,26 +219,13 @@ def _enqueue_cloud(task_name: str, payload: TaskPayload, countdown: int) -> None
         payload = {**payload, CLOUD_TASK_NAME: task_resource_name}
     body = json.dumps(payload, cls=_CloudTasksEncoder).encode()
 
-    task: dict[str, Any] = {
-        "name": task_resource_name,
-        "http_request": {
-            "http_method": "POST",
-            "url": handler_url,
-            "headers": {"Content-Type": "application/json"},
-            "body": body,
-            "oidc_token": {
-                "service_account_email": service_account,
-                "audience": service_url.rstrip("/"),
-            },
-        },
-    }
-    if countdown > 0:
-        from google.protobuf import timestamp_pb2
-
-        schedule_time = datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=countdown)
-        ts = timestamp_pb2.Timestamp()
-        ts.FromDatetime(schedule_time)
-        task["schedule_time"] = ts
+    task = tasks_v2.Task(name=task_resource_name)
+    task.http_request.http_method = cast(tasks_v2.HttpMethod, tasks_v2.HttpMethod.POST)
+    task.http_request.url = handler_url
+    task.http_request.headers["Content-Type"] = "application/json"
+    task.http_request.body = body
+    task.http_request.oidc_token.service_account_email = service_account
+    task.http_request.oidc_token.audience = service_url.rstrip("/")
 
     # Document pipelines can legitimately run ~25 minutes (the worker heartbeat
     # budget is 1500s). Without an explicit dispatch deadline Cloud Tasks gives
@@ -246,7 +233,17 @@ def _enqueue_cloud(task_name: str, payload: TaskPayload, countdown: int) -> None
     # still running. 1740s covers the heartbeat budget with margin and stays
     # under the 30-minute HTTP-task ceiling; the worker request timeout
     # (service-worker.yaml / Pulumi) is aligned to 1800s.
-    task["dispatch_deadline"] = {"seconds": 1740}
+    from google.protobuf import duration_pb2
+
+    task.dispatch_deadline = duration_pb2.Duration(seconds=1740)
+
+    if countdown > 0:
+        from google.protobuf import timestamp_pb2
+
+        schedule_time = datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=countdown)
+        ts = timestamp_pb2.Timestamp()
+        ts.FromDatetime(schedule_time)
+        task.schedule_time = ts
 
     try:
         _persist_document_task(task_name, payload)

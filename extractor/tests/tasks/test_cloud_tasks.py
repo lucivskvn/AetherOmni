@@ -80,17 +80,15 @@ class CloudTasksTestCase(TestCase):
             self.assertIn("projects/my-gcp-project/locations/asia-southeast2/queues/", parent)
 
             task = kwargs.get("task") or args[1]
-            self.assertEqual(task["http_request"]["url"], "https://my-app.run.app/internal/tasks/process_document/")
-            self.assertEqual(task["http_request"]["headers"]["Content-Type"], "application/json")
+            self.assertEqual(task.http_request.url, "https://my-app.run.app/internal/tasks/process_document/")
+            self.assertEqual(task.http_request.headers["Content-Type"], "application/json")
             self.assertEqual(
-                task["http_request"]["oidc_token"],
-                {
-                    "service_account_email": "tasks-invoker@my-gcp-project.iam.gserviceaccount.com",
-                    "audience": "https://my-app.run.app",
-                },
+                task.http_request.oidc_token.service_account_email,
+                "tasks-invoker@my-gcp-project.iam.gserviceaccount.com",
             )
+            self.assertEqual(task.http_request.oidc_token.audience, "https://my-app.run.app")
             document.refresh_from_db()
-            self.assertEqual(document.cloud_task_name, task["name"])
+            self.assertEqual(document.cloud_task_name, task.name)
 
     @patch("extractor.tasks.cloud_tasks.get_gcp_project_details")
     @patch("extractor.tasks.cloud_tasks.tasks_v2.CloudTasksClient")
@@ -108,7 +106,7 @@ class CloudTasksTestCase(TestCase):
             cloud_tasks.enqueue("reap_stale_tasks", {})
 
         task = mock_client_class.return_value.create_task.call_args.kwargs["task"]
-        payload = json.loads(task["http_request"]["body"])
+        payload = json.loads(task.http_request.body)
         self.assertNotIn("cloud_task_name", payload)
 
     @patch("extractor.tasks.cloud_tasks.get_gcp_project_details")

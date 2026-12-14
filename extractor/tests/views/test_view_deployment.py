@@ -24,7 +24,7 @@ class DeploymentControllerViewTestCase(TestCase):
             patch("extractor.gcp.deployment.get_gcp_project_details"),
             patch("extractor.gcp.deployment.get_service_config"),
             patch("extractor.gcp.deployment.get_service_logs"),
-            patch("extractor.gcp.controller_checks.run_qa_checks"),
+            patch("extractor.gcp.controller_checks.render_qa_report"),
             patch("extractor.gcp.deployment.update_service_scale"),
         ]
         self.mocks = [p.start() for p in self.patchers]

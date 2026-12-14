@@ -385,9 +385,6 @@ def _call_gemini_with_fallback(
             return _call_openrouter(prompt, system_instruction, MODEL_OPENROUTER_FREE)
         except Exception:
             logger.exception("[Gateway CRITICAL] OpenRouter fallback also failed.")
-            if last_error:
-                raise last_error
-            raise RuntimeError("LLM request failed with no specific error.")
 
     if last_error:
         raise last_error

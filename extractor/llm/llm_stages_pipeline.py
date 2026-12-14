@@ -43,6 +43,74 @@ from extractor.llm.llm_results import GenerateContentOutcome, OcrResult, Refinem
 
 logger = logging.getLogger(__name__)
 
+_OCR_VIDEO_PROMPT = """
+    You are an expert video transcription and lecture indexing engine.
+    Your task is to convert the attached video into clean, readable Markdown
+    with precise temporal provenance.
+
+    Rules:
+    1. Transcribe all spoken content verbatim, preserving the original language
+       and any diacritics. Do not translate or summarize.
+    2. Segment the transcript by topic. Prefix EVERY segment with its start
+       timestamp in [HH:MM:SS] format (e.g. [00:12:34]).
+    3. For each segment add a short Markdown heading describing the topic.
+    4. Briefly note relevant visuals (slides, diagrams, code on screen) in
+       italics on their own line, with the timestamp they appear at.
+    5. Do NOT invent timestamps — only mark boundaries you can ground in the
+       audio/visual stream.
+    6. Output ONLY the Markdown transcript. No commentary.
+    """
+
+_OCR_DOCUMENT_PROMPT = """
+    You are an expert OCR and document layout conversion engine.
+    Your task is to transcribe the attached document into clean, readable Markdown.
+
+    Rules:
+    1. Transcribe the document page-by-page. Preserve ALL linguistic characters EXACTLY as written.
+       Arabic text with full vowel diacritics (Harakat: ًٌٍَُِِّْ) MUST be preserved verbatim with NFC Unicode normalisation.
+       Never strip diacritics, never reorder characters, never replace Arabic letters with ASCII approximations.
+    2. Maintain layout structures, tables, lists, and indentation. Preserve headers, section numbers, and blockquotes.
+    3. If there are tables, output them in clean Markdown table formatting.
+    4. Do NOT paraphrase, summarize, or truncate any part of the text. Keep all contents.
+    5. If a page contains decorative borders, drawings, or calligraphy background containing no text, ignore the background graphic but transcribe all readable textual scripts.
+    6. For bilingual side-by-side structures, render them in appropriate layout (such as consecutive paragraphs, or tables if aligned).
+    7. Output ONLY the transcribed Markdown. Do not add commentary or explanations about the document.
+    """
+
+_REFINEMENT_PROMPT = """
+    You are a Digital Preservation Librarian and Archival Scholar.
+    Review the following raw transcribed Markdown text. Perform the following actions:
+
+    1. Strip all redundant headers, footers, page margins, and page numbers from the output text.
+    2. Fix sentences or words that were awkwardly split across page margins or lines (e.g. joining split words, restoring hyphenations).
+    3. Organize the layout with neat, clean hierarchy headings (#, ##, ###). Ensure list formatting, bold markers, and italic annotations are consistent.
+    4. You MUST preserve the author's original meaning, intent, and writing style. Do NOT summarize, rewrite, or alter the original points or text body. You are only converting the knowledge format.
+    5. At the very top of your response, output a structured YAML Front-matter block wrapped in `---` lines. The YAML block MUST contain the following keys:
+       - `title`: The document title in English. If the original is non-Latin, provide an English transliteration or translation. NEVER output "Unknown" — derive the best English title from the content or filename.
+       - `author`: The author or publisher name in English. Transliterate non-Latin names using common English spellings. NEVER output "Unknown" — if unsure, write "Anonymous" or the publisher name.
+       - `language`: Primary language of the source text (e.g. "Arabic", "English", "Indonesian", etc.).
+       - `document_type`: Type of document (e.g. "Treatise", "Academic Paper", "Book", "Lecture Notes").
+       - `subject`: A concise English summary subject or theme (MUST be in English).
+       - `semantic_signature`: A 64-character hex-like unique signature based on major concepts in the text.
+       - `isbn`: International Standard Book Number (ISBN) if present in the text. If not found, write "".
+       - `source_link`: The source URL, QR code reference link, or publisher website link if found in the text. If not found, write "".
+       - `translator`: Translator or editor name in English if the document is translated. If not found, write "".
+       - `publisher`: The publisher of the document, if available. Write "Unknown" if not found.
+       - `publication_year`: The year of publication (4 digits). Write "" if not found.
+       - `license_type`: The license or copyright status (e.g., "Public Domain", "Copyrighted", "CC-BY"). Write "Unknown" if not explicitly stated.
+       - `doi`: Digital Object Identifier if present. Write "" if not found.
+       CRITICAL: Every YAML value MUST be a properly quoted string. Use double quotes around ALL values.
+       CRITICAL: NEVER leave title, author, language, document_type, or subject fields as "Unknown" or empty — always make a best-effort inference from the document content. For isbn, source_link, translator, publisher, publication_year, license_type, and doi, use empty strings or "Unknown" as specified if truly not mentioned.
+    6. At the very bottom of your response, build an interactive Q&A training dataset based on the knowledge in this text.
+       This dataset is for Supervised Fine-Tuning (SFT) or Archival Research.
+       It must contain between 3 to 10 question-answer pairs of high complexity.
+       IMPORTANT: The questions and answers in this training dataset MUST be written in English by default, regardless of the primary language of the input text.
+       Format this dataset in an explicit fenced code block labeled ````json ... ```` containing a JSON list of objects:
+       [{"question": "...", "answer": "..."}]
+
+    Input Text:
+    """
+
 
 class LlmClientHandle(NamedTuple):
     """Bootstrapped stage client: the genai client plus whether it is Vertex-backed.
@@ -170,40 +238,7 @@ def run_stage1_multimodal_ocr(file_path: str, model_name: str = _llm.MODEL_GEMIN
 
     client, use_vertex_directly = init_ocr_client()
 
-    if file_path.lower().endswith(VIDEO_FILE_EXTENSIONS):
-        ocr_prompt = """
-    You are an expert video transcription and lecture indexing engine.
-    Your task is to convert the attached video into clean, readable Markdown
-    with precise temporal provenance.
-
-    Rules:
-    1. Transcribe all spoken content verbatim, preserving the original language
-       and any diacritics. Do not translate or summarize.
-    2. Segment the transcript by topic. Prefix EVERY segment with its start
-       timestamp in [HH:MM:SS] format (e.g. [00:12:34]).
-    3. For each segment add a short Markdown heading describing the topic.
-    4. Briefly note relevant visuals (slides, diagrams, code on screen) in
-       italics on their own line, with the timestamp they appear at.
-    5. Do NOT invent timestamps — only mark boundaries you can ground in the
-       audio/visual stream.
-    6. Output ONLY the Markdown transcript. No commentary.
-    """
-    else:
-        ocr_prompt = """
-    You are an expert OCR and document layout conversion engine.
-    Your task is to transcribe the attached document into clean, readable Markdown.
-
-    Rules:
-    1. Transcribe the document page-by-page. Preserve ALL linguistic characters EXACTLY as written.
-       Arabic text with full vowel diacritics (Harakat: ًٌٍَُِِّْ) MUST be preserved verbatim with NFC Unicode normalisation.
-       Never strip diacritics, never reorder characters, never replace Arabic letters with ASCII approximations.
-    2. Maintain layout structures, tables, lists, and indentation. Preserve headers, section numbers, and blockquotes.
-    3. If there are tables, output them in clean Markdown table formatting.
-    4. Do NOT paraphrase, summarize, or truncate any part of the text. Keep all contents.
-    5. If a page contains decorative borders, drawings, or calligraphy background containing no text, ignore the background graphic but transcribe all readable textual scripts.
-    6. For bilingual side-by-side structures, render them in appropriate layout (such as consecutive paragraphs, or tables if aligned).
-    7. Output ONLY the transcribed Markdown. Do not add commentary or explanations about the document.
-    """
+    ocr_prompt = _OCR_VIDEO_PROMPT if file_path.lower().endswith(VIDEO_FILE_EXTENSIONS) else _OCR_DOCUMENT_PROMPT
 
     if use_vertex_directly:
         logger.info("[OCR Stage 1/Vertex] Running OCR via Vertex AI (inline bytes)...")
@@ -240,42 +275,8 @@ def run_stage2_editorial_refinement(raw_markdown: str, model_name: str = _llm.MO
 
     client = llm_stages.init_refinement_client()
 
-    refinement_prompt = """
-    You are a Digital Preservation Librarian and Archival Scholar.
-    Review the following raw transcribed Markdown text. Perform the following actions:
-    
-    1. Strip all redundant headers, footers, page margins, and page numbers from the output text.
-    2. Fix sentences or words that were awkwardly split across page margins or lines (e.g. joining split words, restoring hyphenations).
-    3. Organize the layout with neat, clean hierarchy headings (#, ##, ###). Ensure list formatting, bold markers, and italic annotations are consistent.
-    4. You MUST preserve the author's original meaning, intent, and writing style. Do NOT summarize, rewrite, or alter the original points or text body. You are only converting the knowledge format.
-    5. At the very top of your response, output a structured YAML Front-matter block wrapped in `---` lines. The YAML block MUST contain the following keys:
-       - `title`: The document title in English. If the original is non-Latin, provide an English transliteration or translation. NEVER output "Unknown" — derive the best English title from the content or filename.
-       - `author`: The author or publisher name in English. Transliterate non-Latin names using common English spellings. NEVER output "Unknown" — if unsure, write "Anonymous" or the publisher name.
-       - `language`: Primary language of the source text (e.g. "Arabic", "English", "Indonesian", etc.).
-       - `document_type`: Type of document (e.g. "Treatise", "Academic Paper", "Book", "Lecture Notes").
-       - `subject`: A concise English summary subject or theme (MUST be in English).
-       - `semantic_signature`: A 64-character hex-like unique signature based on major concepts in the text.
-       - `isbn`: International Standard Book Number (ISBN) if present in the text. If not found, write "".
-       - `source_link`: The source URL, QR code reference link, or publisher website link if found in the text. If not found, write "".
-       - `translator`: Translator or editor name in English if the document is translated. If not found, write "".
-       - `publisher`: The publisher of the document, if available. Write "Unknown" if not found.
-       - `publication_year`: The year of publication (4 digits). Write "" if not found.
-       - `license_type`: The license or copyright status (e.g., "Public Domain", "Copyrighted", "CC-BY"). Write "Unknown" if not explicitly stated.
-       - `doi`: Digital Object Identifier if present. Write "" if not found.
-       CRITICAL: Every YAML value MUST be a properly quoted string. Use double quotes around ALL values.
-       CRITICAL: NEVER leave title, author, language, document_type, or subject fields as "Unknown" or empty — always make a best-effort inference from the document content. For isbn, source_link, translator, publisher, publication_year, license_type, and doi, use empty strings or "Unknown" as specified if truly not mentioned.
-    6. At the very bottom of your response, build an interactive Q&A training dataset based on the knowledge in this text.
-       This dataset is for Supervised Fine-Tuning (SFT) or Archival Research.
-       It must contain between 3 to 10 question-answer pairs of high complexity.
-       IMPORTANT: The questions and answers in this training dataset MUST be written in English by default, regardless of the primary language of the input text.
-       Format this dataset in an explicit fenced code block labeled ````json ... ```` containing a JSON list of objects:
-       [{"question": "...", "answer": "..."}]
-
-    Input Text:
-    """
-
     response, actual_model = llm_stages.execute_generate_content_with_fallback(
-        client, model_name, contents=[refinement_prompt, raw_markdown]
+        client, model_name, contents=[_REFINEMENT_PROMPT, raw_markdown]
     )
 
     input_toks, output_toks = usage_token_counts(getattr(response, "usage_metadata", None))

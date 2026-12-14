@@ -9,10 +9,13 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
+from extractor.rag.core import GroundedContext, RagRequestContext
 from extractor.rag.pipeline import prepare_rag_plan
 
+_DEFAULT_REQUEST_CONTEXT = RagRequestContext("clean query", "scope:", "cache-key", ["uuid-1"])
 
-def _context(return_value=("clean query", "scope:", "cache-key", ["uuid-1"])):
+
+def _context(return_value=_DEFAULT_REQUEST_CONTEXT):
     return patch("extractor.rag.core.rag_request_context", return_value=return_value)
 
 
@@ -27,7 +30,7 @@ class PrepareRagPlanTests(SimpleTestCase):
             "memories": patch("extractor.rag.rag_memory.fetch_user_memories_block", return_value="memories"),
             "retrieve": patch(
                 "extractor.rag.core.retrieve_grounded_context",
-                return_value=([{"id": "c1"}], "context", [{"title": "doc"}]),
+                return_value=GroundedContext([{"id": "c1"}], "context", [{"title": "doc"}]),
             ),
             "model": patch("extractor.rag.core.get_selected_rag_model", return_value="gemini-test"),
         }
@@ -61,13 +64,13 @@ class PrepareRagPlanTests(SimpleTestCase):
         self.mocks["retrieve"].assert_not_called()
 
     def test_unavailable_when_retrieval_returns_none(self):
-        self.mocks["retrieve"].return_value = (None, "", [])
+        self.mocks["retrieve"].return_value = GroundedContext(None, "", [])
         plan = prepare_rag_plan("query")
         self.assertEqual(plan.status, "unavailable")
         self.assertEqual(plan.context_str, "")
 
     def test_no_context_when_retrieval_empty(self):
-        self.mocks["retrieve"].return_value = ([], "", [])
+        self.mocks["retrieve"].return_value = GroundedContext([], "", [])
         plan = prepare_rag_plan("query")
         self.assertEqual(plan.status, "no_context")
 

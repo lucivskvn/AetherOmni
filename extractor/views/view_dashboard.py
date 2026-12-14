@@ -326,12 +326,7 @@ class DocumentStatusAPIView(LoginRequiredMixin, View):
                 )[:50]
             ],
             "stats": {
-                DocumentStatus.COMPLETED: stats["stats_dict"].get(DocumentStatus.COMPLETED, 0),
-                DocumentStatus.PENDING: stats["stats_dict"].get(DocumentStatus.PENDING, 0),
-                DocumentStatus.EXTRACTING: stats["stats_dict"].get(DocumentStatus.EXTRACTING, 0),
-                DocumentStatus.REFINING: stats["stats_dict"].get(DocumentStatus.REFINING, 0),
-                DocumentStatus.EMBEDDING: stats["stats_dict"].get(DocumentStatus.EMBEDDING, 0),
-                DocumentStatus.FAILED: stats["stats_dict"].get(DocumentStatus.FAILED, 0),
+                **{status: stats["stats_dict"].get(status, 0) for status in DocumentStatus.values},
                 "percent_spent": stats["percent_spent"],
                 "total_docs_count": len(docs),
                 "total_pages": stats["total_pages"],

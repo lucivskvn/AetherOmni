@@ -38,7 +38,7 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Coroutine, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, TypedDict, cast
@@ -59,7 +59,7 @@ from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, document_task_name as document_task_name
 
 if TYPE_CHECKING:
-    from extractor.models import SourceDocument
+    from extractor.models import SourceDocument, SystemSettings
 
 logger = logging.getLogger(__name__)
 
@@ -137,7 +137,7 @@ def model_to_dict(doc: SourceDocument | None) -> DocumentRecord:
     )
 
 
-def settings_to_dict(settings_obj) -> SystemSettingsRecord:
+def settings_to_dict(settings_obj: SystemSettings | SurrealSettings | None) -> SystemSettingsRecord:
     """Project a settings row into ``SystemSettingsRecord``; ``{}`` when absent."""
     if not settings_obj:
         return {}
@@ -269,7 +269,7 @@ def _get_surreal_auth() -> SurrealAuthCredentials:
     }  # NOSONAR python:S2068 -- Dynamic auth credentials dictionary parameter mapping
 
 
-def _extract_namespaces(root_info_res) -> list[str]:
+def _extract_namespaces(root_info_res: Any) -> list[str]:
     namespaces = []
     if root_info_res and isinstance(root_info_res, list):
         first_el = root_info_res[0]
@@ -339,7 +339,7 @@ async def _perform_ns_detection(db: _SurrealConnection, db_name: str, fallback_n
     return probed_ns or namespaces[0]
 
 
-async def _detect_active_namespace(url: str, auth: dict, db_name: str) -> str:
+async def _detect_active_namespace(url: str, auth: SurrealAuthCredentials, db_name: str) -> str:
     global _detected_ns, _detected_ns_key
     env_ns = os.getenv("SURREAL_NS") or getattr(settings, "SURREAL_NS", None)
     ns_key = (url, env_ns or "", db_name)
@@ -365,7 +365,7 @@ async def _detect_active_namespace(url: str, auth: dict, db_name: str) -> str:
             # shared connection's session namespace while concurrent queries
             # are in flight.
             async with AsyncSurreal(url) as probe_db:
-                await probe_db.signin(auth)
+                await probe_db.signin(cast(dict[str, Any], auth))
                 _detected_ns = await _perform_ns_detection(probe_db, db_name, fallback_ns)
             _detected_ns_key = ns_key
             return _detected_ns
@@ -457,9 +457,7 @@ def _get_rpc_admission() -> threading.BoundedSemaphore:
         with _RPC_LOOP_GUARD:
             if _RPC_ADMISSION is None:
                 _RPC_ADMISSION = threading.BoundedSemaphore(_surreal_executor_workers() * 2)
-    if _RPC_ADMISSION is None:
-        raise RuntimeError("SurrealDB RPC admission control could not be initialized.")
-    return _RPC_ADMISSION
+    return cast(threading.BoundedSemaphore, _RPC_ADMISSION)
 
 
 def _rpc_db_lock() -> asyncio.Lock:
@@ -469,12 +467,10 @@ def _rpc_db_lock() -> asyncio.Lock:
         with _RPC_DB_LOCK_GUARD:
             if _RPC_DB_LOCK is None:
                 _RPC_DB_LOCK = asyncio.Lock()
-    if _RPC_DB_LOCK is None:
-        raise RuntimeError("SurrealDB connection lock could not be initialized.")
-    return _RPC_DB_LOCK
+    return cast(asyncio.Lock, _RPC_DB_LOCK)
 
 
-def _submit_to_rpc_loop(coro, timeout: float | None = None):
+def _submit_to_rpc_loop(coro: Coroutine[Any, Any, Any], timeout: float | None = None) -> Any:
     """Schedule a coroutine on the dedicated RPC loop and wait for its result."""
     if threading.current_thread() is _RPC_LOOP_THREAD:
         coro.close()
@@ -525,7 +521,7 @@ async def _drop_shared_db() -> None:
             logger.debug("[SurrealDB] Shared connection close failed: %s", close_err)
 
 
-async def _ensure_shared_db(url: str, auth: dict):
+async def _ensure_shared_db(url: str, auth: SurrealAuthCredentials):
     """Return a connected, authenticated shared connection (loop-confined)."""
     global _RPC_DB, _RPC_DB_NS, _RPC_DB_NAME
     async with _rpc_db_lock():
@@ -535,7 +531,7 @@ async def _ensure_shared_db(url: str, auth: dict):
         db = AsyncSurreal(url)
         try:
             await db.connect(url)
-            await db.signin(auth)
+            await db.signin(cast(dict[str, Any], auth))
         except Exception:
             try:
                 await db.close()
@@ -577,7 +573,7 @@ def _extract_statement_results(response: Any) -> list[dict]:
 
 async def _async_run(sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     url = _get_surreal_url()
-    auth = dict(_get_surreal_auth())
+    auth = _get_surreal_auth()
     db_name = getattr(settings, "SURREAL_DB", os.getenv("SURREAL_DB", "extractor"))
 
     global _detected_ns
@@ -855,8 +851,11 @@ from extractor.surreal.surreal_documents import (  # noqa: F401
     update_document_lifecycle_if_status,
 )
 from extractor.surreal.surreal_exam import (  # noqa: F401
+    FIELD_DISTRACTOR_RATIONALES,
     FIELD_FSRS_DIFFICULTY,
+    SUPPORTED_DIFFICULTIES,
     ExamAttempt,
+    GeneratedExamItemRaw,
     attempt_session_exists,
     get_anchors_by_ids,
     get_exam_items_by_ids,

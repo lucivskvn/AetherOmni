@@ -103,7 +103,9 @@ def _validate_email_format(email: str) -> bool:
         return False
 
 
-def _validate_registration_inputs(email, password, confirm_password, supabase_url, supabase_key):
+def _validate_registration_inputs(
+    email: str, password: str, confirm_password: str, supabase_url: str, supabase_key: str
+) -> str | None:
     """Returns an error message string or None if input is valid."""
 
     if not email or not password:
@@ -326,7 +328,9 @@ def reset_password_confirm_view(request: HttpRequest) -> HttpResponse:
     return render(request, "extractor/reset_password_confirm.html", context)
 
 
-def _fetch_supabase_user_info(supabase_url: str, supabase_key: str, access_token: str):
+def _fetch_supabase_user_info(
+    supabase_url: str, supabase_key: str, access_token: str
+) -> tuple[Any, JsonResponse | None]:
     """Validate an access token against Supabase /auth/v1/user.
 
     Returns (user_info, None) on success or (None, JsonResponse) on failure.

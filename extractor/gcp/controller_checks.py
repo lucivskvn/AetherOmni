@@ -35,10 +35,10 @@ from extractor.utils import validate_url_scheme
 logger = logging.getLogger(__name__)
 
 
-def run_qa_checks() -> str:
+def render_qa_report() -> str:
     """
     Executes Ruff linting, formatting checks, and Django systems check
-    within the workspace environment.
+    within the workspace environment and returns a rendered report string.
     """
     # Repo root: extractor/gcp/controller_checks.py -> parents[2].
     base_dir = str(Path(__file__).resolve().parents[2])

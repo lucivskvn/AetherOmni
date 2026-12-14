@@ -292,7 +292,7 @@ def _reap_single_stale_doc(doc: DocumentRecord) -> bool:
 
 def _reap_allowed_statuses(doc: DocumentRecord, current_status: str) -> list[str]:
     """Statuses the reaper CAS may transition from for this scanned doc."""
-    allowed = list(IN_FLIGHT_STATUSES)
+    allowed: list[str] = list[str](IN_FLIGHT_STATUSES)
     # COMPLETED docs carrying pending_operation="reembed" are scanned by
     # _fetch_stale_docs precisely because they owe re-embed work; the CAS
     # must be allowed to move them back to PENDING/FAILED like any other

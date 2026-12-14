@@ -131,11 +131,29 @@ def consume_distributed_rate_limit_slot(
             return False
 
 
+def _literal_ip_address(hostname: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Resolve a hostname to a literal IP, or None when it is not IP-shaped.
+
+    inet_aton normalization catches shorthand forms browsers still resolve —
+    "127.1", "2130706433", "0x7f.1" all mean 127.0.0.1 (AUD-429).
+    """
+    try:
+        return ipaddress.ip_address(hostname.strip("[]"))
+    except ValueError:
+        pass
+    try:
+        return ipaddress.ip_address(socket.inet_ntoa(socket.inet_aton(hostname)))
+    except OSError, ValueError:
+        return None
+
+
 def safe_metadata_source_link(value: object) -> str:
     """Return only absolute HTTPS metadata links safe for a document anchor.
 
     Cleartext http:// and private/internal hosts are rejected: the value is
     rendered as a clickable source link and may originate from LLM output.
+    Literal-IP hosts bypass the name checks, so private/loopback/link-local
+    targets are blocked here; non-IP hostnames already passed the name checks.
     """
     source_link = str(value or "").strip()
     parsed_url = urlparse(source_link)
@@ -144,18 +162,7 @@ def safe_metadata_source_link(value: object) -> str:
     hostname = (parsed_url.hostname or "").lower()
     if hostname in {"localhost", "metadata.google.internal"} or hostname.endswith(".internal"):
         return ""
-    # Literal-IP hosts bypass the name checks: block private/loopback/link-local
-    # targets so LLM-influenced metadata cannot render internal-service links.
-    # inet_aton normalization catches shorthand forms browsers still resolve —
-    # "127.1", "2130706433", "0x7f.1" all mean 127.0.0.1 (AUD-429).
-
-    try:
-        addr = ipaddress.ip_address(hostname.strip("[]"))
-    except ValueError:
-        try:
-            addr = ipaddress.ip_address(socket.inet_ntoa(socket.inet_aton(hostname)))
-        except OSError, ValueError:
-            return source_link
-    if addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_reserved:
+    addr = _literal_ip_address(hostname)
+    if addr is not None and (addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_reserved):
         return ""
     return source_link

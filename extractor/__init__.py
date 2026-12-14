@@ -1,2 +1,3 @@
-# Marks this directory as a Python package
+"""KORDA extraction application package."""
+
 from __future__ import annotations

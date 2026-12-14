@@ -188,7 +188,11 @@ def _check_task_authentication(errors: list[str], cloudbuild: str) -> None:
     _require(
         errors,
         _read("extractor/tasks/cloud_tasks.py"),
-        ('"audience": service_url.rstrip("/")', "Cloud Tasks OIDC service account is not configured"),
+        (
+            "oidc_token.audience = service_url.rstrip",
+            "oidc_token.service_account_email = service_account",
+            "Cloud Tasks OIDC service account is not configured",
+        ),
         "Cloud Tasks requires an explicit signing identity and service-root audience.",
     )
     _require(
