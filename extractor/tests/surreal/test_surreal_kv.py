@@ -21,14 +21,17 @@ class KvCacheGetTests(SimpleTestCase):
 
     @patch("extractor.surreal_db.first_result")
     @patch("extractor.surreal_db.run")
-    def test_hit_passthrough_non_json_value(self, mock_run, mock_first):
+    def test_unparseable_value_reads_as_clean_miss(self, mock_run, mock_first):
+        # kv_cache_set always JSON-encodes, so a non-JSON cache_value is a
+        # corrupt/legacy entry: it must read as a miss, not leak a truthy
+        # wrong-typed string to callers (13efdd7 contract).
         mock_first.return_value = [{"cache_value": "plain-string"}]
-        self.assertEqual(surreal_kv.kv_cache_get("k"), "plain-string")
+        self.assertIsNone(surreal_kv.kv_cache_get("k"))
 
     @patch("extractor.surreal_db.first_result")
     @patch("extractor.surreal_db.run")
-    def test_val_fallback_key(self, mock_run, mock_first):
-        mock_first.return_value = [{"val": 42}]
+    def test_cache_value_key(self, mock_run, mock_first):
+        mock_first.return_value = [{"cache_value": 42}]
         self.assertEqual(surreal_kv.kv_cache_get("k"), 42)
 
     @patch("extractor.surreal_db.first_result", return_value=[])
@@ -184,6 +187,6 @@ class KvCacheDeleteTests(SimpleTestCase):
     def test_purge_delegates_to_shared_helper(self):
         # purge_expired_kv_cache delegates to surreal_cache's transactional
         # purge (NULL expires_at = permanent for kv_cache, no reap flag).
-        with patch("extractor.surreal.surreal_cache._purge_expired_table", return_value=3) as mock_cache_purge:
+        with patch("extractor.surreal.surreal_cache.purge_expired_table", return_value=3) as mock_cache_purge:
             self.assertEqual(surreal_kv.purge_expired_kv_cache(), 3)
             mock_cache_purge.assert_called_once_with("kv_cache")

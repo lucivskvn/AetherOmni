@@ -1,11 +1,11 @@
 """Direct tests for extractor.tasks.tasks_pipeline pure helpers."""
 
-from types import SimpleNamespace
+from decimal import Decimal
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
-from extractor.tasks import tasks_pipeline as tp
+import extractor.tasks.tasks_pipeline as tp
 
 
 class TruncateTests(SimpleTestCase):
@@ -28,20 +28,6 @@ class IsUnknownValueTests(SimpleTestCase):
     def test_real_values(self):
         for v in ("Title", "0", "en"):
             self.assertFalse(tp._is_unknown_value(v), v)
-
-
-class GetSetFieldValueTests(SimpleTestCase):
-    def test_dict_roundtrip(self):
-        d = {}
-        tp._set_field_value(d, "k", "v")
-        self.assertEqual(tp.get_field_value(d, "k"), "v")
-        self.assertEqual(tp.get_field_value(d, "missing", "dflt"), "dflt")
-
-    def test_object_roundtrip(self):
-        obj = SimpleNamespace()
-        tp._set_field_value(obj, "k", "v")
-        self.assertEqual(tp.get_field_value(obj, "k"), "v")
-        self.assertEqual(tp.get_field_value(obj, "missing", "dflt"), "dflt")
 
 
 class ResolveDocTitleTests(SimpleTestCase):
@@ -85,11 +71,6 @@ class UpdateDocMetadataTests(SimpleTestCase):
         self.assertEqual(doc["title"], "Parsed Title")
         self.assertEqual(doc["author"], "A")
         self.assertEqual(doc["language"], "en")
-
-    def test_object_target(self):
-        doc = SimpleNamespace(original_filename="report.pdf")
-        tp._update_doc_metadata(doc, self._meta(author="Parsed Author"))
-        self.assertEqual(doc.author, "Parsed Author")
 
     def test_unknown_language_defaults_english(self):
         doc = {"original_filename": "x.pdf"}
@@ -188,10 +169,10 @@ class RefinementCacheKeyTests(SimpleTestCase):
             captured["key"] = key
             return None
 
-        stage2_result = tp.Stage2Result("", "", [], 0.0, 0, 0)
+        stage2_result = tp.Stage2Result("", "", [], Decimal("0.0"), 0, 0)
         with (
             patch.object(surreal_db, "get_document", return_value=doc),
-            patch.object(surreal_db, "get_system_settings", return_value={"selected_model": "auto"}),
+            patch.object(surreal_db, "get_or_create_system_settings_record", return_value={"selected_model": "auto"}),
             patch.object(surreal_db, "kv_cache_get", side_effect=fake_kv_get),
             patch.object(tp, "_execute_stage2_chunks_refinement", return_value=stage2_result) as mock_exec,
             patch.object(tp, "_persist_stage2_results", return_value=doc),
@@ -223,8 +204,13 @@ class RefinementCacheKeyTests(SimpleTestCase):
     def test_different_owners_get_different_keys(self):
         self.assertNotEqual(self._run(self._doc("owner-a"))["key"], self._run(self._doc("owner-b"))["key"])
 
-    def test_unowned_doc_uses_unowned_bucket(self):
-        self.assertEqual(self._run(self._doc(None))["key"], "refine:unowned:h1")
+    def test_unowned_private_doc_uses_isolated_bucket(self):
+        self.assertEqual(self._run(self._doc(None))["key"], "refine:unowned:documents:1:h1")
+
+    def test_public_doc_uses_shared_bucket(self):
+        doc = self._doc(None)
+        doc["is_public"] = True
+        self.assertEqual(self._run(doc)["key"], "refine:public:h1")
 
 
 class Stage2ChunksRefinementYamlTests(SimpleTestCase):

@@ -37,17 +37,21 @@ from django.core.files.storage import default_storage
 from django.utils import timezone
 
 from extractor import surreal_db
+from extractor.document_record import DocumentRecord, SourceRecord
+from extractor.documents import document_teardown
 from extractor.documents.document_projection import resolve_user_by_id
-from extractor.documents.document_record import DocumentRecord
-from extractor.models import AuditAction, DocumentStatus
+from extractor.models import AuditAction, DocumentStatus, SourceDocument
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import (
     CANCEL_REQUESTED,
     CLOUD_TASK_NAME,
     IN_FLIGHT_STATUSES,
+    PENDING_OP_REEMBED,
     PENDING_OPERATION,
     PROCESS_DOCUMENT_TASK,
     REEMBED_DOCUMENT_TASK,
+    DocumentStatusValue,
+    PendingOperationValue,
     TaskPayload,
 )
 from extractor.utils import AuditEvent, broadcast_status_change, log_audit_event
@@ -58,46 +62,16 @@ logger = logging.getLogger(__name__)
 def _resolve_local_doc_obj(doc_uuid):
 
     if is_offline():
-        from extractor.models import SourceDocument
-
+        if not doc_uuid:
+            return None
         try:
-            import uuid
-
-            try:
-                uuid.UUID(str(doc_uuid))
-                return SourceDocument.objects.get(uuid=doc_uuid)
-            except ValueError:
-                return SourceDocument.objects.get(id=int(doc_uuid or 0))
-        except (ValueError, SourceDocument.DoesNotExist) as lookup_err:
+            return SourceDocument.objects.get(**surreal_db.offline_document_lookup_kwargs(doc_uuid))
+        except (ValueError, TypeError, SourceDocument.DoesNotExist) as lookup_err:
             logger.debug("[Cron] Could not resolve doc_uuid %s: %s", doc_uuid, lookup_err)
     return None
 
 
-def _delete_physical_file(doc_obj, file_rel_path, file_hash):
-    try:
-        if doc_obj:
-            doc_obj.file.delete(save=False)
-        else:
-            path_str = str(file_rel_path or "").strip()
-            if path_str and default_storage.exists(path_str):
-                default_storage.delete(path_str)
-        return True
-    except Exception as exc:
-        logger.warning("[Cron] Failed to delete physical file for hash %s: %s", file_hash, exc)
-        return False
-
-
-def _abort_inflight_expired_doc(doc: DocumentRecord, doc_uuid: str, surreal_db) -> None:
-    if doc.get("status") in IN_FLIGHT_STATUSES:
-        try:
-            from extractor.tasks.cloud_tasks import abort_inflight_document
-
-            abort_inflight_document(doc_uuid, doc, owner_id=doc.get("uploaded_by_id"), db=surreal_db)
-        except Exception as abort_err:
-            logger.debug("[Cron] Could not cancel in-flight expired doc %s: %s", doc_uuid, abort_err)
-
-
-def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict, surreal_db) -> bool:
+def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict[str, int]) -> bool:
     """Purge one expired document and retain its record if storage deletion fails."""
     file_hash = doc.get("file_hash")
     doc_uuid = doc.get("doc_uuid")
@@ -107,31 +81,39 @@ def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict, surreal_
     file_path = file_rel_path or None
 
     total_refs = path_counts.get(file_path, 0) if file_path else 0
-    shared_references = max(0, total_refs - 1)
+    shared_references = document_teardown.shared_references(total_refs)
 
-    _abort_inflight_expired_doc(doc, str(doc_uuid), surreal_db)
+    document_teardown.abort_inflight_for_delete(
+        str(doc_uuid),
+        doc.get("status"),
+        owner_id=doc.get("uploaded_by_id"),
+        document=doc,
+        log_level=logging.DEBUG,
+        log_prefix="[Cron]",
+    )
 
     doc_obj = _resolve_local_doc_obj(doc_uuid)
 
-    if shared_references == 0:
-        logger.info("[Cron] Purging file hash %s from storage.", file_hash)
-        if not _delete_physical_file(doc_obj, file_rel_path, file_hash):
-            return False
-    else:
-        logger.info(
-            "[Cron] Skipping physical delete for hash %s (referenced by %s records).", file_hash, shared_references
-        )
+    if not document_teardown.purge_document_blob(
+        file_rel_path,
+        file_hash=str(file_hash or ""),
+        shared_references=shared_references,
+        file_obj=doc_obj.file if doc_obj is not None else None,
+        storage=default_storage,
+        log_prefix="[Cron]",
+    ):
+        return False
 
     if file_path in path_counts:
         path_counts[file_path] = max(0, path_counts[file_path] - 1)
 
     # Cascade delete SurrealDB chunks for compliance
     try:
-        surreal_db.delete_chunks(doc_uuid)
+        surreal_db.delete_chunks(str(doc_uuid))
     except Exception as exc:
         logger.warning("[Cron] Failed to delete SurrealDB chunks for %s: %s", doc_uuid, exc)
 
-    surreal_db.delete_document(doc_uuid)
+    document_teardown.delete_document_record(str(doc_uuid))
 
     # Write audit log only after the delete succeeds; auditing first would
     # record a DELETE event for a document that survived a failed delete and
@@ -149,31 +131,15 @@ def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict, surreal_
     )
 
     try:
-        from extractor.models import SourceDocument
-
         SourceDocument.objects.filter(uuid=doc_uuid).delete()
     except Exception as sqlite_cleanup_err:
         logger.debug("[Cron] SQLite cleanup for doc_uuid=%s skipped: %s", doc_uuid, sqlite_cleanup_err)
 
     if shared_references != 0 and file_path:
-        _sweep_orphaned_expired_file(file_path, file_rel_path, surreal_db)
+        document_teardown.sweep_orphaned_blob(file_path, file_hash=str(file_hash or ""), log_prefix="[Cron]")
 
-    try:
-        broadcast_status_change(str(doc_uuid), "DELETED", owner_id=doc.get("uploaded_by_id"))
-    except Exception as bcast_err:
-        logger.debug("[Cron] Failed to broadcast status DELETED for %s: %s", doc_uuid, bcast_err)
+    document_teardown.broadcast_document_deleted(str(doc_uuid), owner_id=doc.get("uploaded_by_id"), swallow_errors=True)
     return True
-
-
-def _sweep_orphaned_expired_file(file_path, file_rel_path, surreal_db) -> None:
-    """Re-count path references after the record delete and remove a blob left
-    with zero referrers by a concurrent delete of a same-path document."""
-    try:
-        remaining = surreal_db.count_documents_by_file_path([file_path]).get(file_path, 0)
-        if remaining == 0:
-            _delete_physical_file(None, file_rel_path, file_path)
-    except Exception as exc:
-        logger.warning("[Cron] Post-delete orphan sweep failed for path %s: %s", file_path, exc)
 
 
 def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:
@@ -183,8 +149,6 @@ def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:
     Purges expired SurrealDB RAG cache entries.
     Writes audit entries for each purged document.
     """
-
-    from extractor import surreal_db
 
     logger.info("[Cron] Starting reference-counted expired document cleanup...")
     now = timezone.now()
@@ -199,7 +163,7 @@ def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:
     purged_count = 0
     for doc in expired_docs:
         try:
-            if _cleanup_single_expired_doc(doc, path_counts, surreal_db):
+            if _cleanup_single_expired_doc(doc, path_counts):
                 purged_count += 1
         except Exception as doc_err:
             # One persistently-failing document must not poison the whole
@@ -232,12 +196,12 @@ def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:
         except Exception as exc:
             logger.warning("[Cron] Failed to purge expired %s rows: %s", label, exc)
 
-    _reconcile_source_assets(surreal_db)
+    _reconcile_source_assets()
 
     logger.info("[Cron] Cleanup finished. Deleted %s expired records.", purged_count)
 
 
-def _reconcile_source_assets(surreal_db, limit: int = 200) -> None:
+def _reconcile_source_assets(limit: int = 200) -> None:
     """Tombstone provenance sources whose backing GCS object no longer exists.
 
     raw/ephemeral objects are deleted by the bucket lifecycle rule without any
@@ -246,8 +210,6 @@ def _reconcile_source_assets(surreal_db, limit: int = 200) -> None:
     objects. Bounded per run; tombstoned rows leave the active set so the
     oldest-first scan rotates through the corpus.
     """
-    from django.core.files.storage import default_storage
-
     if is_offline():
         return
 
@@ -260,7 +222,7 @@ def _reconcile_source_assets(surreal_db, limit: int = 200) -> None:
     tombstoned = 0
     for src in sources:
         try:
-            if _tombstone_source_if_missing(src, surreal_db, default_storage):
+            if _tombstone_source_if_missing(src, default_storage):
                 tombstoned += 1
         except Exception as exc:
             logger.warning("[Cron] Failed to reconcile provenance source %s: %s", src.get("source_id"), exc)
@@ -268,7 +230,7 @@ def _reconcile_source_assets(surreal_db, limit: int = 200) -> None:
         logger.info("[Cron] Tombstoned %s provenance sources with missing GCS assets.", tombstoned)
 
 
-def _tombstone_source_if_missing(src: dict, surreal_db, default_storage) -> bool:
+def _tombstone_source_if_missing(src: SourceRecord, default_storage) -> bool:
     """Return True when the source's GCS object is gone and it was tombstoned."""
     gcs_uri = str(src.get("gcs_uri") or "")
     # gs://<bucket>/<key> -> storage key; skip unparsable URIs rather than
@@ -282,7 +244,7 @@ def _tombstone_source_if_missing(src: dict, surreal_db, default_storage) -> bool
     except Exception as exc:
         logger.debug("[Cron] GCS existence check failed for %s: %s", gcs_uri, exc)
         return False
-    return bool(surreal_db.tombstone_source(str(src["source_id"]), str(src.get("owner_id") or "")))
+    return bool(surreal_db.tombstone_source(str(src.get("owner_id") or ""), str(src["source_id"])))
 
 
 def _reap_single_stale_doc(doc: DocumentRecord) -> bool:
@@ -296,14 +258,14 @@ def _reap_single_stale_doc(doc: DocumentRecord) -> bool:
     retry_count = int(doc.get("retry_count") or 0)
     current_status = doc.get("status", "UNKNOWN")
 
-    from extractor.tasks import cloud_tasks
+    import extractor.tasks.cloud_tasks as cloud_tasks
 
     # Documents saved via the editor await re-embedding, not a full pipeline
     # re-run; re-enqueue the matching task type so a lost delivery cannot
     # overwrite user edits with fresh extraction (AUD-318).
     pending_operation = doc.get(PENDING_OPERATION) or ""
-    task_name = REEMBED_DOCUMENT_TASK if pending_operation == "reembed" else PROCESS_DOCUMENT_TASK
-    owes_reembed = pending_operation == "reembed"
+    task_name = REEMBED_DOCUMENT_TASK if pending_operation == PENDING_OP_REEMBED else PROCESS_DOCUMENT_TASK
+    owes_reembed = pending_operation == PENDING_OP_REEMBED
 
     # A PENDING document whose recorded Cloud Task still exists is genuinely
     # queued behind a busy worker, not dead — reaping it would burn retry
@@ -323,21 +285,21 @@ def _reap_single_stale_doc(doc: DocumentRecord) -> bool:
     return _reap_mark_failed(doc, doc_uuid, current_status)
 
 
-def _reap_allowed_statuses(doc: DocumentRecord, current_status: str) -> list[str]:
+def _reap_allowed_statuses(doc: DocumentRecord, current_status: str) -> list[DocumentStatusValue]:
     """Statuses the reaper CAS may transition from for this scanned doc."""
-    allowed = list(IN_FLIGHT_STATUSES)
+    allowed: list[DocumentStatusValue] = list(IN_FLIGHT_STATUSES)
     # COMPLETED docs carrying pending_operation="reembed" are scanned by
     # _fetch_stale_docs precisely because they owe re-embed work; the CAS
     # must be allowed to move them back to PENDING/FAILED like any other
     # stuck document. Marker-less COMPLETED docs are never scanned.
-    if current_status == DocumentStatus.COMPLETED and (doc.get(PENDING_OPERATION) or "") == "reembed":
+    if current_status == DocumentStatus.COMPLETED and (doc.get(PENDING_OPERATION) or "") == PENDING_OP_REEMBED:
         allowed.append(DocumentStatus.COMPLETED)
     return allowed
 
 
 def _reap_auto_retry(doc: DocumentRecord, doc_uuid: str, task_name: str, retry_count: int, current_status: str) -> bool:
     """CAS-claim a stale doc back to PENDING and re-enqueue its task."""
-    from extractor.tasks import cloud_tasks
+    import extractor.tasks.cloud_tasks as cloud_tasks
 
     logger.info(
         "[Reaper] Document %s was stuck in '%s' (attempt %s/3). Auto-re-enqueuing task...",
@@ -351,8 +313,8 @@ def _reap_auto_retry(doc: DocumentRecord, doc_uuid: str, task_name: str, retry_c
     # The status guard alone reads the scan snapshot: a re-embed that completed
     # after the scan clears pending_operation while status stays COMPLETED, so
     # pin the observed marker too or the write would resurrect a finished doc.
-    marker_guard = [doc.get(PENDING_OPERATION) or ""]
-    claimed = surreal_db.update_document_if_status(
+    marker_guard: list[PendingOperationValue] = [doc.get(PENDING_OPERATION) or ""]
+    claimed = surreal_db.update_document_lifecycle_if_status(
         doc_uuid,
         {
             "status": DocumentStatus.PENDING,
@@ -371,7 +333,7 @@ def _reap_auto_retry(doc: DocumentRecord, doc_uuid: str, task_name: str, retry_c
         )
         return False
     try:
-        cloud_tasks.enqueue_document_task(task_name, doc, doc_uuid)
+        cloud_tasks.enqueue_document_task(task_name, offline_doc=doc, surreal_uuid=doc_uuid)
         try:
             broadcast_status_change(str(doc_uuid), DocumentStatus.PENDING, owner_id=doc.get("uploaded_by_id"))
         except Exception as bcast_err:
@@ -382,7 +344,7 @@ def _reap_auto_retry(doc: DocumentRecord, doc_uuid: str, task_name: str, retry_c
         logger.warning("[Reaper] Auto-retry enqueue failed for %s: %s", doc_uuid, enq_err)
         # Only roll back while the document is still the PENDING row we just wrote;
         # an unconditional write could clobber a concurrent worker transition.
-        surreal_db.update_document_if_status(
+        surreal_db.update_document_lifecycle_if_status(
             doc_uuid,
             {"retry_count": retry_count, "status": current_status},
             allowed_statuses=[DocumentStatus.PENDING],
@@ -393,7 +355,7 @@ def _reap_auto_retry(doc: DocumentRecord, doc_uuid: str, task_name: str, retry_c
 
 def _reap_mark_failed(doc: DocumentRecord, doc_uuid: str, current_status: str) -> bool:
     """Mark a stale doc FAILED after max retries and emit audit + broadcast."""
-    failed = surreal_db.update_document_if_status(
+    failed = surreal_db.update_document_lifecycle_if_status(
         doc_uuid,
         {
             "status": DocumentStatus.FAILED,
@@ -468,13 +430,13 @@ def reap_stale_tasks(_payload: TaskPayload | None = None) -> int:
     return reaped_count
 
 
-def _record_memory_distill_spend(model_used: str, response: Any) -> None:
+def record_memory_distill_spend(model_used: str, response: Any) -> None:
     """Persist token spend for the memory-distillation LLM call to the monthly ledger."""
     from extractor.llm.llm_gateway import record_llm_spend, usage_token_counts
 
     usage = getattr(response, "usage_metadata", None)
-    in_tok, out_tok = usage_token_counts(usage)
-    record_llm_spend(str(model_used or ""), in_tok, out_tok, log_tag="[Memory Task]")
+    input_tokens, output_tokens = usage_token_counts(usage)
+    record_llm_spend(str(model_used or ""), input_tokens, output_tokens, log_tag="[Memory Task]")
 
 
 def store_user_memory_task(payload: TaskPayload) -> None:
@@ -487,20 +449,17 @@ def store_user_memory_task(payload: TaskPayload) -> None:
     if not user_id or not raw_text:
         return
 
-    from extractor import surreal_db
-    from extractor.llm.llm_gateway import _resolve_model_name
+    from extractor.llm.llm_gateway import resolve_model_name
     from extractor.llm.llm_stages import (
-        _init_refinement_client,
         execute_generate_content_with_fallback,
+        init_refinement_client,
     )
     from extractor.rag.rag_embeddings import generate_surreal_embeddings
 
     user = resolve_user_by_id(user_id)
     # In production, user_id is the persistent Supabase Auth subject UUID.
     # Preserve it directly as effective_user_id to maintain tenant isolation across nodes.
-    effective_user_id = str(user_id) if user_id else "anonymous"
-    if user is not None:
-        effective_user_id = str(user.id)
+    effective_user_id = str(user.id) if user is not None else str(user_id)
     user_display = getattr(user, "username", str(user_id))
 
     # Wrap the user query in explicit data delimiters so embedded quotes or
@@ -516,14 +475,14 @@ def store_user_memory_task(payload: TaskPayload) -> None:
         "Distilled Preference (or 'NONE'):"
     )
 
-    client = _init_refinement_client()
+    client = init_refinement_client()
     from extractor.llm.llm_gateway import MODEL_GEMINI_FLASH_LITE
 
-    model = _resolve_model_name(MODEL_GEMINI_FLASH_LITE)
+    model = resolve_model_name(MODEL_GEMINI_FLASH_LITE)
 
     try:
         response, model_used = execute_generate_content_with_fallback(client, model, contents=[distill_prompt])
-        _record_memory_distill_spend(model_used, response)
+        record_memory_distill_spend(model_used, response)
         # Cap the distilled statement: raw_text is bounded at 1000 chars but the
         # model response is not, and an unbounded memory_text inflates every
         # future embedding call and RAG context block.

@@ -17,6 +17,8 @@
 
 from __future__ import annotations
 
+from typing import Any, cast
+
 from django import forms
 from django.conf import settings
 from django.contrib.auth.forms import AuthenticationForm
@@ -25,7 +27,7 @@ from django.contrib.auth.forms import AuthenticationForm
 class TurnstileAuthenticationForm(AuthenticationForm):
     """Require the browser challenge before dispatching credentials to Supabase."""
 
-    def clean(self):
+    def clean(self) -> dict[str, Any]:
         if getattr(settings, "CF_TURNSTILE_SITE_KEY", "") and self.request and hasattr(self.request, "POST"):
             token = self.request.POST.get("cf-turnstile-response", "").strip()
             if not token:
@@ -34,7 +36,7 @@ class TurnstileAuthenticationForm(AuthenticationForm):
                     code="captcha_required",
                 )
         try:
-            return super().clean()
+            return cast(dict[str, Any], super().clean())
         except forms.ValidationError as exc:
             # AUD-392: a Supabase 5xx/network failure is an outage, not bad
             # credentials — don't tell the user their password is wrong.

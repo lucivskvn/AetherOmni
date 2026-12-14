@@ -26,17 +26,20 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import socket
+from typing import Any
 from urllib.parse import urlparse
 
 from django.conf import settings
 
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
+from extractor.views.view_logging import VIEWS_LOGGER_NAME
 
-logger = logging.getLogger(__package__)
+logger = logging.getLogger(VIEWS_LOGGER_NAME)
 
 
-def is_budget_exceeded(user) -> bool:
+def is_budget_exceeded(user: Any) -> bool:
     """
     Pre-flight budget gate mirroring the worker-side check in llm_gateway:
     live document spend + monthly spend ledger + deleted-document
@@ -47,59 +50,24 @@ def is_budget_exceeded(user) -> bool:
     if is_staff_or_admin(user):
         return False
     try:
-        from decimal import Decimal
-
         from django.utils import timezone
 
-        from extractor.models import MonthlySpendLog, SystemSettings
+        from extractor import surreal_db
 
-        settings_obj = SystemSettings.get_or_create_settings()
-        # `or` would treat a configured 0 cap as unset; only None defaults.
-        raw_cap = settings_obj.monthly_budget_usd
-        budget_cap = Decimal(str(10.0 if raw_cap is None else raw_cap))
-        # Mirror the worker gate: a configured cap of 0 halts all spend; only a
-        # missing value defaults to the fallback cap.
-        if budget_cap <= 0:
+        # Same shared snapshot the worker gate and dashboard consume: live +
+        # ledger + deleted-reconciliation legs and the cap resolve in one
+        # assembly, so the three surfaces cannot diverge (AUD-394/AUD-402).
+        snapshot = surreal_db.monthly_spend_snapshot(now=timezone.now(), offline=is_offline())
+
+        # Mirror the worker gate: an incomplete spend read must fail closed in
+        # production rather than under-report the monthly total (AUD-402).
+        # Offline dev mode proceeds on partial legs, relying on the ledger.
+        if not is_offline() and not snapshot.complete:
             return True
 
-        now = timezone.now()
-        # Single-read detail: a failed spend leg is reported via the
-        # completeness flag instead of silently contributing zero, which a
-        # later separate ledger probe could not detect (divergent read).
-        monthly_logged, logged_complete = MonthlySpendLog.total_for_month_detail(now.year, now.month)
-
-        # Add live spend from active SurrealDB documents if available, plus
-        # spend of deleted documents (document_spend_reconciliations) so the
-        # pre-check cannot under-report what the worker-side gate enforces.
-        monthly_live = Decimal(0)
-        try:
-            from datetime import UTC, datetime
-
-            from extractor import surreal_db as _sdb
-
-            first_of_month = datetime(now.year, now.month, 1, tzinfo=UTC)
-            # The worker gate sums live spend across ALL documents (global
-            # monthly cap), so the pre-check must use the same unscoped total —
-            # a per-user sum would admit requests the worker will reject.
-            monthly_live = _sdb.get_user_total_spend(None, since=first_of_month)
-            deleted_total = _sdb.deleted_document_spend_total(now.year, now.month)
-            if deleted_total is None:
-                raise RuntimeError("deleted-document spend read failed")
-            monthly_live += Decimal(str(deleted_total))
-            # Mirror the worker gate: an incomplete spend read must fail
-            # closed rather than under-report the monthly total (AUD-402).
-            if not logged_complete:
-                raise RuntimeError("monthly spend log read incomplete")
-        except Exception as err:
-            # Fail closed in production: an unreadable spend source must not
-            # let uploads/quiz generation slip past the budget pre-check.
-            # The worker-side gate remains the authoritative enforcement.
-            if not is_offline():
-                logger.warning("[Budget Check] SurrealDB live-spend read failed; denying request: %s", err)
-                return True
-            logger.debug("[Budget Check] SurrealDB query bypassed, relying on MonthlySpendLog: %s", err)
-
-        return (monthly_live + monthly_logged) >= budget_cap
+        # The snapshot owns the cap<=0 halt and total>=cap verdict shared with
+        # the worker gate (AUD-402).
+        return snapshot.budget_exceeded
     except Exception as exc:
         if is_offline():
             logger.warning("[Budget Check] Offline budget evaluation failed; allowing local-only request: %s", exc)
@@ -108,19 +76,20 @@ def is_budget_exceeded(user) -> bool:
         return True
 
 
-def enforce_distributed_rate_limit(
+def consume_distributed_rate_limit_slot(
+    *,
     surreal_key: str,
     cache_key: str,
     max_requests: int,
     window_seconds: int = 60,
 ) -> bool:
-    """Enforce rate limit via SurrealDB in production, or local cache in debug/offline mode."""
+    """Check the rate limit via SurrealDB in production, or local cache in debug/offline mode."""
     if not getattr(settings, "DEBUG", False) and not is_offline():
         try:
             from extractor import surreal_db
 
             return bool(
-                surreal_db.check_rate_limit_atomic(
+                surreal_db.consume_rate_limit_slot_atomic(
                     surreal_key,
                     max_requests=max_requests,
                     window_seconds=window_seconds,
@@ -148,7 +117,7 @@ def enforce_distributed_rate_limit(
             from extractor import surreal_db
 
             return bool(
-                surreal_db.check_rate_limit_atomic(
+                surreal_db.consume_rate_limit_slot_atomic(
                     surreal_key,
                     max_requests=max_requests,
                     window_seconds=window_seconds,
@@ -159,11 +128,36 @@ def enforce_distributed_rate_limit(
             return False
 
 
+def _coerce_ip_literal(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        return ipaddress.ip_address(text)
+    except ValueError:
+        return None
+
+
+def _literal_ip_address(hostname: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Resolve a hostname to a literal IP, or None when it is not IP-shaped.
+
+    inet_aton normalization catches shorthand forms browsers still resolve —
+    "127.1", "2130706433", "0x7f.1" all mean 127.0.0.1 (AUD-429).
+    """
+    direct = _coerce_ip_literal(hostname.strip("[]"))
+    if direct is not None:
+        return direct
+    try:
+        normalized = socket.inet_ntoa(socket.inet_aton(hostname))
+    except OSError, ValueError:
+        return None
+    return _coerce_ip_literal(normalized)
+
+
 def safe_metadata_source_link(value: object) -> str:
     """Return only absolute HTTPS metadata links safe for a document anchor.
 
     Cleartext http:// and private/internal hosts are rejected: the value is
     rendered as a clickable source link and may originate from LLM output.
+    Literal-IP hosts bypass the name checks, so private/loopback/link-local
+    targets are blocked here; non-IP hostnames already passed the name checks.
     """
     source_link = str(value or "").strip()
     parsed_url = urlparse(source_link)
@@ -172,19 +166,7 @@ def safe_metadata_source_link(value: object) -> str:
     hostname = (parsed_url.hostname or "").lower()
     if hostname in {"localhost", "metadata.google.internal"} or hostname.endswith(".internal"):
         return ""
-    # Literal-IP hosts bypass the name checks: block private/loopback/link-local
-    # targets so LLM-influenced metadata cannot render internal-service links.
-    # inet_aton normalization catches shorthand forms browsers still resolve —
-    # "127.1", "2130706433", "0x7f.1" all mean 127.0.0.1 (AUD-429).
-    import socket
-
-    try:
-        addr = ipaddress.ip_address(hostname.strip("[]"))
-    except ValueError:
-        try:
-            addr = ipaddress.ip_address(socket.inet_ntoa(socket.inet_aton(hostname)))
-        except OSError, ValueError:
-            return source_link
-    if addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_reserved:
+    addr = _literal_ip_address(hostname)
+    if addr is not None and (addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_reserved):
         return ""
     return source_link

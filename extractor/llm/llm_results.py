@@ -22,12 +22,24 @@ key presence and value types are checked at the boundary. The document
 pipeline translates them into the stage-level NamedTuples in
 ``extractor.tasks.stage_results`` (which carry pipeline-only fields like
 ``doc_type``/``page_count`` that providers do not produce).
+
+Layering rule: TypedDicts model provider/JSON-shaped payloads constructed as
+dicts at the transport boundary; NamedTuples model task-layer named results
+consumed by attribute. Provider results stay dict-shaped because they mirror
+the wire payload; the task layer promotes them to attribute access once.
 """
 
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Any, TypedDict
+from typing import Any, NamedTuple, TypedDict
+
+
+class GenerateContentOutcome(NamedTuple):
+    """Result of a ``generate_content`` cascade: provider response plus the model that produced it."""
+
+    response: Any
+    model_used: str
 
 
 class OcrResult(TypedDict):
@@ -58,3 +70,15 @@ class AnchorResult(TypedDict):
     model_used: str
     input_tokens: int
     output_tokens: int
+
+
+class StreamUsageSink(TypedDict, total=False):
+    """Mutable sink threaded through streaming provider calls.
+
+    ``usage`` carries the latest provider-reported usage metadata observed on a
+    stream chunk; ``truncated`` is set when the stream ends before the provider
+    signals completion.
+    """
+
+    usage: Any
+    truncated: bool

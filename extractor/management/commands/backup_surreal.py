@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 
 import httpx
 from django.core.management.base import BaseCommand, CommandError
-from google.cloud import storage  # type: ignore[attr-defined]
+from google.cloud import storage
 
 logger = logging.getLogger(__name__)
 

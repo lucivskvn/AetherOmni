@@ -1,3 +1,20 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
 """
 KORDA Async Worker Tasks
 
@@ -7,38 +24,52 @@ Pipeline: Stage 1 (Gemini Multimodal OCR) → Stage 2 (Editorial Refinement)
 All task functions receive a `payload` dict (as dispatched by cloud_tasks.enqueue).
 The task_handlers.TASK_REGISTRY maps task_name → function.
 
-Orchestration bodies live in ``extractor.tasks.tasks_core``; this package
-re-exports the full surface (including private helpers and injected dependency
-seams) so existing ``extractor.tasks.*`` imports and ``mock.patch`` targets
-keep resolving. New code should patch ``extractor.tasks.tasks_core.*`` for
-names defined there.
+``tasks_entry`` is the package's orchestration hub and public surface: it
+hosts the stage-1 OCR pipeline plus the top-level task entry points, and this
+package re-exports its ``__all__`` so ``extractor.tasks.*`` imports keep
+resolving. Resolution is lazy (PEP 562 ``__getattr__``): importing the
+package stays cheap and safe before Django apps are ready, and each symbol
+or submodule is imported on first access. ``_``-private helpers are
+intentionally NOT re-exported — tests and callers must import them from
+``extractor.tasks.tasks_entry`` (or the owning satellite) directly.
 """
 
 from __future__ import annotations
 
-from extractor.tasks import tasks_core  # noqa: F401
-from extractor.tasks.tasks_core import *  # noqa: F403
-from extractor.tasks.tasks_core import (  # noqa: F401
-    _acquire_stage1_raw_markdown,
-    _as_doc_dict,
-    _budget_gate,
-    _ChunkWriteFailedError,
-    _claim_for_reembedding,
-    _extract_existing_raw,
-    _fail_document,
-    _get_doc_info_stage1,
-    _get_existing_or_cached_markdown,
-    _get_working_path,
-    _get_working_path_offline,
-    _get_working_path_surreal,
-    _handle_reembed_failure,
-    _handle_stage_failure,
-    _prepare_document_for_processing,
-    _read_offline_file_bytes,
-    _recreate_and_embed_chunks,
-    _resolve_offline_source_doc,
-    _run_extraction_stage,
-    _run_pipeline_stages,
-    _save_stage1_offline,
-    _user_facing_stage_error,
+import importlib
+from typing import Any
+
+_SUBMODULES = frozenset(
+    {
+        "cloud_tasks",
+        "stage_results",
+        "task_handlers",
+        "tasks_entry",
+        "tasks_maintenance",
+        "tasks_parsing",
+        "tasks_pipeline",
+    }
 )
+
+
+def __getattr__(name: str) -> Any:
+    if name in _SUBMODULES:
+        # nosemgrep: python.lang.security.audit.non-literal-import.non-literal-import -- name can only be a literal submodule listed in the _SUBMODULES whitelist.
+        value = importlib.import_module(f"{__name__}.{name}")
+    else:
+        tasks_entry = importlib.import_module("extractor.tasks.tasks_entry")
+        if name not in tasks_entry.__all__:
+            raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+        value = getattr(tasks_entry, name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    names = set(globals()) | _SUBMODULES
+    try:
+        tasks_entry = importlib.import_module("extractor.tasks.tasks_entry")
+        names.update(tasks_entry.__all__)
+    except ImportError:
+        pass
+    return sorted(names)

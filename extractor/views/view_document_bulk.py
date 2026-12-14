@@ -15,35 +15,40 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Bulk document restart and purge-all views."""
+
 from __future__ import annotations
 
 import logging
-import uuid
-from typing import Any
+from collections.abc import Collection, Sequence
+from typing import TYPE_CHECKING, Any
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 from django.db.models import Q
-from django.http import HttpRequest
+from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect
-from django.utils import timezone
 from django.views import View
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
+from extractor.document_record import DocumentRecord
+from extractor.documents import document_teardown
+from extractor.documents.document_lifecycle import requeue_document_for_reprocessing
+from extractor.documents.document_projection import DocumentLike, DocumentView
 from extractor.models import AuditAction, DocumentStatus
 from extractor.request_utils import get_client_ip, is_staff_or_admin, is_superuser_only
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import (
-    CANCEL_REQUESTED,
-    IN_FLIGHT_STATUSES,
-    PENDING_OPERATION,
     PROCESS_DOCUMENT_TASK,
     REEMBED_DOCUMENT_TASK,
 )
 from extractor.utils import broadcast_status_change
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
+
+if TYPE_CHECKING:
+    from extractor.models import SourceDocument
 
 
 class DocumentPurgeAllView(LoginRequiredMixin, UserPassesTestMixin, View):
@@ -52,7 +57,7 @@ class DocumentPurgeAllView(LoginRequiredMixin, UserPassesTestMixin, View):
     Deletes all records and physically flushes matching files cleanly.
     """
 
-    def test_func(self):
+    def test_func(self) -> bool:
         return is_superuser_only(getattr(self.request, "user", None))
 
     @staticmethod
@@ -73,18 +78,12 @@ class DocumentPurgeAllView(LoginRequiredMixin, UserPassesTestMixin, View):
     @staticmethod
     def _abort_inflight_docs(raw_docs):
         """Broadcast FAILED to any in-flight workers before wiping SurrealDB."""
-        _IN_FLIGHT = set(IN_FLIGHT_STATUSES)
         for doc in raw_docs:
-            if doc.get("status", "") not in _IN_FLIGHT:
-                continue
-            doc_uuid = doc.get("doc_uuid") or doc.get("id")
-            if not doc_uuid:
-                continue
-            from extractor.tasks.cloud_tasks import abort_inflight_document
+            doc_uuid = view_common.extract_clean_doc_uuid(doc)
+            if doc_uuid:
+                _abort_inflight_processing(doc, doc_uuid, document=doc)
 
-            abort_inflight_document(doc_uuid, doc, owner_id=doc.get("uploaded_by_id"))
-
-    def post(self, request: HttpRequest):
+    def post(self, request: HttpRequest) -> HttpResponse:
         # The RESET confirmation is enforced server-side; the template gate is
         # only a UX affordance and cannot be trusted to protect a global wipe.
         if request.POST.get("confirm") != "RESET":
@@ -149,16 +148,18 @@ class DocumentPurgeAllView(LoginRequiredMixin, UserPassesTestMixin, View):
         return redirect("dashboard")
 
 
-def _enqueue_restarted_document(doc: dict, doc_uuid: str, cloud_tasks: Any, *, reembed_only: bool = False) -> None:
+def _enqueue_restarted_document(
+    doc: DocumentRecord, doc_uuid: str, cloud_tasks: Any, *, reembed_only: bool = False
+) -> None:
 
     task_name = REEMBED_DOCUMENT_TASK if reembed_only else PROCESS_DOCUMENT_TASK
-    cloud_tasks.enqueue_document_task(task_name, doc, doc_uuid)
+    cloud_tasks.enqueue_document_task(task_name, offline_doc=doc, surreal_uuid=doc_uuid)
     broadcast_status_change(doc_uuid, DocumentStatus.PENDING, owner_id=doc.get("uploaded_by_id"))
 
 
-def _restart_single_document(doc, request, cloud_tasks):
+def _restart_single_document(doc: DocumentRecord, request: HttpRequest, cloud_tasks: Any) -> bool:
     doc_uuid = view_common.extract_clean_doc_uuid(doc)
-    if not doc_uuid or not view_common.is_doc_owner_or_staff(doc, request):
+    if not doc_uuid or not view_common.request_is_doc_owner_or_staff(request, doc):
         return False
 
     status = doc.get("status")
@@ -168,40 +169,21 @@ def _restart_single_document(doc, request, cloud_tasks):
     if status not in [DocumentStatus.PENDING, DocumentStatus.FAILED, DocumentStatus.COMPLETED]:
         return False
 
-    # A doc marked pending_operation="reembed" carries unsaved user edits in
-    # refined_markdown; routing it through full re-extraction would silently
-    # destroy them (AUD-355). Keep the marker and re-enqueue only the re-embed.
-    pending_reembed = (doc.get(PENDING_OPERATION) or "") == "reembed"
-
-    # Spend fields are intentionally not reset: cost_usd/tokens record
-    # already-incurred spend and zeroing them would erase it from budget
-    # accounting (AUD-311). The worker accumulates the new run's cost on top.
-    # CAS on the non-active statuses admitted above so a doc that entered
-    # processing between the read and this write is not clobbered (AUD-433).
-    doc_ref = surreal_db.update_document_cas(
-        doc_uuid,
-        {
-            "status": DocumentStatus.PENDING,
-            PENDING_OPERATION: "reembed" if pending_reembed else "",
-            "retry_count": retry_cnt + 1 if status == DocumentStatus.FAILED else retry_cnt,
-            "error_message": "",
-            CANCEL_REQUESTED: False,
-            "updated_at": view_common.format_datetime(timezone.now()),
-        },
-        allowed_statuses=[DocumentStatus.PENDING, DocumentStatus.FAILED, DocumentStatus.COMPLETED],
-        # A save that lands between the read and this write flips the doc to
-        # PENDING with pending_operation="reembed"; matching only on status
-        # would clobber that marker and queue full re-extraction over the
-        # user's edits. Require the marker to be unchanged too.
-        allowed_pending_operations=[doc.get(PENDING_OPERATION) or ""],
-    )
-    if doc_ref is None:
+    # The CAS write, pending-reembed preservation, and retry-count policy
+    # live in document_lifecycle so this path cannot diverge from the single
+    # retry view (AUD-355/AUD-433). Spend fields are not reset (AUD-311);
+    # retry_count resets on a manual restart and increments on FAILED retry.
+    is_restart = status in (DocumentStatus.COMPLETED, DocumentStatus.PENDING)
+    outcome = requeue_document_for_reprocessing(doc_uuid, doc, retry_count=retry_cnt, is_restart=is_restart)
+    if outcome is None:
         return False
 
-    _enqueue_restarted_document(doc, doc_uuid, cloud_tasks, reembed_only=pending_reembed)
+    _enqueue_restarted_document(doc, doc_uuid, cloud_tasks, reembed_only=outcome.reembed_only)
     # Reprocessing may change refined content; drop cached answers derived
     # from the previous pipeline output for this document's owner.
-    view_common.invalidate_doc_rag_caches(str(doc_uuid), doc.get("uploaded_by_id"))
+    view_common.invalidate_doc_rag_caches(
+        str(doc_uuid), doc.get("uploaded_by_id"), shared_corpus=bool(doc.get("is_public"))
+    )
     doc_title = doc.get("title") or doc.get("original_filename") or doc_uuid
     view_common.record_view_audit(
         request,
@@ -211,16 +193,16 @@ def _restart_single_document(doc, request, cloud_tasks):
     return True
 
 
-def _handle_bulk_restart(request, document_ids):
+def _handle_bulk_restart(request: HttpRequest, document_ids: list[str]) -> None:
 
-    from extractor.tasks import cloud_tasks
+    import extractor.tasks.cloud_tasks as cloud_tasks
 
     restarted_count = 0
     failed_count = 0
     if is_offline():
         from extractor.surreal_db import model_to_dict
 
-        docs = [model_to_dict(d) for d in _get_offline_docs_for_delete(request, document_ids)]
+        docs = [model_to_dict(d) for d in _get_offline_docs_for_bulk(request, document_ids)]
     else:
         clean_ids = [view_common.extract_clean_doc_uuid(i) for i in document_ids if i]
         docs = surreal_db.get_documents(clean_ids)
@@ -243,63 +225,62 @@ def _handle_bulk_restart(request, document_ids):
         messages.warning(request, f"{failed_count} documents could not be re-enqueued.")
 
 
-def _cleanup_file_storage(file_rel_path, shared_references: int, default_storage) -> None:
-    if shared_references == 0:
-        try:
-            path_str = str(file_rel_path or "").strip()
-            if path_str and default_storage.exists(path_str):
-                default_storage.delete(path_str)
-        except Exception as e:
-            logger.warning("[Bulk Delete] Failed to physically delete file: %s", e)
-            raise RuntimeError("Stored file could not be deleted. The document was retained; retry deletion.") from e
+def _abort_inflight_processing(
+    doc: DocumentLike, doc_uuid: str | None, *, document: DocumentRecord | None = None
+) -> None:
+    """Cancel queued work and broadcast FAILED for an in-flight document.
+
+    Single abort contract for bulk delete and purge-all: ``doc`` may be an ORM
+    row or mapping and supplies the status gate plus broadcast owner, while
+    ``document`` is an optional record forwarded to ``abort_inflight_document``
+    as the fetch fallback. Abort failures are logged and swallowed — the
+    record is being destroyed either way and late worker writes are fenced on
+    document existence, so one bad abort must not fail a batch or a RESET.
+    """
+    if not doc_uuid:
+        return
+    document_teardown.abort_inflight_for_delete(
+        doc_uuid,
+        view_common.doc_field(doc, "status"),
+        owner_id=view_common.doc_owner_id(doc),
+        document=document,
+        log_prefix="[Bulk Delete]",
+    )
 
 
-def _abort_inflight_processing(doc, doc_uuid) -> None:
-    if getattr(doc, "status", None) in IN_FLIGHT_STATUSES:
-        try:
-            from extractor.tasks.cloud_tasks import abort_inflight_document
-
-            abort_inflight_document(doc_uuid, owner_id=view_common.doc_owner_id(doc), db=surreal_db)
-        except Exception as abort_err:
-            logger.debug("[Bulk Delete] Could not cancel in-flight doc %s: %s", doc_uuid, abort_err)
-
-
-def _delete_db_record(doc, doc_uuid) -> None:
-    surreal_db.delete_document_with_mirror(doc, doc_uuid)
-
-
-def _doc_storage_path(doc) -> str | None:
+def _doc_storage_path(doc: DocumentLike) -> str | None:
     """Normalize a document's stored blob path across ORM/Surreal shapes."""
     path = str(getattr(doc, "file", None) or "").strip()
     return path or None
 
 
-def _sweep_bulk_orphaned_path(file_path, default_storage) -> None:
-    """Re-count path references after the record delete; a concurrent same-path
-    delete may have left the blob with zero referrers. Best-effort: the
-    document record is already gone, so failures are logged, not raised."""
-    try:
-        if surreal_db.count_documents_by_file_path([file_path]).get(file_path, 0) == 0:
-            _cleanup_file_storage(file_path, 0, default_storage)
-    except Exception:
-        logger.warning("[Bulk Delete] Post-delete orphan sweep failed for path %s.", file_path, exc_info=True)
-
-
-def _delete_single_document(doc, path_ref_counts, request, default_storage, skipped_paths):
+def _delete_single_document(
+    doc: DocumentLike,
+    path_ref_counts: dict[str, int],
+    request: HttpRequest,
+    default_storage: Any,
+    skipped_paths: set[str],
+) -> None:
     file_path = _doc_storage_path(doc)
     orig_name = getattr(doc, "original_filename", "Unknown")
     doc_uuid = view_common.extract_clean_doc_uuid(doc)
 
-    total_refs = path_ref_counts.get(file_path, 0)
-    shared_references = max(0, total_refs - 1)
+    total_refs = path_ref_counts.get(file_path, 0) if file_path is not None else 0
+    shared_references = document_teardown.shared_references(total_refs)
 
     _abort_inflight_processing(doc, doc_uuid)
-    _cleanup_file_storage(file_path, shared_references, default_storage)
+    if not document_teardown.purge_document_blob(
+        file_path or "",
+        shared_references=shared_references,
+        storage=default_storage,
+        log_prefix="[Bulk Delete]",
+    ):
+        raise RuntimeError("Stored file could not be deleted. The document was retained; retry deletion.")
 
     if file_path in path_ref_counts:
         path_ref_counts[file_path] = shared_references
 
-    _delete_db_record(doc, doc_uuid)
+    document_teardown.delete_document_record(doc_uuid, doc=doc)
 
     # Physical delete was skipped while siblings still referenced the path;
     # record the candidate so _handle_bulk_delete can re-count once per path
@@ -315,30 +296,17 @@ def _delete_single_document(doc, path_ref_counts, request, default_storage, skip
     )
 
     if doc_uuid:
-        broadcast_status_change(str(doc_uuid), "DELETED", owner_id=view_common.doc_owner_id(doc))
+        document_teardown.broadcast_document_deleted(doc_uuid, owner_id=view_common.doc_owner_id(doc))
 
 
-def _get_offline_docs_for_delete(request, document_ids):
+def _get_offline_docs_for_bulk(request: HttpRequest, document_ids: list[str]) -> list[SourceDocument]:
 
     from extractor.models import SourceDocument
 
-    int_ids = []
-    uuid_strs = []
-    for item in document_ids:
-        try:
-            int_ids.append(int(item))
-            continue
-        except ValueError, TypeError:
-            pass
-        clean_str = view_common.extract_clean_doc_uuid(item)
-        if not clean_str:
-            continue
-        # Invalid UUID strings make the ORM raise ValidationError for the
-        # whole IN clause — one bad selection must not 500 the bulk action.
-        try:
-            uuid_strs.append(str(uuid.UUID(clean_str)))
-        except ValueError, TypeError, AttributeError:
-            continue
+    # Invalid UUID strings make the ORM raise ValidationError for the whole
+    # IN clause — split_document_ids drops them so one bad selection cannot
+    # 500 the bulk action.
+    uuid_strs, int_ids, _unparsed = view_common.split_document_ids(document_ids)
 
     qs = SourceDocument.objects.filter(Q(id__in=int_ids) | Q(uuid__in=uuid_strs))
     if not is_staff_or_admin(request.user):
@@ -346,7 +314,9 @@ def _get_offline_docs_for_delete(request, document_ids):
     return list(qs)
 
 
-def _get_surreal_docs_for_delete(request, document_ids, users_map=None):
+def _get_surreal_docs_for_bulk(
+    request: HttpRequest, document_ids: list[str], users_map: dict[str, Any] | None = None
+) -> list[SourceDocument | DocumentView]:
     clean_ids = [view_common.extract_clean_doc_uuid(i) for i in document_ids if i]
     raw_docs = surreal_db.get_documents(clean_ids)
     if users_map is None:
@@ -354,20 +324,24 @@ def _get_surreal_docs_for_delete(request, document_ids, users_map=None):
         users_map = view_common.build_users_map(user_ids, fallback_user=request.user)
     docs = []
     for raw_doc in raw_docs:
-        if not view_common.is_doc_owner_or_staff(raw_doc, request):
+        if not view_common.request_is_doc_owner_or_staff(request, raw_doc):
             continue
-        docs.append(view_common.wrap_surreal_doc(raw_doc, users_map))
+        wrapped = view_common.wrap_surreal_doc(raw_doc, users_map)
+        if wrapped is not None:
+            docs.append(wrapped)
     return docs
 
 
-def _get_docs_for_delete(request, document_ids, users_map=None):
+def _get_docs_for_bulk(
+    request: HttpRequest, document_ids: list[str], users_map: dict[str, Any] | None = None
+) -> Sequence[SourceDocument | DocumentView]:
 
     if is_offline():
-        return _get_offline_docs_for_delete(request, document_ids)
-    return _get_surreal_docs_for_delete(request, document_ids, users_map=users_map)
+        return _get_offline_docs_for_bulk(request, document_ids)
+    return _get_surreal_docs_for_bulk(request, document_ids, users_map=users_map)
 
 
-def _get_path_ref_counts(file_paths):
+def _get_path_ref_counts(file_paths: Collection[str]) -> dict[str, int]:
 
     path_ref_counts = surreal_db.count_documents_by_file_path(list(file_paths)) if file_paths else {}
     for file_path in file_paths:
@@ -377,12 +351,11 @@ def _get_path_ref_counts(file_paths):
     return path_ref_counts
 
 
-def _handle_bulk_delete(request, document_ids):
+def _handle_bulk_delete(request: HttpRequest, document_ids: list[str]) -> None:
     from django.core.files.storage import default_storage
 
-    docs = _get_docs_for_delete(request, document_ids)
-    file_paths = {_doc_storage_path(doc) for doc in docs}
-    file_paths.discard(None)
+    docs = _get_docs_for_bulk(request, document_ids)
+    file_paths = {path for doc in docs if (path := _doc_storage_path(doc)) is not None}
     path_ref_counts = _get_path_ref_counts(file_paths)
 
     deleted_count = 0
@@ -399,7 +372,7 @@ def _handle_bulk_delete(request, document_ids):
             )
 
     for file_path in skipped_paths:
-        _sweep_bulk_orphaned_path(file_path, default_storage)
+        document_teardown.sweep_orphaned_blob(file_path, storage=default_storage, log_prefix="[Bulk Delete]")
 
     if failed_count:
         messages.warning(request, f"Deleted {deleted_count} documents; {failed_count} could not be removed.")
@@ -414,10 +387,10 @@ class BulkDocumentActionView(LoginRequiredMixin, View):
     Handles bulk operations (Delete or Reprocess/Restart) on selected documents.
     """
 
-    def get(self, request):
+    def get(self, request: HttpRequest) -> HttpResponse:
         return redirect("dashboard")
 
-    def post(self, request: HttpRequest):
+    def post(self, request: HttpRequest) -> HttpResponse:
         action = request.POST.get("action")
         raw_ids = [d.strip() for d in request.POST.getlist("selected_documents") if d.strip()]
         document_ids = list(dict.fromkeys(raw_ids))[:100]
@@ -430,13 +403,17 @@ class BulkDocumentActionView(LoginRequiredMixin, View):
                 messages.error(request, view_common.ERR_BUDGET_EXCEEDED)
                 return redirect("dashboard")
             rl_key = f"bulk_restart:{actor_id}"
-            if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=5, window_seconds=300):
+            if not view_common.consume_distributed_rate_limit_slot(
+                surreal_key=rl_key, cache_key=rl_key, max_requests=5, window_seconds=300
+            ):
                 messages.error(request, view_common.ERR_RATE_LIMIT)
                 return redirect("dashboard")
             _handle_bulk_restart(request, document_ids)
         elif action == "delete":
             rl_key = f"bulk_delete:{actor_id}"
-            if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=5, window_seconds=300):
+            if not view_common.consume_distributed_rate_limit_slot(
+                surreal_key=rl_key, cache_key=rl_key, max_requests=5, window_seconds=300
+            ):
                 messages.error(request, view_common.ERR_RATE_LIMIT)
                 return redirect("dashboard")
             _handle_bulk_delete(request, document_ids)

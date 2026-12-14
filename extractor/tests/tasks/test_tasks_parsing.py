@@ -5,7 +5,8 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
-from extractor.tasks import tasks_parsing as tp
+import extractor.tasks.tasks_parsing as tp
+from extractor.documents import file_markup as fm
 
 
 class CleanValTests(SimpleTestCase):
@@ -45,87 +46,96 @@ class OcrCacheKeyTests(SimpleTestCase):
 
         self.assertEqual(tp.ocr_cache_key("h1", Doc()), "ocr:u-9:h1")
 
-    def test_unowned_bucket(self):
-        self.assertEqual(tp.ocr_cache_key("h1", {}), "ocr:unowned:h1")
-        self.assertEqual(tp.ocr_cache_key("h1", None), "ocr:unowned:h1")
+    def test_public_doc_uses_shared_bucket(self):
+        self.assertEqual(tp.ocr_cache_key("h1", {"is_public": True}), "ocr:public:h1")
+
+    def test_unowned_private_doc_gets_isolated_bucket(self):
+        self.assertEqual(tp.ocr_cache_key("h1", {}), "ocr:unowned:unknown:h1")
+        self.assertEqual(tp.ocr_cache_key("h1", None), "ocr:unowned:unknown:h1")
+        self.assertEqual(tp.ocr_cache_key("h1", {"id": "documents:9"}), "ocr:unowned:documents:9:h1")
 
 
-class SanitiseYamlBlockTests(SimpleTestCase):
+class SanitizeYamlBlockTests(SimpleTestCase):
     def test_plain_scalar_gets_quoted(self):
-        out = tp.sanitise_yaml_block("title: My Book")
+        out = fm.sanitize_yaml_block("title: My Book")
         self.assertEqual(out, 'title: "My Book"')
 
     def test_double_quoted_value_untouched(self):
-        out = tp.sanitise_yaml_block('title: "Already Quoted"')
+        out = fm.sanitize_yaml_block('title: "Already Quoted"')
         self.assertEqual(out, 'title: "Already Quoted"')
 
     def test_single_quoted_value_unwrapped_then_quoted(self):
-        out = tp.sanitise_yaml_block("author: 'Ibn Baz'")
+        out = fm.sanitize_yaml_block("author: 'Ibn Baz'")
         self.assertEqual(out, 'author: "Ibn Baz"')
 
     def test_single_quoted_hash_preserved(self):
         # '#' inside single quotes is literal — must not be stripped.
-        out = tp.sanitise_yaml_block("title: 'Book #1'")
+        out = fm.sanitize_yaml_block("title: 'Book #1'")
         self.assertEqual(out, 'title: "Book #1"')
 
     def test_trailing_comment_stripped_from_plain_scalar(self):
-        out = tp.sanitise_yaml_block("title: Real Title # a comment")
+        out = fm.sanitize_yaml_block("title: Real Title # a comment")
         self.assertEqual(out, 'title: "Real Title"')
 
     def test_embedded_quotes_and_backslashes_escaped(self):
-        out = tp.sanitise_yaml_block('title: Say "hi" \\ path')
+        out = fm.sanitize_yaml_block('title: Say "hi" \\ path')
         self.assertIn('\\"hi\\"', out)
         self.assertIn("\\\\", out)
 
     def test_non_scalar_lines_untouched(self):
         raw = "- list item\n  nested: value\n# comment"
-        out = tp.sanitise_yaml_block(raw)
+        out = fm.sanitize_yaml_block(raw)
         self.assertIn("- list item", out)
         self.assertIn("# comment", out)
 
     def test_multiline_block(self):
         raw = "title: T\nauthor: A\nlanguage: en"
-        lines = tp.sanitise_yaml_block(raw).splitlines()
+        lines = fm.sanitize_yaml_block(raw).splitlines()
         self.assertEqual(len(lines), 3)
         self.assertTrue(all('"' in line for line in lines))
 
 
 class ParseYamlMetadataTests(SimpleTestCase):
     def _defaults(self):
-        return ("DefTitle", "DefAuthor", "en", "PDF")
+        return {
+            "default_title": "DefTitle",
+            "default_author": "DefAuthor",
+            "default_lang": "en",
+            "default_doc_type": "PDF",
+        }
 
     def test_empty_block_returns_defaults(self):
-        parsed = tp.parse_yaml_metadata("", *self._defaults())
+        parsed = tp.parse_yaml_metadata("", **self._defaults())
         self.assertEqual(parsed["title"], "DefTitle")
         self.assertIsNone(parsed["isbn"])
 
     def test_valid_yaml_parsed(self):
-        parsed = tp.parse_yaml_metadata("title: Real Title\nauthor: Someone\n", *self._defaults())
+        parsed = tp.parse_yaml_metadata("title: Real Title\nauthor: Someone\n", **self._defaults())
         self.assertEqual(parsed["title"], "Real Title")
         self.assertEqual(parsed["author"], "Someone")
 
     def test_keys_normalized_lowercase(self):
-        parsed = tp.parse_yaml_metadata("TITLE: Upper Key\n", *self._defaults())
+        parsed = tp.parse_yaml_metadata("TITLE: Upper Key\n", **self._defaults())
         self.assertEqual(parsed["title"], "Upper Key")
 
     def test_sentinel_values_fall_back_to_defaults(self):
-        parsed = tp.parse_yaml_metadata("title: unknown\nauthor: N/A\n", *self._defaults())
+        parsed = tp.parse_yaml_metadata("title: unknown\nauthor: N/A\n", **self._defaults())
         self.assertEqual(parsed["title"], "DefTitle")
         self.assertEqual(parsed["author"], "DefAuthor")
 
     def test_non_dict_yaml_falls_back(self):
-        parsed = tp.parse_yaml_metadata("- just\n- a\n- list\n", *self._defaults())
+        parsed = tp.parse_yaml_metadata("- just\n- a\n- list\n", **self._defaults())
         self.assertEqual(parsed["title"], "DefTitle")
 
-    def test_unparseable_yaml_falls_back_after_sanitise(self):
+    def test_unparseable_yaml_falls_back_after_sanitize(self):
         # Tab-indented block scalar is a YAML scanner error that the
-        # sanitiser cannot repair, so both attempts fail -> defaults.
-        parsed = tp.parse_yaml_metadata("title: ok\n\t- bad indent\n", *self._defaults())
+        # sanitizer cannot repair, so both attempts fail -> defaults.
+        parsed = tp.parse_yaml_metadata("title: ok\n\t- bad indent\n", **self._defaults())
         self.assertEqual(parsed["title"], "DefTitle")
 
     def test_optional_fields_extracted(self):
         raw = "isbn: 978-3-16\nlicense_type: CC-BY\ndoi: 10.1/x\n"
-        parsed = tp.parse_yaml_metadata(raw, *self._defaults())
+        parsed = tp.parse_yaml_metadata(raw, **self._defaults())
         self.assertEqual(parsed["isbn"], "978-3-16")
         self.assertEqual(parsed["license_type"], "CC-BY")
         self.assertEqual(parsed["doi"], "10.1/x")

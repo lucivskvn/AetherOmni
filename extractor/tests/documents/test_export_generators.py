@@ -35,7 +35,6 @@ class ExportGeneratorsTestCase(TestCase):
         manifest = {"documents": []}
         master_content = []
 
-        # Create a mock document
         doc = MagicMock(spec=SourceDocument)
         doc.id = 123
         doc.language = "Arabic"
@@ -67,7 +66,6 @@ class ExportGeneratorsTestCase(TestCase):
                 ctx=ctx,
             )
 
-        # Check path additions and manifest attributes
         self.assertEqual(len(seen_lang_paths), 1)
         self.assertEqual(len(seen_author_paths), 1)
         self.assertEqual(len(manifest["documents"]), 1)
@@ -425,3 +423,172 @@ class ExportGeneratorsTestCase(TestCase):
             self.assertRaises(ValueError),
         ):
             export_generators.generate_curated_sqlite_bundle(["doc"])
+
+
+class ZipExportBundleTestCase(TestCase):
+    """Verifies curation zip bundle generation, Unicode handling, path collisions, and user boundary checks."""
+
+    def test_zip_bundle_unicode_and_collisions(self):
+        import zipfile
+        from io import BytesIO
+
+        from django.contrib.auth.models import User
+
+        from extractor.documents.export_generators import generate_curated_zip_bundle
+
+        user = User.objects.create_user(username="testuser_zip", password="password")
+
+        # Create two documents that share the exact same meta slug (language/author/title)
+        # title has Arabic characters to test allow_unicode=True and empty slug fallback
+        doc1 = SourceDocument.objects.create(
+            original_filename="doc1.pdf",
+            file_hash="hash-1",
+            title="العربية",
+            author="العربية",
+            language="العربية",
+            status="COMPLETED",
+            refined_markdown="Doc 1 Content",
+            uploaded_by=user,
+        )
+        doc2 = SourceDocument.objects.create(
+            original_filename="doc2.pdf",
+            file_hash="hash-2",
+            title="العربية",
+            author="العربية",
+            language="العربية",
+            status="COMPLETED",
+            refined_markdown="Doc 2 Content",
+            uploaded_by=user,
+        )
+
+        # Doc with empty slug symbols
+        doc3 = SourceDocument.objects.create(
+            original_filename="doc3.pdf",
+            file_hash="hash-3",
+            title="!!!",
+            author="!!!",
+            language="!!!",
+            status="COMPLETED",
+            refined_markdown="Doc 3 Content",
+            uploaded_by=user,
+        )
+
+        zip_bytes = generate_curated_zip_bundle([doc1.id, doc2.id, doc3.id], user=user)
+        self.assertTrue(len(zip_bytes) > 0)
+
+        # Inspect Zip structure
+        with zipfile.ZipFile(BytesIO(zip_bytes), "r") as z:
+            namelist = z.namelist()
+            # Verify Unicode preservation
+            # slugify("العربية", allow_unicode=True) -> "العربية"
+            self.assertTrue(any("العربية" in name for name in namelist))
+            # Verify sequential batch indexing (e.g. Doc 2 has 002_ prefix)
+            self.assertTrue(any("002_" in name for name in namelist))
+
+    def test_zip_bundle_user_isolation(self):
+        from django.contrib.auth.models import User
+
+        from extractor.documents.export_generators import generate_curated_zip_bundle
+
+        user1 = User.objects.create_user(username="user1_zip", password="password")
+        user2 = User.objects.create_user(username="user2_zip", password="password")
+
+        doc1 = SourceDocument.objects.create(
+            original_filename="user1.pdf",
+            file_hash="h1",
+            title="User 1 Doc",
+            status="COMPLETED",
+            uploaded_by=user1,
+        )
+        SourceDocument.objects.create(
+            original_filename="user2.pdf",
+            file_hash="h2",
+            title="User 2 Doc",
+            status="COMPLETED",
+            uploaded_by=user2,
+        )
+
+        # Generating bundle as user2 selecting both documents
+        # Should raise ValueError since doc1 is excluded by user boundary, leaving only doc2
+        # Verify isolation: exporting only doc2 succeeds for user2
+        # If user2 tries to export doc1, it should raise ValueError
+        with self.assertRaises(ValueError):
+            generate_curated_zip_bundle([doc1.id], user=user2)
+
+    def test_generate_sft_dataset_pairs_and_jsonl(self):
+        from extractor.documents.export_generators import generate_sft_dataset_pairs, generate_sft_jsonl_bundle
+        from extractor.models import SourceDocument
+
+        doc = SourceDocument.objects.create(
+            original_filename="sft_test.txt",
+            file_hash="sft-hash-12345",
+            title="Tafsir Book",
+            author="Scholar",
+            language="Arabic",
+            refined_markdown="## Page 1\n### Surah Al-Fatiha\nIn the name of God, Most Gracious, Most Merciful.",
+            status="COMPLETED",
+        )
+
+        pairs = generate_sft_dataset_pairs([doc.id], limit=5)
+        self.assertGreaterEqual(len(pairs), 1)
+        first_pair = pairs[0]
+        self.assertIn("prompt", first_pair)
+        self.assertIn("completion", first_pair)
+        self.assertIn("messages", first_pair)
+        self.assertEqual(len(first_pair["messages"]), 3)
+        self.assertEqual(first_pair["metadata"]["title"], "Tafsir Book")
+
+        jsonl_bytes = generate_sft_jsonl_bundle([doc.id])
+        self.assertIsInstance(jsonl_bytes, bytes)
+        self.assertIn(b"Tafsir Book", jsonl_bytes)
+        self.assertIn(b"messages", jsonl_bytes)
+
+
+class SurrealDocsTestCase(TestCase):
+    """Tests SurrealDB document retrieval helper."""
+
+    @patch("extractor.surreal_db.get_documents")
+    def test_get_surreal_docs_filtering(self, mock_get_docs):
+        from django.contrib.auth.models import User
+
+        from extractor.documents.export_generators import _get_surreal_docs
+
+        user = User.objects.create_user(username="surrealdocuser", password="password123")
+        mock_get_docs.return_value = [
+            {"id": "doc1", "title": "Doc 1", "uploaded_by_id": str(user.id), "status": "COMPLETED"},
+            {"id": "doc2", "title": "Doc 2", "uploaded_by_id": "other_user", "status": "COMPLETED"},
+        ]
+
+        docs = _get_surreal_docs(["doc1", "doc2"], user, actor_id=str(user.id))
+        self.assertEqual(len(docs), 1)
+        self.assertEqual(docs[0].title, "Doc 1")
+
+    @patch("extractor.surreal_db.get_documents")
+    def test_get_surreal_docs_staff_bypass(self, mock_get_docs):
+        from django.contrib.auth.models import User
+
+        from extractor.documents.export_generators import _get_surreal_docs
+
+        staff_user = User.objects.create_user(username="staffuser", password="password123", is_staff=True)
+        mock_get_docs.return_value = [
+            {"id": "doc1", "title": "Doc 1", "uploaded_by_id": "user1", "status": "COMPLETED"},
+            {"id": "doc2", "title": "Doc 2", "uploaded_by_id": "user2", "status": "COMPLETED"},
+        ]
+
+        docs = _get_surreal_docs(["doc1", "doc2"], staff_user)
+        self.assertEqual(len(docs), 2)
+
+    @patch("extractor.surreal_db.get_documents")
+    def test_get_surreal_docs_ignores_incomplete(self, mock_get_docs):
+        from django.contrib.auth.models import User
+
+        from extractor.documents.export_generators import _get_surreal_docs
+
+        user = User.objects.create_user(username="normaluser", password="password123")
+        mock_get_docs.return_value = [
+            {"id": "doc1", "title": "Pending Doc", "uploaded_by_id": str(user.id), "status": "PENDING"},
+            {"id": "doc2", "title": "Failed Doc", "uploaded_by_id": str(user.id), "status": "FAILED"},
+        ]
+
+        docs = _get_surreal_docs(["doc1", "doc2"], user, actor_id=str(user.id))
+        self.assertEqual(len(docs), 0)

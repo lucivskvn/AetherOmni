@@ -20,20 +20,26 @@
 Single source of truth for endpoints reachable without a Supabase-bound
 session or while a default-password change is pending. Consumed by
 ``core.middleware`` (session-repair and force-password-change gates) and
-``scripts/check_reliability_contracts.py`` (view-authorization audit).
+``scripts/checks/check_reliability_contracts.py`` (view-authorization audit).
 
 This module must stay import-safe without Django so the standalone
 contract checker can load it directly; keep it free of project imports.
 """
 
+from __future__ import annotations
+
 HEALTHCHECK_PATH = "/healthz"
 
+# Canonical callable name of the Sentry debug view; shared by the public-view
+# registry below, the extractor.views export map, and the view's Sentry tag.
+SENTRY_DEBUG_VIEW_NAME = "sentry_debug_view"
+
 # Path prefixes reachable on every authentication gate: static/media
-# assets and OIDC-authenticated internal task callbacks.
-PUBLIC_PATH_PREFIXES = ("/static/", "/media/", "/internal/tasks/")
+# assets and OIDC-authenticated internal task/event callbacks.
+PUBLIC_PATH_PREFIXES = ("/static/", "/media/", "/internal/tasks/", "/internal/events/")
 
 # Exact paths reachable on every authentication gate.
-PUBLIC_EXACT_PATHS = (HEALTHCHECK_PATH, "/release/")
+PUBLIC_EXACT_PATHS = (HEALTHCHECK_PATH, "/release/", "/favicon.ico")
 
 # URL route names reachable without a Supabase-bound session; the
 # session-repair middleware reverses these into path allowlists.
@@ -60,6 +66,7 @@ PASSWORD_CHANGE_EXEMPT_URL_NAMES = (
 # routable views.
 PUBLIC_VIEW_NAMES = frozenset(
     {
+        "KordaLoginView",
         "SupabaseSessionExchangeView",
         "favicon_view",
         "healthz_view",
@@ -67,6 +74,13 @@ PUBLIC_VIEW_NAMES = frozenset(
         "register_view",
         "forgot_password_view",
         "reset_password_confirm_view",
-        "sentry_debug_view",
+    }
+)
+
+# Views exempt from the auth decorator because they enforce their own
+# access gate (superuser/DEBUG checks) rather than being publicly reachable.
+SELF_GATED_VIEW_NAMES = frozenset(
+    {
+        SENTRY_DEBUG_VIEW_NAME,
     }
 )

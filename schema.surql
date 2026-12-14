@@ -1,12 +1,16 @@
 -- ============================================================
 -- KORDA — SurrealDB Schema (v3.x compatible)
--- Applied automatically at container startup by scripts/init_surreal.py
+-- Applied automatically at container startup by scripts/ops/init_surreal.py
 -- through the /sql endpoint. For a manual bootstrap, POST this file to
 -- <rest-origin>/sql with surreal-ns/surreal-db headers — do NOT use
 -- `surreal import`: SurrealDB v3 requires a leading `OPTION IMPORT;`
 -- directive for /import, and import semantics skip the field DEFAULT
 -- clauses and DEFINE EVENT side effects this schema relies on.
 -- See docs/gcp_deployment_guide.md for the exact curl invocation.
+--
+-- Layout: this root file is the bootstrapped schema applied automatically at
+-- startup. db/queries.surql and db/seed.surql are manual reference/dev assets
+-- applied on demand via /sql — they are intentionally NOT part of boot.
 -- ============================================================
 
 -- Shared BM25 analyzer for all full-text indexes (chunks, anchor,
@@ -19,6 +23,10 @@ DEFINE TABLE IF NOT EXISTS documents SCHEMAFULL;
 
 DEFINE FIELD IF NOT EXISTS doc_uuid          ON documents TYPE string;
 DEFINE FIELD IF NOT EXISTS uploaded_by_id    ON documents TYPE option<string>;
+-- is_public is the explicit shared-corpus marker: authenticated users may
+-- read public documents regardless of owner. Ownerless alone does NOT imply
+-- shared visibility (tenant_scope.py owns the rule).
+DEFINE FIELD IF NOT EXISTS is_public         ON documents TYPE bool DEFAULT false;
 DEFINE FIELD IF NOT EXISTS file              ON documents TYPE string;
 DEFINE FIELD IF NOT EXISTS original_filename ON documents TYPE string;
 DEFINE FIELD IF NOT EXISTS file_hash         ON documents TYPE string;
@@ -61,6 +69,13 @@ DEFINE INDEX IF NOT EXISTS idx_documents_created ON documents FIELDS created_at;
 -- the storage path; without this every refcount is a full table scan.
 DEFINE INDEX IF NOT EXISTS idx_documents_file ON documents FIELDS file;
 DEFINE INDEX IF NOT EXISTS idx_documents_expires ON documents FIELDS expires_at;
+
+-- One-time tenancy backfill: rows that predate is_public and have no owner
+-- were implicitly shared under the old own+unowned rule, so mark them public
+-- explicitly. The is_public = NONE guard makes this idempotent — it never
+-- touches rows already written (explicit true OR false), so re-running on
+-- every init cannot re-publish a document an admin later marks private.
+UPDATE documents SET is_public = true WHERE uploaded_by_id = NONE AND is_public = NONE;
 
 -- ── 2. chunks ─────────────────────────────────────────────────
 -- Vector store for all document text chunks.

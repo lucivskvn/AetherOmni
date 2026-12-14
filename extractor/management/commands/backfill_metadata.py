@@ -15,6 +15,11 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Management command: backfill missing document metadata fields."""
+
+from __future__ import annotations
+
+import datetime
 import logging
 from typing import Any
 
@@ -34,7 +39,6 @@ class Command(BaseCommand):
     help = "Re-queues completed documents that are missing publisher or doi metadata to force LLM backfill extraction."
 
     def handle(self, *args: Any, **options: Any) -> None:
-        import datetime
 
         if not is_offline():
             raise CommandError(
@@ -65,7 +69,6 @@ class Command(BaseCommand):
         docs.update(status=DocumentStatus.PENDING, error_message="", updated_at=timezone.now())
 
         for doc in doc_list:
-            # Send to background worker queue with canonical task name and payload
             enqueue(PROCESS_DOCUMENT_TASK, payload={"document_uuid": str(doc.uuid)})
             self.stdout.write(f"Re-queued document: {doc.uuid} ({doc.title})")
 

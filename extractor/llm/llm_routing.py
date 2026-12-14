@@ -22,6 +22,9 @@ regional model selection, and the auto/OpenRouter/Gemini routing decision
 that ``llm_gateway.generate_*`` applies before dispatching to
 ``llm_transport``. ``llm_gateway`` re-exports this surface; patch targets
 for names defined here should use ``extractor.llm.llm_routing.*``.
+
+Error contract: degrade-don't-raise — resolution failures fall back to
+``"auto"``/default routing rather than surfacing exceptions to callers.
 """
 
 from __future__ import annotations
@@ -80,7 +83,7 @@ def get_cheapest_regional_gemini_model(region: str | None = None, is_vision: boo
     # Prioritized candidate models ordered by cost efficiency (cheapest first)
     if is_vision:
         candidates = [
-            MODEL_GEMINI_FLASH,  # $0.075/1M - state of the art multimodal
+            MODEL_GEMINI_FLASH,  # $0.075/1M
             MODEL_GEMINI_FLASH_LITE,  # $0.038/1M
             "gemini-2.0-flash",
             "gemini-1.5-flash",
@@ -116,7 +119,12 @@ def get_cheapest_regional_gemini_model(region: str | None = None, is_vision: boo
     return selected_model
 
 
-def _resolve_model_name(model_name: str | None) -> str:
+def resolve_model_name(model_name: str | None) -> str:
+    """Resolve the effective model name: settings fallback, prefix strip, stale-model guard.
+
+    Empty input falls back to ``SystemSettings.selected_model`` then ``"auto"``;
+    ``google:`` prefixes are stripped and stale persisted names are remapped.
+    """
     from extractor.models import SystemSettings
 
     if not model_name:
@@ -129,7 +137,6 @@ def _resolve_model_name(model_name: str | None) -> str:
     else:
         model_name = str(model_name)
 
-    # Strip the google/ prefix for direct Vertex calls
     if model_name.startswith(PREFIX_GOOGLE):
         model_name = model_name.replace(PREFIX_GOOGLE, "")
 
@@ -147,7 +154,7 @@ def _resolve_model_name(model_name: str | None) -> str:
     return model_name
 
 
-def _determine_api_routing(model_name: str, is_vision: bool, openrouter_api_key: str) -> tuple[str, bool]:
+def determine_api_routing(model_name: str, is_vision: bool, openrouter_api_key: str) -> tuple[str, bool]:
     final_model = model_name
     use_openrouter = False
 
@@ -163,7 +170,6 @@ def _determine_api_routing(model_name: str, is_vision: bool, openrouter_api_key:
                 # Dynamically query and select the cheapest Gemini model in the current region
                 final_model = get_cheapest_regional_gemini_model(is_vision=False)
     else:
-        # Check if the requested model is an OpenRouter model (has '/' but is not google/)
         if "/" in model_name and not model_name.startswith(PREFIX_GOOGLE):
             use_openrouter = True
 

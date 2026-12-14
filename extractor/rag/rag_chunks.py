@@ -18,8 +18,7 @@
 """Chunk lifecycle guard for RAG retrieval.
 
 Owns on-demand chunk regeneration for COMPLETED documents whose chunks are
-missing at query time. Split out of ``rag.py``; the query/retrieval path
-stays there.
+missing at query time. The query/retrieval path lives in ``core.py``.
 """
 
 from __future__ import annotations
@@ -28,7 +27,8 @@ import logging
 import uuid
 from typing import Any
 
-from extractor.task_state import PENDING_OPERATION, REEMBED_DOCUMENT_TASK
+from extractor.document_record import DocumentRecord
+from extractor.task_state import PENDING_OP_REEMBED, PENDING_OPERATION, REEMBED_DOCUMENT_TASK
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +37,7 @@ def _regen_marker_key(doc_uuid_str: str) -> str:
     return f"regen_enqueued:{doc_uuid_str}"
 
 
-def _regenerate_chunks_for_doc(doc: dict, doc_uuid_str: str, surreal_db) -> None:
+def _regenerate_chunks_for_doc(doc: DocumentRecord, doc_uuid_str: str, surreal_db: Any) -> None:
     """Queue chunk+embedding regeneration for a COMPLETED document missing chunks.
 
     Regeneration runs through the re-embed task (Cloud Task in production,
@@ -48,24 +48,24 @@ def _regenerate_chunks_for_doc(doc: dict, doc_uuid_str: str, surreal_db) -> None
     from extractor.models import DocumentStatus
 
     if doc.get("status") != DocumentStatus.COMPLETED or not (doc.get("refined_markdown") or "").strip():
-        logger.warning(f"[Surreal Sync] Document {doc_uuid_str} is status {doc.get('status')}, skipping sync.")
+        logger.warning("[Surreal Sync] Document %s is status %s, skipping sync.", doc_uuid_str, doc.get("status"))
         return
-    if doc.get(PENDING_OPERATION) == "reembed":
+    if doc.get(PENDING_OPERATION) == PENDING_OP_REEMBED:
         return  # A re-embed is already queued or in flight for this document.
     try:
         if surreal_db.kv_cache_get(_regen_marker_key(doc_uuid_str)):
             return  # Recently enqueued; avoid a task per concurrent query.
     except Exception as exc:
         logger.debug("[Surreal Sync] Regen marker lookup failed for %s: %s", doc_uuid_str, exc)
-    logger.info(f"[Surreal Sync] JSON missing for COMPLETED document {doc_uuid_str}. Enqueueing re-embed...")
+    logger.info("[Surreal Sync] JSON missing for COMPLETED document %s. Enqueueing re-embed...", doc_uuid_str)
     try:
-        from extractor.tasks import cloud_tasks
+        import extractor.tasks.cloud_tasks as cloud_tasks
 
         # Mark the doc as awaiting re-embed BEFORE dispatch so a dead run is
         # reaped as reembed (never full pipeline, which would destroy edits).
         # CAS on COMPLETED: if the doc changed state, skip the enqueue.
         marked = surreal_db.update_document_cas(
-            doc_uuid_str, {PENDING_OPERATION: "reembed"}, allowed_statuses=[DocumentStatus.COMPLETED]
+            doc_uuid_str, {PENDING_OPERATION: PENDING_OP_REEMBED}, allowed_statuses=[DocumentStatus.COMPLETED]
         )
         if marked is None:
             return
@@ -87,10 +87,10 @@ def _regenerate_chunks_for_doc(doc: dict, doc_uuid_str: str, surreal_db) -> None
         except Exception as exc:
             logger.debug("[Surreal Sync] Regen marker set failed for %s: %s", doc_uuid_str, exc)
     except Exception as exc:
-        logger.warning(f"[Surreal Sync] Failed to enqueue chunk regeneration for {doc_uuid_str}: {exc}")
+        logger.warning("[Surreal Sync] Failed to enqueue chunk regeneration for %s: %s", doc_uuid_str, exc)
 
 
-def _normalise_doc_uuid_list(doc_uuids: Any) -> list[str]:
+def _normalize_doc_uuid_list(doc_uuids: Any) -> list[str]:
     """Convert any UUID input (single value, iterable, or None) to a non-empty list of strings."""
     if doc_uuids is None:
         return []
@@ -126,7 +126,7 @@ def ensure_document_chunks_loaded(doc_uuids: Any) -> None:
     """
     from extractor import surreal_db
 
-    doc_uuid_strs = _normalise_doc_uuid_list(doc_uuids)
+    doc_uuid_strs = _normalize_doc_uuid_list(doc_uuids)
     if not doc_uuid_strs:
         return
 

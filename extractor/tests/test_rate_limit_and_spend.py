@@ -4,8 +4,8 @@ from unittest.mock import MagicMock, patch
 
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
-from extractor import surreal_db, views
-from extractor.views import view_exports
+from extractor.surreal import surreal_documents
+from extractor.views import view_common, view_exports, view_rag
 
 
 class DistributedRateLimitAndSpendTestCase(SimpleTestCase):
@@ -17,10 +17,9 @@ class DistributedRateLimitAndSpendTestCase(SimpleTestCase):
         request = self.factory.post("/rag-search/")
         request.user = MagicMock(id=42, is_authenticated=True, email="u@example.com")
         request.session = {}
-        view = views.DocumentRAGSearchView()
 
-        with patch("extractor.surreal_db.check_rate_limit_atomic", return_value=False) as mock_rl:
-            resp = view._check_rag_limits(request)
+        with patch("extractor.surreal_db.consume_rate_limit_slot_atomic", return_value=False) as mock_rl:
+            resp = view_rag._enforce_rag_query_limits(request, view_common.get_request_actor_id(request), "rag")
         mock_rl.assert_called_once()
         self.assertIsNotNone(resp)
         self.assertEqual(resp.status_code, 429)
@@ -31,8 +30,8 @@ class DistributedRateLimitAndSpendTestCase(SimpleTestCase):
         request.user = MagicMock(id=42, is_authenticated=True, email="u@example.com")
         request.session = {}
 
-        with patch("extractor.surreal_db.check_rate_limit_pair_atomic", side_effect=RuntimeError("db down")):
-            allowed = view_exports._reserve_export_rate_limit(request)
+        with patch("extractor.surreal_db.consume_rate_limit_slot_pair_atomic", side_effect=RuntimeError("db down")):
+            allowed = view_exports._consume_export_rate_limit(request)
         self.assertFalse(allowed)
 
     @override_settings(DEBUG=False, SURREALDB_OFFLINE=False)
@@ -41,19 +40,20 @@ class DistributedRateLimitAndSpendTestCase(SimpleTestCase):
         request.user = MagicMock(id=43, is_authenticated=True, email="v@example.com")
         request.session = {}
 
-        with patch("extractor.surreal_db.check_rate_limit_pair_atomic", return_value=True) as mock_rl:
-            allowed = view_exports._reserve_export_rate_limit(request)
+        with patch("extractor.surreal_db.consume_rate_limit_slot_pair_atomic", return_value=True) as mock_rl:
+            allowed = view_exports._consume_export_rate_limit(request)
         self.assertTrue(allowed)
         mock_rl.assert_called_once()
-        args = mock_rl.call_args.args
-        self.assertEqual(len(args), 4)
-        self.assertTrue(all("export:export_ratelimit_" in key for key in (args[0], args[2])))
+        kwargs = mock_rl.call_args.kwargs
+        self.assertEqual(kwargs["max_requests1"], 1)
+        self.assertEqual(kwargs["max_requests2"], 1)
+        self.assertTrue(all("export:export_ratelimit_" in key for key in (kwargs["key1"], kwargs["key2"])))
 
     @override_settings(SURREALDB_OFFLINE=False)
     def test_get_user_total_spend_uses_aggregate_query(self):
         since = datetime(2026, 11, 1, tzinfo=UTC)
         with patch("extractor.surreal_db.run", return_value=[{"total": 4.25}]) as mock_run:
-            total = surreal_db.get_user_total_spend("user-123", since=since)
+            total = surreal_documents.get_user_total_spend(user_id="user-123", since=since)
 
         self.assertEqual(total, Decimal("4.25"))
         sql_sent = mock_run.call_args[0][0]

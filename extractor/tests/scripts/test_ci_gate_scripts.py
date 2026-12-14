@@ -1,4 +1,4 @@
-"""Tests for scripts/check_security_boundaries.py and scripts/check_code_quality.py.
+"""Tests for scripts/checks/check_security_boundaries.py and scripts/checks/check_code_quality.py.
 
 Both are fail-closed CI gates; these tests verify they pass on the real tree,
 report violations, and that the underlying check helpers behave correctly.
@@ -12,7 +12,7 @@ from unittest.mock import patch
 import yaml
 from django.test import SimpleTestCase
 
-from scripts import check_code_quality, check_security_boundaries
+from scripts.checks import check_code_quality, check_security_boundaries
 
 
 class SecurityBoundariesTestCase(SimpleTestCase):

@@ -15,6 +15,8 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Quiz studio views: crystal-grounded generation and markdown export."""
+
 from __future__ import annotations
 
 import logging
@@ -28,7 +30,8 @@ from django.views.generic import TemplateView as _TemplateView
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
-from extractor.documents.document_record import CrystalRecord
+from extractor.document_record import CrystalRecord
+from extractor.provenance_state import CRYSTAL_STATUS_VERIFIED
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
@@ -42,7 +45,7 @@ def _apply_markdown_download_headers(resp: HttpResponse, filename: str) -> HttpR
     return resp
 
 
-def _load_quiz_crystals(actor_id: str, body: dict) -> list[CrystalRecord]:
+def _load_quiz_crystals(actor_id: str, body: dict[str, Any]) -> list[CrystalRecord]:
     """Return verified, anchor-grounded crystals for quiz generation.
 
     Client-supplied ad-hoc crystals are intentionally not accepted: quiz items
@@ -62,7 +65,7 @@ def _load_quiz_crystals(actor_id: str, body: dict) -> list[CrystalRecord]:
     return crystals[:20]
 
 
-def _no_verified_crystals_response(body: dict) -> JsonResponse:
+def _no_verified_crystals_response(body: dict[str, Any]) -> JsonResponse:
     raw_cids = body.get("crystal_ids")
     if isinstance(raw_cids, list) and raw_cids:
         return JsonResponse({"error": "No matching verified crystals selected."}, status=400)
@@ -72,12 +75,14 @@ def _no_verified_crystals_response(body: dict) -> JsonResponse:
 class StrictLibrarianAPIView(LoginRequiredMixin, View):
     """Zero-LLM Strict Librarian Mode returning verbatim anchors + deterministic coordinates."""
 
-    def post(self, request: HttpRequest):
-        from extractor.rag import core as rag
+    def post(self, request: HttpRequest) -> JsonResponse:
+        from extractor.rag import strict_librarian
 
         body, err = view_common.parse_json_dict_body(request)
-        if err is not None or body is None:
+        if err is not None:
             return err
+        if body is None:
+            return JsonResponse({"error": view_common.ERR_INVALID_JSON_PAYLOAD}, status=400)
 
         query = str(body.get("query") or "").strip()[:1000]
         if not query:
@@ -90,11 +95,15 @@ class StrictLibrarianAPIView(LoginRequiredMixin, View):
 
         actor_id = view_common.get_request_actor_id(request)
         rl_key = f"librarian:{actor_id}"
-        if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=30, window_seconds=60):
+        if not view_common.consume_distributed_rate_limit_slot(
+            surreal_key=rl_key, cache_key=rl_key, max_requests=30, window_seconds=60
+        ):
             return JsonResponse({"error": view_common.ERR_RATE_LIMIT}, status=429)
 
         try:
-            return JsonResponse(rag.strict_librarian_search(query, owner_id=actor_id, limit=limit, doc_slug=doc_slug))
+            return JsonResponse(
+                strict_librarian.strict_librarian_search(query, owner_id=actor_id, limit=limit, doc_slug=doc_slug)
+            )
         except Exception as exc:
             logger.exception("[StrictLibrarian] Search failed for actor=%s: %s", actor_id, exc)
             return JsonResponse({"error": view_common.ERR_SERVICE_UNAVAILABLE}, status=503)
@@ -105,10 +114,10 @@ class QuizStudioView(LoginRequiredMixin, _TemplateView):
 
     template_name = "extractor/quiz_runner.html"
 
-    def get_context_data(self, **kwargs: Any):
+    def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
         from extractor.documents import quiz_studio
 
-        ctx = super().get_context_data(**kwargs)
+        ctx: dict[str, Any] = super().get_context_data(**kwargs)
         actor_id = view_common.get_request_actor_id(self.request)
         try:
             items = surreal_db.list_exam_items(actor_id, due_only=True, limit=30)
@@ -126,20 +135,24 @@ class QuizStudioView(LoginRequiredMixin, _TemplateView):
 class QuizGenerateAPIView(LoginRequiredMixin, View):
     """Generate and persist Quiz Studio items grounded in verified crystals."""
 
-    def post(self, request: HttpRequest):
+    def post(self, request: HttpRequest) -> JsonResponse:
         from google.genai.errors import APIError
 
         from extractor.documents import quiz_studio
 
         body, err = view_common.parse_json_dict_body(request)
-        if err is not None or body is None:
+        if err is not None:
             return err
+        if body is None:
+            return JsonResponse({"error": view_common.ERR_INVALID_JSON_PAYLOAD}, status=400)
 
         actor_id = view_common.get_request_actor_id(request)
         if view_common.is_budget_exceeded(request.user):
             return JsonResponse({"error": view_common.ERR_BUDGET_EXCEEDED}, status=402)
         rl_key = f"quiz_gen:{actor_id}"
-        if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=10, window_seconds=60):
+        if not view_common.consume_distributed_rate_limit_slot(
+            surreal_key=rl_key, cache_key=rl_key, max_requests=10, window_seconds=60
+        ):
             return JsonResponse({"error": view_common.ERR_RATE_LIMIT}, status=429)
 
         count = view_common.parse_positive_int(body.get("count"), default=5, min_val=1, max_val=30)
@@ -181,18 +194,22 @@ class QuizGenerateAPIView(LoginRequiredMixin, View):
 class QuizSubmitAPIView(LoginRequiredMixin, View):
     """Grade Mock Exam submission at zero LLM cost and return Cited Review + Tombstone cards."""
 
-    def post(self, request: HttpRequest):
+    def post(self, request: HttpRequest) -> JsonResponse:
         from extractor.documents import quiz_studio
 
         body, err = view_common.parse_json_dict_body(request)
-        if err is not None or body is None:
+        if err is not None:
             return err
+        if body is None:
+            return JsonResponse({"error": view_common.ERR_INVALID_JSON_PAYLOAD}, status=400)
         if not isinstance(body.get("answers"), dict):
             return JsonResponse({"error": "Invalid answers payload."}, status=400)
 
         actor_id = view_common.get_request_actor_id(request)
         rl_key = f"quiz_submit:{actor_id}"
-        if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=30, window_seconds=60):
+        if not view_common.consume_distributed_rate_limit_slot(
+            surreal_key=rl_key, cache_key=rl_key, max_requests=30, window_seconds=60
+        ):
             return JsonResponse({"error": view_common.ERR_RATE_LIMIT}, status=429)
 
         session_id = str(body.get("session_id") or "").strip()[:64] or uuid.uuid4().hex[:16]
@@ -232,15 +249,19 @@ class QuizSubmitAPIView(LoginRequiredMixin, View):
 class QuizRateAPIView(LoginRequiredMixin, View):
     """Update FSRS self-rating (1=Again..4=Easy) for a graded exam item."""
 
-    def post(self, request: HttpRequest):
+    def post(self, request: HttpRequest) -> JsonResponse:
 
         body, err = view_common.parse_json_dict_body(request)
-        if err is not None or body is None:
+        if err is not None:
             return err
+        if body is None:
+            return JsonResponse({"error": view_common.ERR_INVALID_JSON_PAYLOAD}, status=400)
 
         actor_id = view_common.get_request_actor_id(request)
         rl_key = f"quiz_rate:{actor_id}"
-        if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=60, window_seconds=60):
+        if not view_common.consume_distributed_rate_limit_slot(
+            surreal_key=rl_key, cache_key=rl_key, max_requests=60, window_seconds=60
+        ):
             return JsonResponse({"error": view_common.ERR_RATE_LIMIT}, status=429)
 
         session_id = str(body.get("session_id") or "").strip()[:64]
@@ -282,12 +303,14 @@ class QuizRateAPIView(LoginRequiredMixin, View):
 class QuizExportMarkdownView(LoginRequiredMixin, View):
     """Export persistent exam items as a Markdown Exam Pack with toggleable Answer Key."""
 
-    def get(self, request: HttpRequest):
+    def get(self, request: HttpRequest) -> HttpResponse:
         from extractor.documents import quiz_studio
 
         actor_id = view_common.get_request_actor_id(request)
         rl_key = f"quiz_export:{actor_id}"
-        if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=20, window_seconds=60):
+        if not view_common.consume_distributed_rate_limit_slot(
+            surreal_key=rl_key, cache_key=rl_key, max_requests=20, window_seconds=60
+        ):
             return JsonResponse({"error": view_common.ERR_RATE_LIMIT}, status=429)
 
         include_answers = request.GET.get("answers", "1") != "0"
@@ -301,7 +324,7 @@ class QuizExportMarkdownView(LoginRequiredMixin, View):
         return _apply_markdown_download_headers(resp, "korda_exam_pack.md")
 
 
-def _parse_crystal_synth_payload(body: dict) -> tuple[dict | None, JsonResponse | None]:
+def _parse_crystal_synth_payload(body: dict[str, Any]) -> tuple[dict[str, Any] | None, JsonResponse | None]:
     title = str(body.get("title") or "").strip()[:200]
     summary = str(body.get("summary") or "").strip()[:5000]
     doc_slug = str(body.get("doc_slug") or "general").strip()[:120] or "general"
@@ -325,19 +348,25 @@ def _parse_crystal_synth_payload(body: dict) -> tuple[dict | None, JsonResponse 
 class CrystalSynthesizeAPIView(LoginRequiredMixin, View):
     """Synthesize and persist a verified Crystal grounded in existing Anchors."""
 
-    def post(self, request: HttpRequest):
+    def post(self, request: HttpRequest) -> JsonResponse:
         body, err = view_common.parse_json_dict_body(request)
-        if err is not None or body is None:
+        if err is not None:
             return err
+        if body is None:
+            return JsonResponse({"error": view_common.ERR_INVALID_JSON_PAYLOAD}, status=400)
 
         actor_id = view_common.get_request_actor_id(request)
         rl_key = f"crystal_synth:{actor_id}"
-        if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=20, window_seconds=60):
+        if not view_common.consume_distributed_rate_limit_slot(
+            surreal_key=rl_key, cache_key=rl_key, max_requests=20, window_seconds=60
+        ):
             return JsonResponse({"error": view_common.ERR_RATE_LIMIT}, status=429)
 
         parsed, parse_err = _parse_crystal_synth_payload(body)
-        if parse_err is not None or parsed is None:
+        if parse_err is not None:
             return parse_err
+        if parsed is None:
+            return JsonResponse({"error": view_common.ERR_INVALID_JSON_PAYLOAD}, status=400)
 
         try:
             crystal = surreal_db.create_crystal_with_provenance(
@@ -348,7 +377,7 @@ class CrystalSynthesizeAPIView(LoginRequiredMixin, View):
                     title=parsed["title"],
                     summary=parsed["summary"],
                     anchor_ids=parsed["anchor_ids"],
-                    status="verified",
+                    status=CRYSTAL_STATUS_VERIFIED,
                     tags=parsed["tags"],
                 )
             )
@@ -378,12 +407,14 @@ def _serve_markdown_download(request, bundles: list[str]) -> HttpResponse:
 class MarkdownCompileAPIView(LoginRequiredMixin, View):
     """Compile verified crystals & verbatim anchors into NotebookLM-optimized Markdown bundles."""
 
-    def get(self, request: HttpRequest):
-        from extractor.documents import compiler
+    def get(self, request: HttpRequest) -> HttpResponse:
+        from extractor.documents import markdown_compiler
 
         actor_id = view_common.get_request_actor_id(request)
         rl_key = f"compile_md:{actor_id}"
-        if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=20, window_seconds=60):
+        if not view_common.consume_distributed_rate_limit_slot(
+            surreal_key=rl_key, cache_key=rl_key, max_requests=20, window_seconds=60
+        ):
             return JsonResponse({"error": view_common.ERR_RATE_LIMIT}, status=429)
 
         doc_slug = (request.GET.get("doc_slug") or "").strip()[:120] or None
@@ -392,7 +423,7 @@ class MarkdownCompileAPIView(LoginRequiredMixin, View):
         except Exception as exc:
             logger.exception("[MarkdownCompile] Failed for actor=%s: %s", actor_id, exc)
             return JsonResponse({"error": view_common.ERR_SERVICE_UNAVAILABLE}, status=503)
-        bundles = compiler.compile_markdown_bundles(crystals)
+        bundles = markdown_compiler.compile_markdown_bundles(crystals)
         if request.GET.get("download") == "1":
             return _serve_markdown_download(request, bundles)
         # Return bundle metadata only — each bundle can be ~3MB and the client

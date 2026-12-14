@@ -5,14 +5,13 @@
   "description": "JavaScript unit tests and coverage for KORDA static assets",
   "type": "module",
   "scripts": {
-    "lint": "eslint static/js/",
+    "lint": "eslint static/js/ tests/js/",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "test:ci": "vitest run --coverage --reporter=verbose"
   },
   "devDependencies": {
-    "@vitest/browser": "5.1.1",
     "@vitest/coverage-v8": "5.1.1",
     "eslint": "10.15.0",
     "jsdom": "31.0.1",

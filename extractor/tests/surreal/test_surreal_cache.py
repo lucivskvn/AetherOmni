@@ -34,7 +34,7 @@ class PurgeExpiredTableTests(SimpleTestCase):
     @patch("extractor.surreal_db.run")
     def test_deletes_expired_and_returns_count(self, mock_run, _mock_check):
         mock_run.return_value = self._run_result(4)
-        count = surreal_cache._purge_expired_table("rag_cache")
+        count = surreal_cache.purge_expired_table("rag_cache")
         self.assertEqual(count, 4)
         sql = mock_run.call_args[0][0]
         self.assertIn("DELETE FROM rag_cache", sql)
@@ -46,7 +46,7 @@ class PurgeExpiredTableTests(SimpleTestCase):
     @patch("extractor.surreal_db.run")
     def test_reap_null_adds_is_none_predicate(self, mock_run, _mock_check):
         mock_run.return_value = self._run_result(2)
-        surreal_cache._purge_expired_table("rag_cache", reap_null_expires_at=True)
+        surreal_cache.purge_expired_table("rag_cache", reap_null_expires_at=True)
         sql = mock_run.call_args[0][0]
         self.assertIn("expires_at IS NONE", sql)
 
@@ -54,7 +54,7 @@ class PurgeExpiredTableTests(SimpleTestCase):
     @patch("extractor.surreal_db.run")
     def test_missing_count_returns_zero(self, mock_run, _mock_check):
         mock_run.return_value = [{"result": []}]
-        self.assertEqual(surreal_cache._purge_expired_table("rag_cache"), 0)
+        self.assertEqual(surreal_cache.purge_expired_table("rag_cache"), 0)
 
     @patch("extractor.surreal_db.check_surreal_error")
     @patch("extractor.surreal_db.run")
@@ -70,7 +70,14 @@ class RagCacheCrudTests(SimpleTestCase):
     @patch("extractor.surreal_db.run")
     def test_upsert_passes_all_fields(self, mock_run):
         before = datetime.now(UTC)
-        surreal_cache.upsert_rag_cache("user-1", "query text", [0.1, 0.2], "answer", ["doc-a"], ttl_seconds=60)
+        surreal_cache.upsert_rag_cache(
+            user_id="user-1",
+            query_text="query text",
+            query_embedding=[0.1, 0.2],
+            answer_text="answer",
+            sources=["doc-a"],
+            ttl_seconds=60,
+        )
         sql, params = mock_run.call_args[0]
         self.assertIn("INSERT INTO rag_cache", sql)
         self.assertEqual(params["user_id"], "user-1")
@@ -88,7 +95,9 @@ class RagCacheCrudTests(SimpleTestCase):
         # Statement-level ERR results do not raise from run(); the cache
         # write must surface them so callers can log the skipped entry.
         with self.assertRaises(RuntimeError):
-            surreal_cache.upsert_rag_cache("user-1", "q", [0.1], "a", ["d"])
+            surreal_cache.upsert_rag_cache(
+                user_id="user-1", query_text="q", query_embedding=[0.1], answer_text="a", sources=["d"]
+            )
 
     @patch("extractor.surreal_db.check_surreal_error")
     @patch("extractor.surreal_db.run")

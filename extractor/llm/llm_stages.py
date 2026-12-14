@@ -15,14 +15,17 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Stage wrappers and provider-facing helpers split out of ``llm_gateway``.
+"""Provider-facing generation helpers and the stage re-export surface.
 
-Holds the multimodal OCR / editorial-refinement entry points, Vertex content
-preparation and fallback execution, anchor extraction, and query embeddings.
-Shared gateway primitives are reached through ``_llm`` module-attribute access
-so ``mock.patch("extractor.llm.llm_gateway.<name>")`` targets keep intercepting
-calls at runtime. Callers import stage functions from this module directly;
-``llm_gateway`` no longer re-exports them.
+Owns Vertex content preparation, model fallback execution, and
+``execute_generate_content_with_fallback``. The stage pipelines
+(``run_stage1_multimodal_ocr``, ``run_stage2_editorial_refinement``) and
+anchor/embedding helpers are re-exported from ``llm_stages_pipeline`` and
+``llm_stages_anchors`` so this module remains the single import/patch
+surface for callers and tests; ``llm_gateway`` no longer re-exports them.
+Shared gateway primitives are reached through ``_llm`` module-attribute
+access so ``mock.patch("extractor.llm.llm_gateway.<name>")`` targets keep
+intercepting calls at runtime.
 """
 
 from __future__ import annotations
@@ -35,11 +38,12 @@ from google.genai import types
 from google.genai.errors import APIError  # noqa: F401
 
 from extractor.llm import llm_gateway as _llm
+from extractor.llm.llm_results import GenerateContentOutcome
 
 logger = logging.getLogger(__name__)
 
 
-def _get_mime_type(file_path: str) -> str:
+def get_mime_type(file_path: str) -> str:
     """Resolve MIME type from file extension, falling back if mimetypes fails."""
     import mimetypes
 
@@ -48,13 +52,7 @@ def _get_mime_type(file_path: str) -> str:
         if lowered.endswith(ext):
             return mime
     mime_type, _ = mimetypes.guess_type(file_path)
-    if mime_type:
-        return mime_type
-    if lowered.endswith(".pdf"):
-        return _llm.MIME_PDF
-    if lowered.endswith((".png", ".jpg", ".jpeg", ".webp")):
-        return "image/" + lowered.split(".")[-1].replace("jpg", "jpeg")
-    return _llm.MIME_OCTET_STREAM
+    return mime_type or _llm.MIME_OCTET_STREAM
 
 
 def _is_file_ref(item: Any) -> bool:
@@ -72,7 +70,7 @@ def _prepare_vertex_contents(contents: list[Any], file_path_for_vertex: str | No
     if not file_path_for_vertex or not os.path.exists(file_path_for_vertex):
         return contents
 
-    mime_type = _get_mime_type(file_path_for_vertex)
+    mime_type = get_mime_type(file_path_for_vertex)
 
     try:
         with open(file_path_for_vertex, "rb") as f:
@@ -82,7 +80,8 @@ def _prepare_vertex_contents(contents: list[Any], file_path_for_vertex: str | No
         for item in contents:
             if _is_file_ref(item):
                 logger.info(
-                    f"[Gateway] Replacing remote file reference '{getattr(item, 'name', '')}' with inline binary Part for Vertex AI fallback."
+                    "[Gateway] Replacing remote file reference '%s' with inline binary Part for Vertex AI fallback.",
+                    getattr(item, "name", ""),
                 )
                 new_contents.append(types.Part.from_bytes(data=file_bytes, mime_type=mime_type))
             else:
@@ -106,7 +105,7 @@ def _attempt_vertex_model(
         contents=vertex_contents,
         config=config,
     )
-    logger.info("[Gateway/Vertex] Success: model '%s' in region '%s'!", attempt_model, region)
+    logger.info("[Gateway/Vertex] Success: model '%s' in region '%s'", attempt_model, region)
     return response
 
 
@@ -127,7 +126,9 @@ def _log_vertex_model_failure(attempt_model: str, region: str, ve: Exception) ->
         )
 
 
-def _execute_vertex_fallback(fallback_list: list[str], config: Any, vertex_contents: list[Any]) -> tuple[Any, str]:
+def _execute_vertex_fallback(
+    fallback_list: list[str], config: Any, vertex_contents: list[Any]
+) -> GenerateContentOutcome:
     """
     Attempts generate_content across both model names AND Vertex AI regions.
 
@@ -140,7 +141,7 @@ def _execute_vertex_fallback(fallback_list: list[str], config: Any, vertex_conte
     """
     last_error: Exception | None = None
 
-    for region in _llm._vertex_region_fallback_chain():
+    for region in _llm.vertex_region_fallback_chain():
         region_client = _llm.get_vertex_client_for_location(region)
         if region_client is None:
             logger.warning("[Gateway/Vertex] Could not initialize client for region %s, skipping.", region)
@@ -148,9 +149,10 @@ def _execute_vertex_fallback(fallback_list: list[str], config: Any, vertex_conte
 
         for attempt_model in fallback_list:
             try:
-                return _attempt_vertex_model(
-                    region_client, region, attempt_model, vertex_contents, config
-                ), attempt_model
+                return GenerateContentOutcome(
+                    _attempt_vertex_model(region_client, region, attempt_model, vertex_contents, config),
+                    attempt_model,
+                )
             except Exception as ve:
                 if _llm.is_quota_cap_error(ve):
                     # Every region/model shares the same project quota; stop the
@@ -170,27 +172,29 @@ class _AiStudioRateLimited(Exception):
     """AI Studio quota exhausted; the cascade must fall through to Vertex AI."""
 
 
-def _attempt_generate_content(client: Any, attempt_model: str, contents: list[Any], config: Any) -> tuple[Any, str]:
+def _attempt_generate_content(
+    client: Any, attempt_model: str, contents: list[Any], config: Any
+) -> GenerateContentOutcome:
     """
     Attempts to generate content using a single model.
-    Returns (response, model) on success.
+    Returns GenerateContentOutcome(response, model) on success.
     Raises _AiStudioRateLimited if rate-limited (stops cascade to trigger Vertex fallback).
     Raises CascadableModelError if model failed with a temporary/cascadable error.
     """
     try:
-        logger.info(f"[Gateway] Attempting generate_content using model: {attempt_model}")
+        logger.info("[Gateway] Attempting generate_content using model: %s", attempt_model)
         response = _llm.execute_with_backoff(
             client.models.generate_content, model=attempt_model, contents=contents, config=config
         )
-        return response, attempt_model
+        return GenerateContentOutcome(response, attempt_model)
     except Exception as e:
         if _llm.is_rate_limit_error(e):
-            logger.warning(f"[Gateway] AI Studio model '{attempt_model}' rate-limited or exhausted: {e}.")
+            logger.warning("[Gateway] AI Studio model '%s' rate-limited or exhausted: %s.", attempt_model, e)
             raise _AiStudioRateLimited(str(e)) from e
 
-        if _llm._is_cascadable_error(e):
+        if _llm.is_cascadable_error(e):
             logger.warning(
-                f"[Gateway WARNING] Model '{attempt_model}' failed: {e}. Cascading to next available stable model..."
+                "[Gateway WARNING] Model '%s' failed: %s. Cascading to next available stable model...", attempt_model, e
             )
             raise CascadableModelError(e) from e
         raise
@@ -202,15 +206,15 @@ def execute_generate_content_with_fallback(
     contents: list[Any],
     config: Any = None,
     file_path_for_vertex: str | None = None,
-) -> tuple[Any, str]:
+) -> GenerateContentOutcome:
     """
     Executes client.models.generate_content with fallback candidates
     if the main model fails due to deprecation, quota, or network errors.
     If the active client is rate-limited or exhausted (429), it automatically
     attempts Vertex AI fallback.
-    Returns a tuple of (response_object, actual_model_used).
+    Returns GenerateContentOutcome(response_object, actual_model_used).
     """
-    model_name = _llm._resolve_model_name(model_name)
+    model_name = _llm.resolve_model_name(model_name)
     if model_name == "auto":
         model_name = _llm.MODEL_GEMINI_FLASH
 
@@ -246,15 +250,12 @@ def execute_generate_content_with_fallback(
 # here so ``extractor.llm.llm_stages`` remains the single import/patch
 # surface for callers and tests.
 from extractor.llm.llm_stages_anchors import (  # noqa: F401
-    _coerce_optional_number,
-    _normalize_anchor_entry,
-    _parse_anchor_extraction_response,
     extract_anchors_from_gcs_uri,
     generate_query_embedding,
 )
 from extractor.llm.llm_stages_pipeline import (  # noqa: F401
-    _init_refinement_client,
     get_ocr_vertex_client,
+    init_refinement_client,
     run_stage1_multimodal_ocr,
     run_stage2_editorial_refinement,
 )

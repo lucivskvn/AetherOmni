@@ -17,8 +17,12 @@
 
 from __future__ import annotations
 
+import atexit
 import logging
+import os
+import sys
 import threading
+from collections.abc import Callable
 
 from django.apps import AppConfig
 
@@ -26,6 +30,8 @@ logger = logging.getLogger(__name__)
 
 
 class ExtractorConfig(AppConfig):
+    # The 'extractor' app name predates the broader KORDA scope
+    # (deployment/auth/RAG/quiz) and is kept for migration/import stability.
     default_auto_field = "django.db.models.BigAutoField"
     name = "extractor"
 
@@ -39,8 +45,6 @@ class ExtractorConfig(AppConfig):
         These are implemented as lightweight daemon threads so they add zero Cloud
         Tasks cost and run even if Cloud Tasks are not configured.
         """
-        import os
-        import sys
 
         from django.conf import settings
 
@@ -62,6 +66,9 @@ class ExtractorConfig(AppConfig):
 
         self._start_periodic_reaper()
         self._start_periodic_cleanup()
+        # Let the daemon loops exit promptly on interpreter shutdown instead of
+        # dying mid-iteration; the Event also serves as the cancellable sleep.
+        atexit.register(self._shutdown_event.set)
 
     _maintenance_lock_fd: int | None = None
 
@@ -69,7 +76,6 @@ class ExtractorConfig(AppConfig):
     def _acquire_maintenance_lock(cls) -> int | None:
         try:
             import fcntl
-            import os
             import tempfile
 
             lock_path = os.path.join(tempfile.gettempdir(), "korda-periodic-maintenance.lock")
@@ -89,45 +95,65 @@ class ExtractorConfig(AppConfig):
 
     _shutdown_event = threading.Event()
 
-    def _start_periodic_reaper(self) -> None:
-        """Runs reap_stale_tasks every 5 minutes in a daemon thread."""
+    def _start_periodic_thread(
+        self,
+        *,
+        name: str,
+        initial_delay: float,
+        interval: float,
+        run_once: Callable[[], None],
+        error_label: str,
+        started_message: str,
+    ) -> None:
+        """Run ``run_once`` on a daemon thread after ``initial_delay``, then every ``interval``."""
 
         def _loop() -> None:
-            # Initial delay so DB is fully ready before first run
-            if self._shutdown_event.wait(60):
+            if self._shutdown_event.wait(initial_delay):
                 return
             while not self._shutdown_event.is_set():
                 try:
-                    from extractor.tasks.tasks_maintenance import reap_stale_tasks
-
-                    reaped = reap_stale_tasks()
-                    if reaped:
-                        logger.info("[AppReady] Reaped %s stuck document task(s).", reaped)
+                    run_once()
                 except Exception as loop_err:
-                    logger.exception("[AppReady] reap_stale_tasks encountered error: %s", loop_err)
-                if self._shutdown_event.wait(300):
+                    logger.exception("[AppReady] %s encountered error: %s", error_label, loop_err)
+                if self._shutdown_event.wait(interval):
                     break
 
-        t = threading.Thread(target=_loop, daemon=True, name="stale-task-reaper")
+        t = threading.Thread(target=_loop, daemon=True, name=name)
         t.start()
-        logger.info("[AppReady] Stale-task reaper thread started (interval: 5 min).")
+        logger.info("[AppReady] %s", started_message)
+
+    def _start_periodic_reaper(self) -> None:
+        """Runs reap_stale_tasks every 5 minutes in a daemon thread."""
+
+        def _reap() -> None:
+            from extractor.tasks.tasks_maintenance import reap_stale_tasks
+
+            reaped = reap_stale_tasks()
+            if reaped:
+                logger.info("[AppReady] Reaped %s stuck document task(s).", reaped)
+
+        self._start_periodic_thread(
+            name="stale-task-reaper",
+            initial_delay=60,
+            interval=300,
+            run_once=_reap,
+            error_label="reap_stale_tasks",
+            started_message="Stale-task reaper thread started (interval: 5 min).",
+        )
 
     def _start_periodic_cleanup(self) -> None:
         """Runs cleanup_expired_documents_task every 60 minutes in a daemon thread."""
 
-        def _loop() -> None:
-            if self._shutdown_event.wait(120):  # initial delay
-                return
-            while not self._shutdown_event.is_set():
-                try:
-                    from extractor.tasks.tasks_maintenance import cleanup_expired_documents_task
+        def _cleanup() -> None:
+            from extractor.tasks.tasks_maintenance import cleanup_expired_documents_task
 
-                    cleanup_expired_documents_task()
-                except Exception as cleanup_err:
-                    logger.exception("[AppReady] cleanup_expired_documents_task encountered error: %s", cleanup_err)
-                if self._shutdown_event.wait(3600):
-                    break
+            cleanup_expired_documents_task()
 
-        t = threading.Thread(target=_loop, daemon=True, name="doc-cleanup")
-        t.start()
-        logger.info("[AppReady] Document cleanup thread started (interval: 60 min).")
+        self._start_periodic_thread(
+            name="doc-cleanup",
+            initial_delay=120,
+            interval=3600,
+            run_once=_cleanup,
+            error_label="cleanup_expired_documents_task",
+            started_message="Document cleanup thread started (interval: 60 min).",
+        )

@@ -335,7 +335,7 @@ steps:
     args:
       - '-euc'
       - |
-        python3 scripts/verify_gcp_prerequisites.py \
+        python3 scripts/ops/verify_gcp_prerequisites.py \
           --project="${PROJECT_ID}" --project-number="${PROJECT_NUMBER}" \
           --region="${_REGION}" --queue-region="${_QUEUE_REGION}"
 

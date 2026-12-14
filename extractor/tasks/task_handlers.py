@@ -32,25 +32,24 @@ Security:
 from __future__ import annotations
 
 import ipaddress
-import json
 import logging
 import re
 import threading
 from collections.abc import Callable
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import cast
 
 from django.conf import settings
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.utils import timezone
-from django.utils.dateparse import parse_datetime
 from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
-from extractor.documents.document_record import DocumentRecord
-from extractor.json_security import loads_json_within_budget
-from extractor.oidc import verify_oidc_token
+from extractor import json_security, surreal_db
+from extractor.document_record import DocumentRecord
+from extractor.gcp.oidc import verify_oidc_token
+from extractor.request_utils import is_ip_in_networks, parse_forwarded_for
 from extractor.task_state import (
     CANCEL_REQUESTED,
     CLEANUP_EXPIRED_DOCUMENTS_TASK,
@@ -65,6 +64,7 @@ from extractor.task_state import (
     document_task_name,
     payload_document_ref,
 )
+from extractor.utils import parse_datetime
 
 logger = logging.getLogger(__name__)
 
@@ -84,21 +84,23 @@ GOOGLE_TASKS_IP_CIDRS = [
     "35.191.0.0/16",  # NOSONAR python:S1313 -- Google Cloud health check probes and internal CIDR
 ]
 
-_TASK_REGISTRY: dict[str, Callable] = {}
+_GOOGLE_TASKS_NETWORKS = tuple(ipaddress.ip_network(cidr, strict=False) for cidr in GOOGLE_TASKS_IP_CIDRS)
+
+_TASK_REGISTRY: dict[str, Callable[[TaskPayload], object]] = {}
 TASK_REGISTRY = _TASK_REGISTRY
 _REGISTRY_LOCK = threading.Lock()
 
 
-def _register():
+def _register() -> None:
     """Populate the task registry after apps are fully loaded."""
     if not _TASK_REGISTRY:
         with _REGISTRY_LOCK:
             if not _TASK_REGISTRY:
                 # Lazy import: registry is populated after apps are ready and
                 # keeps task modules out of this module's import graph.
+                import extractor.tasks.tasks_maintenance as tasks_maintenance
                 from extractor import tasks
-                from extractor.eventarc_gcs import digitalize_gcs_object_task
-                from extractor.tasks import tasks_maintenance
+                from extractor.gcp.eventarc_gcs import digitalize_gcs_object_task
 
                 _TASK_REGISTRY.update(
                     {
@@ -112,13 +114,15 @@ def _register():
                 )
 
 
-def get_task_registry() -> dict[str, Callable]:
+def ensure_task_registry() -> dict[str, Callable[[TaskPayload], object]]:
     """Return the populated task registry, lazily registering handlers on first call.
 
-    Despite the ``get`` prefix this mutates module state (populates
-    ``_TASK_REGISTRY`` once, guarded by ``_REGISTRY_LOCK``). ``TASK_REGISTRY``
-    is a public alias of the same dict kept for ``mock.patch.dict`` targets;
-    prefer this accessor so registration is guaranteed.
+    Despite the noun-first name this mutates module state (populates
+    ``_TASK_REGISTRY`` once, guarded by ``_REGISTRY_LOCK``) — callers must
+    invoke it before dispatch rather than reading ``TASK_REGISTRY`` directly.
+    ``TASK_REGISTRY`` is a public alias of the same dict kept strictly as a
+    ``mock.patch.dict`` target; prefer this accessor so registration is
+    guaranteed.
     """
     _register()
     return _TASK_REGISTRY
@@ -131,7 +135,7 @@ def _document_task_identity(task_name: str, payload: TaskPayload) -> str:
     return ""
 
 
-def _claim_timestamp(doc: DocumentRecord):
+def _claim_timestamp(doc: DocumentRecord) -> datetime | None:
     """Return the document's claim timestamp as an aware datetime, or None."""
     updated_at = doc.get("updated_at")
     if isinstance(updated_at, str):
@@ -164,7 +168,6 @@ def _confirm_document_outcome(task_name: str, payload: TaskPayload, delivery_sta
     """Do not acknowledge an unfinished delivery after a worker/storage failure."""
     if task_name not in DOCUMENT_TASK_NAMES:
         return
-    from extractor import surreal_db
     from extractor.models import DocumentStatus
 
     doc_uuid = payload_document_ref(payload)
@@ -183,29 +186,22 @@ def _confirm_document_outcome(task_name: str, payload: TaskPayload, delivery_sta
 
 
 def _is_ip_in_google_cidrs(ip_str: str) -> bool:
-    try:
-        ip = ipaddress.ip_address(ip_str)
-        for cidr in GOOGLE_TASKS_IP_CIDRS:
-            if ip in ipaddress.ip_network(cidr, strict=False):
-                return True
-    except ValueError:
-        pass
-    return False
+    return is_ip_in_networks(ip_str, _GOOGLE_TASKS_NETWORKS)
 
 
 def _forwarded_client_ip(x_forwarded_for: str) -> str:
-    """Return the rightmost non-private valid forwarded IP, mirroring proxy client resolution."""
-    valid: list[tuple[str, bool]] = []
-    for raw in x_forwarded_for.split(","):
-        try:
-            parsed = ipaddress.ip_address(raw.strip())
-        except ValueError:
-            continue
-        valid.append((str(parsed), parsed.is_private))
-    for ip_str, private in reversed(valid):
-        if not private:
-            return ip_str
-    return valid[-1][0] if valid else ""
+    """Return the rightmost non-private valid forwarded IP, mirroring proxy client resolution.
+
+    Unlike ``request_utils.get_client_ip`` this trusts XFF from any private
+    peer rather than only configured TRUSTED_PROXY_CIDRS: the check verifies
+    Google Cloud Tasks infrastructure provenance, where the platform ingress
+    always presents a private address and appends the true client hop.
+    """
+    valid = parse_forwarded_for(x_forwarded_for)
+    for addr in reversed(valid):
+        if not addr.is_private:
+            return str(addr)
+    return str(valid[-1]) if valid else ""
 
 
 def _extract_candidate_ips(request: HttpRequest) -> list[str]:
@@ -232,7 +228,7 @@ def _extract_candidate_ips(request: HttpRequest) -> list[str]:
     return candidate_ips
 
 
-def _verify_source_ip(request: HttpRequest) -> bool:
+def verify_source_ip(request: HttpRequest) -> bool:
     """
     Verify the request source IP is within known Google Cloud Tasks CIDRs.
     Always returns True in DEBUG mode.
@@ -246,7 +242,7 @@ def _verify_source_ip(request: HttpRequest) -> bool:
 
     raw_remote = request.META.get("REMOTE_ADDR", "").strip()
     clean_remote = str(raw_remote).replace("\r", "").replace("\n", "")[:64]
-    logger.warning("[CloudTasksHandler] Request from unrecognised IP (remote: %s)", clean_remote)
+    logger.warning("[CloudTasksHandler] Request from unrecognized IP (remote: %s)", clean_remote)
     return False
 
 
@@ -265,7 +261,7 @@ class CloudTaskHandlerView(View):
     http_method_names = ["post"]
 
     def post(self, request: HttpRequest, task_name: str) -> HttpResponse:
-        # Registry is lazily populated by get_task_registry() below.
+        # Registry is lazily populated by ensure_task_registry() below.
 
         # ── Security checks (production only) ─────────────────────────────
         worker_url = getattr(settings, "WORKER_URL", "").rstrip("/")
@@ -276,10 +272,10 @@ class CloudTaskHandlerView(View):
         if not verify_oidc_token(request, [worker_url]):
             return HttpResponse("Unauthorized", status=401)
 
-        if not _verify_source_ip(request):
+        if not verify_source_ip(request):
             # WARNING: Do NOT return 4xx/5xx here — Cloud Tasks retries on non-2xx,
             # causing a retry storm. The OIDC token check above is the real security
-            # gate. Log the unrecognised IP for monitoring and proceed.
+            # gate. Log the unrecognized IP for monitoring and proceed.
             raw_ip = (
                 str(request.META.get("HTTP_X_FORWARDED_FOR", request.META.get("REMOTE_ADDR", ""))).split(",")[0].strip()
             )
@@ -288,12 +284,12 @@ class CloudTaskHandlerView(View):
             except ValueError:
                 valid_ip = "[INVALID_IP_FORMAT]"
             logger.warning(
-                "[CloudTasksHandler] Proceeding despite unrecognised IP: %s — OIDC token already verified.",
+                "[CloudTasksHandler] Proceeding despite unrecognized IP: %s — OIDC token already verified.",
                 valid_ip,
             )
 
         # ── Dispatch ──────────────────────────────────────────────────────
-        handler = get_task_registry().get(task_name)
+        handler = ensure_task_registry().get(task_name)
         if handler is None:
             # SEC-LOG: Sanitize task_name before logging to prevent log injection
             # via crafted newline or control characters in the URL path segment.
@@ -301,27 +297,25 @@ class CloudTaskHandlerView(View):
             logger.error("[CloudTasksHandler] Unknown task name: '%s'", safe_task_name)
             return JsonResponse({"error": "Unknown task."}, status=404)
 
-        body = request.body
-        if body and len(body) > 1_048_576:
+        payload, reject = json_security.read_json_dict_body(request)
+        if reject == "too_large":
             return JsonResponse({"error": "Payload exceeds 1MB limit"}, status=400)
-
-        try:
-            payload = loads_json_within_budget(body)
-        except UnicodeDecodeError, json.JSONDecodeError, RecursionError:
+        if reject == "invalid":
             return JsonResponse({"error": "Invalid JSON payload"}, status=400)
-
-        if not isinstance(payload, dict):
+        if reject == "not_object" or payload is None:
             return JsonResponse({"error": "Task payload must be a JSON object"}, status=400)
 
-        payload = cast(TaskPayload, payload)
+        task_payload = cast(TaskPayload, payload)
 
-        logger.info("[CloudTasksHandler] Dispatching task '%s' with payload keys: %s", task_name, list(payload.keys()))
+        logger.info(
+            "[CloudTasksHandler] Dispatching task '%s' with payload keys: %s", task_name, list(task_payload.keys())
+        )
 
-        token = document_task_name.set(_document_task_identity(task_name, payload))
+        token = document_task_name.set(_document_task_identity(task_name, task_payload))
         try:
             delivery_started = timezone.now()
-            handler(payload)
-            _confirm_document_outcome(task_name, payload, delivery_started=delivery_started)
+            handler(task_payload)
+            _confirm_document_outcome(task_name, task_payload, delivery_started=delivery_started)
         except Exception:
             logger.exception("[CloudTasksHandler] Task '%s' raised an unhandled exception", task_name)
             # A normal pipeline failure is persisted by the handler and returns normally.

@@ -27,3 +27,34 @@ class FileMarkupTestCase(TestCase):
         html = file_markup.render_markdown_to_html(md_text)
         self.assertIn("footnote", html)
         self.assertIn("Note description text", html)
+
+    def test_sanitize_yaml_block_escapes_backslashes(self):
+        import yaml
+
+        raw_yaml = "title: Introduction to \\theta calculus\nauthor: Dr. O'Connor\npath: C:\\data\\documents\n"
+        sanitized = file_markup.sanitize_yaml_block(raw_yaml)
+        parsed = yaml.safe_load(sanitized)
+        self.assertIsInstance(parsed, dict)
+        self.assertEqual(parsed.get("title"), "Introduction to \\theta calculus")
+        self.assertEqual(parsed.get("author"), "Dr. O'Connor")
+        self.assertEqual(parsed.get("path"), "C:\\data\\documents")
+
+
+class ArabicLayoutTestCase(TestCase):
+    """Tests the Arabic and RTL typography layout parser."""
+
+    def test_apply_arabic_layout_detection(self):
+        from extractor.documents.file_markup import apply_arabic_layout
+
+        arabic_html = "<p>مرحبا بكم في منصة إيثير أومني</p>"
+        result = apply_arabic_layout(arabic_html)
+        self.assertIn('dir="rtl"', result)
+        self.assertIn('class="arabic-text"', result)
+
+    def test_apply_arabic_layout_latin_passthrough(self):
+        from extractor.documents.file_markup import apply_arabic_layout
+
+        english_html = "<p>Welcome to KORDA</p>"
+        result = apply_arabic_layout(english_html)
+        self.assertNotIn('dir="rtl"', result)
+        self.assertNotIn('class="arabic-text"', result)

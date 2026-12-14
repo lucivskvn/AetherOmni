@@ -20,7 +20,7 @@ class AllowedSettingsKeysTests(SimpleTestCase):
 @override_settings(SURREALDB_OFFLINE=True)
 class OfflineSettingsTests(TestCase):
     def test_get_settings_returns_record(self):
-        result = surreal_settings.get_system_settings()
+        result = surreal_settings.get_or_create_system_settings_record()
         self.assertIsInstance(result, dict)
 
     def test_save_filters_disallowed_keys(self):
@@ -39,7 +39,7 @@ class OnlineSettingsCacheTests(SimpleTestCase):
         cache.set(surreal_settings._SYSTEM_SETTINGS_CACHE_KEY, {"monthly_budget_usd": 5.0}, 30)
         try:
             with patch("extractor.surreal_db.run") as mock_run:
-                result = surreal_settings.get_system_settings()
+                result = surreal_settings.get_or_create_system_settings_record()
             mock_run.assert_not_called()
             self.assertEqual(result["monthly_budget_usd"], 5.0)
         finally:

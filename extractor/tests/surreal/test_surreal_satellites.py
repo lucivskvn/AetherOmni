@@ -100,6 +100,91 @@ class MonthlySpendLedgerTests(SimpleTestCase):
             )
 
 
+class MonthlySpendSnapshotTests(SimpleTestCase):
+    def _logged(self, total, complete=True):
+        return patch(
+            "extractor.models.MonthlySpendLog.total_for_month_detail",
+            return_value=(total, complete),
+        )
+
+    def test_offline_snapshot_uses_orm_legs(self):
+        from decimal import Decimal
+
+        with (
+            self._logged(Decimal("5")),
+            patch("extractor.models.SourceDocument.objects.filter") as mock_filter,
+            patch("extractor.models.SystemSettings.get_or_create_settings") as mock_settings,
+        ):
+            mock_filter.return_value.aggregate.return_value = {"total": Decimal("3")}
+            mock_settings.return_value.monthly_budget_usd = Decimal("10")
+            snap = surreal_audit.monthly_spend_snapshot(now=datetime(2026, 1, 15, tzinfo=UTC), offline=True)
+        self.assertEqual(snap.live_spent, Decimal("3"))
+        self.assertEqual(snap.logged_spent, Decimal("5"))
+        self.assertEqual(snap.deleted_spent, Decimal("0"))
+        self.assertEqual(snap.cap, Decimal("10"))
+        self.assertTrue(snap.complete)
+
+    def test_production_snapshot_uses_atomic_evaluation(self):
+        from decimal import Decimal
+
+        evaluation = surreal_audit.MonthlyBudgetEvaluation(
+            live_spent=Decimal("4"), deleted_spent=Decimal("1"), cap=Decimal("10")
+        )
+        with (
+            self._logged(Decimal("2")),
+            patch("extractor.surreal_db.monthly_budget_evaluation", return_value=evaluation),
+        ):
+            snap = surreal_audit.monthly_spend_snapshot(now=datetime(2026, 1, 15, tzinfo=UTC), offline=False)
+        self.assertEqual(snap.live_spent, Decimal("4"))
+        self.assertEqual(snap.logged_spent, Decimal("2"))
+        self.assertEqual(snap.deleted_spent, Decimal("1"))
+        self.assertEqual(snap.cap, Decimal("10"))
+        self.assertTrue(snap.complete)
+
+    def test_incomplete_ledger_leg_marks_snapshot_incomplete(self):
+        from decimal import Decimal
+
+        evaluation = surreal_audit.MonthlyBudgetEvaluation(
+            live_spent=Decimal("4"), deleted_spent=Decimal("1"), cap=Decimal("10")
+        )
+        with (
+            self._logged(Decimal("0"), complete=False),
+            patch("extractor.surreal_db.monthly_budget_evaluation", return_value=evaluation),
+        ):
+            snap = surreal_audit.monthly_spend_snapshot(now=datetime(2026, 1, 15, tzinfo=UTC), offline=False)
+        self.assertFalse(snap.complete)
+        self.assertEqual(snap.live_spent, Decimal("4"))
+
+    def test_evaluation_failure_zeroes_backend_legs_and_flags_incomplete(self):
+        from decimal import Decimal
+
+        with (
+            self._logged(Decimal("2")),
+            patch("extractor.surreal_db.monthly_budget_evaluation", side_effect=RuntimeError("surreal down")),
+        ):
+            snap = surreal_audit.monthly_spend_snapshot(now=datetime(2026, 1, 15, tzinfo=UTC), offline=False)
+        self.assertFalse(snap.complete)
+        self.assertEqual(snap.live_spent, Decimal("0"))
+        self.assertEqual(snap.deleted_spent, Decimal("0"))
+        self.assertEqual(snap.logged_spent, Decimal("2"))
+        self.assertEqual(snap.cap, Decimal("10.0"))
+
+    def test_offline_leg_failure_marks_incomplete_but_keeps_ledger(self):
+        from decimal import Decimal
+
+        with (
+            self._logged(Decimal("7")),
+            patch("extractor.models.SourceDocument.objects.filter", side_effect=RuntimeError("db down")),
+            patch("extractor.models.SystemSettings.get_or_create_settings") as mock_settings,
+        ):
+            mock_settings.return_value.monthly_budget_usd = Decimal("10")
+            snap = surreal_audit.monthly_spend_snapshot(now=datetime(2026, 1, 15, tzinfo=UTC), offline=True)
+        self.assertFalse(snap.complete)
+        self.assertEqual(snap.live_spent, Decimal("0"))
+        self.assertEqual(snap.logged_spent, Decimal("7"))
+        self.assertEqual(snap.cap, Decimal("10"))
+
+
 class ExamItemPayloadTests(SimpleTestCase):
     def test_normalize_exam_item_payload_defaults(self):
         out = surreal_exam._normalize_exam_item_payload({"item_id": 42})
@@ -131,10 +216,10 @@ class ExamItemPayloadTests(SimpleTestCase):
 
 class OfflineExamStoreTests(SimpleTestCase):
     def setUp(self):
-        surreal_offline_store.offline_korda_exam_items.clear()
+        surreal_offline_store.clear_all()
 
     def tearDown(self):
-        surreal_offline_store.offline_korda_exam_items.clear()
+        surreal_offline_store.clear_all()
 
     @override_settings(SURREALDB_OFFLINE=True)
     def test_save_exam_items_offline_merges_existing(self):
@@ -276,11 +361,13 @@ class UncheckedWriteResultTests(SimpleTestCase):
 
         with patch("extractor.surreal_db.execute_write_transaction", side_effect=fake_txn):
             count = surreal_provenance_anchors.create_anchors_with_provenance(
-                source_id="src-1",
-                doc_slug="slug",
-                owner_id="owner",
-                version=1,
-                anchors=[{"quote": "q"}],
+                surreal_provenance_anchors.AnchorBatchWrite(
+                    source_id="src-1",
+                    doc_slug="slug",
+                    owner_id="owner",
+                    version=1,
+                    anchors=[{"quote": "q"}],
+                )
             )
         self.assertEqual(count, 1)
         self.assertIn("IF $source_current", captured["sql"])
@@ -332,14 +419,14 @@ class DocumentUuidListingTests(SimpleTestCase):
         self.assertNotIn("WHERE", sql)
 
     @override_settings(SURREALDB_OFFLINE=False)
-    def test_anonymous_scope_restricts_to_unowned(self):
+    def test_anonymous_scope_restricts_to_public_corpus(self):
         with (
             patch("extractor.surreal_db.run", return_value=[]) as mock_run,
             patch("extractor.surreal_db.first_result", return_value=[]),
         ):
             surreal_documents.list_document_uuids(anonymous=True)
         sql = mock_run.call_args[0][0]
-        self.assertIn("uploaded_by_id = NONE", sql)
+        self.assertIn("is_public = true", sql)
 
     @override_settings(SURREALDB_OFFLINE=False)
     def test_user_scope_binds_visibility_clause(self):

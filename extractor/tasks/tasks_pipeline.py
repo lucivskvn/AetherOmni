@@ -20,9 +20,14 @@
 Owns editorial refinement (Stage 2), semantic chunking and embedding
 (Stage 3), document metadata normalization, and pipeline liveness checks
 (cancellation fence + heartbeat) — everything after Stage-1 acquisition,
-which lives in ``tasks_core.py``. The package ``__init__`` facade
-re-exports the public stage entry points so ``extractor.tasks.run_stageN``
-patch targets keep resolving.
+which lives in ``tasks_entry.py``. ``tasks_entry`` imports the stage entry
+points from this module directly; the package ``__init__`` barrel exports
+only the ``tasks_entry.__all__`` names, so patch targets are
+``extractor.tasks.tasks_pipeline.<name>`` or the defining module.
+
+Error contract: raises contract/backend failures routed to the task failure
+handler; per-chunk and optional-enrichment failures degrade to raw text or
+skip rather than aborting the document.
 """
 
 from __future__ import annotations
@@ -33,23 +38,25 @@ import re
 import threading
 import time
 from datetime import timedelta
-from typing import Any
+from decimal import Decimal
+from typing import Any, cast
 
 from django.conf import settings
 from django.utils import timezone
 
 from extractor import surreal_db
+from extractor.document_record import ChunkRecord, DocumentRecord, DocumentWritePayload
 from extractor.documents.document_chunking import build_chunk_payload, chunk_document_semantically
-from extractor.documents.document_record import ChunkRecord, DocumentRecord
-from extractor.llm.llm_gateway import enforce_monthly_budget
+from extractor.llm.llm_gateway import BudgetExceededException, enforce_monthly_budget
 from extractor.llm.llm_stages import run_stage2_editorial_refinement
 from extractor.models import DocumentStatus
 from extractor.rag.rag_embeddings import generate_surreal_embeddings
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, document_task_name
 from extractor.tasks.stage_results import Stage2Result
 from extractor.tasks.tasks_parsing import (
-    _ocr_cache_owner,
+    UNKNOWN_PLACEHOLDER_VALUES,
     chunk_size_for_language,
+    ocr_cache_owner,
     parse_yaml_metadata,
     split_markdown_into_chunks,
 )
@@ -59,9 +66,18 @@ logger = logging.getLogger(__name__)
 
 _MAX_TITLE_LEN = 255
 _MAX_AUTHOR_LEN = 255
+# Sahih International corpus uploads carry "sahih" in the filename; when
+# extraction yields only a placeholder author, attribute the work to the
+# publisher rather than "Anonymous".
+_SAHIH_FILENAME_MARKER = "sahih"
+_SAHIH_PUBLISHER = "Sahih International"
 _MAX_LANGUAGE_LEN = 100
 _MAX_DOCTYPE_LEN = 100
 _MAX_SIG_LEN = 255
+# Minimum prior-output length for the Stage-2 reuse gate: shorter values are
+# treated as absent so a stub/whitespace refinement cannot suppress re-runs.
+_MIN_REUSABLE_REFINED_CHARS = 20
+_MIN_REUSABLE_YAML_CHARS = 5
 
 
 def _truncate(value: str | None, max_len: int) -> str:
@@ -73,21 +89,7 @@ def _truncate(value: str | None, max_len: int) -> str:
 
 def _is_unknown_value(val) -> bool:
     """Return True if the value is blank or an 'unknown' placeholder."""
-    return not val or str(val).strip().lower() in ("unknown", "n/a", "none", "null", "undefined", "")
-
-
-def _set_field_value(obj, key, val):
-    if isinstance(obj, dict):
-        obj[key] = val
-    else:
-        setattr(obj, key, val)
-
-
-def get_field_value(obj, key, default=None):
-    if isinstance(obj, dict):
-        return obj.get(key, default)
-    else:
-        return getattr(obj, key, default)
+    return not val or str(val).strip().lower() in UNKNOWN_PLACEHOLDER_VALUES
 
 
 def _resolve_doc_title(parsed_title: Any, orig_filename: str) -> str:
@@ -102,16 +104,15 @@ def _resolve_doc_author(parsed_author: Any, orig_filename: str) -> str:
     author = _truncate(parsed_author, _MAX_AUTHOR_LEN)
     if _is_unknown_value(author):
         author = "Anonymous"
-    if "sahih" in orig_filename.lower() and (
-        author == "Anonymous" or "divinely" in author.lower() or "anonymous" in author.lower()
-    ):
-        author = "Sahih International"
+    author_lower = author.lower()
+    if _SAHIH_FILENAME_MARKER in orig_filename.lower() and ("divinely" in author_lower or "anonymous" in author_lower):
+        author = _SAHIH_PUBLISHER
     return author
 
 
-def _update_doc_metadata(doc_ref, parsed_meta: dict):
-    """Apply parsed YAML metadata values to a SourceDocument instance or dictionary (inside atomic block)."""
-    orig_filename = get_field_value(doc_ref, "original_filename", "")
+def _update_doc_metadata(doc_ref: DocumentRecord, parsed_meta: dict[str, str | None]) -> None:
+    """Apply parsed YAML metadata values to the document record dict (inside atomic block)."""
+    orig_filename = doc_ref.get("original_filename", "")
 
     parsed_doc_type = parsed_meta.get("document_type")
     parsed_sig = parsed_meta.get("semantic_signature")
@@ -120,51 +121,49 @@ def _update_doc_metadata(doc_ref, parsed_meta: dict):
     parsed_lic = parsed_meta.get("license_type")
     parsed_doi = parsed_meta.get("doi")
 
-    _set_field_value(doc_ref, "title", _resolve_doc_title(parsed_meta.get("title"), orig_filename))
-    _set_field_value(doc_ref, "author", _resolve_doc_author(parsed_meta.get("author"), orig_filename))
+    doc_ref["title"] = _resolve_doc_title(parsed_meta.get("title"), orig_filename)
+    doc_ref["author"] = _resolve_doc_author(parsed_meta.get("author"), orig_filename)
 
     language = _truncate(parsed_meta.get("language"), _MAX_LANGUAGE_LEN)
     if _is_unknown_value(language):
         language = "English"
-    _set_field_value(doc_ref, "language", language)
+    doc_ref["language"] = language
 
     if parsed_doc_type:
-        _set_field_value(doc_ref, "document_type", _truncate(parsed_doc_type, _MAX_DOCTYPE_LEN))
+        doc_ref["document_type"] = _truncate(parsed_doc_type, _MAX_DOCTYPE_LEN)
     if parsed_sig:
-        _set_field_value(doc_ref, "semantic_signature", _truncate(parsed_sig, _MAX_SIG_LEN))
+        doc_ref["semantic_signature"] = _truncate(parsed_sig, _MAX_SIG_LEN)
 
     if parsed_pub and not _is_unknown_value(parsed_pub):
-        _set_field_value(doc_ref, "publisher", _truncate(parsed_pub, 255))
+        doc_ref["publisher"] = _truncate(parsed_pub, 255)
 
     if parsed_year and not _is_unknown_value(parsed_year):
         year_match = re.search(r"\d{4}", str(parsed_year))
         if year_match:
-            _set_field_value(doc_ref, "publication_year", year_match.group(0))
+            doc_ref["publication_year"] = year_match.group(0)
 
     if parsed_lic and not _is_unknown_value(parsed_lic):
-        _set_field_value(doc_ref, "license_type", _truncate(parsed_lic, 100))
+        doc_ref["license_type"] = _truncate(parsed_lic, 100)
 
     if parsed_doi and not _is_unknown_value(parsed_doi):
         clean_doi = (
             str(parsed_doi).replace("https://doi.org/", "").replace("http://doi.org/", "").strip()
         )  # NOSONAR python:S5332 -- Strip URL scheme from DOI identifier
-        _set_field_value(doc_ref, "doi", _truncate(clean_doi, 255))
+        doc_ref["doi"] = _truncate(clean_doi, 255)
 
 
 def _execute_stage2_chunks_refinement(raw_markdown: str, selected_model: str, refine_cache_key: str) -> Stage2Result:
-    """Helper to process markdown chunks through LLM editorial refinement."""
+    """Process markdown chunks through LLM editorial refinement."""
 
     chunks = split_markdown_into_chunks(raw_markdown)
     total_chunks = len(chunks)
 
     refined_parts: list[str] = []
     yaml_metadata_block = ""
-    qa_dataset: list = []
-    stage2_cost = 0.0
+    qa_dataset: list[Any] = []
+    stage2_cost = Decimal("0.0")
     stage2_input_tokens = 0
     stage2_output_tokens = 0
-
-    from extractor.llm.llm_gateway import BudgetExceededException
 
     for idx, chunk in enumerate(chunks, 1):
         # Per-chunk budget gate: a single large document can contain dozens of
@@ -200,7 +199,7 @@ def _execute_stage2_chunks_refinement(raw_markdown: str, selected_model: str, re
             if len(qa_dataset) < 20:
                 qa_dataset.append(qa)
 
-        stage2_cost += float(chunk_results["cost_usd"])
+        stage2_cost += Decimal(str(chunk_results["cost_usd"]))
         stage2_input_tokens += chunk_results["input_tokens"]
         stage2_output_tokens += chunk_results["output_tokens"]
 
@@ -239,15 +238,18 @@ def run_refinement_stage(raw_markdown: str, doc_uuid: str) -> DocumentRecord:
     # Tenant-scope the content-addressed cache like the OCR cache: identical
     # bytes uploaded by different owners must not share derived refinement
     # output (yaml metadata, QA dataset) across tenants.
-    refine_key = f"refine:{_ocr_cache_owner(doc)}:{file_hash}" if file_hash else ""
+    refine_key = f"refine:{ocr_cache_owner(doc)}:{file_hash}" if file_hash else ""
     cached_refine = surreal_db.kv_cache_get(refine_key) if refine_key else None
 
-    if len(existing_refined.strip()) > 20 and len(existing_yaml.strip()) > 5:
+    if (
+        len(existing_refined.strip()) > _MIN_REUSABLE_REFINED_CHARS
+        and len(existing_yaml.strip()) > _MIN_REUSABLE_YAML_CHARS
+    ):
         logger.info("[Worker/Stage 2] Reusing existing refined_markdown for Document UUID: %s", doc_uuid)
         return doc
 
     try:
-        settings_obj = surreal_db.get_system_settings()
+        settings_obj = surreal_db.get_or_create_system_settings_record()
         selected_model = settings_obj.get("selected_model", "auto")
     except Exception as settings_err:
         logger.warning("[Stage2] Could not fetch system settings: %s", settings_err)
@@ -259,7 +261,7 @@ def run_refinement_stage(raw_markdown: str, doc_uuid: str) -> DocumentRecord:
             refined_markdown=cached_refine["refined_markdown"],
             yaml_metadata=cached_refine.get("yaml_metadata", ""),
             qa_dataset=cached_refine.get("qa_dataset", []),
-            cost_usd=0.0,
+            cost_usd=Decimal("0.0"),
             input_tokens=0,
             output_tokens=0,
         )
@@ -268,10 +270,10 @@ def run_refinement_stage(raw_markdown: str, doc_uuid: str) -> DocumentRecord:
 
     parsed_meta = parse_yaml_metadata(
         stage2_result.yaml_metadata,
-        doc.get("title", ""),
-        doc.get("author", ""),
-        doc.get("language", ""),
-        doc.get("document_type", ""),
+        default_title=doc.get("title", ""),
+        default_author=doc.get("author", ""),
+        default_lang=doc.get("language", ""),
+        default_doc_type=doc.get("document_type", ""),
     )
 
     return _persist_stage2_results(doc, doc_uuid, parsed_meta, stage2_result)
@@ -280,7 +282,7 @@ def run_refinement_stage(raw_markdown: str, doc_uuid: str) -> DocumentRecord:
 def _persist_stage2_results(
     doc: DocumentRecord,
     doc_uuid: str,
-    parsed_meta: dict,
+    parsed_meta: dict[str, str | None],
     stage2_result: Stage2Result,
 ) -> DocumentRecord:
     """Save stage 2 refined content, token usage, and metadata to SurrealDB."""
@@ -291,37 +293,52 @@ def _persist_stage2_results(
 
     _update_doc_metadata(doc_ref, parsed_meta)
 
-    input_tokens = get_field_value(doc_ref, "input_tokens", 0) + stage2_result.input_tokens
-    output_tokens = get_field_value(doc_ref, "output_tokens", 0) + stage2_result.output_tokens
-    cost_usd = float(get_field_value(doc_ref, "cost_usd", 0.0)) + stage2_result.cost_usd
+    input_tokens = doc_ref.get("input_tokens", 0) + stage2_result.input_tokens
+    output_tokens = doc_ref.get("output_tokens", 0) + stage2_result.output_tokens
+    cost_usd = float(Decimal(str(doc_ref.get("cost_usd", 0.0))) + stage2_result.cost_usd)
 
-    updated = surreal_db.update_document(
-        doc_uuid,
-        {
-            "refined_markdown": stage2_result.refined_markdown,
-            "yaml_metadata": stage2_result.yaml_metadata,
-            "qa_dataset": stage2_result.qa_dataset,
-            "title": get_field_value(doc_ref, "title"),
-            "author": get_field_value(doc_ref, "author"),
-            "language": get_field_value(doc_ref, "language"),
-            "document_type": get_field_value(doc_ref, "document_type"),
-            "semantic_signature": get_field_value(doc_ref, "semantic_signature"),
-            "publisher": get_field_value(doc_ref, "publisher"),
-            "publication_year": get_field_value(doc_ref, "publication_year"),
-            "license_type": get_field_value(doc_ref, "license_type"),
-            "doi": get_field_value(doc_ref, "doi"),
-            "input_tokens": input_tokens,
-            "output_tokens": output_tokens,
-            "cost_usd": cost_usd,
-            "status": DocumentStatus.EMBEDDING,
-        },
-    )
+    updated_data: DocumentWritePayload = {
+        "refined_markdown": stage2_result.refined_markdown,
+        "yaml_metadata": stage2_result.yaml_metadata,
+        "qa_dataset": stage2_result.qa_dataset,
+        "title": doc_ref.get("title"),
+        "author": doc_ref.get("author"),
+        "language": doc_ref.get("language"),
+        "document_type": doc_ref.get("document_type"),
+        "semantic_signature": doc_ref.get("semantic_signature"),
+        "publisher": doc_ref.get("publisher"),
+        "publication_year": doc_ref.get("publication_year"),
+        "license_type": doc_ref.get("license_type"),
+        "doi": doc_ref.get("doi"),
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cost_usd": cost_usd,
+        "status": DocumentStatus.EMBEDDING,
+    }
+    updated = surreal_db.update_document(doc_uuid, updated_data)
 
-    # A fenced-out update returns {} — do not broadcast a status the write
-    # never applied.
+    # A fenced-out write yields None — do not broadcast a status the write
+    # never applied; fall back to the merged view like tasks_entry does. The
+    # pipeline's next check_pipeline_active fence still aborts cancelled work.
     if updated:
         broadcast_status_change(doc_uuid, DocumentStatus.EMBEDDING, owner_id=doc.get("uploaded_by_id"))
-    return updated
+        return updated
+    merged: dict[str, Any] = dict(doc_ref)
+    merged.update(updated_data)
+    return cast(DocumentRecord, merged)
+
+
+def _finalize_stage3_completion(doc_uuid: str, page_count: int, retention_days: int) -> DocumentRecord | None:
+    """Write the shared COMPLETED payload (expiry + page count) for stage 3."""
+    expires_at = timezone.now() + timedelta(days=retention_days)
+    return surreal_db.update_document(
+        doc_uuid,
+        {
+            "page_count": page_count,
+            "status": DocumentStatus.COMPLETED,
+            "expires_at": format_datetime(expires_at),
+        },
+    )
 
 
 def _complete_stage3_empty_chunks(doc: DocumentRecord, doc_uuid: str, retention_days: int) -> DocumentRecord | None:
@@ -331,17 +348,8 @@ def _complete_stage3_empty_chunks(doc: DocumentRecord, doc_uuid: str, retention_
         return None
 
     surreal_db.delete_chunks(doc_uuid)
-    expires_at = timezone.now() + timedelta(days=retention_days)
-    existing_page_count = get_field_value(doc, "page_count") or 0
-    final_page_count = max(0, existing_page_count)
-    return surreal_db.update_document(
-        doc_uuid,
-        {
-            "page_count": final_page_count,
-            "status": DocumentStatus.COMPLETED,
-            "expires_at": format_datetime(expires_at),
-        },
-    )
+    existing_page_count = doc.get("page_count") or 0
+    return _finalize_stage3_completion(doc_uuid, max(0, existing_page_count), retention_days)
 
 
 def _complete_stage3_chunks(
@@ -350,17 +358,9 @@ def _complete_stage3_chunks(
     """Handle stage 3 completion when semantic chunks are successfully generated."""
     surreal_db.recreate_chunks(doc_uuid, chunk_payloads)
 
-    expires_at = timezone.now() + timedelta(days=retention_days)
-    existing_page_count = get_field_value(doc, "page_count") or 0
+    existing_page_count = doc.get("page_count") or 0
     final_page_count = existing_page_count if existing_page_count > 0 else len(chunks)
-    return surreal_db.update_document(
-        doc_uuid,
-        {
-            "page_count": final_page_count,
-            "status": DocumentStatus.COMPLETED,
-            "expires_at": format_datetime(expires_at),
-        },
-    )
+    return _finalize_stage3_completion(doc_uuid, final_page_count, retention_days)
 
 
 def run_chunking_stage(text_for_chunks: str, doc_uuid: str) -> DocumentRecord | None:
@@ -411,7 +411,10 @@ def run_chunking_stage(text_for_chunks: str, doc_uuid: str) -> DocumentRecord | 
 def check_pipeline_active(doc_uuid: str) -> bool:
     """
     Check if a document pipeline is still active and valid to continue.
-    Returns False if document was deleted or marked FAILED/canceled by user.
+    Returns False if the document was deleted, marked FAILED/canceled by the
+    user, or superseded — when this delivery's task name no longer matches the
+    document's cloud_task_name a newer delivery owns the pipeline and this
+    worker must stop fencing writes.
     """
     doc = surreal_db.get_document(doc_uuid)
     if not doc:

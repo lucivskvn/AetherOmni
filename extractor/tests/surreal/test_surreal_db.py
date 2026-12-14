@@ -1,11 +1,13 @@
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import cast
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 
 from extractor import surreal_db
-from extractor.surreal import surreal_audit, surreal_documents
+from extractor.document_record import DocumentWritePayload
+from extractor.surreal import surreal_audit, surreal_chunks, surreal_documents
 
 
 class SurrealDBClientTestCase(TestCase):
@@ -19,7 +21,7 @@ class SurrealDBClientTestCase(TestCase):
         from django.conf import settings
 
         settings.SURREALDB_OFFLINE = self.original_offline
-        surreal_db._detected_url = None
+        surreal_db._reset_detected_config()
         surreal_db._RPC_DB = None
         surreal_db._RPC_DB_NS = None
         surreal_db._RPC_DB_NAME = None
@@ -39,15 +41,15 @@ class SurrealDBClientTestCase(TestCase):
         SURREAL_URL="ws:" + "//surreal.example.test:8000",
     )
     def test_get_surreal_url_rejects_unencrypted_production_transport(self):
-        surreal_db._detected_url = None
+        surreal_db._reset_detected_config()
         with self.assertRaisesRegex(ValueError, "encrypted wss transport"):
             surreal_db._get_surreal_url()
 
     @override_settings(DEBUG=False, SURREAL_URL="https://surreal.example.test")
     def test_get_surreal_url_normalizes_secure_http_transport(self):
-        surreal_db._detected_url = None
+        surreal_db._reset_detected_config()
         self.assertEqual(surreal_db._get_surreal_url(), "wss://surreal.example.test/rpc")
-        surreal_db._detected_url = None
+        surreal_db._reset_detected_config()
 
     @override_settings(DEBUG=True, SURREALDB_OFFLINE=False)
     @patch("extractor.surreal_db.AsyncSurreal")
@@ -82,7 +84,7 @@ class SurrealDBClientTestCase(TestCase):
     @override_settings(SURREALDB_OFFLINE=False)
     @patch("extractor.surreal_db.run", side_effect=RuntimeError("database unavailable"))
     def test_rate_limit_denies_when_surrealdb_is_unavailable(self, run):
-        self.assertFalse(surreal_db.check_rate_limit_atomic("user:123", max_requests=5))
+        self.assertFalse(surreal_db.consume_rate_limit_slot_atomic("user:123", max_requests=5, window_seconds=60))
 
     @override_settings(SURREALDB_OFFLINE=True)
     @patch("extractor.models.MonthlySpendLog.add_cost", return_value=True)
@@ -101,8 +103,8 @@ class SurrealDBClientTestCase(TestCase):
         )
         mock_add_cost.assert_has_calls(
             [
-                call(date=created_at, cost=Decimal("1.25"), in_tok=10, out_tok=20),
-                call(date=datetime(2026, 8, 12, tzinfo=UTC), cost=Decimal("1.25"), in_tok=10, out_tok=20),
+                call(date=created_at, cost=Decimal("1.25"), input_tokens=10, output_tokens=20),
+                call(date=datetime(2026, 8, 12, tzinfo=UTC), cost=Decimal("1.25"), input_tokens=10, output_tokens=20),
             ]
         )
 
@@ -203,7 +205,7 @@ class SurrealDBClientTestCase(TestCase):
     @override_settings(DEBUG=True)
     @patch("extractor.surreal_db.AsyncSurreal")
     def test_kv_cache_set_and_get(self, mock_surreal):
-        query_res = [{"result": [{"val": {"answer": "cached response"}}]}]
+        query_res = [{"result": [{"cache_value": {"answer": "cached response"}}]}]
         mock_db = self._create_mock_db(query_res)
         mock_surreal.return_value = mock_db
 
@@ -223,7 +225,9 @@ class SurrealDBClientTestCase(TestCase):
             "title": "Test",
             "malicious_key": "DROP TABLE documents",
         }
-        res = surreal_db.create_document(data)
+        # Deliberately out-of-contract key: the runtime VALID_DOCUMENT_FIELDS
+        # allowlist must filter it even though the TypedDict forbids it.
+        res = surreal_db.create_document(cast(DocumentWritePayload, data))
         self.assertEqual(res, {"doc_uuid": "123", "title": "Test"})
 
         # Check that the payload parameters do not contain malicious_key
@@ -247,7 +251,7 @@ class SurrealDBClientTestCase(TestCase):
             "title": "Test Updated",
             "malicious_key": "DROP TABLE documents",
         }
-        res = surreal_db.update_document("123", data)
+        res = surreal_db.update_document("123", cast(DocumentWritePayload, data))
         self.assertEqual(res, {"doc_uuid": "123", "title": "Test Updated"})
 
         # Check that the sql does not contain malicious_key
@@ -261,7 +265,7 @@ class SurrealDBClientTestCase(TestCase):
     def test_rate_limiting_flow(self, run):
 
         # First request allowed (initial entry created)
-        allowed = surreal_db.check_rate_limit_atomic("user:123", max_requests=5)
+        allowed = surreal_db.consume_rate_limit_slot_atomic("user:123", max_requests=5, window_seconds=60)
         self.assertTrue(allowed)
 
     @override_settings(DEBUG=True, SURREALDB_OFFLINE=False)
@@ -275,7 +279,7 @@ class SurrealDBClientTestCase(TestCase):
         ],
     )
     def test_rate_limiting_multi_statement_transaction(self, run):
-        allowed = surreal_db.check_rate_limit_atomic("user:456", max_requests=10)
+        allowed = surreal_db.consume_rate_limit_slot_atomic("user:456", max_requests=10, window_seconds=60)
         self.assertTrue(allowed)
 
     @override_settings(SURREALDB_OFFLINE=False)
@@ -292,7 +296,9 @@ class SurrealDBClientTestCase(TestCase):
             {"status": "OK", "result": True},
             {"status": "OK", "result": None},
         ]
-        allowed = surreal_db.check_rate_limit_pair_atomic("export:actor", 1, "export:ip", 1, window_seconds=60)
+        allowed = surreal_db.consume_rate_limit_slot_pair_atomic(
+            key1="export:actor", max_requests1=1, key2="export:ip", max_requests2=1, window_seconds=60
+        )
         self.assertTrue(allowed)
         self.assertEqual(run.call_count, 1)
         sql, params = run.call_args.args[0], run.call_args.args[1]
@@ -308,18 +314,28 @@ class SurrealDBClientTestCase(TestCase):
     @patch("extractor.surreal_db.run")
     def test_rate_limit_pair_atomic_denies_without_partial_reserve(self, run):
         run.return_value = [{"status": "OK", "result": False}]
-        allowed = surreal_db.check_rate_limit_pair_atomic("export:actor", 1, "export:ip", 1, window_seconds=60)
+        allowed = surreal_db.consume_rate_limit_slot_pair_atomic(
+            key1="export:actor", max_requests1=1, key2="export:ip", max_requests2=1, window_seconds=60
+        )
         self.assertFalse(allowed)
 
     @override_settings(SURREALDB_OFFLINE=False)
-    @patch("extractor.surreal.surreal_rate_limit.check_rate_limit_atomic", return_value=True)
+    @patch("extractor.surreal.surreal_rate_limit.consume_rate_limit_slot_atomic", return_value=True)
     def test_rate_limit_pair_atomic_identical_keys_delegate(self, single):
-        self.assertTrue(surreal_db.check_rate_limit_pair_atomic("same", 5, "same", 2))
+        self.assertTrue(
+            surreal_db.consume_rate_limit_slot_pair_atomic(
+                key1="same", max_requests1=5, key2="same", max_requests2=2, window_seconds=60
+            )
+        )
         single.assert_called_once_with("same", 2, window_seconds=60)
 
     @override_settings(SURREALDB_OFFLINE=True)
     def test_rate_limit_pair_atomic_offline_allows(self):
-        self.assertTrue(surreal_db.check_rate_limit_pair_atomic("a", 1, "b", 1))
+        self.assertTrue(
+            surreal_db.consume_rate_limit_slot_pair_atomic(
+                key1="a", max_requests1=1, key2="b", max_requests2=1, window_seconds=60
+            )
+        )
 
     @override_settings(SURREALDB_OFFLINE=False)
     @patch("extractor.surreal_db.run")
@@ -350,7 +366,7 @@ class SurrealDBClientTestCase(TestCase):
 
     def test_update_document_offline_nonexistent(self):
         res = surreal_documents._update_document_offline("00000000-0000-0000-0000-000000000000", {"title": "New Title"})
-        self.assertEqual(res, {})
+        self.assertIsNone(res)
 
     def test_delete_offline_document_nonexistent(self):
         # Should not raise exception
@@ -396,10 +412,10 @@ class SurrealDBClientTestCase(TestCase):
         doc_uuid = str(doc.uuid)
         chunks = [{"chunk_index": 0, "content": "Sample offline text", "embedding": [0.0] * 768}]
         surreal_db.recreate_chunks(doc_uuid, chunks)
-        self.assertEqual(surreal_db.count_document_chunks(doc_uuid), 1)
+        self.assertEqual(surreal_chunks.count_document_chunks(doc_uuid), 1)
 
         surreal_db.delete_document(doc_uuid)
-        self.assertEqual(surreal_db.count_document_chunks(doc_uuid), 0)
+        self.assertEqual(surreal_chunks.count_document_chunks(doc_uuid), 0)
         self.assertFalse(SourceDocument.objects.filter(uuid=doc_uuid).exists())
 
     @override_settings(SURREALDB_OFFLINE=True)
@@ -417,10 +433,10 @@ class SurrealDBClientTestCase(TestCase):
         doc_uuid = str(doc.uuid)
         chunks = [{"chunk_index": 0, "content": "Mirror offline text", "embedding": [0.0] * 768}]
         surreal_db.recreate_chunks(doc_uuid, chunks)
-        self.assertEqual(surreal_db.count_document_chunks(doc_uuid), 1)
+        self.assertEqual(surreal_chunks.count_document_chunks(doc_uuid), 1)
 
-        surreal_db.delete_document_with_mirror(doc, doc_uuid)
-        self.assertEqual(surreal_db.count_document_chunks(doc_uuid), 0)
+        surreal_db.delete_document_with_mirror(doc_uuid, doc)
+        self.assertEqual(surreal_chunks.count_document_chunks(doc_uuid), 0)
         self.assertFalse(SourceDocument.objects.filter(uuid=doc_uuid).exists())
 
     @override_settings(SURREALDB_OFFLINE=True)
@@ -452,7 +468,7 @@ class SurrealDBClientTestCase(TestCase):
         mock_db = self._create_mock_db(query_res)
         mock_surreal.return_value = mock_db
 
-        data = {
+        data: DocumentWritePayload = {
             "doc_uuid": "123",
             "title": "Test",
             "created_at": "2026-08-16T07:33:18Z",
@@ -573,7 +589,7 @@ class SurrealDBClientTestCase(TestCase):
         self.assertEqual(surreal_db.list_document_statuses(user_id="user-1", limit=25), [])
         sql, params = mock_run.call_args.args
         self.assertIn("SELECT id, doc_uuid, uploaded_by_id, status", sql)
-        self.assertIn("(uploaded_by_id = $user_id OR uploaded_by_id = NONE)", sql)
+        self.assertIn("(uploaded_by_id = $user_id OR is_public = true)", sql)
         self.assertIn("LIMIT $limit", sql)
         self.assertEqual(params, {"user_id": "user-1", "limit": 25})
         for heavy_field in ("raw_markdown", "refined_markdown", "yaml_metadata", "qa_dataset"):
@@ -584,3 +600,186 @@ class SurrealDBClientTestCase(TestCase):
         sql, params = mock_run.call_args.args
         self.assertNotIn("WHERE", sql)
         self.assertEqual(params, {"limit": 10})
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    @patch("extractor.surreal_db.run", return_value=[{"result": []}])
+    def test_empty_actor_id_scopes_to_public_not_unscoped(self, mock_run):
+        # AUD-377: get_request_actor_id returns "" for sessions missing the
+        # Supabase subject. An empty string must scope like any actor value
+        # (own + public), never fall through to the unscoped staff/system
+        # query — that would leak every tenant's rows to a broken session.
+        surreal_db.list_document_statuses(user_id="", limit=5)
+        sql, params = mock_run.call_args.args
+        self.assertIn("(uploaded_by_id = $user_id OR is_public = true)", sql)
+        self.assertEqual(params["user_id"], "")
+
+        mock_run.reset_mock()
+        surreal_db.get_document_aggregates(user_id="")
+        for call_args in mock_run.call_args_list:
+            sql, params = call_args.args
+            self.assertIn("(uploaded_by_id = $user_id OR is_public = true)", sql)
+            self.assertEqual(params["user_id"], "")
+
+        mock_run.reset_mock()
+        surreal_documents.get_user_total_spend(user_id="")
+        sql, params = mock_run.call_args.args
+        self.assertIn("uploaded_by_id = $user_id", sql)
+        self.assertEqual(params["user_id"], "")
+
+        mock_run.reset_mock()
+        surreal_db.get_document_by_hash("deadbeef", user_id="")
+        sql, params = mock_run.call_args.args
+        self.assertIn("uploaded_by_id = $user_id", sql)
+        self.assertEqual(params["user_id"], "")
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    @patch("extractor.surreal_db.run")
+    def test_upsert_source_owner_mismatch_is_permanent_value_error(self, mock_run):
+        # The online THROW owner-guard surfaces as RuntimeError via
+        # check_surreal_error; the Eventarc contract treats ValueError as
+        # permanent (ack-and-drop), so the provenance layer must translate.
+        mock_run.return_value = [{"status": "ERR", "detail": "Source record belongs to a different owner."}]
+        with self.assertRaises(ValueError):
+            surreal_db.upsert_source(
+                surreal_db.SourceUpsert(
+                    source_id="u1:doc",
+                    doc_slug="doc",
+                    owner_id="u1",
+                    title="T",
+                    mime_type="application/pdf",
+                    gcs_uri="gs://b/raw/x",
+                    sha256="abc",
+                )
+            )
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    @patch("extractor.surreal_db.run")
+    def test_create_crystal_owner_mismatch_is_permanent_value_error(self, mock_run):
+        mock_run.return_value = [{"status": "ERR", "detail": "Crystal record belongs to a different owner."}]
+        with self.assertRaises(ValueError):
+            surreal_db.create_crystal_with_provenance(
+                surreal_db.CrystalGrounding(
+                    crystal_id="c1",
+                    owner_id="u1",
+                    doc_slug="doc",
+                    title="T",
+                    summary="S",
+                    anchor_ids=[],
+                )
+            )
+
+
+class RecordFieldMirrorDriftTests(SimpleTestCase):
+    """TypedDict wire records must not drift from the runtime field allowlists."""
+
+    def test_write_payload_keys_match_valid_document_fields(self):
+        from extractor.document_record import DocumentWritePayload
+
+        self.assertEqual(
+            set(DocumentWritePayload.__annotations__),
+            set(surreal_documents.VALID_DOCUMENT_FIELDS),
+        )
+
+    def test_status_record_keys_match_status_doc_fields(self):
+        from extractor.document_record import DocumentStatusRecord
+
+        self.assertEqual(
+            set(DocumentStatusRecord.__annotations__),
+            set(surreal_documents._STATUS_DOC_FIELDS),
+        )
+
+
+@override_settings(SURREALDB_OFFLINE=False)
+class DocumentWriteFenceSurrealTests(SimpleTestCase):
+    """SurrealDB legs of the document write fences, asserted on emitted SQL."""
+
+    def test_touch_document_fences_expected_task_and_cancel(self):
+        with patch("extractor.surreal_db.run", return_value=[{"result": [{"id": "documents:d1"}]}]) as mock_run:
+            self.assertTrue(surreal_documents.touch_document("d1", expected_task="task-9"))
+
+        sql, params = mock_run.call_args.args
+        self.assertIn("cloud_task_name = $expected_task", sql)
+        self.assertIn("cancel_requested != true", sql)
+        self.assertEqual(params["expected_task"], "task-9")
+        self.assertEqual(params["doc_uuid"], "d1")
+
+    def test_touch_document_without_expected_task_emits_no_fence(self):
+        with patch("extractor.surreal_db.run", return_value=[{"result": [{"id": "documents:d1"}]}]) as mock_run:
+            self.assertTrue(surreal_documents.touch_document("d1"))
+
+        sql = mock_run.call_args.args[0]
+        self.assertNotIn("cloud_task_name", sql)
+        self.assertNotIn("cancel_requested", sql)
+
+    def test_conditional_update_surreal_guard_includes_status_set_task_fence(self):
+        token = surreal_db.document_task_name.set("worker-1")
+        try:
+            with patch("extractor.surreal_db.run", return_value=[{"result": [{"doc_uuid": "d1"}]}]) as mock_run:
+                result = surreal_db.update_document_lifecycle_if_status(
+                    "d1",
+                    {"status": "FAILED", "error_message": "boom"},
+                    allowed_statuses=["EXTRACTING"],
+                )
+        finally:
+            surreal_db.document_task_name.reset(token)
+
+        self.assertEqual(result["doc_uuid"], "d1")
+        sql, params = mock_run.call_args.args
+        self.assertIn("status IN $allowed_statuses", sql)
+        self.assertIn("cancel_requested != true", sql)
+        self.assertIn("cloud_task_name = $expected_task", sql)
+        self.assertEqual(params["allowed_statuses"], ["EXTRACTING"])
+        self.assertEqual(params["expected_task"], "worker-1")
+
+    def test_cas_update_surreal_guard_includes_status_set_and_fence(self):
+        token = surreal_db.document_task_name.set("worker-2")
+        try:
+            with patch("extractor.surreal_db.run", return_value=[{"result": [{"doc_uuid": "d1"}]}]) as mock_run:
+                result = surreal_db.update_document_cas("d1", {"title": "Renamed"}, allowed_statuses=["PENDING"])
+        finally:
+            surreal_db.document_task_name.reset(token)
+
+        self.assertEqual(result["doc_uuid"], "d1")
+        sql, params = mock_run.call_args.args
+        self.assertIn("status IN $allowed_statuses", sql)
+        self.assertIn("cloud_task_name = $expected_task", sql)
+        self.assertEqual(params["allowed_statuses"], ["PENDING"])
+
+    def test_claim_for_processing_surreal_leg_emits_extracting_update(self):
+        token = surreal_db.document_task_name.set("worker-3")
+        try:
+            with patch(
+                "extractor.surreal_db.run",
+                return_value=[{"result": [{"doc_uuid": "d1", "status": "EXTRACTING"}]}],
+            ) as mock_run:
+                result = surreal_db.claim_document_for_processing("d1")
+        finally:
+            surreal_db.document_task_name.reset(token)
+
+        self.assertEqual(result["status"], "EXTRACTING")
+        sql, params = mock_run.call_args.args
+        self.assertIn("status = 'PENDING'", sql)
+        self.assertIn("status = 'EXTRACTING'", sql)
+        self.assertIn("pending_operation = ''", sql)
+        self.assertIn("cancel_requested != true", sql)
+        self.assertIn("cloud_task_name = $expected_task", sql)
+        self.assertEqual(params["expected_task"], "worker-3")
+
+    def test_claim_for_reembedding_surreal_leg_requires_reembed_marker(self):
+        token = surreal_db.document_task_name.set("worker-4")
+        try:
+            with patch(
+                "extractor.surreal_db.run",
+                return_value=[{"result": [{"doc_uuid": "d1", "status": "EMBEDDING"}]}],
+            ) as mock_run:
+                result = surreal_db.claim_document_for_reembedding("d1")
+        finally:
+            surreal_db.document_task_name.reset(token)
+
+        self.assertEqual(result["status"], "EMBEDDING")
+        sql, params = mock_run.call_args.args
+        self.assertIn("status IN $statuses", sql)
+        self.assertIn("pending_operation = 'reembed'", sql)
+        self.assertIn("cancel_requested != true", sql)
+        self.assertIn("cloud_task_name = $expected_task", sql)
+        self.assertEqual(params["statuses"], ["PENDING", "COMPLETED", "FAILED"])

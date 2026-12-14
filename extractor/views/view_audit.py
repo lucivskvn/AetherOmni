@@ -19,25 +19,46 @@
 
 from __future__ import annotations
 
+import datetime
 import json
 import logging
-from types import SimpleNamespace
-from typing import Any
+from typing import Any, NamedTuple
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.db.models import Q
-from django.http import HttpRequest
+from django.http import HttpRequest, HttpResponse
 from django.shortcuts import render
 from django.views import View
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
+from extractor.document_record import AuditLogRecord, DocumentRecord
 from extractor.models import AuditAction, AuditLog
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
+
+
+class ParsedAuditLogEntry(NamedTuple):
+    """Normalized SurrealDB audit row for template rendering."""
+
+    id: object
+    user: object
+    action: str
+    document: object
+    details: str
+    ip_address: str
+    created_at: datetime.datetime | None
+    timestamp: datetime.datetime | None
+
+
+class DeletedAuditDocument(NamedTuple):
+    """Display stand-in for a document purged after its audit rows were written."""
+
+    uuid: str
+    original_filename: str
 
 
 AUDIT_ACTION_CHOICES = (
@@ -71,7 +92,7 @@ AUDIT_ACTION_ALIASES = {
 AUDIT_LOG_DISPLAY_LIMIT = 500
 
 
-def normalize_audit_action(action):
+def normalize_audit_action(action: str | None) -> str:
     """Return the canonical audit action for current and legacy ledger entries."""
     normalized = str(action or "").strip().upper().replace("-", "_").replace(" ", "_")
     return AUDIT_ACTION_ALIASES.get(normalized, normalized)
@@ -110,7 +131,7 @@ def _get_offline_audit_logs(request, is_staff_or_superuser, action_filter, user_
     }
 
 
-def _parse_surreal_audit_details(raw_log):
+def _parse_surreal_audit_details(raw_log: AuditLogRecord) -> str:
     """Return human-readable details from current and historical audit rows."""
     details = raw_log.get("details", "")
     metadata = raw_log.get("metadata")
@@ -127,7 +148,7 @@ def _parse_surreal_audit_details(raw_log):
     return str(decoded_metadata.get("details", "") if isinstance(decoded_metadata, dict) else metadata)
 
 
-def _get_surreal_audit_document(raw_log, users_map, docs_map=None):
+def _get_surreal_audit_document(raw_log: AuditLogRecord, users_map, docs_map=None):
     document_id = raw_log.get("doc_uuid")
     if not document_id:
         return None
@@ -138,22 +159,15 @@ def _get_surreal_audit_document(raw_log, users_map, docs_map=None):
     if raw_document:
         return view_common.wrap_surreal_doc(raw_document, users_map)
     # If the document was deleted or purged, provide a fallback object so Target File displays gracefully
-    fallback = SimpleNamespace()
-    fallback.uuid = document_id
-    fallback.status = "DELETED"
-    fallback.get_status_display = lambda: "Deleted"
-    fallback.original_filename = f"Deleted Document ({document_id[:8]})"
-    return fallback
+    return DeletedAuditDocument(uuid=str(document_id), original_filename=f"Deleted Document ({str(document_id)[:8]})")
 
 
-def _parse_surreal_audit_log(rl, users_map, docs_map=None):
-    if not rl:
+def _parse_surreal_audit_log(raw_log: AuditLogRecord | None, users_map, docs_map=None) -> ParsedAuditLogEntry | None:
+    if not raw_log:
         return None
-    ts = rl.get("timestamp")
+    ts = raw_log.get("timestamp")
     ts_parsed: datetime.datetime | None
     if ts and isinstance(ts, str):
-        import datetime
-
         try:
             ts_parsed = datetime.datetime.strptime(ts, view_common.ISO_8601_FORMAT).replace(tzinfo=datetime.UTC)
         except ValueError:
@@ -161,29 +175,19 @@ def _parse_surreal_audit_log(rl, users_map, docs_map=None):
     else:
         ts_parsed = view_common.parse_datetime(ts)
 
-    uid = rl.get("user_id")
+    uid = raw_log.get("user_id")
     u = users_map.get(uid) if uid else None
 
-    class DummyAuditLog:
-        id: Any
-        user: Any
-        action: Any
-        document: Any
-        details: Any
-        ip_address: Any
-        created_at: Any
-        timestamp: Any
-
-    a = DummyAuditLog()
-    a.id = rl.get("id", "")
-    a.user = u
-    a.action = normalize_audit_action(rl.get("action"))
-    a.document = _get_surreal_audit_document(rl, users_map, docs_map=docs_map)
-    a.details = _parse_surreal_audit_details(rl)
-    a.ip_address = rl.get("ip_address", "")
-    a.created_at = ts_parsed
-    a.timestamp = ts_parsed
-    return a
+    return ParsedAuditLogEntry(
+        id=raw_log.get("id", ""),
+        user=u,
+        action=normalize_audit_action(raw_log.get("action")),
+        document=_get_surreal_audit_document(raw_log, users_map, docs_map=docs_map),
+        details=_parse_surreal_audit_details(raw_log),
+        ip_address=str(raw_log.get("ip_address", "")),
+        created_at=ts_parsed,
+        timestamp=ts_parsed,
+    )
 
 
 def _audit_search_text(value: Any) -> str:
@@ -220,9 +224,9 @@ def _filter_audit_logs(logs, is_staff_or_superuser, action_filter, user_query, s
     return logs
 
 
-def _build_audit_docs_map(raw_logs):
+def _build_audit_docs_map(raw_logs: list[AuditLogRecord]) -> dict[str, DocumentRecord]:
     """Retrieve and map documents for the given audit logs in a single batch query."""
-    doc_uuids = list({rl.get("doc_uuid") for rl in raw_logs if rl.get("doc_uuid")})
+    doc_uuids = list({doc_uuid for raw_log in raw_logs if (doc_uuid := raw_log.get("doc_uuid"))})
     if not doc_uuids:
         return {}
 
@@ -253,7 +257,7 @@ def _get_surreal_audit_logs(request, is_staff_or_superuser, action_filter, user_
 
     raw_logs = surreal_db.list_audit_logs(user_id=audit_user_id, limit=row_limit)
 
-    user_ids = {rl.get("user_id") for rl in raw_logs if rl.get("user_id")}
+    user_ids = {raw_log.get("user_id") for raw_log in raw_logs if raw_log.get("user_id")}
     users_map = view_common.build_users_map(user_ids, fallback_user=request.user)
     actor_id = view_common.get_request_actor_id(request)
     if actor_id:
@@ -262,8 +266,8 @@ def _get_surreal_audit_logs(request, is_staff_or_superuser, action_filter, user_
     docs_map = _build_audit_docs_map(raw_logs)
 
     logs = []
-    for rl in raw_logs:
-        a = _parse_surreal_audit_log(rl, users_map, docs_map=docs_map)
+    for raw_log in raw_logs:
+        a = _parse_surreal_audit_log(raw_log, users_map, docs_map=docs_map)
         if a:
             logs.append(a)
 
@@ -284,7 +288,7 @@ class AuditLogListView(LoginRequiredMixin, View):
     Enables quick action filtering, search index, and complete traceability.
     """
 
-    def get(self, request: HttpRequest):
+    def get(self, request: HttpRequest) -> HttpResponse:
         is_staff_or_superuser = is_staff_or_admin(request.user)
         action_filter = normalize_audit_action(request.GET.get("action", ""))
         if action_filter and action_filter not in dict(AUDIT_ACTION_CHOICES):

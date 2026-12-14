@@ -18,8 +18,8 @@
 """User long-term memory for RAG personalization.
 
 Owns memory retrieval/formatting, the offline PostgreSQL→SurrealDB sync,
-and preference-signal detection that enqueues memory capture tasks. Split
-out of ``rag.py``; the query/retrieval path stays there.
+and preference-signal detection that enqueues memory capture tasks. The
+query/retrieval path lives in ``core.py``.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ import logging
 import re
 from typing import Any
 
+from extractor.document_record import UserMemorySearchRecord
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import STORE_USER_MEMORY_TASK
 
@@ -49,7 +50,7 @@ def _sync_postgres_memories_to_surreal(user, surreal_db, user_memory):
                 logger.warning("[Memories Sync] Failed to sync memory to SurrealDB: %s", add_err)
 
 
-def _format_memories_block(memories: list[dict[str, Any]]) -> str:
+def _format_memories_block(memories: list[UserMemorySearchRecord]) -> str:
     sanitized_lines = []
     jailbreak_patterns = (
         re.compile(r"\bignore\s+instructions\b", re.IGNORECASE),
@@ -74,9 +75,24 @@ def _format_memories_block(memories: list[dict[str, Any]]) -> str:
 
 
 def fetch_user_memories_block(user: Any, query_embedding: list[float], actor_id: str | None = None) -> str:
-    """Fetch user long-term memories from SurrealDB (replaces Mem0)."""
+    """Fetch user long-term memories from SurrealDB (replaces Mem0).
+
+    Side effect: in offline mode, when SurrealDB holds no memories for the
+    owner but the Django mirror does, the mirror rows are synced into
+    SurrealDB once (``_sync_postgres_memories_to_surreal``) before the
+    fetch proceeds.
+    """
     user_auth = bool(user and getattr(user, "is_authenticated", False))
-    effective_id = actor_id or (str(user.id) if user_auth else None)
+    if actor_id:
+        effective_id = actor_id
+    elif user_auth and is_offline():
+        # Offline mode has no Supabase subject; the local Django PK is the
+        # only durable owner key (mirrors _get_surreal_uuids, AUD-377).
+        effective_id = str(user.id)
+    else:
+        # Production sessions key memories by the Supabase subject only; a
+        # missing actor id fails closed rather than re-keying under the PK.
+        effective_id = ""
     if not effective_id:
         return ""
     try:
@@ -109,15 +125,23 @@ def is_preference_signal(query: str) -> bool:
     return bool(PREFERENCE_RE.search(query))
 
 
-def enqueue_user_preference_memory(user: Any, actor_id: str | None, query_cleaned: str) -> None:
-    from extractor.tasks import cloud_tasks
+def enqueue_user_preference_memory(user: Any, query_cleaned: str, actor_id: str | None = None) -> None:
+    import extractor.tasks.cloud_tasks as cloud_tasks
 
-    if not ((user and getattr(user, "is_authenticated", False)) or actor_id):
+    user_auth = bool(user and getattr(user, "is_authenticated", False))
+    if not (user_auth or actor_id):
         return
     if not is_preference_signal(query_cleaned):
         return
+    if actor_id:
+        mem_user_id = actor_id
+    elif user_auth and is_offline():
+        # Offline-only PK fallback; production must not persist memories
+        # under the Django PK (AUD-377 actor-only identity).
+        mem_user_id = str(user.id)
+    else:
+        return
     try:
-        mem_user_id = actor_id or str(user.id)
         cloud_tasks.enqueue(STORE_USER_MEMORY_TASK, {"user_id": mem_user_id, "text": query_cleaned})
     except OSError, RuntimeError, ValueError:
         logger.debug("[Memory] Failed to enqueue memory task.")

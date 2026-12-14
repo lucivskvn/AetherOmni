@@ -23,6 +23,10 @@ exception / model-constant primitives that ``llm_gateway`` and
 ``llm_routing`` build on. ``llm_gateway`` re-exports this surface so
 existing ``extractor.llm.llm_gateway.*`` imports keep resolving; patch
 targets for names defined here should use ``extractor.llm.llm_transport.*``.
+
+Error contract: raises ``GeminiProcessingError``/``RuntimeError`` on terminal
+provider failure; returns ``None`` or ``(response, error)`` tuples only for
+cascadable/unavailable provider paths the caller may retry elsewhere.
 """
 
 from __future__ import annotations
@@ -31,21 +35,23 @@ import logging
 import os
 import re
 import time
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, cast
+from typing import Any, TypeVar, cast
 
-import httpx
 from django.conf import settings
 from google import genai
 from google.genai import types
 
+from extractor import http_utils
 from extractor.llm.llm_pricing import (
-    _record_embedding_spend,
     calculate_gemini_cost,
     calculate_openrouter_cost,
+    record_embedding_spend,
     usage_token_counts,
 )
+from extractor.llm.llm_results import StreamUsageSink
 from extractor.request_utils import APPLICATION_JSON
 
 logger = logging.getLogger(__name__)
@@ -54,7 +60,7 @@ MODEL_GEMINI_FLASH_LITE = "gemini-2.5-flash-lite"
 MODEL_GEMINI_FLASH = "gemini-2.5-flash"
 MODEL_GEMINI_PRO = "gemini-2.5-pro"
 
-# Canonical video extensions live in file_ingest (re-exported above); their
+# Canonical video extensions live in file_ingest; their
 # Gemini MIME types stay here with the LLM routing that consumes them.
 VIDEO_MIME_TYPES: dict[str, str] = {
     ".mp4": "video/mp4",
@@ -68,7 +74,7 @@ PREFIX_GOOGLE = "google/"
 
 # Shared Constants to avoid SonarQube Duplication smell
 VAL_ERROR_UNAVAILABLE = "GEMINI_API_KEY is not configured and Vertex AI is unavailable."
-# Note: MODEL_GEMINI_FLASH is defined at module top (line ~37); not redefined here.
+# Note: MODEL_GEMINI_FLASH is defined at module top; not redefined here.
 MIME_PDF = "application/pdf"
 MIME_OCTET_STREAM = "application/octet-stream"
 
@@ -88,7 +94,7 @@ class GeminiProcessingError(Exception):
     """Raised when the Gemini API processing or upload fails."""
 
 
-def _get_openrouter_api_key() -> str:
+def get_openrouter_api_key() -> str:
     """SEC-02 fix: Resolve OPENROUTER_API_KEY strictly from environment variable / GCP Secret Manager.
 
     Database storage is disabled per Q1 DevSecOps policy to prevent CWE-312 plaintext credential leaks.
@@ -96,12 +102,12 @@ def _get_openrouter_api_key() -> str:
     return os.getenv("OPENROUTER_API_KEY", "").strip()
 
 
-def _call_openrouter(prompt: str, system_instruction: str | None, model_name: str) -> UnifiedResponse:
+def call_openrouter(prompt: str, *, system_instruction: str | None, model_name: str) -> UnifiedResponse:
     """
     Helper function to dispatch completions requests to OpenRouter over HTTPS.
     """
     url = "https://openrouter.ai/api/v1/chat/completions"
-    api_key = _get_openrouter_api_key()
+    api_key = get_openrouter_api_key()
 
     messages = []
     if system_instruction:
@@ -119,10 +125,10 @@ def _call_openrouter(prompt: str, system_instruction: str | None, model_name: st
 
     payload = {"model": model_name, "messages": messages, "temperature": 0.2}
 
-    # SEC-05 fix: Execute POST request using httpx with explicit SSL verification
+    # SEC-05 fix: TLS verification is enforced inside the shared http_utils
+    # boundary; non-2xx raises httpx.HTTPStatusError into the handler below.
     try:
-        response = httpx.post(url, json=payload, headers=headers, timeout=60.0, verify=True)
-        response.raise_for_status()
+        response = http_utils.request("POST", url, headers=headers, json_body=payload, timeout=60.0)
         result = response.json()
         choice_list = result.get("choices") or []
         if not choice_list:
@@ -130,7 +136,6 @@ def _call_openrouter(prompt: str, system_instruction: str | None, model_name: st
         choice = choice_list[0].get("message", {})
         text_content = choice.get("content", "")
 
-        # Parse token usage
         usage = result.get("usage", {})
         input_tokens = usage.get("prompt_tokens", 0)
         output_tokens = usage.get("completion_tokens", 0)
@@ -144,7 +149,7 @@ def _call_openrouter(prompt: str, system_instruction: str | None, model_name: st
         raise GeminiProcessingError(f"OpenRouter routing error: {e!s}") from e
 
 
-def _vertex_region_fallback_chain() -> list[str]:
+def vertex_region_fallback_chain() -> list[str]:
     """Return the configured Vertex fallback chain, read at call time so
     settings/env overrides take effect without re-importing this module."""
     chain = getattr(settings, "VERTEX_REGION_FALLBACK_CHAIN", None)
@@ -184,7 +189,7 @@ def get_vertex_client() -> Any | None:
     primary_location = (
         getattr(settings, "GCP_REGION", None)
         or os.getenv("GCP_REGION")
-        or ((_vertex_region_fallback_chain() or ["asia-southeast1"])[0])
+        or ((vertex_region_fallback_chain() or ["asia-southeast1"])[0])
     )
     client = get_vertex_client_for_location(primary_location)
     if client:
@@ -193,7 +198,7 @@ def get_vertex_client() -> Any | None:
 
 
 def _try_vertex_fallback_chain(model_name, contents, config) -> UnifiedResponse | None:
-    for region in _vertex_region_fallback_chain():
+    for region in vertex_region_fallback_chain():
         vertex_client = get_vertex_client_for_location(region)
         if vertex_client:
             try:
@@ -214,7 +219,7 @@ def _try_vertex_fallback_chain(model_name, contents, config) -> UnifiedResponse 
                     # further regions cannot succeed. Return None so the caller
                     # can still try the independent AI Studio quota pool.
                     return None
-                if not _is_cascadable_error(e):
+                if not is_cascadable_error(e):
                     # Auth/validation failures (400/401/403/413/422) fail
                     # identically in every region; skip the rest of the chain
                     # but still allow the independent AI Studio quota pool.
@@ -237,7 +242,7 @@ def _try_ai_studio_fallback(model_name, contents, config) -> UnifiedResponse | N
             )
             input_tokens, output_tokens = usage_token_counts(getattr(response, "usage_metadata", None))
             cost = calculate_gemini_cost(model_name, input_tokens, output_tokens)
-            return UnifiedResponse(response.text, input_tokens, output_tokens, cost, model_name)
+            return UnifiedResponse(response.text or "", input_tokens, output_tokens, cost, model_name)
         except Exception as e:
             logger.warning("[Gateway] AI Studio generation failed: %s.", e)
     return None
@@ -272,7 +277,7 @@ def _call_direct_gemini(
     if res:
         return res
 
-    raise ValueError("Generation failed: both Vertex AI and AI Studio pathways are exhausted.")
+    raise RuntimeError("Generation failed: both Vertex AI and AI Studio pathways are exhausted.")
 
 
 # Status codes worth cascading to the next model/region/provider: the failure
@@ -306,7 +311,13 @@ _CASCADE_MESSAGE_TERMS = (
 )
 
 
-def _is_cascadable_error(err: Exception) -> bool:
+def is_cascadable_error(err: Exception) -> bool:
+    """Return whether ``err`` should cascade to the next provider in the fallback chain.
+
+    Status-code verdicts win; absent a usable code, message-term matching
+    decides. Terminal client errors (4xx in ``_NON_CASCADE_STATUS_CODES``)
+    return ``False``.
+    """
     status = getattr(err, "status_code", None) or getattr(err, "code", None)
     if status is not None:
         try:
@@ -333,7 +344,7 @@ def _try_direct_gemini_models(
             return _call_direct_gemini(prompt, system_instruction, attempt_model, files), None
         except Exception as e:
             last_error = e
-            if _is_cascadable_error(e):
+            if is_cascadable_error(e):
                 logger.warning(
                     "[Gateway WARNING] Model '%s' failed or rate-limited: %s. Cascading to next available stable model...",
                     attempt_model,
@@ -344,8 +355,9 @@ def _try_direct_gemini_models(
     return None, last_error
 
 
-def _call_gemini_with_fallback(
+def call_gemini_with_fallback(
     prompt: str,
+    *,
     system_instruction: str | None,
     final_model: str,
     files: list[Any] | None,
@@ -372,19 +384,16 @@ def _call_gemini_with_fallback(
         )
         try:
             # OpenRouter Free Router dynamically selects the best available free model
-            return _call_openrouter(prompt, system_instruction, MODEL_OPENROUTER_FREE)
+            return call_openrouter(prompt, system_instruction=system_instruction, model_name=MODEL_OPENROUTER_FREE)
         except Exception:
             logger.exception("[Gateway CRITICAL] OpenRouter fallback also failed.")
-            if last_error:
-                raise last_error
-            raise RuntimeError("LLM request failed with no specific error.")
 
     if last_error:
         raise last_error
     raise RuntimeError("LLM request failed with no specific error.")
 
 
-def _capture_stream_usage(usage_sink: dict | None, chunk: Any) -> None:
+def _capture_stream_usage(usage_sink: StreamUsageSink | None, chunk: Any) -> None:
     """Retain the latest usage_metadata seen on a streaming chunk."""
     if usage_sink is None:
         return
@@ -401,11 +410,13 @@ class _PartialStreamYielded(Exception):
     """A stream failed after emitting chunks; failover would duplicate content."""
 
 
-class _StreamTruncatedError(Exception):
+class StreamTruncatedError(Exception):
     """The provider stream ended mid-answer; the partial text must not be cached as complete."""
 
 
-def _stream_vertex_region(client: Any, model_name: str, contents: list[Any], config: Any, usage_sink: dict | None):
+def _stream_vertex_region(
+    client: Any, model_name: str, contents: list[Any], config: Any, usage_sink: StreamUsageSink | None
+) -> Iterator[str]:
     """Yield text chunks for a single Vertex region, classifying failures."""
     emitted = False
     try:
@@ -426,10 +437,10 @@ def _try_stream_vertex_fallback_chain(
     model_name: str,
     contents: list[Any],
     config: types.GenerateContentConfig,
-    usage_sink: dict | None = None,
-):
+    usage_sink: StreamUsageSink | None = None,
+) -> Iterator[str]:
     """Attempt streaming content across regional Vertex AI endpoints."""
-    for region in _vertex_region_fallback_chain():
+    for region in vertex_region_fallback_chain():
         vertex_client = get_vertex_client_for_location(region)
         if not vertex_client:
             continue
@@ -457,8 +468,8 @@ def _try_stream_ai_studio(
     model_name: str,
     contents: list[Any],
     config: types.GenerateContentConfig,
-    usage_sink: dict | None = None,
-):
+    usage_sink: StreamUsageSink | None = None,
+) -> Iterator[str]:
     """Attempt streaming content on AI Studio fallback."""
     api_key = getattr(settings, "GEMINI_API_KEY", "")
     if api_key and api_key.strip().lower() not in ["", "none", "your-gemini-api-key", "placeholder"]:
@@ -477,7 +488,12 @@ def _try_stream_ai_studio(
                 usage_sink["truncated"] = True
 
 
-def _stream_gemini_direct(model_name: str, prompt: str, system_instruction: str | None, usage_sink: dict | None = None):
+def stream_gemini_direct(
+    model_name: str,
+    prompt: str,
+    system_instruction: str | None,
+    usage_sink: StreamUsageSink | None = None,
+) -> Iterator[str]:
     gemini_model = model_name
     if gemini_model.startswith(PREFIX_GOOGLE):
         gemini_model = gemini_model.replace(PREFIX_GOOGLE, "")
@@ -580,16 +596,16 @@ def execute_embed_content_with_fallback(
 ) -> Any:
     """Execute embedding content generation across fallback chains."""
     # 1. Prioritise Vertex AI via ADC across regions fallback chain
-    for region in _vertex_region_fallback_chain():
+    for region in vertex_region_fallback_chain():
         vertex_client = get_vertex_client_for_location(region)
         if vertex_client:
             try:
-                logger.info(f"[Embed Gateway] Fetching embeddings using Vertex AI in {region}...")
+                logger.info("[Embed Gateway] Fetching embeddings using Vertex AI in %s...", region)
                 response = execute_with_backoff(vertex_client.models.embed_content, model=model_name, contents=contents)
-                _record_embedding_spend(model_name, contents)
+                record_embedding_spend(model_name, contents)
                 return response
             except Exception as e:
-                logger.warning(f"[Embed Gateway] Vertex AI embedding in region {region} failed: {e}.")
+                logger.warning("[Embed Gateway] Vertex AI embedding in region %s failed: %s.", region, e)
 
     # 2. Fallback to AI Studio key
     api_key = getattr(settings, "GEMINI_API_KEY", "")
@@ -601,15 +617,20 @@ def execute_embed_content_with_fallback(
             logger.info("[Embed Gateway] Fetching embeddings using AI Studio fallback...")
             client = genai.Client(api_key=api_key)
             response = execute_with_backoff(client.models.embed_content, model=model_name, contents=contents)
-            _record_embedding_spend(model_name, contents)
+            record_embedding_spend(model_name, contents)
             return response
         except Exception as e:
-            logger.warning(f"[Embed Gateway] AI Studio embedding failed: {e}.")
+            logger.warning("[Embed Gateway] AI Studio embedding failed: %s.", e)
 
-    raise ValueError("Embeddings generation failed: both Vertex AI and AI Studio pathways are exhausted.")
+    raise RuntimeError("Embeddings generation failed: both Vertex AI and AI Studio pathways are exhausted.")
 
 
-def execute_with_backoff(func: Any, *args: Any, max_retries: int = 5, initial_delay: int = 5, **kwargs: Any) -> Any:
+_T = TypeVar("_T")
+
+
+def execute_with_backoff(  # noqa: UP047  # semgrep cannot parse PEP 695 generics alongside PEP 758 dotted excepts
+    func: Callable[..., _T], *args: Any, max_retries: int = 5, initial_delay: int = 5, **kwargs: Any
+) -> _T:
     """
     Executes a Google Gemini API function with exponential backoff and dynamic delay parsing
     to handle RPM limits, TPM quota breaches, and temporary failures.
@@ -626,7 +647,7 @@ def execute_with_backoff(func: Any, *args: Any, max_retries: int = 5, initial_de
             is_rate_limit = is_rate_limit_error(e)
             if attempt == max_retries or not is_rate_limit:
                 raise
-            # Try to extract the exact retry delay from the API error response
+            # Prefer the provider-suggested delay over the fixed backoff
             suggested_delay = extract_retry_delay(e)
             if suggested_delay is not None:
                 # Add a 1.5 second safety margin
@@ -646,3 +667,5 @@ def execute_with_backoff(func: Any, *args: Any, max_retries: int = 5, initial_de
                 delay *= 2
 
             time.sleep(sleep_time)
+    # Unreachable: the final attempt either returns func()'s result or raises.
+    raise RuntimeError("execute_with_backoff exhausted its retry loop")

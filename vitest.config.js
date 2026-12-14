@@ -7,7 +7,7 @@ export default defineConfig({
     environment: 'jsdom',
 
     // Test file discovery
-    include: ['static/js/tests/**/*.test.js'],
+    include: ['tests/js/**/*.test.js'],
 
     // Coverage configuration — outputs LCOV for SonarCloud
     coverage: {
@@ -22,14 +22,15 @@ export default defineConfig({
 
       // Exclude test files and minified bundles from coverage
       exclude: [
-        'static/js/tests/**',
+        'tests/js/**',
         'static/js/**/*.min.js',
       ],
 
-      // Thresholds disabled: window.eval() instrumentation is not tracked by
-      // the v8 coverage provider. The lcov.info report is still generated and
-      // uploaded to SonarCloud. Migrate to ES module exports to enable thresholds.
-      // thresholds: { lines: 30, functions: 25, branches: 25, statements: 30 },
+      // Floors sit just below measured coverage (lines 74.9, funcs 71.8,
+      // stmts 71.8, branches 58.2) to block regressions without churn.
+      // Sources expose a module.exports test surface; the v8 provider
+      // measures them directly — no eval instrumentation involved.
+      thresholds: { lines: 70, functions: 68, branches: 55, statements: 70 },
     },
 
     // Clean globals so tests explicitly import what they need

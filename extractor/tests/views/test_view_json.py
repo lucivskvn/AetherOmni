@@ -2,6 +2,7 @@
 
 import json
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 from django.test import SimpleTestCase
 
@@ -98,15 +99,40 @@ class ParseJsonDictBodyTests(SimpleTestCase):
         self.assertEqual(err.status_code, 400)
 
 
-class AetherJsonEncoderTests(SimpleTestCase):
+class KordaJsonEncoderTests(SimpleTestCase):
     def test_surreal_record_id_serialized_as_string(self):
         class FakeRecord:
             def __str__(self):
                 return "documents:abc-123"
 
-        encoder = view_json.AetherJSONEncoder()
+        encoder = view_json.KordaJSONEncoder()
         self.assertEqual(encoder.default(FakeRecord()), "documents:abc-123")
 
     def test_standard_types_unchanged(self):
         payload = {"s": "x", "n": 1, "b": True, "z": None}
-        self.assertEqual(json.loads(json.dumps(payload, cls=view_json.AetherJSONEncoder)), payload)
+        self.assertEqual(json.loads(json.dumps(payload, cls=view_json.KordaJSONEncoder)), payload)
+
+
+class ParseJsonDictBodyChunkedTests(SimpleTestCase):
+    def test_parse_json_dict_body_chunked_over_limit(self):
+        """Missing Content-Length (chunked) bodies are still bounded by the 1 MiB cap."""
+        from extractor.views import MAX_JSON_BODY_BYTES
+        from extractor.views.view_common import parse_json_dict_body
+
+        request = MagicMock()
+        request.META = {"CONTENT_LENGTH": ""}
+        request.read.return_value = b"x" * (MAX_JSON_BODY_BYTES + 1)
+        body, err = parse_json_dict_body(request)
+        self.assertIsNone(body)
+        self.assertEqual(err.status_code, 413)
+
+    def test_parse_json_dict_body_chunked_valid(self):
+        """Chunked bodies within the limit parse normally."""
+        from extractor.views.view_common import parse_json_dict_body
+
+        request = MagicMock()
+        request.META = {"CONTENT_LENGTH": ""}
+        request.read.return_value = b'{"key": "value"}'
+        body, err = parse_json_dict_body(request)
+        self.assertIsNone(err)
+        self.assertEqual(body, {"key": "value"})

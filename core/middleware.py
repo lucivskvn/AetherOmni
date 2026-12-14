@@ -15,15 +15,25 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Django middleware: Supabase session binding, CSRF origin hydration, CSP, and auth gates."""
 
+from __future__ import annotations
+
+import contextvars
 import ipaddress
 import logging
+import time
 import urllib.parse
+from collections import defaultdict
+from collections.abc import Callable
+from typing import Any, cast
 
 from django.conf import settings
+from django.core.exceptions import DisallowedHost
 from django.db import DatabaseError
+from django.http import HttpRequest, HttpResponse
+from django.http.request import split_domain_port, validate_host
 from django.middleware.csrf import CsrfViewMiddleware
-from django.utils.functional import cached_property
 
 from core.public_routes import (
     HEALTHCHECK_PATH,
@@ -32,58 +42,116 @@ from core.public_routes import (
     PUBLIC_PATH_PREFIXES,
     PUBLIC_SESSION_REPAIR_URL_NAMES,
 )
-from core.settings import is_shared_service_wildcard
+from core.url_security import is_shared_service_wildcard
 
 logger = logging.getLogger(__name__)
 
-# Patch CsrfViewMiddleware to make its cached properties dynamic.
-# This is necessary because settings.CSRF_TRUSTED_ORIGINS can be modified dynamically
-# by DynamicCsrfTrustedOriginsMiddleware, but CsrfViewMiddleware caches
-# 'csrf_trusted_origins_hosts', 'allowed_origins_exact', and 'allowed_origin_subdomains'
-# on the first request, ignoring any future dynamic updates.
-for prop_name in ["csrf_trusted_origins_hosts", "allowed_origins_exact", "allowed_origin_subdomains"]:
-    prop = getattr(CsrfViewMiddleware, prop_name, None)
-    if prop and isinstance(prop, cached_property):
-        setattr(CsrfViewMiddleware, prop_name, property(prop.func))
+# Seeded first-login credential sentinel; the password-change gate compares
+# against this single definition so the default cannot drift between checks.
+DEFAULT_ADMIN_PASSWORD = "admin"  # noqa: S105  # nosec B105 -- seeded first-login sentinel, not a credential
 
 
-# Monkeypatch CsrfViewMiddleware.process_view to allow insecure HTTP referrers
-# for local loopback connections (e.g. localhost:8080) when running behind SSL proxies.
-# Django's CsrfViewMiddleware enforces a strict referer.scheme == "https" check
-# for secure requests, causing 403 errors when local developers access the app over HTTP.
-_orig_process_view = CsrfViewMiddleware.process_view
+def _resolve_exempt_url_paths(url_names) -> list[str]:
+    """Resolve exempt URL names to concrete request paths.
+
+    Names that fail to resolve (e.g. a route not registered in this URLconf)
+    are skipped so one missing route cannot break the gate for the rest.
+    """
+    from django.urls import NoReverseMatch, reverse
+
+    paths = []
+    for name in url_names:
+        try:
+            paths.append(reverse(name))
+        except NoReverseMatch as exc:
+            logger.debug("[Middleware] Could not resolve exempt URL name '%s': %s", name, exc)
+    return paths
 
 
-def _patched_process_view(self, request, callback, callback_args, callback_kwargs):
+def _is_public_or_exempt_path(path: str, resolved_exempt_paths: list[str]) -> bool:
+    """True when path matches a resolved exempt path or the shared public allowlist."""
+    return path in resolved_exempt_paths or path.startswith(PUBLIC_PATH_PREFIXES) or path in PUBLIC_EXACT_PATHS
+
+
+# Per-request CSRF trusted-origin extras stashed by
+# DynamicCsrfTrustedOriginsMiddleware and consumed by KordaCsrfViewMiddleware.
+# A ContextVar keeps the extras scoped to the in-flight request on the current
+# thread without mutating django.conf.settings or sharing state on the
+# middleware instance across concurrent requests.
+_EXTRA_TRUSTED_ORIGINS: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
+    "korda_csrf_extra_trusted_origins", default=()
+)
+
+
+def _has_loopback_referer(request) -> bool:
+    """True when the Referer header targets a loopback host.
+
+    Used only for the DEBUG-mode CSRF referer-scheme bypass: local
+    development behind SSL-terminating proxies reaches Django over plain
+    HTTP, which Django's secure-request referer check would reject.
+    """
     referer = request.META.get("HTTP_REFERER")
-    is_loopback_referer = False
-    if referer:
-        try:
-            parsed = urllib.parse.urlsplit(referer)
-            host = parsed.hostname
-            if host:
-                host = host.strip("[]").lower()
-                if host in ("localhost", "127.0.0.1", "::1"):
-                    is_loopback_referer = True
-        except (ValueError, TypeError, AttributeError) as val_err:
-            logger.debug("[CSRF Middleware] Could not split referer URL '%s': %s", referer, val_err)
-            is_loopback_referer = False
+    if not referer:
+        return False
+    try:
+        host = urllib.parse.urlsplit(referer).hostname
+    except (ValueError, TypeError, AttributeError) as val_err:
+        logger.debug("[CSRF Middleware] Could not split referer URL '%s': %s", referer, val_err)
+        return False
+    return bool(host) and host.strip("[]").lower() in ("localhost", "127.0.0.1", "::1")
 
-    # Only bypass the HTTPS referer check for loopback referers in DEBUG mode.
-    # In production the referer scheme check must stay enforced: the bypass
-    # exists for local development behind SSL-terminating proxies.
-    if settings.DEBUG and is_loopback_referer:
-        orig_is_secure = request.is_secure
-        request.is_secure = lambda: False
+
+class KordaCsrfViewMiddleware(CsrfViewMiddleware):
+    """CsrfViewMiddleware with request-scoped trusted-origin hydration.
+
+    DynamicCsrfTrustedOriginsMiddleware stashes DB-configured, DEBUG host,
+    and safe header origins on ``request._korda_csrf_trusted_origins``; this
+    subclass folds them into Django's origin checks for that request only, so
+    ``settings.CSRF_TRUSTED_ORIGINS`` stays read-only and concurrent requests
+    cannot race on shared settings lists. Referenced from settings.MIDDLEWARE
+    instead of patching CsrfViewMiddleware at import time.
+    """
+
+    def _trusted_origins(self) -> list[str]:
+        return [*settings.CSRF_TRUSTED_ORIGINS, *_EXTRA_TRUSTED_ORIGINS.get()]
+
+    @property
+    def csrf_trusted_origins_hosts(self) -> list[str]:
+        return [urllib.parse.urlsplit(origin).netloc.lstrip("*") for origin in self._trusted_origins()]
+
+    @property
+    def allowed_origins_exact(self) -> set[str]:
+        return {origin for origin in self._trusted_origins() if "*" not in origin}
+
+    @property
+    def allowed_origin_subdomains(self) -> defaultdict[str, list[str]]:
+        """Allowed schemes to netlocs whose subdomains are trusted (Django parity)."""
+        allowed_origin_subdomains = defaultdict(list)
+        for parsed in (urllib.parse.urlsplit(origin) for origin in self._trusted_origins() if "*" in origin):
+            allowed_origin_subdomains[parsed.scheme].append(parsed.netloc.lstrip("*"))
+        return allowed_origin_subdomains
+
+    def process_view(
+        self,
+        request: HttpRequest,
+        callback: Callable[..., Any],
+        callback_args: tuple[Any, ...],
+        callback_kwargs: dict[str, Any],
+    ) -> HttpResponse | None:
+        token = _EXTRA_TRUSTED_ORIGINS.set(tuple(getattr(request, "_korda_csrf_trusted_origins", ())))
         try:
-            return _orig_process_view(self, request, callback, callback_args, callback_kwargs)
+            # Bypass the HTTPS referer check for loopback referers in DEBUG
+            # mode only; production keeps the scheme check enforced.
+            if settings.DEBUG and _has_loopback_referer(request):
+                orig_is_secure = request.is_secure
+                request.is_secure = lambda: False
+                try:
+                    return super().process_view(request, callback, callback_args, callback_kwargs)
+                finally:
+                    request.is_secure = orig_is_secure
+            return super().process_view(request, callback, callback_args, callback_kwargs)
         finally:
-            request.is_secure = orig_is_secure
-    else:
-        return _orig_process_view(self, request, callback, callback_args, callback_kwargs)
-
-
-CsrfViewMiddleware.process_view = _patched_process_view
+            _EXTRA_TRUSTED_ORIGINS.reset(token)
 
 
 def _is_valid_db_origin(origin: str) -> bool:
@@ -268,20 +336,25 @@ class ContentSecurityPolicyMiddleware:
 
 class DynamicCsrfTrustedOriginsMiddleware:
     """
-    Dynamically registers the request's origin and referer in CSRF_TRUSTED_ORIGINS
-    during local development or proxy access to allow seamless access behind tunnels
-    and custom proxy domains without manual configuration.
+    Computes per-request CSRF trusted-origin extras without mutating
+    django.conf.settings.
+
+    DB-configured origins (SystemSettings.csrf_trusted_origins, HTTPS-only,
+    60s cache) are always trusted; in DEBUG the request's own host origin is
+    trusted for tunnels/dev servers, and safe Origin/Referer headers are
+    trusted only in DEBUG or for loopback request hosts. Extras are stashed
+    on the request for KordaCsrfViewMiddleware; DB-derived hosts are admitted
+    through a per-request get_host fallback so settings lists stay read-only.
     """
 
-    _base_origins = None
-    _base_allowed_hosts = None
-    _db_allowed_hosts: set = set()
-    _db_origins_loaded: bool = False
-    _last_query_time: float = 0.0
-    _cached_db_origins: tuple[str, ...] = ()
+    _DB_CACHE_TTL_SECONDS = 60.0
 
     def __init__(self, get_response):
         self.get_response = get_response
+        self._db_origins_loaded = False
+        self._last_query_time = 0.0
+        self._cached_db_origins: tuple[str, ...] = ()
+        self._db_allowed_hosts: frozenset[str] = frozenset()
 
     def __call__(self, request):
         # Liveness must not depend on the settings backend: a database outage
@@ -291,85 +364,89 @@ class DynamicCsrfTrustedOriginsMiddleware:
         if request.path == HEALTHCHECK_PATH:
             return self.get_response(request)
 
-        # 1. Capture base static origins from settings if not already cached
-        if DynamicCsrfTrustedOriginsMiddleware._base_origins is None:
-            DynamicCsrfTrustedOriginsMiddleware._base_origins = list(settings.CSRF_TRUSTED_ORIGINS)
-        if DynamicCsrfTrustedOriginsMiddleware._base_allowed_hosts is None:
-            DynamicCsrfTrustedOriginsMiddleware._base_allowed_hosts = list(settings.ALLOWED_HOSTS)
+        self._refresh_db_cache()
+        self._wrap_get_host_for_db_hosts(request)
 
-        # 2. Reset the trusted origins to the base configuration to prevent stale whitelist buildup
-        settings.CSRF_TRUSTED_ORIGINS = list(DynamicCsrfTrustedOriginsMiddleware._base_origins)
-
-        # 3. Load and append current database-configured origins BEFORE any
-        # get_host() call: host validation must already see DB-derived hosts,
-        # and the 60s cache makes reloads cheap.
-        self._trust_database_origins()
-
-        # 4. Trust the host origin (derived from the current request Host header)
+        extras = list(self._cached_db_origins)
+        # Trust the host origin (derived from the current request Host header)
         # only in DEBUG mode to support local tunnels/dev servers.
         # Enforcing static/configured origins in production prevents CSRF bypass.
         if settings.DEBUG:
-            self._trust_host_origin(request)
+            self._collect_host_origin(request, extras)
+        self._collect_header_origins(request, extras)
 
-        # 5. Trust headers if DEBUG is enabled, or if they point to a local loopback interface
-        self._trust_header_origins_if_safe(request)
-
+        request._korda_csrf_trusted_origins = tuple(extras)
         return self.get_response(request)
 
-    def _trust_database_origins(self):
-        """Load CSRF trusted origins and sync allowed hosts from the database with eventual consistency (60s cache)."""
-        import time
-
+    def _refresh_db_cache(self) -> None:
+        """Reload DB-configured origins at most once per TTL (eventual consistency)."""
         now = time.time()
-        should_reload = not DynamicCsrfTrustedOriginsMiddleware._db_origins_loaded or (
-            now - DynamicCsrfTrustedOriginsMiddleware._last_query_time >= 60
-        )
-        if should_reload:
-            DynamicCsrfTrustedOriginsMiddleware._cached_db_origins = _load_db_origins_tuple()
-            DynamicCsrfTrustedOriginsMiddleware._db_origins_loaded = True
-            DynamicCsrfTrustedOriginsMiddleware._last_query_time = now
-
-        db_hosts = set()
-        for origin in DynamicCsrfTrustedOriginsMiddleware._cached_db_origins:
-            if origin not in settings.CSRF_TRUSTED_ORIGINS:
-                settings.CSRF_TRUSTED_ORIGINS.append(origin)
+        if self._db_origins_loaded and now - self._last_query_time < self._DB_CACHE_TTL_SECONDS:
+            return
+        origins = _load_db_origins_tuple()
+        hosts: set[str] = set()
+        for origin in origins:
             origin_host = _extract_host_from_origin(origin)
             if origin_host and _is_safe_db_host(origin_host):
-                db_hosts.add(origin_host)
+                hosts.add(origin_host)
             elif origin_host:
                 logger.warning("[Middleware] Ignoring unsafe DB-derived host: %r", origin_host)
+        # Publish hosts before origins so a concurrent reader never sees a
+        # trusted origin whose host is not yet admitted.
+        self._db_allowed_hosts = frozenset(hosts)
+        self._cached_db_origins = origins
+        self._db_origins_loaded = True
+        self._last_query_time = now
 
-        # Reconcile ALLOWED_HOSTS: drop hosts previously appended from DB
-        # origins that are no longer configured, without touching static or
-        # test-overridden entries. Previously this list only ever grew, so a
-        # removed origin stayed a valid Host header target until restart.
-        base_hosts = DynamicCsrfTrustedOriginsMiddleware._base_allowed_hosts or []
-        previous_db_hosts = DynamicCsrfTrustedOriginsMiddleware._db_allowed_hosts
-        settings.ALLOWED_HOSTS = [
-            host
-            for host in settings.ALLOWED_HOSTS
-            if host not in previous_db_hosts or host in base_hosts or host in db_hosts
-        ]
-        for host in db_hosts:
-            if host not in settings.ALLOWED_HOSTS:
-                settings.ALLOWED_HOSTS.append(host)
-        DynamicCsrfTrustedOriginsMiddleware._db_allowed_hosts = db_hosts
+    def _wrap_get_host_for_db_hosts(self, request) -> None:
+        """Admit DB-derived origin hosts via a per-request get_host fallback.
 
-    def _trust_host_origin(self, request):
+        settings.ALLOWED_HOSTS stays read-only; only requests whose Host
+        header fails static validation pay the augmented re-check.
+        """
+        if not self._db_allowed_hosts:
+            return
+        raw_get_host = request.get_host
+        db_hosts = self._db_allowed_hosts
+
+        def _get_host_with_db_hosts() -> str:
+            try:
+                return cast(str, raw_get_host())
+            except DisallowedHost:
+                allowed_hosts = list(settings.ALLOWED_HOSTS)
+                if settings.DEBUG and not allowed_hosts:
+                    allowed_hosts = [".localhost", "127.0.0.1", "[::1]"]
+                allowed_hosts.extend(host for host in db_hosts if host not in allowed_hosts)
+                host = request._get_raw_host()
+                domain, _port = split_domain_port(host)
+                if domain and validate_host(domain, allowed_hosts):
+                    return cast(str, host)
+                raise
+
+        request.get_host = _get_host_with_db_hosts
+
+    @staticmethod
+    def _collect_host_origin(request, extras: list[str]) -> None:
         host = request.get_host()
         for scheme in ("http", "https"):
             host_origin = f"{scheme}://{host}"
-            if not is_shared_service_wildcard(host_origin) and host_origin not in settings.CSRF_TRUSTED_ORIGINS:
-                settings.CSRF_TRUSTED_ORIGINS.append(host_origin)
+            if (
+                not is_shared_service_wildcard(host_origin)
+                and host_origin not in settings.CSRF_TRUSTED_ORIGINS
+                and host_origin not in extras
+            ):
+                extras.append(host_origin)
 
-    def _trust_origin_if_safe(self, origin):
+    @staticmethod
+    def _collect_origin_if_safe(origin, extras: list[str]) -> None:
         if (
             origin
             and not is_shared_service_wildcard(origin)
             and (settings.DEBUG or _is_loopback_origin(origin))
             and origin not in settings.CSRF_TRUSTED_ORIGINS
+            and origin not in extras
         ):
-            settings.CSRF_TRUSTED_ORIGINS.append(origin)
+            extras.append(origin)
 
     def _request_host_is_loopback(self, request) -> bool:
         try:
@@ -377,25 +454,20 @@ class DynamicCsrfTrustedOriginsMiddleware:
         except Exception:
             return False
 
-    def _trust_header_origins_if_safe(self, request):
+    def _collect_header_origins(self, request, extras: list[str]) -> None:
         # Header-derived origins are trusted only in DEBUG mode or when the
         # request itself targets a loopback host. Otherwise remote clients
-        # could grow CSRF_TRUSTED_ORIGINS with arbitrary loopback origin
-        # strings (unbounded per-process list mutation).
+        # could grow the trusted set with arbitrary loopback origin strings.
         if not settings.DEBUG and not self._request_host_is_loopback(request):
             return
-        # Origin header
-        origin = request.META.get("HTTP_ORIGIN")
-        self._trust_origin_if_safe(origin)
+        self._collect_origin_if_safe(request.META.get("HTTP_ORIGIN"), extras)
 
-        # Referer header
         referer = request.META.get("HTTP_REFERER")
         if referer:
             try:
                 parsed = urllib.parse.urlparse(referer)
                 if parsed.scheme and parsed.netloc:
-                    ref_origin = f"{parsed.scheme}://{parsed.netloc}"
-                    self._trust_origin_if_safe(ref_origin)
+                    self._collect_origin_if_safe(f"{parsed.scheme}://{parsed.netloc}", extras)
             except (ValueError, AttributeError) as parse_err:
                 logger.debug("[Middleware] Could not parse referer header for CSRF trust: %s", parse_err)
 
@@ -408,15 +480,7 @@ class SupabaseSubjectSessionMiddleware:
 
     @staticmethod
     def _repair_or_public_path(path: str) -> bool:
-        from django.urls import NoReverseMatch, reverse
-
-        repair_paths = []
-        for name in PUBLIC_SESSION_REPAIR_URL_NAMES:
-            try:
-                repair_paths.append(reverse(name))
-            except NoReverseMatch:
-                continue
-        return path in repair_paths or path.startswith(PUBLIC_PATH_PREFIXES) or path in PUBLIC_EXACT_PATHS
+        return _is_public_or_exempt_path(path, _resolve_exempt_url_paths(PUBLIC_SESSION_REPAIR_URL_NAMES))
 
     def __call__(self, request):
         from extractor.surreal.surreal_offline_store import is_offline
@@ -458,20 +522,7 @@ class ForcePasswordChangeMiddleware:
         self.get_response = get_response
 
     def _is_allowed_path(self, path):
-        from django.urls import NoReverseMatch, reverse
-
-        allowed_paths = []
-        for name in PASSWORD_CHANGE_EXEMPT_URL_NAMES:
-            try:
-                allowed_paths.append(reverse(name))
-            except NoReverseMatch as rev_err:
-                logger.debug("[Middleware] Could not resolve URL name '%s': %s", name, rev_err)
-        return (
-            any(path == p for p in allowed_paths)
-            or path.startswith(PUBLIC_PATH_PREFIXES)
-            or path in PUBLIC_EXACT_PATHS
-            or "favicon.ico" in path
-        )
+        return _is_public_or_exempt_path(path, _resolve_exempt_url_paths(PASSWORD_CHANGE_EXEMPT_URL_NAMES))
 
     def __call__(self, request):
         if not getattr(request, "session", None) or not request.user.is_authenticated:
@@ -480,7 +531,7 @@ class ForcePasswordChangeMiddleware:
         path = request.path
         if not self._is_allowed_path(path):
             if "is_default_password" not in request.session:
-                request.session["is_default_password"] = request.user.check_password("admin")
+                request.session["is_default_password"] = request.user.check_password(DEFAULT_ADMIN_PASSWORD)
 
             if request.session.get("is_default_password"):
                 from extractor.utils import HEADER_X_REQUESTED_WITH, VALUE_XML_HTTP_REQUEST
@@ -505,7 +556,7 @@ class ForcePasswordChangeMiddleware:
             if path == reverse(ROUTE_PW_CHANGE_DONE):
                 # Re-verify the password to prevent bypassing the change
                 # by resetting back to the default 'admin' password.
-                still_default = request.user.check_password("admin")
+                still_default = request.user.check_password(DEFAULT_ADMIN_PASSWORD)
                 request.session["is_default_password"] = still_default
                 if still_default:
                     # User reset their password back to 'admin' — redirect again!

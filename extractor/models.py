@@ -15,13 +15,23 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Django ORM models and signal receivers for KORDA.
+
+The ``post_delete``/``post_save`` receivers on ``SourceDocument`` are the
+ORM-delete safety net: they mirror ``extractor.documents.document_teardown``
+for deletes that bypass the view/task helpers (Django admin, management
+commands). Blob-orphan refcounting keys on the storage path, never the
+content hash — identical uploads by different tenants occupy distinct blobs.
+"""
+
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from django.contrib.auth.models import User
 from django.contrib.auth.signals import user_logged_in, user_logged_out
@@ -32,7 +42,9 @@ from django.dispatch import receiver
 from django.http import HttpRequest
 
 from extractor.surreal.surreal_offline_store import is_offline
-from extractor.surreal.surreal_settings import SurrealSettings
+
+if TYPE_CHECKING:
+    from extractor.surreal.surreal_settings import SurrealSettings
 from extractor.task_state import (
     STATUS_COMPLETED,
     STATUS_EMBEDDING,
@@ -40,6 +52,7 @@ from extractor.task_state import (
     STATUS_FAILED,
     STATUS_PENDING,
     STATUS_REFINING,
+    AuditActionValue,
 )
 
 logger = logging.getLogger(__name__)
@@ -88,6 +101,10 @@ class SourceDocument(models.Model):
     uploaded_by = models.ForeignKey(
         User, on_delete=models.SET_NULL, null=True, blank=True, related_name="uploaded_documents"
     )
+    # Explicit shared-corpus marker: non-staff users may read is_public
+    # documents regardless of owner. Ownerless alone does NOT imply shared
+    # visibility — see extractor/surreal/surreal_tenant_scope.py and schema.surql.
+    is_public = models.BooleanField(default=False)
 
     # File storage
     file = models.FileField(upload_to="documents/%Y/%m/%d/", max_length=500, db_index=True)
@@ -168,9 +185,10 @@ class SystemSettings(models.Model):
     def get_or_create_settings(cls) -> SystemSettings | SurrealSettings:
         if not is_offline():
             from extractor import surreal_db
+            from extractor.surreal.surreal_settings import SurrealSettings
 
             try:
-                raw = surreal_db.get_system_settings()
+                raw = surreal_db.get_or_create_system_settings_record()
             except Exception as e:
                 logger.exception("[SystemSettings] Failed to fetch settings from SurrealDB.")
                 raise RuntimeError(
@@ -198,20 +216,20 @@ class SystemSettings(models.Model):
 class AuditAction:
     """Shared string constants for AuditLog.action to eliminate magic strings."""
 
-    LOGIN = "LOGIN"
-    LOGOUT = "LOGOUT"
-    UPLOAD = "UPLOAD"
-    UPLOAD_CACHED = "UPLOAD_CACHED"
-    EXTRACTION_START = "EXTRACTION_START"
-    EXTRACTION_COMPLETED = "EXTRACTION_COMPLETED"
-    EXTRACTION_FAILED = "EXTRACTION_FAILED"
-    DELETE = "DELETE"
-    PURGE_ALL = "PURGE_ALL"
-    DOCUMENT_EDITED = "DOCUMENT_EDITED"
-    DOCUMENT_REQUEUED = "DOCUMENT_REQUEUED"
-    DOCUMENT_CANCELLED = "DOCUMENT_CANCELLED"
-    SYSTEM_CONTROL = "SYSTEM_CONTROL"
-    EXPORT = "EXPORT"
+    LOGIN: AuditActionValue = "LOGIN"
+    LOGOUT: AuditActionValue = "LOGOUT"
+    UPLOAD: AuditActionValue = "UPLOAD"
+    UPLOAD_CACHED: AuditActionValue = "UPLOAD_CACHED"
+    EXTRACTION_START: AuditActionValue = "EXTRACTION_START"
+    EXTRACTION_COMPLETED: AuditActionValue = "EXTRACTION_COMPLETED"
+    EXTRACTION_FAILED: AuditActionValue = "EXTRACTION_FAILED"
+    DELETE: AuditActionValue = "DELETE"
+    PURGE_ALL: AuditActionValue = "PURGE_ALL"
+    DOCUMENT_EDITED: AuditActionValue = "DOCUMENT_EDITED"
+    DOCUMENT_REQUEUED: AuditActionValue = "DOCUMENT_REQUEUED"
+    DOCUMENT_CANCELLED: AuditActionValue = "DOCUMENT_CANCELLED"
+    SYSTEM_CONTROL: AuditActionValue = "SYSTEM_CONTROL"
+    EXPORT: AuditActionValue = "EXPORT"
 
 
 class AuditLog(models.Model):
@@ -227,9 +245,9 @@ class AuditLog(models.Model):
     class Meta:
         ordering = ["-created_at"]
 
-    # SEC-06 fix: expose `timestamp` as a property alias for `created_at` so that
-    # audit_log_to_dict() serialising key "timestamp" does not cause AttributeError
-    # in consumers. The underlying DB column remains `created_at`.
+    # SEC-06 fix: expose `timestamp` as a property alias for `created_at` so
+    # consumers (audit_logs template, record projections) can serialise key
+    # "timestamp" without an AttributeError. The DB column remains `created_at`.
     @property
     def timestamp(self) -> datetime:
         return cast(datetime, self.created_at)
@@ -282,19 +300,17 @@ class MonthlySpendLog(models.Model):
         ordering = ["-year", "-month"]
 
     @classmethod
-    def _add_cost_surreal(cls, year: int, month: int, cost: Decimal, in_tok: int, out_tok: int) -> bool:
+    def _add_cost_surreal(cls, year: int, month: int, cost: Decimal, input_tokens: int, output_tokens: int) -> bool:
         from extractor import surreal_db
 
         # Append-only ledger INSERT: concurrent spend events cannot lose
         # increments through a read-modify-write on a shared KV value.
         return surreal_db.monthly_spend_ledger_add(
-            year, month, cost_usd=float(cost), input_tokens=in_tok, output_tokens=out_tok
+            year, month, cost_usd=float(cost), input_tokens=input_tokens, output_tokens=output_tokens
         )
 
     @classmethod
-    def _add_cost_django(cls, year: int, month: int, cost: Decimal, in_tok: int, out_tok: int) -> bool:
-        from decimal import Decimal as D
-
+    def _add_cost_django(cls, year: int, month: int, cost: Decimal, input_tokens: int, output_tokens: int) -> bool:
         from django.db import IntegrityError
 
         try:
@@ -305,9 +321,9 @@ class MonthlySpendLog(models.Model):
                 logger.warning("[MonthlyLog] get_or_create raced for %s-%s", year, month)
 
             updated = cls.objects.filter(year=year, month=month).update(
-                accumulated_cost_usd=models.F("accumulated_cost_usd") + D(str(cost)),
-                accumulated_input_tokens=models.F("accumulated_input_tokens") + in_tok,
-                accumulated_output_tokens=models.F("accumulated_output_tokens") + out_tok,
+                accumulated_cost_usd=models.F("accumulated_cost_usd") + Decimal(str(cost)),
+                accumulated_input_tokens=models.F("accumulated_input_tokens") + input_tokens,
+                accumulated_output_tokens=models.F("accumulated_output_tokens") + output_tokens,
             )
             if updated != 1:
                 # The racing transaction rolled back between get_or_create and
@@ -320,18 +336,13 @@ class MonthlySpendLog(models.Model):
             return False
 
     @classmethod
-    def add_cost(cls, date: datetime, cost: Decimal, in_tok: int = 0, out_tok: int = 0) -> bool:
+    def add_cost(cls, date: datetime, cost: Decimal, input_tokens: int = 0, output_tokens: int = 0) -> bool:
         """Thread-safe upsert: add cost to the specified year/month bucket."""
 
         year, month = date.year, date.month
         if not is_offline():
-            return cls._add_cost_surreal(year, month, cost, in_tok, out_tok)
-        return cls._add_cost_django(year, month, cost, in_tok, out_tok)
-
-    @classmethod
-    def total_for_month(cls, year: int, month: int) -> Decimal:
-        """Return the total spend for the given calendar month."""
-        return cls.total_for_month_detail(year, month)[0]
+            return cls._add_cost_surreal(year, month, cost, input_tokens, output_tokens)
+        return cls._add_cost_django(year, month, cost, input_tokens, output_tokens)
 
     @classmethod
     def total_for_month_detail(cls, year: int, month: int) -> tuple[Decimal, bool]:
@@ -343,16 +354,14 @@ class MonthlySpendLog(models.Model):
         ``is_budget_exceeded``) must fail closed when ``complete`` is False
         rather than treating the partial total as authoritative.
         """
-        from decimal import Decimal as D
-
         if not is_offline():
             return cls._surreal_month_total(year, month)
 
         try:
             row = cls.objects.filter(year=year, month=month).first()
-            return (row.accumulated_cost_usd if row else D("0.0")), True
+            return (row.accumulated_cost_usd if row else Decimal("0.0")), True
         except Exception:  # pragma: no cover — handles pre-migration state
-            return D("0.0"), False
+            return Decimal("0.0"), False
 
     @staticmethod
     def _surreal_month_total(year: int, month: int) -> tuple[Decimal, bool]:
@@ -363,19 +372,17 @@ class MonthlySpendLog(models.Model):
         cannot be read — or yields a malformed payload — marks the total
         incomplete so enforcement callers fail closed.
         """
-        import json
-        from decimal import Decimal as D
 
         from extractor import surreal_db
 
-        total = D("0.0")
+        total = Decimal("0.0")
         complete = True
         key = f"monthly_spend_log:{year}:{month}"
         try:
             existing = surreal_db.kv_cache_get(key)
             if existing:
                 data = json.loads(existing) if isinstance(existing, str) else existing
-                total += D(str(data.get("accumulated_cost_usd", 0.0)))
+                total += Decimal(str(data.get("accumulated_cost_usd", 0.0)))
         except Exception as exc:
             complete = False
             logger.warning("[SurrealDB] Failed to read cost from KV cache monthly log: %s", exc)
@@ -392,7 +399,7 @@ class MonthlySpendLog(models.Model):
                 # `or 0.0` covers a present-but-null cost_usd; any other
                 # malformed payload must fail closed via complete=False
                 # rather than raise and 500 the budget check.
-                total += D(str(ledger.get("cost_usd") or 0.0))
+                total += Decimal(str(ledger.get("cost_usd") or 0.0))
             except Exception as exc:
                 complete = False
                 logger.warning("[SurrealDB] Malformed monthly spend ledger total: %s", exc)
@@ -411,7 +418,7 @@ def _resolve_audit_context(request: HttpRequest | None) -> tuple[str | None, str
     return get_client_ip(request), getattr(request, "session", {}).get("supabase_user_id")
 
 
-def _emit_auth_audit(action: str, user: User, request: HttpRequest | None, details: str) -> None:
+def _emit_auth_audit(action: AuditActionValue, user: User, request: HttpRequest | None, details: str) -> None:
     from extractor.utils import AuditEvent, log_audit_event
 
     ip_address, actor_id = _resolve_audit_context(request)
@@ -469,34 +476,34 @@ def flush_cost_to_monthly_log(sender: type[models.Model], instance: SourceDocume
             if not MonthlySpendLog.add_cost(
                 date=ts,
                 cost=instance.cost_usd,
-                in_tok=instance.input_tokens or 0,
-                out_tok=instance.output_tokens or 0,
+                input_tokens=instance.input_tokens or 0,
+                output_tokens=instance.output_tokens or 0,
             ):
                 logger.warning("[MonthlyLog] Spend flush returned failure for document %s", instance.pk)
         except Exception as exc:  # pragma: no cover
             logger.warning("[MonthlyLog] Failed to flush cost before delete: %s", exc)
 
 
-def _delete_orphaned_document_blob(instance: SourceDocument) -> None:
-    """Remove the backing storage object when no surviving document shares it.
+def delete_orphaned_document_blob(instance: SourceDocument) -> None:
+    """Remove the backing storage object when no surviving document shares its path.
 
-    Dedup clones reference the same blob, so deletion is refcounted on
-    file_hash against the authoritative SurrealDB store in production.
+    Delegates to ``document_teardown.sweep_orphaned_blob`` so the ORM-delete
+    safety net applies the same path-keyed refcount rule as the view/task
+    delete paths: identical content uploaded by different tenants lands at
+    distinct blobs, so a hash-wide count would retain orphans.
     """
     file_field = getattr(instance, "file", None)
     object_name = getattr(file_field, "name", None) or (str(file_field) if file_field else "")
     if not object_name:
         return
     try:
-        from extractor import surreal_db
+        from extractor.documents import document_teardown
 
-        still_referenced = surreal_db.count_documents_with_hash_excluding(instance.file_hash, str(instance.uuid)) > 0
-        if still_referenced:
-            return
-        from django.core.files.storage import default_storage
-
-        if default_storage.exists(object_name):
-            default_storage.delete(object_name)
+        document_teardown.sweep_orphaned_blob(
+            object_name,
+            file_hash=str(getattr(instance, "file_hash", "") or ""),
+            log_prefix="[Cleanup]",
+        )
     except Exception as exc:
         logger.warning("[Cleanup] Failed to delete orphaned file for %s: %s", instance.uuid, exc)
 
@@ -517,16 +524,11 @@ def invalidate_rag_cache_on_save(sender: type[models.Model], instance: SourceDoc
     try:
         from extractor import surreal_db
 
-        try:
-            surreal_db.delete_rag_cache_for_document(str(instance.uuid))
-        except Exception as exc:
-            logger.warning(_RAG_CACHE_INVALIDATION_FAILED, instance.uuid, exc)
-        # KV entries are keyed per actor (rag_search_cache:{actor}:{scope}:{hash}).
-        # Scope the wipe to the owning actor; unowned docs feed every tenant's
-        # scope, so only the global prefix invalidates them correctly.
-        actor_id = getattr(instance, "uploaded_by_id", None)
-        prefix = f"{surreal_db.RAG_SEARCH_CACHE_PREFIX}{actor_id}:" if actor_id else surreal_db.RAG_SEARCH_CACHE_PREFIX
-        surreal_db.kv_cache_delete_pattern(prefix)
+        surreal_db.invalidate_document_rag_caches(
+            str(instance.uuid),
+            actor_id=getattr(instance, "uploaded_by_id", None),
+            shared_corpus=bool(getattr(instance, "is_public", False)),
+        )
     except Exception as exc:
         logger.warning(_RAG_CACHE_INVALIDATION_FAILED, instance.uuid, exc)
 
@@ -545,14 +547,12 @@ def invalidate_rag_cache_on_delete(sender: type[models.Model], instance: SourceD
             surreal_deleted = True
         except Exception as exc:
             logger.warning("[Cleanup] Failed to delete SurrealDB document: %s", exc)
-        try:
-            surreal_db.delete_rag_cache_for_document(str(instance.uuid))
-        except Exception as exc:
-            logger.warning(_RAG_CACHE_INVALIDATION_FAILED, instance.uuid, exc)
-        actor_id = getattr(instance, "uploaded_by_id", None)
-        prefix = f"{surreal_db.RAG_SEARCH_CACHE_PREFIX}{actor_id}:" if actor_id else surreal_db.RAG_SEARCH_CACHE_PREFIX
-        surreal_db.kv_cache_delete_pattern(prefix)
+        surreal_db.invalidate_document_rag_caches(
+            str(instance.uuid),
+            actor_id=getattr(instance, "uploaded_by_id", None),
+            shared_corpus=bool(getattr(instance, "is_public", False)),
+        )
     except Exception as exc:
         logger.warning("[Cleanup] Failed to invalidate caches for %s: %s", instance.uuid, exc)
     if surreal_deleted:
-        _delete_orphaned_document_blob(instance)
+        delete_orphaned_document_blob(instance)

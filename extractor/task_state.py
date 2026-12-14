@@ -56,19 +56,49 @@ CLOUD_TASK_NAME: Literal["cloud_task_name"] = "cloud_task_name"
 CANCEL_REQUESTED: Literal["cancel_requested"] = "cancel_requested"
 PENDING_OPERATION: Literal["pending_operation"] = "pending_operation"
 
+# pending_operation marker values: "reembed" is the durable re-embed-owed
+# marker; "" clears it. Single source for Python guards and embedded SurrealQL.
+PENDING_OP_REEMBED: Literal["reembed"] = "reembed"
+PendingOperationValue = Literal["", "reembed"]
+
 # Document statuses that indicate pipeline work is still in flight; used by
 # failure paths and stale-task reaping to fence status-guarded updates.
 # Canonical document lifecycle status values. models.DocumentStatus reuses
 # these constants so the leaf-level IN_FLIGHT_STATUSES set and the Django
 # TextChoices share one source of truth without this module importing models.
-STATUS_PENDING = "PENDING"
-STATUS_EXTRACTING = "EXTRACTING"
-STATUS_REFINING = "REFINING"
-STATUS_EMBEDDING = "EMBEDDING"
-STATUS_COMPLETED = "COMPLETED"
-STATUS_FAILED = "FAILED"
+DocumentStatusValue = Literal["PENDING", "EXTRACTING", "REFINING", "EMBEDDING", "COMPLETED", "FAILED"]
+STATUS_PENDING: DocumentStatusValue = "PENDING"
+STATUS_EXTRACTING: DocumentStatusValue = "EXTRACTING"
+STATUS_REFINING: DocumentStatusValue = "REFINING"
+STATUS_EMBEDDING: DocumentStatusValue = "EMBEDDING"
+STATUS_COMPLETED: DocumentStatusValue = "COMPLETED"
+STATUS_FAILED: DocumentStatusValue = "FAILED"
 
-IN_FLIGHT_STATUSES = [STATUS_PENDING, STATUS_EXTRACTING, STATUS_REFINING, STATUS_EMBEDDING]
+IN_FLIGHT_STATUSES: list[DocumentStatusValue] = [
+    STATUS_PENDING,
+    STATUS_EXTRACTING,
+    STATUS_REFINING,
+    STATUS_EMBEDDING,
+]
+
+# Audit-action vocabulary bound to models.AuditAction constants; audit fields
+# accept only these values rather than arbitrary strings.
+AuditActionValue = Literal[
+    "LOGIN",
+    "LOGOUT",
+    "UPLOAD",
+    "UPLOAD_CACHED",
+    "EXTRACTION_START",
+    "EXTRACTION_COMPLETED",
+    "EXTRACTION_FAILED",
+    "DELETE",
+    "PURGE_ALL",
+    "DOCUMENT_EDITED",
+    "DOCUMENT_REQUEUED",
+    "DOCUMENT_CANCELLED",
+    "SYSTEM_CONTROL",
+    "EXPORT",
+]
 
 # Cloud Tasks queue names for the document pipeline. Producers and consumers
 # must share these constants instead of raw literals so the wire vocabulary

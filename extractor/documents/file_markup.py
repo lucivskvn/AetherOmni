@@ -15,19 +15,27 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""File-to-Markdown conversion helpers: markup extraction and cleanup passes."""
+
 from __future__ import annotations
 
 import logging
 import re
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any
 
-import bleach
 import markdown as md_lib
+import nh3
+import yaml
+
+from extractor.documents.document_projection import doc_field_str
+
+if TYPE_CHECKING:
+    from extractor.documents.document_projection import DocumentLike
 
 logger = logging.getLogger(__name__)
 
-_BLEACH_ALLOWED_TAGS = [
+_ALLOWED_TAGS = {
     "h1",
     "h2",
     "h3",
@@ -57,45 +65,31 @@ _BLEACH_ALLOWED_TAGS = [
     "a",
     "span",
     "div",  # required for <div dir="rtl"> Arabic script wrappers
-]
-_BLEACH_ALLOWED_ATTRS = {
-    "a": ["href", "title", "target"],
-    "*": ["id", "class", "dir"],
+}
+_ALLOWED_ATTRS = {
+    "a": {"href", "title", "target"},
+    "*": {"id", "class", "dir"},
 }
 
 
-def _add_noopener_rel(source):
-    """Bleach token filter: add rel="noopener noreferrer" to <a> tags with target.
-
-    bleach permits target= but strips rel: without noopener a target="_blank"
-    link keeps window.opener access to this origin (reverse tabnabbing). Runs
-    on parsed tokens, so attribute values containing '>', quotes, or the text
-    'rel='/'target=' cannot confuse it.
-    """
-    for token in source:
-        if token.get("type") == "StartTag" and token.get("name") == "a":
-            data = token.get("data")
-            if isinstance(data, dict) and any(attr == "target" for _, attr in data):
-                data[(None, "rel")] = "noopener noreferrer"
-        yield token
-
-
-_BLEACH_CLEANER = bleach.Cleaner(
-    tags=_BLEACH_ALLOWED_TAGS,
-    attributes=_BLEACH_ALLOWED_ATTRS,
-    protocols=["http", "https", "mailto"],
-    strip=True,
-    filters=[_add_noopener_rel],
+# nh3 (Rust ammonia bindings) is the maintained successor to the archived
+# bleach package. link_rel adds rel="noopener noreferrer" to links so
+# target="_blank" cannot keep window.opener access (reverse tabnabbing).
+_HTML_CLEANER = nh3.Cleaner(
+    tags=_ALLOWED_TAGS,
+    attributes=_ALLOWED_ATTRS,
+    url_schemes={"http", "https", "mailto"},
+    link_rel="noopener noreferrer",
 )
 
 
 def clean_html_content(raw_html: str) -> str:
     """
-    Sanitizes HTML content using bleach to shield against XSS.
+    Sanitizes HTML content using nh3 to shield against XSS.
     This is ONLY called on already-compiled HTML, NOT on raw Markdown text.
     Preserves RTL wrappers (div, dir attribute) required for Arabic script rendering.
     """
-    return cast(str, _BLEACH_CLEANER.clean(raw_html))
+    return _HTML_CLEANER.clean(raw_html)
 
 
 def _detect_first_strong(text_content, latin_chars, arabic_chars):
@@ -170,17 +164,17 @@ def _escape_yaml_val(val: Any) -> str:
     return s.replace("\\", "\\\\").replace('"', '\\"').replace("\t", "\\t").replace("\r", "\\r").replace("\n", "\\n")
 
 
-def build_yaml_frontmatter(doc: Any) -> str:
+def build_yaml_frontmatter(doc: DocumentLike) -> str:
     """Build a YAML frontmatter header for export markdown files."""
-    publisher = _escape_yaml_val(get_doc_field_str(doc, "publisher"))
-    publication_year = _escape_yaml_val(get_doc_field_str(doc, "publication_year"))
-    doi = _escape_yaml_val(get_doc_field_str(doc, "doi"))
-    license_type = _escape_yaml_val(get_doc_field_str(doc, "license_type"))
-    title = _escape_yaml_val(getattr(doc, "title", "") or "")
-    author = _escape_yaml_val(getattr(doc, "author", "") or "")
-    language = _escape_yaml_val(getattr(doc, "language", "") or "")
-    doc_type = _escape_yaml_val(getattr(doc, "document_type", "") or "")
-    source_hash = _escape_yaml_val(getattr(doc, "file_hash", "") or "")
+    publisher = _escape_yaml_val(doc_field_str(doc, "publisher"))
+    publication_year = _escape_yaml_val(doc_field_str(doc, "publication_year"))
+    doi = _escape_yaml_val(doc_field_str(doc, "doi"))
+    license_type = _escape_yaml_val(doc_field_str(doc, "license_type"))
+    title = _escape_yaml_val(doc_field_str(doc, "title"))
+    author = _escape_yaml_val(doc_field_str(doc, "author"))
+    language = _escape_yaml_val(doc_field_str(doc, "language"))
+    doc_type = _escape_yaml_val(doc_field_str(doc, "document_type"))
+    source_hash = _escape_yaml_val(doc_field_str(doc, "file_hash"))
     return (
         "---\n"
         f'title: "{title}"\n'
@@ -197,6 +191,69 @@ def build_yaml_frontmatter(doc: Any) -> str:
     )
 
 
-def get_doc_field_str(doc: Any, attr: str, default: str = "") -> str:
-    val = getattr(doc, attr, None)
-    return str(val) if val is not None and val != "" else default
+def sanitize_yaml_block(raw: str) -> str:
+    """
+    Pre-process LLM-generated YAML before parsing.
+
+    Common failure modes from Arabic / Islamic text authors:
+      author: 'Abdul-'Azīz ibn 'Abdullah ibn Bāz
+      title:  The Manner of Performing: A Guide
+
+    Strategy — for each scalar line (key: value) that is NOT already quoted
+    with double-quotes, wrap the value in double-quotes and escape any
+    embedded double-quotes.  This is safe because we only touch lines that
+    look like plain YAML scalars and always preserve the key.
+    """
+    fixed_lines = []
+    # Matches: optional leading whitespace, key, colon+space, then the value
+    line_re = re.compile(r"^(\s*\w+\s*:\s)(.+)$")
+    for line in raw.splitlines():
+        m = line_re.match(line)
+        fixed_lines.append(_sanitize_yaml_line(m, line) if m else line)
+    return "\n".join(fixed_lines)
+
+
+def _sanitize_yaml_line(m, line: str) -> str:
+    """Quote one ``key: value`` line's scalar, or return it untouched."""
+    prefix, value = m.group(1), m.group(2).strip()
+    # Leave values already properly double-quoted as-is
+    if value.startswith('"') and value.endswith('"'):
+        return line
+    # Strip single-quote wrapping that the LLM sometimes adds. Inside
+    # quotes '#' is literal, so comment-stripping must be skipped for
+    # these values (e.g. title 'Book #1' must keep the '#1').
+    if value.startswith("'") and value.endswith("'") and len(value) > 1:
+        value = value[1:-1]
+    else:
+        # Drop trailing " # comment" before quoting: in YAML plain
+        # scalars a space+hash starts a comment, so keeping it would
+        # bake the comment text into the stored value. Linear scan —
+        # the previous \s+#.*$ regex backtracked super-linearly.
+        match = re.search(r"\s#", value)
+        if match:
+            value = value[: match.start()]
+        value = value.rstrip()
+    # In double-quoted YAML scalars, backslashes are escape characters.
+    # Escape existing backslashes first, then escape double-quotes.
+    value = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'{prefix}"{value}"'
+
+
+def parse_yaml_mapping(raw: str) -> dict[str, Any] | None:
+    """Parse a YAML block into a lowercase-keyed mapping.
+
+    Tries ``yaml.safe_load`` on the raw block first, then once through
+    ``sanitize_yaml_block``. Returns the normalized dict, or None when
+    neither attempt produces a mapping.
+    """
+    for attempt, block in enumerate((raw, sanitize_yaml_block(raw))):
+        try:
+            meta_raw = yaml.safe_load(block)
+        except Exception as exc:
+            if attempt == 0:
+                logger.debug("[YAML] raw block failed to parse, retrying sanitized: %s", exc)
+            continue
+        if isinstance(meta_raw, dict):
+            return {str(k).strip().lower(): v for k, v in meta_raw.items()}
+        return None
+    return None

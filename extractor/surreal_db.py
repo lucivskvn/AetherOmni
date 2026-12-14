@@ -16,17 +16,16 @@
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
 """
-KORDA SurrealDB Knowledge Engine Adapter
+KORDA SurrealDB adapter.
 
-Implements an asynchronous SurrealDB client adapter powered by AsyncSurreal
-and async-to-sync boundaries for thread safety and high-throughput execution.
+Async SurrealDB client (AsyncSurreal) behind async-to-sync boundaries for
+thread-safe, high-throughput access.
 
-Capabilities:
-  - Document metadata storage & transactional CRUD
-  - Vector embeddings & chunk storage with HNSW 768 cosine similarity index
-  - Distributed atomic sliding-window rate limiting (`rate_limits`)
-  - Semantic user memories (`user_memories`)
-  - Offline fallback integration for unit testing and local development
+- Document metadata storage & transactional CRUD
+- Vector embeddings & chunk storage with HNSW 768 cosine similarity index
+- Distributed atomic sliding-window rate limiting (`rate_limits`)
+- Semantic user memories (`user_memories`)
+- Offline fallback for unit tests and local development
 """
 
 from __future__ import annotations
@@ -39,8 +38,10 @@ import os
 import sys
 import threading
 import time
+from collections.abc import Coroutine, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
@@ -53,12 +54,12 @@ from surrealdb.connections.async_ws import AsyncWsSurrealConnection
 # parameters with the union, not the factory function.
 _SurrealConnection = AsyncEmbeddedSurrealConnection | AsyncWsSurrealConnection | AsyncHttpSurrealConnection
 
-from extractor.documents.document_record import AuditLogRecord, DocumentRecord, SystemSettingsRecord
+from extractor.document_record import DocumentRecord, SystemSettingsRecord
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, document_task_name as document_task_name
 
 if TYPE_CHECKING:
-    from extractor.models import AuditLog, SourceDocument
+    from extractor.models import SourceDocument, SystemSettings
 
 logger = logging.getLogger(__name__)
 
@@ -67,13 +68,26 @@ logger = logging.getLogger(__name__)
 # stores live in extractor.surreal.* and are re-exported here so consumers and
 # mock.patch("extractor.surreal_db.X") targets stay stable. Offline-mode
 # backing stores live in extractor.surreal.surreal_offline_store.
+#
+# Import-order contract: satellites reach this facade exclusively through
+# function-local ``from extractor import surreal_db`` imports. A top-level
+# facade import inside extractor/surreal/ is an order-dependent circular
+# ImportError — enforced by scripts/checks/check_reliability_contracts.py.
+#
+# The bottom-of-module re-export block below is the facade's public API:
+# every name added there is a public-surface decision (stable for consumers
+# and mock.patch targets) — review additions deliberately rather than
+# growing the surface silently.
 
 
-def parse_datetime_field(value: Any) -> Any:
-    """Convert an ISO-8601 string to an aware datetime.
+def coerce_datetime_field(value: Any) -> Any:
+    """Coerce an ISO-8601 string or naive datetime to an aware datetime.
 
-    Returns ``value`` unchanged when it is already a datetime, fails to
-    parse, or is any other type — the return type is therefore ``Any``.
+    Unlike the ``parse_datetime`` None-sentinel parsers, this returns
+    ``value`` unchanged when it is already a datetime, fails to parse, or
+    is any other type — the return type is therefore ``Any``. Named
+    ``coerce_*`` to keep the passthrough contract distinct from parsers
+    that signal failure with ``None``.
     """
     if isinstance(value, datetime):
         return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
@@ -88,6 +102,11 @@ def parse_datetime_field(value: Any) -> Any:
 
 
 def model_to_dict(doc: SourceDocument | None) -> DocumentRecord:
+    """Project an offline ORM ``SourceDocument`` row into a ``DocumentRecord``.
+
+    Returns ``{}`` for ``None``; datetime fields pass through as objects
+    because SurrealDB 2.x requires them for datetime-typed schema fields.
+    """
     if not doc:
         return {}
     return cast(
@@ -103,6 +122,7 @@ def model_to_dict(doc: SourceDocument | None) -> DocumentRecord:
             CLOUD_TASK_NAME: doc.cloud_task_name,
             CANCEL_REQUESTED: doc.cancel_requested,
             "uploaded_by_id": str(doc.uploaded_by.id) if doc.uploaded_by else None,
+            "is_public": doc.is_public,
             "language": doc.language,
             "author": doc.author,
             "title": doc.title,
@@ -125,7 +145,8 @@ def model_to_dict(doc: SourceDocument | None) -> DocumentRecord:
     )
 
 
-def settings_to_dict(settings_obj) -> SystemSettingsRecord:
+def settings_to_dict(settings_obj: SystemSettings | SurrealSettings | None) -> SystemSettingsRecord:
+    """Project a settings row into ``SystemSettingsRecord``; ``{}`` when absent."""
     if not settings_obj:
         return {}
     return {
@@ -135,44 +156,33 @@ def settings_to_dict(settings_obj) -> SystemSettingsRecord:
     }
 
 
-def audit_log_to_dict(log: AuditLog | None) -> AuditLogRecord:
-    """Project a Django ``AuditLog`` row onto the ``audit_logs`` record shape.
-
-    Offline/legacy projection only — production audit reads come from
-    ``surreal_audit.list_audit_logs``. ``details`` is the Django-side
-    free-text field; SurrealDB rows carry the JSON ``metadata`` blob.
-    """
-    if not log:
-        return {}
-    from extractor.utils import format_datetime
-
-    return cast(
-        AuditLogRecord,
-        {
-            "user_id": str(log.user.id) if log.user else None,
-            "doc_uuid": str(log.document.uuid) if log.document else None,
-            "action": log.action,
-            "details": log.details,
-            "ip_address": log.ip_address,
-            "timestamp": format_datetime(log.timestamp),
-        },
-    )
-
-
 _detected_url: str | None = None
+# Input snapshots the memoized values were resolved from; a changed
+# SURREAL_URL/settings.DEBUG/SURREAL_NS value recomputes instead of serving a
+# stale detection (e.g. Django override_settings in tests). When SURREAL_URL is
+# empty the result also depends on the local-probe outcome, which is sticky
+# until _reset_detected_config() — a probe that failed once is not retried
+# while the memoized fallback URL stands.
+_detected_url_key: tuple[str, bool] | None = None
 _detected_ns: str | None = None
+# Namespace detection is once-per-process in the _async_run path: the gate only
+# calls _detect_active_namespace while _detected_ns is unset, so this key check
+# serves direct callers and tests rather than invalidating live detection.
+_detected_ns_key: tuple[str, str, str] | None = None
 
 
 def _reset_detected_config() -> None:
     """Clear memoized SurrealDB URL/namespace detection.
 
-    Test hook: detection caches its result for the process lifetime, so
-    suites that change SURREAL_URL/SURREAL_NS between cases must reset it
-    instead of poking the private globals directly.
+    Test hook: detection caches its result for unchanged config inputs, so
+    suites that change SURREAL_URL/SURREAL_NS between cases may reset it
+    explicitly instead of relying on input-keyed invalidation alone.
     """
-    global _detected_url, _detected_ns
+    global _detected_url, _detected_url_key, _detected_ns, _detected_ns_key
     _detected_url = None
+    _detected_url_key = None
     _detected_ns = None
+    _detected_ns_key = None
 
 
 def _probe_local_surreal_urls(local_urls: list[str]) -> str | None:
@@ -190,11 +200,13 @@ def _probe_local_surreal_urls(local_urls: list[str]) -> str | None:
 
 
 def _get_surreal_url() -> str:
-    global _detected_url
-    if _detected_url:
+    global _detected_url, _detected_url_key
+    raw_url = getattr(settings, "SURREAL_URL", None) or os.getenv("SURREAL_URL") or ""
+    url_key = (raw_url, bool(getattr(settings, "DEBUG", True)))
+    if _detected_url is not None and _detected_url_key == url_key:
         return _detected_url
 
-    url = getattr(settings, "SURREAL_URL", None) or os.getenv("SURREAL_URL")
+    url = raw_url
     if not url:
         local_urls = [
             "http://localhost:8001",  # NOSONAR python:S5332 -- Local development SurrealDB endpoint
@@ -212,8 +224,8 @@ def _get_surreal_url() -> str:
             )
             url = "ws://localhost:8001/rpc"  # NOSONAR python:S5332 -- Local WebSocket dev fallback
 
-    local_ws_scheme = "ws:" + "//"
-    ws_schemes = (local_ws_scheme, "wss:" + "//")
+    local_ws_scheme = "ws://"  # NOSONAR python:S5332 -- cleartext scheme literal for transport validation only; no socket is opened here. nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket -- same justification: scheme comparison literal, no connection is made.
+    ws_schemes = (local_ws_scheme, "wss://")
 
     if url.startswith("https://"):
         url = "wss://" + url.removeprefix("https://")
@@ -226,12 +238,20 @@ def _get_surreal_url() -> str:
     if not url.endswith("/rpc"):
         url = url.rstrip("/") + "/rpc"
 
+    _detected_url_key = url_key
     _detected_url = url
     logger.info("[SurrealDB] Using WebSocket RPC URL: %s", _detected_url)
     return _detected_url
 
 
-def _get_surreal_auth() -> dict[str, Any]:
+class SurrealAuthCredentials(TypedDict):
+    """SurrealDB basic-auth credential pair; values may be unset pre-validation."""
+
+    username: str | None
+    password: str | None
+
+
+def _get_surreal_auth() -> SurrealAuthCredentials:
     user = getattr(settings, "SURREAL_USER", None) or os.getenv("SURREAL_USER")
     password = getattr(settings, "SURREAL_PASS", None) or os.getenv("SURREAL_PASS")
 
@@ -257,7 +277,7 @@ def _get_surreal_auth() -> dict[str, Any]:
     }  # NOSONAR python:S2068 -- Dynamic auth credentials dictionary parameter mapping
 
 
-def _extract_namespaces(root_info_res) -> list[str]:
+def _extract_namespaces(root_info_res: Any) -> list[str]:
     namespaces = []
     if root_info_res and isinstance(root_info_res, list):
         first_el = root_info_res[0]
@@ -271,7 +291,7 @@ def _extract_namespaces(root_info_res) -> list[str]:
     return namespaces
 
 
-def _extract_doc_count_from_dict(d: dict) -> int:
+def _extract_doc_count_from_dict(d: dict[str, Any]) -> int:
     res = d.get("result")
     if isinstance(res, list) and res:
         return int(res[0].get("count", 0))
@@ -327,17 +347,19 @@ async def _perform_ns_detection(db: _SurrealConnection, db_name: str, fallback_n
     return probed_ns or namespaces[0]
 
 
-async def _detect_active_namespace(url: str, auth: dict, db_name: str) -> str:
-    global _detected_ns
-    if _detected_ns:
+async def _detect_active_namespace(url: str, auth: SurrealAuthCredentials, db_name: str) -> str:
+    global _detected_ns, _detected_ns_key
+    env_ns = os.getenv("SURREAL_NS") or getattr(settings, "SURREAL_NS", None)
+    ns_key = (url, env_ns or "", db_name)
+    if _detected_ns is not None and _detected_ns_key == ns_key:
         return _detected_ns
 
-    env_ns = os.getenv("SURREAL_NS") or getattr(settings, "SURREAL_NS", None)
-    # BUG-09: Previously, env_ns values like "aetheromni" or "korda" were silently
-    # ignored due to a hardcoded blacklist, falling back to auto-detection.
-    # Now we respect the explicit SURREAL_NS configuration unconditionally.
+    # BUG-09: an explicit SURREAL_NS is honored unconditionally; earlier a
+    # hardcoded blacklist silently ignored values like "aetheromni"/"korda"
+    # and fell back to auto-detection.
     if env_ns:
         _detected_ns = env_ns
+        _detected_ns_key = ns_key
         logger.info("[SurrealDB] Using explicitly configured namespace: '%s'", _detected_ns)
         return _detected_ns
 
@@ -351,8 +373,9 @@ async def _detect_active_namespace(url: str, auth: dict, db_name: str) -> str:
             # shared connection's session namespace while concurrent queries
             # are in flight.
             async with AsyncSurreal(url) as probe_db:
-                await probe_db.signin(auth)
+                await probe_db.signin(cast(dict[str, Any], auth))
                 _detected_ns = await _perform_ns_detection(probe_db, db_name, fallback_ns)
+            _detected_ns_key = ns_key
             return _detected_ns
         except Exception as e:
             if attempt < _max_attempts - 1:
@@ -373,6 +396,7 @@ async def _detect_active_namespace(url: str, auth: dict, db_name: str) -> str:
                     e,
                 )
                 _detected_ns = fallback_ns
+                _detected_ns_key = ns_key
                 return _detected_ns
     raise AssertionError("unreachable: namespace detection loop always returns")
 
@@ -395,7 +419,7 @@ def _get_surreal_ns_db() -> tuple[str, str]:
 _RPC_LOOP: asyncio.AbstractEventLoop | None = None
 _RPC_LOOP_THREAD: threading.Thread | None = None
 _RPC_LOOP_GUARD = threading.Lock()
-_RPC_DB: Any = None
+_RPC_DB: _SurrealConnection | None = None
 _RPC_DB_NS: str | None = None
 _RPC_DB_NAME: str | None = None
 _RPC_DB_LOCK: asyncio.Lock | None = None
@@ -405,8 +429,6 @@ _RPC_ADMISSION: threading.BoundedSemaphore | None = None
 
 def _surreal_executor_workers() -> int:
     """Return a bounded RPC executor size suitable for the current deployment."""
-    from django.conf import settings
-
     return max(1, getattr(settings, "SURREAL_EXECUTOR_WORKERS", 16))
 
 
@@ -443,9 +465,7 @@ def _get_rpc_admission() -> threading.BoundedSemaphore:
         with _RPC_LOOP_GUARD:
             if _RPC_ADMISSION is None:
                 _RPC_ADMISSION = threading.BoundedSemaphore(_surreal_executor_workers() * 2)
-    if _RPC_ADMISSION is None:
-        raise RuntimeError("SurrealDB RPC admission control could not be initialized.")
-    return _RPC_ADMISSION
+    return cast(threading.BoundedSemaphore, _RPC_ADMISSION)
 
 
 def _rpc_db_lock() -> asyncio.Lock:
@@ -455,12 +475,10 @@ def _rpc_db_lock() -> asyncio.Lock:
         with _RPC_DB_LOCK_GUARD:
             if _RPC_DB_LOCK is None:
                 _RPC_DB_LOCK = asyncio.Lock()
-    if _RPC_DB_LOCK is None:
-        raise RuntimeError("SurrealDB connection lock could not be initialized.")
-    return _RPC_DB_LOCK
+    return cast(asyncio.Lock, _RPC_DB_LOCK)
 
 
-def _submit_to_rpc_loop(coro, timeout: float | None = None):
+def _submit_to_rpc_loop(coro: Coroutine[Any, Any, Any], timeout: float | None = None) -> Any:
     """Schedule a coroutine on the dedicated RPC loop and wait for its result."""
     if threading.current_thread() is _RPC_LOOP_THREAD:
         coro.close()
@@ -487,9 +505,10 @@ def _connection_is_open(db: _SurrealConnection) -> bool:
     if socket is None:
         return False
     try:
-        # Semi-private import; the websockets<17 ceiling in pyproject.toml
-        # exists for this symbol — re-verify before relaxing the pin.
-        from websockets.protocol import State
+        # Public top-level export (websockets.__all__); the liveness probe
+        # compares socket.state against State.OPEN and treats non-State
+        # values from test doubles as live.
+        from websockets import State
     except Exception:
         return True
     state = getattr(socket, "state", None)
@@ -511,7 +530,7 @@ async def _drop_shared_db() -> None:
             logger.debug("[SurrealDB] Shared connection close failed: %s", close_err)
 
 
-async def _ensure_shared_db(url: str, auth: dict):
+async def _ensure_shared_db(url: str, auth: SurrealAuthCredentials) -> _SurrealConnection:
     """Return a connected, authenticated shared connection (loop-confined)."""
     global _RPC_DB, _RPC_DB_NS, _RPC_DB_NAME
     async with _rpc_db_lock():
@@ -521,7 +540,7 @@ async def _ensure_shared_db(url: str, auth: dict):
         db = AsyncSurreal(url)
         try:
             await db.connect(url)
-            await db.signin(auth)
+            await db.signin(cast(dict[str, Any], auth))
         except Exception:
             try:
                 await db.close()
@@ -549,7 +568,7 @@ class _SurrealStatementError(RuntimeError):
     """Deterministic SurrealDB statement/protocol error; retrying cannot succeed."""
 
 
-def _extract_statement_results(response: Any) -> list[dict]:
+def _extract_statement_results(response: Any) -> list[dict[str, Any]]:
     if not isinstance(response, dict):
         return []
     rpc_error = response.get("error")
@@ -611,7 +630,7 @@ async def _async_run(sql: str, params: dict[str, Any] | None = None) -> list[dic
                     sql[:120],
                 )
 
-    raise RuntimeError(f"SurrealDB error after {_max_attempts} attempts: {last_exc}")
+    raise RuntimeError(f"SurrealDB error after {_max_attempts} attempts: {last_exc}") from last_exc
 
 
 def run(sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
@@ -633,6 +652,12 @@ def run(sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
 
 
 def check_surreal_error(obj: Any) -> None:
+    """Raise ``RuntimeError`` when a SurrealDB response envelope carries ``status == "ERR"``.
+
+    Recurses through statement lists; ``None`` for clean envelopes. This is
+    the surfacing half of ``run()``'s error contract — call it (or a sibling
+    result helper) before reading payloads.
+    """
     if isinstance(obj, list):
         for item in obj:
             check_surreal_error(item)
@@ -642,10 +667,31 @@ def check_surreal_error(obj: Any) -> None:
         raise RuntimeError(f"SurrealDB query failed: {detail}")
 
 
-def execute_write_transaction(sql: str, variables: dict[str, Any], attempts: int = 5) -> list[dict[str, Any]]:
+_PROVENANCE_OWNER_MISMATCH_MARKER = "belongs to a different owner"
+
+
+@contextmanager
+def permanent_owner_mismatch(message: str) -> Iterator[None]:
+    """Translate a SurrealQL THROW owner-guard into the permanent ValueError vocabulary.
+
+    Provenance owner-mismatch ``THROW``s surface as ``RuntimeError`` via
+    ``check_surreal_error``. The Eventarc receiver classifies only
+    ``ValueError`` as permanent (ack-and-drop); a foreign-owner record can
+    never succeed on retry, so the mismatch must be re-raised in that
+    vocabulary or poisoned deliveries burn the Cloud Tasks retry budget.
+    """
+    try:
+        yield
+    except RuntimeError as exc:
+        if _PROVENANCE_OWNER_MISMATCH_MARKER in str(exc):
+            raise ValueError(message) from exc
+        raise
+
+
+def execute_write_transaction(sql: str, params: dict[str, Any], attempts: int = 5) -> list[dict[str, Any]]:
     """Run an idempotent write transaction, retrying snapshot commit conflicts."""
     for attempt in range(attempts):
-        res = run(sql, variables)
+        res = run(sql, params)
         try:
             check_surreal_error(res)
             return res
@@ -670,6 +716,12 @@ def _as_result_list(val: Any) -> list[Any]:
 
 
 def first_result(results: Any) -> list[dict[str, Any]]:
+    """Extract the first statement's row payload from a ``run()`` response.
+
+    Raises ``RuntimeError`` via ``check_surreal_error`` on ERR envelopes.
+    Precondition: pass only row-returning statements — scalar payloads can
+    yield non-dict elements even though the annotation promises dict rows.
+    """
     if not results:
         return []
     check_surreal_error(results)
@@ -733,6 +785,11 @@ atexit.register(_shutdown_rpc_loop)
 
 
 def check_health() -> bool:
+    """Return whether SurrealDB answers a health probe; never raises.
+
+    ``False`` in offline mode or on any transport/timeout failure — callers
+    treat ``False`` as backend-unavailable, not as an exception path.
+    """
 
     if is_offline():
         return False
@@ -744,18 +801,18 @@ def check_health() -> bool:
         return False
 
 
-from extractor.data_lifecycle import purge_all  # noqa: F401
 from extractor.surreal.surreal_audit import (  # noqa: F401
     MonthlyBudgetEvaluation,
-    deleted_document_spend_total,
+    insert_audit_log_row,
     list_audit_logs,
-    log_audit,
     monthly_budget_evaluation,
     monthly_spend_ledger_add,
     monthly_spend_ledger_total,
+    monthly_spend_snapshot,
 )
 from extractor.surreal.surreal_cache import (  # noqa: F401
     delete_rag_cache_for_document,
+    invalidate_document_rag_caches,
     purge_all_rag_cache,
     purge_expired_rag_cache,
     search_rag_cache_hnsw,
@@ -763,7 +820,6 @@ from extractor.surreal.surreal_cache import (  # noqa: F401
 )
 from extractor.surreal.surreal_chunks import (  # noqa: F401
     clone_chunks,
-    count_document_chunks,
     count_documents_chunks,
     delete_chunks,
     find_chunk_embedding,
@@ -778,7 +834,6 @@ from extractor.surreal.surreal_documents import (  # noqa: F401
     claim_document_for_processing,
     claim_document_for_reembedding,
     count_documents_by_file_path,
-    count_documents_with_hash_excluding,
     count_documents_with_path_excluding,
     create_document,
     delete_document,
@@ -787,24 +842,25 @@ from extractor.surreal.surreal_documents import (  # noqa: F401
     get_document_aggregates,
     get_document_by_hash,
     get_documents,
-    get_user_total_spend,
     list_completed_document_uuids,
     list_document_statuses,
     list_document_uuids,
     list_documents,
     list_expired_documents,
     list_stale_documents,
+    offline_document_lookup_kwargs,
+    retry_sqlite_lock,
     touch_document,
     update_document,
     update_document_cas,
-    update_document_if_status,
+    update_document_lifecycle_if_status,
 )
 from extractor.surreal.surreal_exam import (  # noqa: F401
-    FIELD_FSRS_DIFFICULTY,
+    FIELD_DISTRACTOR_RATIONALES,
+    SUPPORTED_DIFFICULTIES,
     ExamAttempt,
+    GeneratedExamItemRaw,
     attempt_session_exists,
-    get_anchors_by_ids,
-    get_exam_items_by_ids,
     get_exam_items_with_anchor_map,
     list_exam_items,
     record_attempt,
@@ -823,12 +879,12 @@ from extractor.surreal.surreal_kv import (  # noqa: F401
 )
 from extractor.surreal.surreal_memory import (  # noqa: F401
     add_user_memory,
-    clear_user_memories,
     count_user_memories,
     purge_expired_user_memories,
     search_user_memories,
 )
 from extractor.surreal.surreal_provenance_anchors import (  # noqa: F401
+    AnchorBatchWrite,
     create_anchors_with_provenance,
     search_anchors_hybrid,
 )
@@ -840,7 +896,6 @@ from extractor.surreal.surreal_provenance_crystals import (  # noqa: F401
 )
 from extractor.surreal.surreal_provenance_sources import (  # noqa: F401
     SourceUpsert,
-    SourceVersionState,
     get_next_source_version,
     get_source,
     get_source_version_state,
@@ -849,12 +904,14 @@ from extractor.surreal.surreal_provenance_sources import (  # noqa: F401
     upsert_source,
     upsert_source_version_state,
 )
+from extractor.surreal.surreal_purge import purge_all  # noqa: F401
 from extractor.surreal.surreal_rate_limit import (  # noqa: F401
-    check_rate_limit_atomic,
-    check_rate_limit_pair_atomic,
+    consume_rate_limit_slot_atomic,
+    consume_rate_limit_slot_pair_atomic,
     purge_expired_rate_limits,
 )
 from extractor.surreal.surreal_settings import (  # noqa: F401
-    get_system_settings,
+    SurrealSettings,
+    get_or_create_system_settings_record,
     save_system_settings,
 )

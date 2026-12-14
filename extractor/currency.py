@@ -17,21 +17,33 @@
 
 """Locale-aware currency resolution and localized cost formatting.
 
-Split out of ``file_utils.py``: exchange-rate fetching with SurrealDB KV
+Exchange-rate fetching with SurrealDB KV
 / Django cache fallback, Accept-Language currency detection, and USD→local
 price formatting. Import via ``extractor.currency``.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import re
-import urllib.request
 from decimal import Decimal
-from typing import Any, cast
+from typing import TypedDict, cast
+
+import httpx
+from django.http import HttpRequest
+
+from extractor import http_utils
 
 logger = logging.getLogger(__name__)
+
+
+class CurrencyDetails(TypedDict):
+    """Resolved display currency: code, symbol, and USD->local exchange rate."""
+
+    currency_code: str
+    symbol: str
+    rate: Decimal
+
 
 # ── Fallback exchange rates (used if the external API is offline) ─────────────
 # Approximate rates as of mid-2026 — stale but far better than a blocking 5s timeout.
@@ -130,22 +142,26 @@ def _resolve_currency_and_symbol(accept_language: str) -> tuple[str, str]:
 def _fetch_live_rates_with_fallback() -> dict[str, float] | None:
     rates: dict[str, float] | None = None
     try:
-        with urllib.request.urlopen("https://open.er-api.com/v6/latest/USD", timeout=5) as response:  # nosec B310 # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- fixed HTTPS exchange-rate endpoint; no user-controlled URL.
-            data = json.loads(response.read().decode())
-            if data.get("result") == "success":
-                rates = cast(dict[str, float], data.get("rates", {}))
-                # A malformed upstream payload (rates as list/string) would be
-                # cached for 24h and then crash rates.get() on every rendered
-                # page — treat it as a fetch failure and use fallbacks (AUD-421).
-                if not isinstance(rates, dict):
-                    raise ValueError("Exchange-rate payload 'rates' is not an object.")
-                try:
-                    from extractor import surreal_db
+        data = http_utils.request_json("GET", "https://open.er-api.com/v6/latest/USD", timeout=5)
+        if not isinstance(data, dict):
+            # A 200 carrying valid non-object JSON (null, list, string) would
+            # otherwise escape as AttributeError on data.get — outside the
+            # fallback except tuple — and 500 every currency-rendered view.
+            raise ValueError("Exchange-rate payload is not a JSON object.")
+        if data.get("result") == "success":
+            rates = cast(dict[str, float], data.get("rates", {}))
+            # A malformed upstream payload (rates as list/string) would be
+            # cached for 24h and then crash rates.get() on every rendered
+            # page — treat it as a fetch failure and use fallbacks (AUD-421).
+            if not isinstance(rates, dict):
+                raise ValueError("Exchange-rate payload 'rates' is not an object.")
+            try:
+                from extractor import surreal_db
 
-                    surreal_db.kv_cache_set("usd_exchange_rates", rates, ttl_seconds=86400)
-                except (RuntimeError, ValueError, KeyError, AttributeError) as exc:
-                    logger.debug("[Exchange Rates] Failed to cache rates: %s", exc)
-    except (urllib.error.URLError, ValueError, TypeError, KeyError, OSError) as exc:
+                surreal_db.kv_cache_set("usd_exchange_rates", rates, ttl_seconds=86400)
+            except (RuntimeError, ValueError, KeyError, AttributeError) as exc:
+                logger.debug("[Exchange Rates] Failed to cache rates: %s", exc)
+    except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
         logger.exception("[Exchange Rates] Error fetching live rates: %s — using fallback.", exc)
         rates = _FALLBACK_RATES.copy()
         try:
@@ -174,15 +190,13 @@ def _get_exchange_rates() -> dict[str, float] | None:
     if not rates:
         rates = _fetch_live_rates_with_fallback()
         try:
-            from django.core.cache import cache
-
             cache.set("usd_exchange_rates", rates, 3600)
         except Exception as exc:
             logger.debug("[Exchange Rates] Failed to populate local cache: %s", exc)
     return rates
 
 
-def get_locale_currency_details(request: Any) -> dict[str, Any]:
+def get_locale_currency_details(request: HttpRequest | None) -> CurrencyDetails:
     """
     Resolves target currency, local currency name, and current exchange rate from USD
     by parsing browser settings (HTTP_ACCEPT_LANGUAGE) or system settings override.
@@ -194,7 +208,8 @@ def get_locale_currency_details(request: Any) -> dict[str, Any]:
     try:
         settings_obj = SystemSettings.get_or_create_settings()
         selected_currency = settings_obj.currency
-    except SystemSettings.DoesNotExist, AttributeError, RuntimeError:
+    except (SystemSettings.DoesNotExist, AttributeError, RuntimeError) as exc:
+        logger.debug("[Currency] SystemSettings read failed, using auto currency: %s", exc)
         selected_currency = "auto"
 
     if selected_currency and selected_currency != "auto":
@@ -219,7 +234,7 @@ def get_locale_currency_details(request: Any) -> dict[str, Any]:
     return {"currency_code": currency, "symbol": symbol, "rate": rate_dec}
 
 
-def format_localized_cost(cost_usd: Decimal, currency_details: dict[str, Any]) -> str:
+def format_localized_cost(cost_usd: Decimal, currency_details: CurrencyDetails) -> str:
     """Formats USD pricing into both localized and USD formats."""
     usd_val = Decimal(str(cost_usd))
     try:

@@ -1,11 +1,10 @@
-import json
-import urllib.error
 from unittest.mock import MagicMock, patch
 
 from django.contrib.auth.models import User
 from django.test import TestCase, override_settings
 
 from extractor.auth import SupabaseAuthBackend
+from extractor.tests.http_fixtures import json_response, transport_error
 
 
 class SupabaseAuthBackendSecurityTests(TestCase):
@@ -14,27 +13,22 @@ class SupabaseAuthBackendSecurityTests(TestCase):
         self.password = "Strong-password-123"
         self.user = User.objects.create_user(username="member", email=self.email, password=self.password)
 
-    def _successful_response(self, is_admin):
-        response = MagicMock()
-        response.read.return_value = json.dumps(
-            {
-                "user": {
-                    "id": "supabase-user-id",
-                    "email": self.email,
-                    "app_metadata": {"is_admin": is_admin},
-                }
+    def _successful_payload(self, is_admin):
+        return {
+            "user": {
+                "id": "supabase-user-id",
+                "email": self.email,
+                "app_metadata": {"is_admin": is_admin},
             }
-        ).encode("utf-8")
-        response.__enter__.return_value = response
-        return response
+        }
 
     @override_settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="public-key")
-    @patch("urllib.request.urlopen")
-    def test_supabase_role_demotion_clears_django_admin_flags(self, mock_urlopen):
+    @patch("extractor.http_utils.request")
+    def test_supabase_role_demotion_clears_django_admin_flags(self, mock_request):
         self.user.is_superuser = True
         self.user.is_staff = True
         self.user.save()
-        mock_urlopen.return_value = self._successful_response(is_admin=False)
+        mock_request.return_value = json_response(self._successful_payload(is_admin=False))
 
         authenticated = SupabaseAuthBackend().authenticate(
             MagicMock(POST={}), username=self.email, password=self.password
@@ -46,14 +40,14 @@ class SupabaseAuthBackendSecurityTests(TestCase):
         self.assertFalse(self.user.is_staff)
 
     @override_settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="public-key")
-    @patch("urllib.request.urlopen")
-    def test_staff_only_demotion_is_logged(self, mock_urlopen):
+    @patch("extractor.http_utils.request")
+    def test_staff_only_demotion_is_logged(self, mock_request):
         # A staff-but-not-superuser account losing privileges must still emit
         # the demotion warning — privilege removal is never silent.
         self.user.is_staff = True
         self.user.is_superuser = False
         self.user.save()
-        mock_urlopen.return_value = self._successful_response(is_admin=False)
+        mock_request.return_value = json_response(self._successful_payload(is_admin=False))
 
         with self.assertLogs("extractor.auth", level="WARNING") as logs:
             authenticated = SupabaseAuthBackend().authenticate(
@@ -71,22 +65,22 @@ class SupabaseAuthBackendSecurityTests(TestCase):
         CF_TURNSTILE_SITE_KEY="site-key",
         CF_TURNSTILE_SECRET_KEY="secret",
     )
-    @patch("urllib.request.urlopen")
-    def test_turnstile_token_is_not_redeemed_before_supabase_dispatch(self, mock_urlopen):
-        mock_urlopen.return_value = self._successful_response(is_admin=False)
+    @patch("extractor.http_utils.request")
+    def test_turnstile_token_is_not_redeemed_before_supabase_dispatch(self, mock_request):
+        mock_request.return_value = json_response(self._successful_payload(is_admin=False))
         request = MagicMock(POST={"cf-turnstile-response": "single-use-token"})
 
         authenticated = SupabaseAuthBackend().authenticate(request, username=self.email, password=self.password)
 
         self.assertEqual(authenticated.pk, self.user.pk)
-        requested_urls = [call.args[0].full_url for call in mock_urlopen.call_args_list]
+        requested_urls = [call.args[1] for call in mock_request.call_args_list]
         self.assertFalse(any("challenges.cloudflare.com" in url for url in requested_urls))
         self.assertTrue(any("supabase" in url for url in requested_urls))
 
     @override_settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="public-key")
-    @patch("urllib.request.urlopen")
-    def test_configured_supabase_failure_never_falls_back_to_local_password(self, mock_urlopen):
-        mock_urlopen.side_effect = urllib.error.URLError("Supabase unavailable")
+    @patch("extractor.http_utils.request")
+    def test_configured_supabase_failure_never_falls_back_to_local_password(self, mock_request):
+        mock_request.side_effect = transport_error("Supabase unavailable")
 
         authenticated = SupabaseAuthBackend().authenticate(
             MagicMock(POST={}), username=self.email, password=self.password
@@ -130,3 +124,99 @@ class SupabaseAuthBackendSecurityTests(TestCase):
 
         with self.assertRaises(ValueError):
             sync_supabase_user(None, {"user": {"id": "phone-user", "email": None}}, None)
+
+
+class AdminLoginTurnstileTests(TestCase):
+    """The admin login form must render the Turnstile widget: the shared
+    SupabaseAuthBackend rejects token-less POSTs whenever
+    CF_TURNSTILE_SITE_KEY is configured, so a widget-less form is a dead end."""
+
+    @override_settings(CF_TURNSTILE_SITE_KEY="site-key")
+    def test_admin_login_renders_turnstile_widget_when_configured(self):
+        response = self.client.get("/admin/login/")
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "cf-turnstile")
+        self.assertContains(response, "challenges.cloudflare.com/turnstile")
+
+    @override_settings(CF_TURNSTILE_SITE_KEY="")
+    def test_admin_login_omits_turnstile_when_unconfigured(self):
+        response = self.client.get("/admin/login/")
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, "cf-turnstile")
+
+
+class EmailUniquenessTests(TestCase):
+    """Coverage for migration 0024's duplicate-email merge, the LOWER(email)
+    unique index, and the IntegrityError savepoint race fallback (AUD-390/AUD-418)."""
+
+    def _drop_email_unique_index(self):
+        from django.db import connection
+
+        with connection.cursor() as cursor:
+            cursor.execute("DROP INDEX IF EXISTS auth_user_email_lower_uniq")
+
+    def test_get_or_create_binds_duplicate_emails_to_lowest_pk(self):
+        from extractor.auth import _get_or_create_django_user
+
+        self._drop_email_unique_index()
+        canonical = User.objects.create_user(username="canonical", email="Person@Example.com", password="x")
+        User.objects.create_user(username="dup", email="person@example.com", password="x")
+
+        with self.assertLogs("extractor.auth", level="WARNING") as logs:
+            user, created = _get_or_create_django_user("person@example.com", "newuser")
+
+        self.assertFalse(created)
+        self.assertEqual(user.pk, canonical.pk)
+        self.assertTrue(any("Multiple Django users share email" in line for line in logs.output))
+
+    def test_get_or_create_recovers_from_concurrent_insert_race(self):
+        from contextlib import nullcontext
+
+        from django.db import IntegrityError
+
+        from extractor.auth import _get_or_create_django_user
+
+        def racing_create(**kwargs):
+            # Simulate a concurrent first-login winning the LOWER(email)
+            # unique-index insert between our lookup and our create. The rival
+            # row must survive the savepoint rollback a real IntegrityError
+            # triggers, so the inner atomic is neutralized for this test —
+            # in production the rival commits on a different transaction.
+            User.objects.bulk_create(
+                [User(username=f"rival_{kwargs['username'][:40]}", email=kwargs["email"], is_active=True)]
+            )
+            raise IntegrityError('duplicate key value violates unique constraint "auth_user_email_lower_uniq"')
+
+        with (
+            patch("extractor.auth.transaction.atomic", side_effect=lambda *a, **k: nullcontext()),
+            patch.object(User.objects, "create", side_effect=racing_create),
+        ):
+            user, created = _get_or_create_django_user("race@example.com", "raceuser")
+
+        self.assertFalse(created)
+        self.assertEqual(user.email, "race@example.com")
+        self.assertEqual(User.objects.filter(email__iexact="race@example.com").count(), 1)
+
+    def test_dedupe_user_emails_merges_duplicates_onto_lowest_pk(self):
+        import importlib
+
+        from django.apps import apps
+        from django.contrib.auth.models import Group
+
+        from extractor.models import SourceDocument
+
+        migration = importlib.import_module("extractor.migrations.0024_user_email_unique")
+        self._drop_email_unique_index()
+
+        canonical = User.objects.create_user(username="canonical", email="Merge@Example.com", password="x")
+        dup = User.objects.create_user(username="dup", email="merge@example.com", password="x")
+        group = Group.objects.create(name="editors")
+        dup.groups.add(group)
+        doc = SourceDocument.objects.create(uploaded_by=dup, original_filename="owned.txt", file_hash="dedupe-hash-1")
+
+        migration.dedupe_user_emails(apps, None)
+
+        self.assertFalse(User.objects.filter(pk=dup.pk).exists())
+        doc.refresh_from_db()
+        self.assertEqual(doc.uploaded_by_id, canonical.pk)
+        self.assertIn(group, canonical.groups.all())

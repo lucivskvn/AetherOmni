@@ -68,7 +68,7 @@ export default [
     },
   },
   {
-    files: ["static/js/tests/**/*.js"],
+    files: ["tests/js/**/*.js"],
     languageOptions: {
       ecmaVersion: "latest",
       sourceType: "module",

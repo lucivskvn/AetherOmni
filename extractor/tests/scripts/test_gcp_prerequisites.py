@@ -5,7 +5,7 @@ from contextlib import redirect_stderr
 from unittest import TestCase
 from unittest.mock import patch
 
-from scripts import verify_gcp_prerequisites as preflight
+from scripts.ops import verify_gcp_prerequisites as preflight
 
 PROJECT = "sample-project"
 PROJECT_NUMBER = "123456789"

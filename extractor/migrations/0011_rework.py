@@ -10,7 +10,7 @@ Also removes the pgvector HNSW index extension that was created in 0003.
 This migration is irreversible. It drops only Django ORM tables — it
 does not read SurrealDB — but it must ship only alongside the
 SurrealDB-backed code paths it replaces. The container entrypoint
-runs `migrate` before scripts/init_surreal.py provisions the schema
+runs `migrate` before scripts/ops/init_surreal.py provisions the schema
 via the /sql endpoint, so SurrealDB availability is a deployment
 prerequisite, not an ordering this migration can enforce.
 

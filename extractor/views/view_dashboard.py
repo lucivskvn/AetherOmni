@@ -15,15 +15,17 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Dashboard stats assembly, document list filtering, and the status JSON API."""
+
 from __future__ import annotations
 
+import datetime
 import logging
-from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, Final, TypedDict, cast
 
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.http import HttpRequest, JsonResponse
+from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import render
 from django.utils import timezone
 from django.utils.decorators import method_decorator
@@ -32,18 +34,51 @@ from django.views.decorators.cache import never_cache
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
-from extractor.currency import format_localized_cost, get_locale_currency_details
-from extractor.documents.document_record import DocumentAggregatesRecord, DocumentRecord
+from extractor.currency import CurrencyDetails, format_localized_cost, get_locale_currency_details
+from extractor.document_record import DocumentAggregatesRecord, DocumentRecord
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
 
+if TYPE_CHECKING:
+    from extractor.documents.document_projection import DocumentView
+    from extractor.models import SourceDocument
+
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
-SNAPSHOT_CAPPED = "snapshot_capped"
-SPEND_READ_INCOMPLETE = "spend_read_incomplete"
+SNAPSHOT_CAPPED: Final = "snapshot_capped"
+SPEND_READ_INCOMPLETE: Final = "spend_read_incomplete"
 
 
-def _get_unbounded_doc_aggregates(request) -> DocumentAggregatesRecord:
+class DashboardStats(TypedDict):
+    """Complete key set emitted by ``_get_dashboard_stats``.
+
+    ``total=True``: every key is always present; consumers index by the
+    literal keys below (or the ``SNAPSHOT_CAPPED``/``SPEND_READ_INCOMPLETE``
+    ``Final`` constants) instead of raw strings that fail only at runtime.
+    ``docs`` stays ``list[Any]`` because elements are polymorphic wrapped
+    records (``SourceDocument`` | ``DocumentView``) consumers duck-type.
+    """
+
+    monthly_spent: Decimal
+    spend_read_incomplete: bool
+    total_spent_usd: Decimal
+    prompt_tokens: int
+    candidates_tokens: int
+    total_tokens_spent: int
+    stats_dict: dict[str, int]
+    total_pages: int
+    budget_cap: Decimal
+    budget_exceeded: bool
+    percent_spent: int
+    formatted_monthly_spent: str
+    formatted_total_spent: str
+    formatted_budget_cap: str
+    currency_details: CurrencyDetails
+    docs: list[Any]
+    snapshot_capped: bool
+
+
+def get_unbounded_doc_aggregates(request: HttpRequest) -> DocumentAggregatesRecord:
     """Spend/token/status aggregates over ALL scoped documents.
 
     The display snapshot is capped for page weight; stats derived from it
@@ -55,68 +90,30 @@ def _get_unbounded_doc_aggregates(request) -> DocumentAggregatesRecord:
     staff = is_staff_or_admin(user)
     actor_id = None if staff else view_common.get_request_actor_id(request)
 
-    return surreal_db.get_document_aggregates(actor_id)
+    return surreal_db.get_document_aggregates(user_id=actor_id)
 
 
-def _global_monthly_live_spend(since: datetime) -> Decimal:
-    """Live-document spend across ALL documents for the monthly budget card.
-
-    The worker gate and the ``is_budget_exceeded`` pre-check sum spend
-    globally against the single system cap; an actor-scoped figure would
-    under-report and show ``budget_exceeded=False`` while enforcement
-    rejects work — the same divergence view_guards fixed in AUD-402.
-    ``get_user_total_spend(None, ...)`` is the store-level aggregate for
-    both backends (its offline leg runs the same ORM Sum).
+def _get_dashboard_stats(request: HttpRequest, document_limit: int | None = None) -> DashboardStats:
     """
-    return surreal_db.get_user_total_spend(None, since=since)
-
-
-def _nonlive_month_spend(now: datetime) -> tuple[Decimal, bool]:
-    """Deleted-document spend leg for the monthly total.
-
-    Returns ``(deleted_spend, spend_read_complete)``. Deleted-document spend
-    lives in ``document_spend_reconciliations`` (which ``total_for_month``
-    does not cover — AUD-394), so it is read directly like the budget gate
-    does in ``view_guards`` (AUD-402). The ledger leg's completeness comes
-    from ``MonthlySpendLog.total_for_month_detail`` so both figures derive
-    from a single ledger read.
-    """
-    deleted_spend = Decimal(0)
-    if is_offline():
-        return deleted_spend, True
-    try:
-        deleted_total = surreal_db.deleted_document_spend_total(now.year, now.month)
-        if deleted_total is None:
-            raise RuntimeError("deleted-document spend read failed")
-        return Decimal(str(deleted_total)), True
-    except Exception as exc:
-        # Do not present the total as complete: flag it so callers can
-        # distinguish a verified figure from an under-reported one.
-        logger.warning("[Dashboard] Deleted-document spend read failed; monthly total may under-report: %s", exc)
-        return deleted_spend, False
-
-
-def _get_dashboard_stats(request, document_limit: int | None = None):
-    """
-    Helper to calculate and format dashboard statistics, avoiding duplicate logic
-    between DashboardView and DocumentStatusAPIView.
+    Calculate and format dashboard statistics shared by DashboardView and
+    DocumentStatusAPIView.
     """
     from extractor.models import DocumentStatus
 
     currency_details = get_locale_currency_details(request)
     now = timezone.now()
-    first_of_month = datetime(now.year, now.month, 1, tzinfo=UTC)
 
     user = request.user
     if is_staff_or_admin(user):
         raw_docs = surreal_db.list_document_statuses(limit=document_limit)
     else:
-        raw_docs = surreal_db.list_document_statuses(view_common.get_request_actor_id(request), limit=document_limit)
+        raw_docs = surreal_db.list_document_statuses(
+            user_id=view_common.get_request_actor_id(request), limit=document_limit
+        )
     snapshot_capped = bool(document_limit and len(raw_docs) == document_limit)
     if snapshot_capped:
         raw_docs = raw_docs[:-1]
 
-    # Parse and wrap documents with scoped users_map
     user_ids = {d.get("uploaded_by_id") for d in raw_docs if d and d.get("uploaded_by_id")}
     users_map = view_common.build_users_map(user_ids, fallback_user=user)
     docs = [view_common.wrap_surreal_doc(cast(DocumentRecord, d), users_map) for d in raw_docs]
@@ -124,23 +121,19 @@ def _get_dashboard_stats(request, document_limit: int | None = None):
     # Unbounded aggregates: the display snapshot may be capped, but spend,
     # tokens, status counts, and pages must reflect every scoped document so
     # the page agrees with the worker budget gate and the status API (AUD-342).
-    agg = _get_unbounded_doc_aggregates(request)
-    # The budget card mirrors global enforcement: the worker gate and the
-    # is_budget_exceeded pre-check sum live spend across ALL documents, so a
-    # per-actor figure would under-report and disagree with them (AUD-402).
-    monthly_live = _global_monthly_live_spend(first_of_month)
+    agg = get_unbounded_doc_aggregates(request)
 
-    # Add cost of documents that were deleted this month. Offline mode flushes
-    # deleted spend into MonthlySpendLog at delete time; production keeps it in
-    # document_spend_reconciliations, which total_for_month does not cover —
-    # mirror the worker budget gate or the dashboard under-reports spend and
-    # can show budget_exceeded=False while the gate rejects work (AUD-394).
-    from extractor.models import MonthlySpendLog
-
-    monthly_logged, spend_legs_complete = MonthlySpendLog.total_for_month_detail(now.year, now.month)
-    deleted_spend, deleted_spend_complete = _nonlive_month_spend(now)
-    spend_read_incomplete = not (spend_legs_complete and deleted_spend_complete)
-    monthly_spent = monthly_live + monthly_logged + deleted_spend
+    # The budget card consumes the same shared snapshot the worker gate and
+    # the is_budget_exceeded pre-check use: live + ledger + deleted spend and
+    # the cap resolve in one assembly, so an actor-scoped or divergent-read
+    # figure cannot disagree with enforcement (AUD-394/AUD-402). A leg that
+    # could not be read flags the total incomplete instead of silently
+    # under-reporting.
+    snapshot = surreal_db.monthly_spend_snapshot(now=now, offline=is_offline())
+    monthly_spent = snapshot.total_spent
+    spend_read_incomplete = not snapshot.complete
+    budget_cap = snapshot.cap
+    budget_exceeded = snapshot.budget_exceeded
 
     total_spent_usd = agg["total_cost"]
     prompt_tokens = agg["total_in"]
@@ -150,20 +143,13 @@ def _get_dashboard_stats(request, document_limit: int | None = None):
     # Status stats — keys come from the canonical enum, not literal duplicates.
     stats_dict = {status: agg["status_counts"].get(status, 0) for status in DocumentStatus.values}
 
-    # Total pages
     total_pages = agg["total_pages"]
-
-    # Budget cap checks
-    system_settings_obj = surreal_db.get_system_settings()
-    budget_cap = Decimal(str(system_settings_obj.get("monthly_budget_usd", 10.0)))
-    budget_exceeded = monthly_spent >= budget_cap
 
     percent_spent = int((monthly_spent / budget_cap) * 100) if budget_cap > 0 else 0
     if percent_spent > 100:
         percent_spent = 100
     stats_dict["percent_spent"] = percent_spent
 
-    # Format metrics
     formatted_monthly = format_localized_cost(monthly_spent, currency_details)
     formatted_total_spent = format_localized_cost(total_spent_usd, currency_details)
     formatted_cap = f"${budget_cap:.2f} USD"
@@ -189,7 +175,7 @@ def _get_dashboard_stats(request, document_limit: int | None = None):
     }
 
 
-def _document_status_display(document: Any) -> str:
+def _document_status_display(document: SourceDocument | DocumentView) -> str:
     """Return the display label for either an ORM document or wrapped SurrealDB record."""
     status_display = getattr(document, "get_status_display", None)
     if callable(status_display):
@@ -221,7 +207,6 @@ def _filter_dashboard_docs(docs: list[Any], query: str) -> list[Any]:
 
 
 def _sort_dashboard_docs(docs: list[Any], sort_by: str) -> list[Any]:
-    import datetime
 
     allowed_sorts = {
         "name": "title",
@@ -255,7 +240,7 @@ class DashboardView(LoginRequiredMixin, View):
     to interact with the SurrealDB HNSW semantic memory.
     """
 
-    def get(self, request: HttpRequest):
+    def get(self, request: HttpRequest) -> HttpResponse:
         # Probe with limit+1 rows so "exactly at the cap" is not misreported
         # as truncated (AUD-343).
         snapshot_limit = 502
@@ -286,7 +271,7 @@ class DashboardView(LoginRequiredMixin, View):
             "formatted_budget_cap": stats["formatted_budget_cap"],
             "budget_exceeded": stats["budget_exceeded"],
             SPEND_READ_INCOMPLETE: stats[SPEND_READ_INCOMPLETE],
-            "snapshot_capped": stats.get(SNAPSHOT_CAPPED, False),
+            "snapshot_capped": stats[SNAPSHOT_CAPPED],
             "currency_details": stats["currency_details"],
             "sort_by": sort_by,
         }
@@ -301,7 +286,9 @@ class DocumentStatusAPIView(LoginRequiredMixin, View):
     to enable live dynamic updates without full-page reloads.
     """
 
-    def get(self, request: HttpRequest):
+    def get(self, request: HttpRequest) -> JsonResponse:
+        from extractor.models import DocumentStatus
+
         try:
             stats = _get_dashboard_stats(request)
         except RuntimeError:
@@ -341,12 +328,7 @@ class DocumentStatusAPIView(LoginRequiredMixin, View):
                 )[:50]
             ],
             "stats": {
-                "COMPLETED": stats["stats_dict"].get("COMPLETED", 0),
-                "PENDING": stats["stats_dict"].get("PENDING", 0),
-                "EXTRACTING": stats["stats_dict"].get("EXTRACTING", 0),
-                "REFINING": stats["stats_dict"].get("REFINING", 0),
-                "EMBEDDING": stats["stats_dict"].get("EMBEDDING", 0),
-                "FAILED": stats["stats_dict"].get("FAILED", 0),
+                **{status: stats["stats_dict"].get(status, 0) for status in DocumentStatus.values},
                 "percent_spent": stats["percent_spent"],
                 "total_docs_count": len(docs),
                 "total_pages": stats["total_pages"],

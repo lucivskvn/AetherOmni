@@ -1,0 +1,191 @@
+"""Direct tests for extractor.views.view_rag RAG search/stream endpoints."""
+
+import uuid
+from unittest.mock import patch
+
+from django.contrib.auth.models import User
+from django.test import SimpleTestCase, TestCase
+from django.urls import reverse
+
+from extractor.views import view_rag
+
+
+class ParseRagDocumentIdsTests(SimpleTestCase):
+    def test_empty_inputs_return_none(self):
+        parse = view_rag._parse_rag_document_ids
+        self.assertIsNone(parse(None))
+        self.assertIsNone(parse(""))
+        self.assertIsNone(parse("   "))
+        self.assertIsNone(parse(" , ,"))
+
+    def test_numeric_and_string_ids_parsed(self):
+        self.assertEqual(view_rag._parse_rag_document_ids("1, 2,abc"), [1, 2, "abc"])
+
+    def test_known_record_prefix_stripped(self):
+        # AUD-280: only a known table prefix is stripped; arbitrary colons survive.
+        self.assertEqual(view_rag._parse_rag_document_ids("document:42"), [42])
+        self.assertEqual(view_rag._parse_rag_document_ids("12:34"), ["12:34"])
+
+    def test_ids_capped_at_fifty(self):
+        result = view_rag._parse_rag_document_ids(",".join(str(i) for i in range(80)))
+        self.assertEqual(len(result), 50)
+        self.assertEqual(result[0], 0)
+        self.assertEqual(result[-1], 49)
+
+    def test_overlong_id_truncated_to_64_chars(self):
+        long_id = "x" * 100
+        result = view_rag._parse_rag_document_ids(long_id)
+        self.assertEqual(result, ["x" * 64])
+
+
+class RagSearchViewTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username="rag_searcher", password="Password123!")
+        self.client.force_login(self.user)
+
+    def _get(self, query_params=None, *, budget_exceeded=False, rate_limited=False):
+        with (
+            patch(
+                "extractor.views.view_common.is_budget_exceeded",
+                return_value=budget_exceeded,
+            ),
+            patch(
+                "extractor.views.view_common.consume_distributed_rate_limit_slot",
+                return_value=not rate_limited,
+            ),
+        ):
+            return self.client.get(reverse("rag_search"), query_params or {"q": "test"})
+
+    def test_empty_query_returns_400(self):
+        response = self._get({"q": ""})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["error"], "Empty search query.")
+
+    def test_budget_exceeded_returns_402(self):
+        response = self._get(budget_exceeded=True)
+        self.assertEqual(response.status_code, 402)
+
+    def test_rate_limited_returns_429(self):
+        response = self._get(rate_limited=True)
+        self.assertEqual(response.status_code, 429)
+
+    def test_runtime_error_maps_to_503(self):
+        with patch(
+            "extractor.views.view_rag.query_semantic_knowledge_rag",
+            side_effect=RuntimeError("surreal down"),
+        ):
+            response = self._get()
+        self.assertEqual(response.status_code, 503)
+
+    def test_value_error_maps_to_400(self):
+        with patch(
+            "extractor.views.view_rag.query_semantic_knowledge_rag",
+            side_effect=ValueError("bad params"),
+        ):
+            response = self._get()
+        self.assertEqual(response.status_code, 400)
+
+    def test_unexpected_error_maps_to_500(self):
+        with patch(
+            "extractor.views.view_rag.query_semantic_knowledge_rag",
+            side_effect=KeyError("boom"),
+        ):
+            response = self._get()
+        self.assertEqual(response.status_code, 500)
+
+    def test_success_returns_results_with_rendered_answer_html(self):
+        payload = {"answer": "**bold** answer", "sources": []}
+        with patch(
+            "extractor.views.view_rag.query_semantic_knowledge_rag",
+            return_value=dict(payload),
+        ) as mock_rag:
+            response = self.client.get(reverse("rag_search"), {"q": "hello", "document_ids": "document:7"})
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertIn("answer_html", body)
+        self.assertEqual(body["answer"], "**bold** answer")
+        mock_rag.assert_called_once()
+        self.assertEqual(mock_rag.call_args.kwargs["document_ids"], [7])
+
+
+class StreamQueryRagViewTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username="rag_streamer", password="Password123!")
+        self.client.force_login(self.user)
+
+    def test_empty_query_returns_400(self):
+        with (
+            patch("extractor.views.view_common.is_budget_exceeded", return_value=False),
+            patch("extractor.views.view_common.consume_distributed_rate_limit_slot", return_value=True),
+        ):
+            response = self.client.get(reverse("stream_query_rag"), {"q": ""})
+        self.assertEqual(response.status_code, 400)
+
+    def test_stream_returns_sse_response(self):
+        with (
+            patch("extractor.views.view_common.is_budget_exceeded", return_value=False),
+            patch("extractor.views.view_common.consume_distributed_rate_limit_slot", return_value=True),
+            patch(
+                "extractor.rag.core.stream_query_rag",
+                return_value=iter(["data: token\n\n"]),
+            ),
+        ):
+            response = self.client.get(reverse("stream_query_rag"), {"q": "hello"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "text/event-stream")
+        self.assertEqual(response["Cache-Control"], "no-cache")
+        self.assertEqual(response["X-Accel-Buffering"], "no")
+
+
+class RAGViewRegressionTests(TestCase):
+    def setUp(self):
+        self.username = "test_user_hardening"
+        self.email = "test_hardening@example.com"
+        self.password = uuid.uuid4().hex
+        self.user = User.objects.create_user(username=self.username, email=self.email, password=self.password)
+        self.client.force_login(self.user)
+
+    @patch("extractor.views.view_rag.query_semantic_knowledge_rag")
+    def test_document_rag_search_view_with_document_ids(self, mock_rag):
+        mock_rag.return_value = {"answer": "this is filtered answer", "sources": []}
+        response = self.client.get(reverse("rag_search") + "?q=filtered-query&document_ids=5,12")
+        self.assertEqual(response.status_code, 200)
+        mock_rag.assert_called_once_with(
+            "filtered-query", document_ids=[5, 12], top_k=5, user=self.user, actor_id=str(self.user.id)
+        )
+
+    @patch("extractor.views.view_rag.query_semantic_knowledge_rag")
+    def test_document_rag_search_view_bounds_query_and_document_ids(self, mock_rag):
+        mock_rag.return_value = {"answer": "bounded", "sources": []}
+        many_ids = ",".join(str(i) for i in range(200))
+        response = self.client.get(reverse("rag_search") + "?q=" + "x" * 2000 + f"&document_ids={many_ids}")
+        self.assertEqual(response.status_code, 200)
+        call_args = mock_rag.call_args
+        self.assertEqual(len(call_args.kwargs["document_ids"]), 50)
+        self.assertEqual(call_args.args[0], "x" * 1000)
+
+    @patch("extractor.views.view_rag.query_semantic_knowledge_rag")
+    def test_document_rag_search_view_ignores_empty_id_slots_before_cap(self, mock_rag):
+        mock_rag.return_value = {"answer": "filtered", "sources": []}
+        empty_slots = ",".join([""] * 60)
+        response = self.client.get(reverse("rag_search") + f"?q=filtered&document_ids={empty_slots},7")
+        self.assertEqual(response.status_code, 200)
+        mock_rag.assert_called_once_with(
+            "filtered", document_ids=[7], top_k=5, user=self.user, actor_id=str(self.user.id)
+        )
+
+    @patch("extractor.views.view_common.consume_distributed_rate_limit_slot")
+    @patch("extractor.views.view_common.is_budget_exceeded", return_value=True)
+    def test_document_rag_search_view_budget_exceeded_skips_rate_limit(self, mock_budget, mock_rate_limit):
+        response = self.client.get(reverse("rag_search") + "?q=budgeted")
+        self.assertEqual(response.status_code, 402)
+        mock_budget.assert_called_once()
+        mock_rate_limit.assert_not_called()
+
+    @patch("extractor.views.view_common.consume_distributed_rate_limit_slot")
+    @patch("extractor.views.view_common.is_budget_exceeded", return_value=True)
+    def test_stream_query_rag_budget_exceeded_skips_rate_limit(self, mock_budget, mock_rate_limit):
+        response = self.client.get(reverse("stream_query_rag") + "?q=budgeted")
+        self.assertEqual(response.status_code, 402)
+        mock_budget.assert_called_once()
+        mock_rate_limit.assert_not_called()

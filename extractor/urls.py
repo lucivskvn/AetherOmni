@@ -20,9 +20,10 @@ from __future__ import annotations
 from django.contrib.auth import views as auth_views
 from django.urls import path, reverse_lazy
 
-from extractor import eventarc_gcs, views
+import extractor.tasks.task_handlers as task_handlers
+from extractor import views
 from extractor.forms import TurnstileAuthenticationForm
-from extractor.tasks import task_handlers
+from extractor.gcp import eventarc_gcs
 from extractor.utils import ROUTE_PW_CHANGE_DONE
 
 urlpatterns = [
@@ -31,7 +32,7 @@ urlpatterns = [
     path("release/", views.release_metadata_view, name="release_metadata"),
     path(
         "login/",
-        auth_views.LoginView.as_view(
+        views.KordaLoginView.as_view(
             template_name="extractor/login.html", authentication_form=TurnstileAuthenticationForm
         ),
         name="login",

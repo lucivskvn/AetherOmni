@@ -24,13 +24,16 @@ class SystemSettingsBackendFailureTestCase(TestCase):
     """Production settings reads must not silently fall back to local defaults."""
 
     @override_settings(SURREALDB_OFFLINE=False)
-    @patch("extractor.surreal_db.get_system_settings", side_effect=ConnectionError("backend down"))
+    @patch("extractor.surreal_db.get_or_create_system_settings_record", side_effect=ConnectionError("backend down"))
     def test_backend_failure_fails_closed(self, _mock_get):
         with self.assertRaisesRegex(RuntimeError, "refusing to fall back"):
             SystemSettings.get_or_create_settings()
 
     @override_settings(SURREALDB_OFFLINE=False)
-    @patch("extractor.surreal_db.get_system_settings", return_value={"monthly_budget_usd": "not-a-decimal"})
+    @patch(
+        "extractor.surreal_db.get_or_create_system_settings_record",
+        return_value={"monthly_budget_usd": "not-a-decimal"},
+    )
     def test_malformed_payload_fails_closed(self, _mock_get):
         with (
             patch("extractor.models.logger.exception") as mock_exception,
@@ -47,7 +50,8 @@ class MonthlySpendLogTestCase(TestCase):
         mock_get.return_value = {"accumulated_cost_usd": 12.345678}
 
         with self.settings(SURREALDB_OFFLINE=False):
-            self.assertEqual(str(MonthlySpendLog.total_for_month(2026, 7)), "12.345678")
+            total, _complete = MonthlySpendLog.total_for_month_detail(2026, 7)
+            self.assertEqual(str(total), "12.345678")
 
     @patch("extractor.surreal_db.monthly_spend_ledger_total", return_value={"cost_usd": 3.5})
     @patch("extractor.surreal_db.kv_cache_get")
@@ -55,7 +59,8 @@ class MonthlySpendLogTestCase(TestCase):
         mock_get.return_value = {"accumulated_cost_usd": 10.0}
 
         with self.settings(SURREALDB_OFFLINE=False):
-            self.assertEqual(str(MonthlySpendLog.total_for_month(2026, 7)), "13.5")
+            total, _complete = MonthlySpendLog.total_for_month_detail(2026, 7)
+            self.assertEqual(str(total), "13.5")
 
     @patch("extractor.surreal_db.monthly_spend_ledger_total", return_value={"cost_usd": "corrupt"})
     @patch("extractor.surreal_db.kv_cache_get", return_value=None)
@@ -86,7 +91,7 @@ class MonthlySpendLogTestCase(TestCase):
             patch("extractor.surreal_db.delete_document"),
             patch("extractor.surreal_db.delete_rag_cache_for_document"),
             patch("extractor.surreal_db.kv_cache_delete_pattern"),
-            patch("extractor.models._delete_orphaned_document_blob"),
+            patch("extractor.models.delete_orphaned_document_blob"),
         ):
             document.delete()
 
@@ -101,7 +106,7 @@ class MonthlySpendLogTestCase(TestCase):
             cost_usd=Decimal("1.250000"),
         )
 
-        with patch("extractor.models._delete_orphaned_document_blob"):
+        with patch("extractor.models.delete_orphaned_document_blob"):
             document.delete()
 
         add_cost.assert_called_once()
@@ -149,22 +154,12 @@ class AuditLogSignalsTestCase(TestCase):
         self.assertIsNotNone(log.created_at)
         self.assertEqual(log.timestamp, log.created_at)
 
-    def test_audit_log_to_dict_serialization(self):
-        from extractor.surreal_db import audit_log_to_dict
-
-        user = User.objects.create_user(username="todictuser", password="password123")
-        log = AuditLog.objects.create(user=user, action="TEST_ACTION", details="Testing dict serialization")
-        log_dict = audit_log_to_dict(log)
-        self.assertEqual(log_dict["timestamp"], log.created_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
-        self.assertEqual(log_dict["action"], "TEST_ACTION")
-
 
 class GdrpReferenceCountingTestCase(TestCase):
     """Verifies that physical file deletions follow GDPR rules and reference-counting constraints."""
 
     @patch("extractor.surreal_db.delete_chunks")
     def test_gdpr_file_deletion_reference_counting(self, mock_delete_chunks):
-        # Create test user & login
         self.password = "T00rP@ssw0rd!"
         self.username = "gdpr.test"
         self.user = User.objects.create_user(username=self.username, password=self.password)
@@ -172,7 +167,6 @@ class GdrpReferenceCountingTestCase(TestCase):
 
         file_hash = "gdpr-sample-hash-abc"
 
-        # Mock a file storage backend for test case
         # First, upload Doc 1
         doc1 = SourceDocument.objects.create(
             original_filename="doc1.pdf",

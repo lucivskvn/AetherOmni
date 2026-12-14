@@ -53,10 +53,10 @@ echo -e "${YELLOW}[Bytecode] Validating Python syntax & compilation across codeb
 echo -e "${GREEN}✓ Python bytecode compiled cleanly with 0 syntax errors.${NC}"
 
 echo -e "${YELLOW}[Reliability Contracts] Verifying task, recovery, export, and polling controls...${NC}"
-"$PYTHON_BIN" scripts/check_reliability_contracts.py
+"$PYTHON_BIN" scripts/checks/check_reliability_contracts.py
 
 echo -e "${YELLOW}[Security Boundaries] Verifying Phase-0 IAM, bucket, and transport controls...${NC}"
-"$PYTHON_BIN" scripts/check_security_boundaries.py
+"$PYTHON_BIN" scripts/checks/check_security_boundaries.py
 
 APP_VERSION=$("$PYTHON_BIN" scripts/update_docs.py --print-version 2>/dev/null || echo "0.0.0")
 
@@ -217,7 +217,7 @@ if [[ "$DOCS_ONLY" = true ]]; then
     fi
 
     echo -e "${YELLOW}[Diff Audit] Validating new static-analysis suppressions...${NC}"
-    "$PYTHON_BIN" scripts/check_suppressions.py
+    "$PYTHON_BIN" scripts/checks/check_suppressions.py
 
     CHANGED_SAST=$(echo "$CHANGED_FILES" | grep -E '\.(py|js|html|ya?ml)$' || true)
     if [[ -n "$CHANGED_SAST" ]]; then
@@ -242,7 +242,7 @@ if [[ "$DOCS_ONLY" = true ]]; then
         "$PYTHON_BIN" -m bandit -c bandit.yaml $CHANGED_PY
         echo -e "${YELLOW}[Diff Audit] Running Cognitive Complexity & Literal Quality gate on changed Python files...${NC}"
         # shellcheck disable=SC2086
-        "$PYTHON_BIN" scripts/check_code_quality.py $CHANGED_PY || exit 1
+        "$PYTHON_BIN" scripts/checks/check_code_quality.py $CHANGED_PY || exit 1
         echo -e "${GREEN}✓ Changed Python files satisfy Cognitive Complexity <=15 and literal deduplication.${NC}"
     fi
 
@@ -275,7 +275,7 @@ if [[ "$DOCS_ONLY" = true ]]; then
         echo -e "${YELLOW}[Diff Audit] Verifying Django System Integrity & Template Configuration...${NC}"
         SURREALDB_OFFLINE=True DATABASE_URL=sqlite:///db.sqlite3 \
             "$PYTHON_BIN" manage.py check --deploy --fail-level=ERROR || exit 1
-        "$PYTHON_BIN" scripts/verify_templates_and_assets.py || exit 1
+        "$PYTHON_BIN" scripts/checks/verify_templates_and_assets.py || exit 1
         echo -e "${GREEN}✓ Django system check & template asset integrity passed cleanly (0 errors).${NC}"
     fi
 
@@ -354,10 +354,10 @@ fi
 
 echo -e "\n${YELLOW}[Code Quality] Executing JavaScript ESLint & SonarQube JS Convention Check...${NC}"
 if [[ -x "./node_modules/.bin/eslint" ]]; then
-    ./node_modules/.bin/eslint --no-warn-ignored --max-warnings 0 "static/js/**/*.js"
+    ./node_modules/.bin/eslint --no-warn-ignored --max-warnings 0 "static/js/**/*.js" "tests/js/**/*.js"
     echo -e "${GREEN}✓ JavaScript quality, globals & SonarQube conventions verified cleanly.${NC}"
 elif command -v npx &> /dev/null; then
-    npx --no-install eslint --no-warn-ignored --max-warnings 0 "static/js/**/*.js" || ./node_modules/.bin/eslint --no-warn-ignored --max-warnings 0 "static/js/**/*.js"
+    npx --no-install eslint --no-warn-ignored --max-warnings 0 "static/js/**/*.js" "tests/js/**/*.js" || ./node_modules/.bin/eslint --no-warn-ignored --max-warnings 0 "static/js/**/*.js" "tests/js/**/*.js"
     echo -e "${GREEN}✓ JavaScript quality, globals & SonarQube conventions verified cleanly.${NC}"
 else
     echo -e "${RED}✗ eslint not found in local node_modules or PATH! Run 'npm ci' to install.${NC}" >&2
@@ -427,7 +427,7 @@ else
 fi
 
 echo -e "\n${YELLOW}[UI/UX Gatekeeper] Auditing Template & Static Asset Integrity...${NC}"
-"$PYTHON_BIN" scripts/verify_templates_and_assets.py || exit 1
+"$PYTHON_BIN" scripts/checks/verify_templates_and_assets.py || exit 1
 
 echo -e "\n${YELLOW}[Shell Security] Executing ShellCheck Shell Script Audit...${NC}"
 if command -v shellcheck &> /dev/null; then
@@ -481,7 +481,7 @@ echo -e "\n${YELLOW}[SAST Engine] Executing Semgrep Static Application Security 
 if command -v semgrep &> /dev/null; then
     SEMGREP_SARIF="$TMPDIR_AET/semgrep.sarif"
     if semgrep scan --config=auto --quiet --error --sarif --output="$SEMGREP_SARIF"; then
-        if ! "$PYTHON_BIN" scripts/filter_sarif_suppressions.py "$SEMGREP_SARIF" "$SEMGREP_SARIF"; then
+        if ! "$PYTHON_BIN" scripts/checks/filter_sarif_suppressions.py "$SEMGREP_SARIF" "$SEMGREP_SARIF"; then
             echo -e "${RED}✗ Semgrep could not parse Python source or produced invalid SARIF; security coverage is incomplete.${NC}" >&2
             exit 1
         fi
@@ -496,7 +496,7 @@ else
 fi
 
 echo -e "\n${YELLOW}[Code Quality & Cognitive Complexity] Running AST Gatekeeper & Literal Deduplication...${NC}"
-if "$PYTHON_BIN" scripts/check_code_quality.py; then
+if "$PYTHON_BIN" scripts/checks/check_code_quality.py; then
     echo -e "${GREEN}✓ Cognitive Complexity (<=15) & literal deduplication gate passed cleanly.${NC}"
 else
     echo -e "${RED}✗ Cognitive Complexity or literal duplication gate failed!${NC}" >&2
@@ -634,6 +634,9 @@ if [[ "$TESTS_FAILED" = true ]]; then
 fi
 
 "$PYTHON_BIN" -m coverage combine 2>/dev/null
+# Enforce the repo-wide coverage floor ([tool.coverage.report] fail_under);
+# coverage report exits non-zero below the threshold.
+"$PYTHON_BIN" -m coverage report --format=total
 "$PYTHON_BIN" -m coverage xml -o coverage.xml 2>/dev/null
 TEST_COUNT=$(grep -oP '(?<=Ran )\d+' "$TMPDIR_AET/test_output.txt" 2>/dev/null | awk '{s+=$1} END {print s}')
 if [[ -n "$TEST_COUNT" ]]; then echo "$TEST_COUNT" > .test_count; fi

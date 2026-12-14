@@ -29,7 +29,7 @@ from __future__ import annotations
 import logging
 import os
 import time
-from typing import Any
+from typing import Any, NamedTuple
 
 from django.conf import settings
 from google import genai
@@ -39,40 +39,120 @@ from extractor.documents.file_ingest import VIDEO_FILE_EXTENSIONS
 from extractor.llm import llm_gateway as _llm
 from extractor.llm.llm_pricing import calculate_gemini_cost, usage_token_counts
 from extractor.llm.llm_response_parsing import parse_refinement_output
-from extractor.llm.llm_results import OcrResult, RefinementResult
+from extractor.llm.llm_results import GenerateContentOutcome, OcrResult, RefinementResult
 
 logger = logging.getLogger(__name__)
 
+_OCR_VIDEO_PROMPT = """
+    You are an expert video transcription and lecture indexing engine.
+    Your task is to convert the attached video into clean, readable Markdown
+    with precise temporal provenance.
 
-def _init_llm_client(stage_label: str) -> tuple[Any, bool]:
+    Rules:
+    1. Transcribe all spoken content verbatim, preserving the original language
+       and any diacritics. Do not translate or summarize.
+    2. Segment the transcript by topic. Prefix EVERY segment with its start
+       timestamp in [HH:MM:SS] format (e.g. [00:12:34]).
+    3. For each segment add a short Markdown heading describing the topic.
+    4. Briefly note relevant visuals (slides, diagrams, code on screen) in
+       italics on their own line, with the timestamp they appear at.
+    5. Do NOT invent timestamps — only mark boundaries you can ground in the
+       audio/visual stream.
+    6. Output ONLY the Markdown transcript. No commentary.
+    """
+
+_OCR_DOCUMENT_PROMPT = """
+    You are an expert OCR and document layout conversion engine.
+    Your task is to transcribe the attached document into clean, readable Markdown.
+
+    Rules:
+    1. Transcribe the document page-by-page. Preserve ALL linguistic characters EXACTLY as written.
+       Arabic text with full vowel diacritics (Harakat: ًٌٍَُِِّْ) MUST be preserved verbatim with NFC Unicode normalisation.
+       Never strip diacritics, never reorder characters, never replace Arabic letters with ASCII approximations.
+    2. Maintain layout structures, tables, lists, and indentation. Preserve headers, section numbers, and blockquotes.
+    3. If there are tables, output them in clean Markdown table formatting.
+    4. Do NOT paraphrase, summarize, or truncate any part of the text. Keep all contents.
+    5. If a page contains decorative borders, drawings, or calligraphy background containing no text, ignore the background graphic but transcribe all readable textual scripts.
+    6. For bilingual side-by-side structures, render them in appropriate layout (such as consecutive paragraphs, or tables if aligned).
+    7. Output ONLY the transcribed Markdown. Do not add commentary or explanations about the document.
+    """
+
+_REFINEMENT_PROMPT = """
+    You are a Digital Preservation Librarian and Archival Scholar.
+    Review the following raw transcribed Markdown text. Perform the following actions:
+
+    1. Strip all redundant headers, footers, page margins, and page numbers from the output text.
+    2. Fix sentences or words that were awkwardly split across page margins or lines (e.g. joining split words, restoring hyphenations).
+    3. Organize the layout with neat, clean hierarchy headings (#, ##, ###). Ensure list formatting, bold markers, and italic annotations are consistent.
+    4. You MUST preserve the author's original meaning, intent, and writing style. Do NOT summarize, rewrite, or alter the original points or text body. You are only converting the knowledge format.
+    5. At the very top of your response, output a structured YAML Front-matter block wrapped in `---` lines. The YAML block MUST contain the following keys:
+       - `title`: The document title in English. If the original is non-Latin, provide an English transliteration or translation. NEVER output "Unknown" — derive the best English title from the content or filename.
+       - `author`: The author or publisher name in English. Transliterate non-Latin names using common English spellings. NEVER output "Unknown" — if unsure, write "Anonymous" or the publisher name.
+       - `language`: Primary language of the source text (e.g. "Arabic", "English", "Indonesian", etc.).
+       - `document_type`: Type of document (e.g. "Treatise", "Academic Paper", "Book", "Lecture Notes").
+       - `subject`: A concise English summary subject or theme (MUST be in English).
+       - `semantic_signature`: A 64-character hex-like unique signature based on major concepts in the text.
+       - `isbn`: International Standard Book Number (ISBN) if present in the text. If not found, write "".
+       - `source_link`: The source URL, QR code reference link, or publisher website link if found in the text. If not found, write "".
+       - `translator`: Translator or editor name in English if the document is translated. If not found, write "".
+       - `publisher`: The publisher of the document, if available. Write "Unknown" if not found.
+       - `publication_year`: The year of publication (4 digits). Write "" if not found.
+       - `license_type`: The license or copyright status (e.g., "Public Domain", "Copyrighted", "CC-BY"). Write "Unknown" if not explicitly stated.
+       - `doi`: Digital Object Identifier if present. Write "" if not found.
+       CRITICAL: Every YAML value MUST be a properly quoted string. Use double quotes around ALL values.
+       CRITICAL: NEVER leave title, author, language, document_type, or subject fields as "Unknown" or empty — always make a best-effort inference from the document content. For isbn, source_link, translator, publisher, publication_year, license_type, and doi, use empty strings or "Unknown" as specified if truly not mentioned.
+    6. At the very bottom of your response, build an interactive Q&A training dataset based on the knowledge in this text.
+       This dataset is for Supervised Fine-Tuning (SFT) or Archival Research.
+       It must contain between 3 to 10 question-answer pairs of high complexity.
+       IMPORTANT: The questions and answers in this training dataset MUST be written in English by default, regardless of the primary language of the input text.
+       Format this dataset in an explicit fenced code block labeled ````json ... ```` containing a JSON list of objects:
+       [{"question": "...", "answer": "..."}]
+
+    Input Text:
+    """
+
+
+class LlmClientHandle(NamedTuple):
+    """Bootstrapped stage client: the genai client plus whether it is Vertex-backed.
+
+    ``is_vertex`` selects the Files-API upload path versus direct
+    ``generate_content`` routing in the OCR stage.
+    """
+
+    client: Any
+    is_vertex: bool
+
+
+def _init_llm_client(stage_label: str) -> LlmClientHandle:
     """Bootstrap the stage LLM client: Vertex ADC on Cloud Run, else AI Studio key, else Vertex."""
     if os.getenv("K_SERVICE"):
-        logger.info(f"[{stage_label}] Running on GCP Cloud Run. Initializing Vertex AI via ADC.")
+        logger.info("[%s] Running on GCP Cloud Run. Initializing Vertex AI via ADC.", stage_label)
         client = _llm.get_vertex_client()
         if client:
-            return client, True
+            return LlmClientHandle(client, True)
 
     api_key = settings.GEMINI_API_KEY
     if api_key:
         try:
-            return genai.Client(api_key=api_key), False
+            return LlmClientHandle(genai.Client(api_key=api_key), False)
         except Exception as ce:
-            logger.warning(f"[{stage_label}] Failed to initialize AI Studio client: {ce}. Trying Vertex.")
+            logger.warning("[%s] Failed to initialize AI Studio client: %s. Trying Vertex.", stage_label, ce)
 
     client = _llm.get_vertex_client()
     if not client:
         raise ValueError(_llm.VAL_ERROR_UNAVAILABLE)
-    return client, True
+    return LlmClientHandle(client, True)
 
 
-def _init_ocr_client() -> tuple[Any, bool]:
+def init_ocr_client_handle() -> LlmClientHandle:
+    """Return the OCR stage client handle; ``is_vertex`` gates the Files-API path."""
     return _init_llm_client("OCR Stage 1")
 
 
-def _run_ocr_vertex(client: Any, file_path: str, model_name: str, ocr_prompt: str) -> tuple[Any, str]:
+def run_ocr_vertex(client: Any, file_path: str, model_name: str, ocr_prompt: str) -> GenerateContentOutcome:
     from extractor.llm import llm_stages
 
-    mime_type = llm_stages._get_mime_type(file_path)
+    mime_type = llm_stages.get_mime_type(file_path)
 
     with open(file_path, "rb") as f:
         file_bytes = f.read()
@@ -104,14 +184,14 @@ def _poll_gemini_file(client: Any, file_ref: Any, file_path: str) -> Any:
     return file_ref
 
 
-def _run_ocr_with_upload(client: Any, file_path: str, model_name: str, ocr_prompt: str) -> tuple[Any, str]:
+def _run_ocr_with_upload(client: Any, file_path: str, model_name: str, ocr_prompt: str) -> GenerateContentOutcome:
     """Uploads the file to Gemini Files API and runs OCR, with Vertex AI fallback on rate limits."""
     from extractor.llm import llm_stages
 
     file_ref = None
     try:
         logger.info("[OCR Stage 1] Uploading %s to Gemini Files API...", os.path.basename(file_path))
-        file_ref = client.files.upload(file=file_path, config={"mime_type": llm_stages._get_mime_type(file_path)})
+        file_ref = client.files.upload(file=file_path, config={"mime_type": llm_stages.get_mime_type(file_path)})
 
         # Poll file processing status
         logger.info("[OCR Stage 1] Polling processing state for %s...", file_ref.name)
@@ -130,7 +210,7 @@ def _run_ocr_with_upload(client: Any, file_path: str, model_name: str, ocr_promp
         try:
             vertex_client = _llm.get_vertex_client()
             if vertex_client:
-                return _run_ocr_vertex(vertex_client, file_path, model_name, ocr_prompt)
+                return run_ocr_vertex(vertex_client, file_path, model_name, ocr_prompt)
         except Exception as v_err:
             logger.warning("[OCR Stage 1] Vertex AI direct fallback also encountered: %s", v_err)
         raise
@@ -152,50 +232,17 @@ def run_stage1_multimodal_ocr(file_path: str, model_name: str = _llm.MODEL_GEMIN
     cost-optimized batch ingestion.
     If Gemini API Key is missing or rate-limited/exhausted, falls back to Vertex AI inline bytes.
     """
-    model_name = _llm._resolve_model_name(model_name)
+    model_name = _llm.resolve_model_name(model_name)
     if model_name == "auto":
         model_name = _llm.MODEL_GEMINI_FLASH_LITE
 
-    client, use_vertex_directly = _init_ocr_client()
+    client, use_vertex_directly = init_ocr_client_handle()
 
-    if file_path.lower().endswith(VIDEO_FILE_EXTENSIONS):
-        ocr_prompt = """
-    You are an expert video transcription and lecture indexing engine.
-    Your task is to convert the attached video into clean, readable Markdown
-    with precise temporal provenance.
-
-    Rules:
-    1. Transcribe all spoken content verbatim, preserving the original language
-       and any diacritics. Do not translate or summarize.
-    2. Segment the transcript by topic. Prefix EVERY segment with its start
-       timestamp in [HH:MM:SS] format (e.g. [00:12:34]).
-    3. For each segment add a short Markdown heading describing the topic.
-    4. Briefly note relevant visuals (slides, diagrams, code on screen) in
-       italics on their own line, with the timestamp they appear at.
-    5. Do NOT invent timestamps — only mark boundaries you can ground in the
-       audio/visual stream.
-    6. Output ONLY the Markdown transcript. No commentary.
-    """
-    else:
-        ocr_prompt = """
-    You are an expert OCR and document layout conversion engine.
-    Your task is to transcribe the attached document into clean, readable Markdown.
-
-    Rules:
-    1. Transcribe the document page-by-page. Preserve ALL linguistic characters EXACTLY as written.
-       Arabic text with full vowel diacritics (Harakat: ًٌٍَُِِّْ) MUST be preserved verbatim with NFC Unicode normalisation.
-       Never strip diacritics, never reorder characters, never replace Arabic letters with ASCII approximations.
-    2. Maintain layout structures, tables, lists, and indentation. Preserve headers, section numbers, and blockquotes.
-    3. If there are tables, output them in clean Markdown table formatting.
-    4. Do NOT paraphrase, summarize, or truncate any part of the text. Keep all contents.
-    5. If a page contains decorative borders, drawings, or calligraphy background containing no text, ignore the background graphic but transcribe all readable textual scripts.
-    6. For bilingual side-by-side structures, render them in appropriate layout (such as consecutive paragraphs, or tables if aligned).
-    7. Output ONLY the transcribed Markdown. Do not add commentary or explanations about the document.
-    """
+    ocr_prompt = _OCR_VIDEO_PROMPT if file_path.lower().endswith(VIDEO_FILE_EXTENSIONS) else _OCR_DOCUMENT_PROMPT
 
     if use_vertex_directly:
         logger.info("[OCR Stage 1/Vertex] Running OCR via Vertex AI (inline bytes)...")
-        response, actual_model = _run_ocr_vertex(client, file_path, model_name, ocr_prompt)
+        response, actual_model = run_ocr_vertex(client, file_path, model_name, ocr_prompt)
     else:
         response, actual_model = _run_ocr_with_upload(client, file_path, model_name, ocr_prompt)
 
@@ -209,8 +256,9 @@ def run_stage1_multimodal_ocr(file_path: str, model_name: str = _llm.MODEL_GEMIN
     return OcrResult(raw_markdown=raw_markdown, input_tokens=input_toks, output_tokens=output_toks, cost_usd=cost)
 
 
-def _init_refinement_client() -> Any:
-    return _init_llm_client("Refinement Pass 2")[0]
+def init_refinement_client() -> Any:
+    """Return the raw genai client for the refinement stage (Vertex flag unused)."""
+    return _init_llm_client("Refinement Pass 2").client
 
 
 def run_stage2_editorial_refinement(raw_markdown: str, model_name: str = _llm.MODEL_GEMINI_FLASH) -> RefinementResult:
@@ -221,49 +269,14 @@ def run_stage2_editorial_refinement(raw_markdown: str, model_name: str = _llm.MO
     """
     from extractor.llm import llm_stages
 
-    model_name = _llm._resolve_model_name(model_name)
+    model_name = _llm.resolve_model_name(model_name)
     if model_name == "auto":
         model_name = _llm.MODEL_GEMINI_FLASH
 
-    client = llm_stages._init_refinement_client()
+    client = llm_stages.init_refinement_client()
 
-    refinement_prompt = """
-    You are a Digital Preservation Librarian and Archival Scholar.
-    Review the following raw transcribed Markdown text. Perform the following actions:
-    
-    1. Strip all redundant headers, footers, page margins, and page numbers from the output text.
-    2. Fix sentences or words that were awkwardly split across page margins or lines (e.g. joining split words, restoring hyphenations).
-    3. Organize the layout with neat, clean hierarchy headings (#, ##, ###). Ensure list formatting, bold markers, and italic annotations are consistent.
-    4. You MUST preserve the author's original meaning, intent, and writing style. Do NOT summarize, rewrite, or alter the original points or text body. You are only converting the knowledge format.
-    5. At the very top of your response, output a structured YAML Front-matter block wrapped in `---` lines. The YAML block MUST contain the following keys:
-       - `title`: The document title in English. If the original is non-Latin, provide an English transliteration or translation. NEVER output "Unknown" — derive the best English title from the content or filename.
-       - `author`: The author or publisher name in English. Transliterate non-Latin names using common English spellings. NEVER output "Unknown" — if unsure, write "Anonymous" or the publisher name.
-       - `language`: Primary language of the source text (e.g. "Arabic", "English", "Indonesian", etc.).
-       - `document_type`: Type of document (e.g. "Treatise", "Academic Paper", "Book", "Lecture Notes").
-       - `subject`: A concise English summary subject or theme (MUST be in English).
-       - `semantic_signature`: A 64-character hex-like unique signature based on major concepts in the text.
-       - `isbn`: International Standard Book Number (ISBN) if present in the text. If not found, write "".
-       - `source_link`: The source URL, QR code reference link, or publisher website link if found in the text. If not found, write "".
-       - `translator`: Translator or editor name in English if the document is translated. If not found, write "".
-       - `publisher`: The publisher of the document, if available. Write "Unknown" if not found.
-       - `publication_year`: The year of publication (4 digits). Write "" if not found.
-       - `license_type`: The license or copyright status (e.g., "Public Domain", "Copyrighted", "CC-BY"). Write "Unknown" if not explicitly stated.
-       - `doi`: Digital Object Identifier if present. Write "" if not found.
-       CRITICAL: Every YAML value MUST be a properly quoted string. Use double quotes around ALL values.
-       CRITICAL: NEVER leave title, author, language, document_type, or subject fields as "Unknown" or empty — always make a best-effort inference from the document content. For isbn, source_link, translator, publisher, publication_year, license_type, and doi, use empty strings or "Unknown" as specified if truly not mentioned.
-    6. At the very bottom of your response, build an interactive Q&A training dataset based on the knowledge in this text.
-       This dataset is for Supervised Fine-Tuning (SFT) or Archival Research.
-       It must contain between 3 to 10 question-answer pairs of high complexity.
-       IMPORTANT: The questions and answers in this training dataset MUST be written in English by default, regardless of the primary language of the input text.
-       Format this dataset in an explicit fenced code block labeled ````json ... ```` containing a JSON list of objects:
-       [{"question": "...", "answer": "..."}]
-
-    Input Text:
-    """
-
-    # We wrap models call with robust model-fallback chain
     response, actual_model = llm_stages.execute_generate_content_with_fallback(
-        client, model_name, contents=[refinement_prompt, raw_markdown]
+        client, model_name, contents=[_REFINEMENT_PROMPT, raw_markdown]
     )
 
     input_toks, output_toks = usage_token_counts(getattr(response, "usage_metadata", None))
@@ -281,8 +294,9 @@ def run_stage2_editorial_refinement(raw_markdown: str, model_name: str = _llm.MO
     )
 
 
-def get_ocr_vertex_client():
-    client, is_vertex = _init_ocr_client()
-    if not is_vertex:
+def get_ocr_vertex_client() -> Any | None:
+    """Return the Vertex-backed OCR client, or None for non-Vertex OCR backends."""
+    handle = init_ocr_client_handle()
+    if not handle.is_vertex:
         return None
-    return client
+    return handle.client

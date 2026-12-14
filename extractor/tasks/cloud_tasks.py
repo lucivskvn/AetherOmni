@@ -31,18 +31,20 @@ In local development (DEBUG=True):
 
 from __future__ import annotations
 
+import datetime
 import json
 import logging
 import threading
 import uuid
-from collections.abc import Mapping
-from typing import Any, cast
+from typing import TYPE_CHECKING, cast
 
 from django.conf import settings
 from google.cloud import tasks_v2
 
-from extractor.deployment import get_gcp_project_details
-from extractor.documents.document_record import DocumentRecord
+from extractor import surreal_db
+from extractor.document_record import DocumentRecord
+from extractor.documents.document_projection import doc_field
+from extractor.gcp.deployment import get_gcp_project_details
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import (
     CANCEL_REQUESTED,
@@ -54,22 +56,25 @@ from extractor.task_state import (
     payload_document_ref,
 )
 
+if TYPE_CHECKING:
+    from extractor.documents.document_projection import DocumentLike
+
 logger = logging.getLogger(__name__)
 _LOG_FORMAT = "[CloudTasks] %s"
 
 # ── Production: Google Cloud Tasks client (lazy singleton) ────────────────────
-_tasks_client = None
+_tasks_client: tasks_v2.CloudTasksClient | None = None
 _tasks_client_lock = threading.Lock()
 
 
-def _get_tasks_client():
+def get_tasks_client() -> tasks_v2.CloudTasksClient:
     """Return a shared Cloud Tasks client, initialised once."""
     global _tasks_client
     if _tasks_client is None:
         with _tasks_client_lock:
             if _tasks_client is None:
                 _tasks_client = tasks_v2.CloudTasksClient()
-    return _tasks_client
+    return cast(tasks_v2.CloudTasksClient, _tasks_client)
 
 
 # ── Core dispatcher ───────────────────────────────────────────────────────────
@@ -85,7 +90,9 @@ def enqueue(task_name: str, payload: TaskPayload, *, countdown: int = 0) -> None
     Args:
         task_name: Name registered in task_handlers.TASK_REGISTRY
                    (e.g. "process_document", "cleanup_expired_documents").
-        payload:   JSON-serialisable dict forwarded verbatim to the handler.
+        payload:   JSON-serialisable dict forwarded to the handler; document
+                   tasks additionally receive a ``cloud_task_name`` fencing
+                   token before dispatch (see DOCUMENT_TASK_NAMES).
         countdown: Seconds to delay before delivery (production only).
     """
     # BUG-14: Validate document tasks have a usable identifier before dispatch.
@@ -93,8 +100,8 @@ def enqueue(task_name: str, payload: TaskPayload, *, countdown: int = 0) -> None
     # workers to log "missing document_uuid" and silently return.
 
     if task_name in DOCUMENT_TASK_NAMES:
-        doc_ref = payload_document_ref(payload)
-        if not doc_ref:
+        doc_key = payload_document_ref(payload)
+        if not doc_key:
             raise ValueError(
                 f"enqueue('{task_name}') called with missing document_uuid/document_id. "
                 "Payload must include a non-null document identifier."
@@ -107,22 +114,29 @@ def enqueue(task_name: str, payload: TaskPayload, *, countdown: int = 0) -> None
         _enqueue_cloud(task_name, payload, safe_countdown)
 
 
-def enqueue_document_task(task_name: str, doc: Any, doc_uuid: str, *, countdown: int = 0) -> None:
+def enqueue_document_task(
+    task_name: str,
+    *,
+    offline_doc: DocumentLike,
+    surreal_uuid: str,
+    countdown: int = 0,
+) -> None:
     """Enqueue a document pipeline task with the backend-appropriate payload key.
 
-    Offline mode keys deliveries by the Django row id; SurrealDB mode keys
-    them by document uuid. Centralizing the branch keeps the offline flag
-    out of view/task call sites.
+    Exactly one argument is authoritative per backend: offline mode keys
+    deliveries by the Django row id (``offline_doc["id"]`` on a
+    ``DocumentRecord`` or ``offline_doc.id`` on a ``SourceDocument``/
+    ``DocumentView``); SurrealDB mode keys them by ``surreal_uuid``. Callers
+    pass both because the active backend is a runtime setting; the unused
+    argument is ignored. Centralizing the branch keeps the offline flag out
+    of view/task call sites.
     """
     if is_offline():
-        doc_id = doc.get("id") if isinstance(doc, dict) else getattr(doc, "id", None)
+        doc_id = doc_field(offline_doc, "id")
         payload: TaskPayload = {"document_id": doc_id} if doc_id is not None else {}
     else:
-        payload = {"document_uuid": str(doc_uuid)}
-    if countdown:
-        enqueue(task_name, payload, countdown=countdown)
-    else:
-        enqueue(task_name, payload)
+        payload = {"document_uuid": str(surreal_uuid)}
+    enqueue(task_name, payload, countdown=countdown)
 
 
 def _enqueue_local(task_name: str, payload: TaskPayload) -> None:
@@ -134,9 +148,9 @@ def _enqueue_local(task_name: str, payload: TaskPayload) -> None:
         payload.setdefault(CLOUD_TASK_NAME, f"local-{uuid.uuid4().hex}")
         _persist_document_task(task_name, payload)
 
-    from extractor.tasks.task_handlers import get_task_registry
+    from extractor.tasks.task_handlers import ensure_task_registry
 
-    task_registry = get_task_registry()
+    task_registry = ensure_task_registry()
 
     def _run() -> None:
 
@@ -203,28 +217,13 @@ def _enqueue_cloud(task_name: str, payload: TaskPayload, countdown: int) -> None
         payload = {**payload, CLOUD_TASK_NAME: task_resource_name}
     body = json.dumps(payload, cls=_CloudTasksEncoder).encode()
 
-    task: dict[str, Any] = {
-        "name": task_resource_name,
-        "http_request": {
-            "http_method": "POST",
-            "url": handler_url,
-            "headers": {"Content-Type": "application/json"},
-            "body": body,
-            "oidc_token": {
-                "service_account_email": service_account,
-                "audience": service_url.rstrip("/"),
-            },
-        },
-    }
-    if countdown > 0:
-        import datetime
-
-        from google.protobuf import timestamp_pb2
-
-        schedule_time = datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=countdown)
-        ts = timestamp_pb2.Timestamp()
-        ts.FromDatetime(schedule_time)
-        task["schedule_time"] = ts
+    task = tasks_v2.Task(name=task_resource_name)
+    task.http_request.http_method = cast(tasks_v2.HttpMethod, tasks_v2.HttpMethod.POST)
+    task.http_request.url = handler_url
+    task.http_request.headers["Content-Type"] = "application/json"
+    task.http_request.body = body
+    task.http_request.oidc_token.service_account_email = service_account
+    task.http_request.oidc_token.audience = service_url.rstrip("/")
 
     # Document pipelines can legitimately run ~25 minutes (the worker heartbeat
     # budget is 1500s). Without an explicit dispatch deadline Cloud Tasks gives
@@ -232,11 +231,21 @@ def _enqueue_cloud(task_name: str, payload: TaskPayload, countdown: int) -> None
     # still running. 1740s covers the heartbeat budget with margin and stays
     # under the 30-minute HTTP-task ceiling; the worker request timeout
     # (service-worker.yaml / Pulumi) is aligned to 1800s.
-    task["dispatch_deadline"] = {"seconds": 1740}
+    from google.protobuf import duration_pb2
+
+    task.dispatch_deadline = duration_pb2.Duration(seconds=1740)
+
+    if countdown > 0:
+        from google.protobuf import timestamp_pb2
+
+        schedule_time = datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=countdown)
+        ts = timestamp_pb2.Timestamp()
+        ts.FromDatetime(schedule_time)
+        task.schedule_time = ts
 
     try:
         _persist_document_task(task_name, payload)
-        client = _get_tasks_client()
+        client = get_tasks_client()
         response = client.create_task(parent=queue_path, task=task)
         logger.info("[CloudTasks] Task '%s' enqueued: %s", task_name, response.name)
     except Exception as exc:
@@ -259,7 +268,7 @@ def document_task_still_queued(task_name: str | None) -> bool:
     try:
         from google.api_core.exceptions import NotFound
 
-        _get_tasks_client().get_task(name=task_name)
+        get_tasks_client().get_task(name=task_name)
         return True
     except NotFound:
         return False
@@ -276,15 +285,14 @@ def _persist_document_task(task_name: str, payload: TaskPayload) -> None:
 
     if task_name not in DOCUMENT_TASK_NAMES:
         return
-    from extractor import surreal_db
 
     doc_uuid = payload_document_ref(payload)
     updated = surreal_db.update_document(str(doc_uuid), {CLOUD_TASK_NAME: payload[CLOUD_TASK_NAME]})
-    if updated.get(CLOUD_TASK_NAME) != payload[CLOUD_TASK_NAME]:
+    if updated is None or updated.get(CLOUD_TASK_NAME) != payload[CLOUD_TASK_NAME]:
         raise RuntimeError("Could not persist the task identity; dispatch was not attempted.")
 
 
-def cancel_document_task(doc_uuid: str, document: Mapping[str, Any]) -> DocumentRecord:
+def cancel_document_task(doc_uuid: str, document: DocumentRecord | None = None) -> DocumentRecord:
     """Persist cancellation before deleting queued work; retain identity on failure.
 
     Returns the effective post-cancel document. The status write is guarded,
@@ -293,14 +301,15 @@ def cancel_document_task(doc_uuid: str, document: Mapping[str, Any]) -> Document
     """
     from google.api_core.exceptions import NotFound
 
-    from extractor import surreal_db
     from extractor.models import DocumentStatus
+
+    document = document or {}
 
     # Status-guarded write: if a worker reached a terminal state between the
     # caller's snapshot and this write, do not flap a COMPLETED document back
     # to FAILED. The queued-task cleanup below still runs so a stranded
     # Cloud Tasks entry cannot resurrect the document.
-    updated = surreal_db.update_document_if_status(
+    updated = surreal_db.update_document_lifecycle_if_status(
         doc_uuid,
         {"status": DocumentStatus.FAILED, CANCEL_REQUESTED: True, "error_message": "Processing stopped by user."},
         allowed_statuses=IN_FLIGHT_STATUSES,
@@ -314,7 +323,7 @@ def cancel_document_task(doc_uuid: str, document: Mapping[str, Any]) -> Document
     if not task_name or settings.DEBUG:
         return cast(DocumentRecord, updated)
     try:
-        _get_tasks_client().delete_task(name=task_name)
+        get_tasks_client().delete_task(name=task_name)
     except NotFound:
         # Already dispatched or deleted; cooperative worker checks remain necessary.
         return cast(DocumentRecord, updated)
@@ -327,22 +336,15 @@ def cancel_document_task(doc_uuid: str, document: Mapping[str, Any]) -> Document
 
 def abort_inflight_document(
     doc_uuid: str,
-    document: Mapping[str, Any] | None = None,
+    document: DocumentRecord | None = None,
     *,
     owner_id: str | None = None,
-    db: Any | None = None,
 ) -> None:
-    """Cancel queued work for an in-flight document and broadcast FAILED.
-
-    ``db`` is the surreal_db module (or test double) used for the fresh
-    document fetch; it defaults to the real facade for production callers.
-    """
-    from extractor import surreal_db
+    """Cancel queued work for an in-flight document and broadcast FAILED."""
     from extractor.models import DocumentStatus
     from extractor.utils import broadcast_status_change
 
-    store = db if db is not None else surreal_db
-    raw_document = store.get_document(doc_uuid) or dict(document or {})
+    raw_document = surreal_db.get_document(doc_uuid) or cast(DocumentRecord, dict(document or {}))
     cancelled = cancel_document_task(doc_uuid, raw_document)
-    cancelled_status = cancelled.get("status") if isinstance(cancelled, dict) else None
+    cancelled_status = cancelled.get("status")
     broadcast_status_change(str(doc_uuid), cancelled_status or DocumentStatus.FAILED, owner_id=owner_id)

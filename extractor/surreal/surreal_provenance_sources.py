@@ -20,7 +20,7 @@
 Lane 1 source functions split out of ``surreal_db.py``: source
 versioning, owner-scoped upsert with generation ordering, tombstoning,
 GCS-source listing, and the ``SourceVersionState`` ordering read model.
-Infrastructure (``run``, result helpers, offline ``_test_korda_*``
+Infrastructure (``run``, result helpers, offline ``offline_korda_*``
 stores) is resolved through ``extractor.surreal_db`` at call time to
 preserve mock.patch semantics.
 """
@@ -31,7 +31,12 @@ import hashlib
 from dataclasses import dataclass
 from typing import cast
 
-from extractor.documents.document_record import SourceRecord
+from extractor.document_record import SourceRecord
+from extractor.provenance_state import (
+    GCS_STATUS_ACTIVE,
+    GCS_STATUS_PURGED,
+    SOURCE_STATUS_ACTIVE,
+)
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline
 
@@ -159,7 +164,9 @@ def _offline_source_version(existing: SourceRecord | None, source: SourceUpsert)
 def _upsert_source_offline(source: SourceUpsert) -> SourceRecord:
     existing = surreal_offline_store.offline_korda_sources.get(source.source_id)
     if existing and existing.get("owner_id") != str(source.owner_id):
-        raise PermissionError("Source record belongs to a different owner.")
+        # ValueError is the permanent-failure vocabulary shared with the
+        # online THROW path (see permanent_owner_mismatch).
+        raise ValueError("Source record belongs to a different owner.")
     existing_generation = int(existing.get("gcs_generation") or 0) if existing else 0
     incoming_generation = int(source.gcs_generation or 0)
     if existing is not None and 0 < incoming_generation < existing_generation:
@@ -172,13 +179,13 @@ def _upsert_source_offline(source: SourceUpsert) -> SourceRecord:
         "title": source.title,
         "mime_type": source.mime_type,
         "gcs_uri": source.gcs_uri,
-        "gcs_status": "active",
+        "gcs_status": GCS_STATUS_ACTIVE,
         "sha256": source.sha256,
         "gcs_generation": (
             source.gcs_generation if source.gcs_generation is not None else (existing or {}).get("gcs_generation")
         ),
         "version": rec_version,
-        "status": "active",
+        "status": SOURCE_STATUS_ACTIVE,
         "custom_time": source.custom_time,
     }
     surreal_offline_store.offline_korda_sources[source.source_id] = rec
@@ -245,38 +252,48 @@ def upsert_source(source: SourceUpsert) -> SourceRecord:
         title: $title,
         mime_type: $mime_type,
         gcs_uri: $gcs_uri,
-        gcs_status: "active",
+        gcs_status: $gcs_status_active,
         sha256: $sha256,
         gcs_generation: IF $incoming_generation > 0 THEN $incoming_generation ELSE $existing.gcs_generation END,
         version: $next_ver,
-        status: "active",
+        status: $source_status_active,
         custom_time: IF $custom_time != NONE AND $custom_time != NULL THEN type::datetime($custom_time) ELSE NONE END,
         updated_at: time::now()
     }) END;
     RETURN $saved[0];
     COMMIT TRANSACTION;
     """
-    res = surreal_db.execute_write_transaction(
-        sql,
-        {
-            "source_id": source_id,
-            "doc_slug": doc_slug,
-            "owner_id": str(owner_id),
-            "title": title,
-            "mime_type": mime_type,
-            "gcs_uri": gcs_uri,
-            "sha256": sha256,
-            "gcs_generation": gcs_generation,
-            "version": int(version),
-            "custom_time": custom_time,
-            "version_key": version_key,
-        },
-    )
+    with surreal_db.permanent_owner_mismatch("Source record belongs to a different owner."):
+        res = surreal_db.execute_write_transaction(
+            sql,
+            {
+                "source_id": source_id,
+                "doc_slug": doc_slug,
+                "owner_id": str(owner_id),
+                "title": title,
+                "mime_type": mime_type,
+                "gcs_uri": gcs_uri,
+                "sha256": sha256,
+                "gcs_generation": gcs_generation,
+                "version": int(version),
+                "custom_time": custom_time,
+                "version_key": version_key,
+                "gcs_status_active": GCS_STATUS_ACTIVE,
+                "source_status_active": SOURCE_STATUS_ACTIVE,
+            },
+        )
     row = surreal_db.last_non_null_result(res)
-    return cast(SourceRecord, row) if isinstance(row, dict) else {"source_id": source_id}
+    if not isinstance(row, dict) or row.get("source_id") != source_id:
+        # Fail closed: the committed transaction must return the upserted
+        # source row. Any other shape — a non-record result, or the
+        # source_version counter row when RETURN yields NONE — would
+        # fabricate ordering state (version=1/gcs_generation=0) and defeat
+        # the stale-generation fence; surface it as retryable instead.
+        raise RuntimeError(f"Source upsert returned unexpected result for {source_id}")
+    return cast(SourceRecord, row)
 
 
-def tombstone_source(source_id: str, owner_id: str) -> SourceRecord | None:
+def tombstone_source(owner_id: str, source_id: str) -> SourceRecord | None:
     """Mark a purged GCS asset as a Tombstone while preserving sha256 and verbatim anchors.
 
     Returns the tombstoned source row, or None when no source matches
@@ -288,15 +305,22 @@ def tombstone_source(source_id: str, owner_id: str) -> SourceRecord | None:
     if is_offline():
         src = surreal_offline_store.offline_korda_sources.get(source_id)
         if src and src.get("owner_id") == str(owner_id):
-            src["gcs_status"] = "purged"
+            src["gcs_status"] = GCS_STATUS_PURGED
             src["gcs_uri"] = ""
             return src
         return None
     sql = """
-    UPDATE source SET gcs_status = "purged", gcs_uri = "", updated_at = time::now()
+    UPDATE source SET gcs_status = $gcs_status_purged, gcs_uri = "", updated_at = time::now()
     WHERE source_id = $source_id AND owner_id = $owner_id RETURN AFTER;
     """
-    res = surreal_db.run(sql, {"source_id": source_id, "owner_id": str(owner_id)})
+    res = surreal_db.run(
+        sql,
+        {
+            "source_id": source_id,
+            "owner_id": str(owner_id),
+            "gcs_status_purged": GCS_STATUS_PURGED,
+        },
+    )
     surreal_db.check_surreal_error(res)
     rows = surreal_db.first_result(res)
     return cast(SourceRecord, rows[0]) if rows else None
@@ -318,13 +342,13 @@ def list_active_gcs_sources(limit: int = 100) -> list[SourceRecord]:
                     "gcs_uri": src.get("gcs_uri", ""),
                 }
                 for src in surreal_offline_store.offline_korda_sources.values()
-                if src.get("gcs_status", "active") == "active" and src.get("gcs_uri")
+                if src.get("gcs_status", GCS_STATUS_ACTIVE) == GCS_STATUS_ACTIVE and src.get("gcs_uri")
             ][:k_limit],
         )
     sql = (
         "SELECT source_id, owner_id, doc_slug, gcs_uri FROM source "
-        "WHERE gcs_status = 'active' AND gcs_uri != '' "
+        "WHERE gcs_status = $gcs_status_active AND gcs_uri != '' "
         "ORDER BY updated_at ASC LIMIT $limit;"
     )
-    rows = surreal_db.first_result(surreal_db.run(sql, {"limit": k_limit}))
+    rows = surreal_db.first_result(surreal_db.run(sql, {"limit": k_limit, "gcs_status_active": GCS_STATUS_ACTIVE}))
     return cast(list[SourceRecord], [r for r in rows if isinstance(r, dict) and r.get("source_id")])

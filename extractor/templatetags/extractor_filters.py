@@ -15,6 +15,8 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+from __future__ import annotations
+
 import re
 import time
 
@@ -24,7 +26,7 @@ register = template.Library()
 
 
 @register.filter
-def dict_pct(value, total):
+def pct_of_total(value, total):
     """Calculates percentage of value over total safely."""
     try:
         val = int(value or 0)

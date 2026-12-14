@@ -15,11 +15,15 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Document export views: ZIP download and SFT dataset preview."""
+
 from __future__ import annotations
 
 import logging
 import secrets
 import threading
+from collections.abc import Callable
+from dataclasses import dataclass
 
 from django.conf import settings
 from django.contrib import messages
@@ -81,10 +85,10 @@ def _acquire_export_lock(request) -> tuple[str, str | None]:
         # LocMemCache is per-process: with multiple Gunicorn workers each has
         # its own lock table, so cache.add cannot exclude concurrent exports.
         # The SurrealDB kv_cache unique index gives a shared atomic check-and-set.
-        from extractor import surreal_db as _sdb
+        from extractor import surreal_db
 
         try:
-            if _sdb.kv_cache_add(key, token, ttl_seconds=900):
+            if surreal_db.kv_cache_add(key, token, ttl_seconds=900):
                 return _EXPORT_LOCK_ACQUIRED, token
             return _EXPORT_LOCK_BUSY, None
         except Exception as exc:
@@ -109,9 +113,9 @@ def _release_export_lock(request, token: str | None) -> None:
     key = f"export_inflight_{view_common.get_request_actor_id(request)}"
     try:
         if not is_offline():
-            from extractor import surreal_db as _sdb
+            from extractor import surreal_db
 
-            _sdb.kv_cache_delete_if_value(key, token)
+            surreal_db.kv_cache_delete_if_value(key, token)
             return
         from django.core.cache import cache
 
@@ -129,9 +133,9 @@ def _release_export_lock(request, token: str | None) -> None:
 SFT_PREVIEW_RATE_LIMIT_MSG = "Preview rate limit reached. Please wait a moment before trying again."
 
 
-def _reserve_export_rate_limit(request) -> bool:
-    """Atomically reserves a 60-second export rate limit for both actor and IP keys.
-    Returns True if reservation succeeded, or False if rate limit is active."""
+def _consume_export_rate_limit(request) -> bool:
+    """Atomically consumes a 60-second export rate-limit slot for both actor and IP keys.
+    Returns True if the slot was acquired, or False if rate limit is active."""
     user_key = f"export_ratelimit_{view_common.get_request_actor_id(request)}"
     ip_key = f"export_ratelimit_{get_client_ip(request)}"
 
@@ -142,11 +146,11 @@ def _reserve_export_rate_limit(request) -> bool:
             # Single transaction reserves both keys or neither, so an
             # exhausted IP/actor key cannot burn the other key's quota.
             return bool(
-                surreal_db.check_rate_limit_pair_atomic(
-                    f"export:{user_key}",
-                    1,
-                    f"export:{ip_key}",
-                    1,
+                surreal_db.consume_rate_limit_slot_pair_atomic(
+                    key1=f"export:{user_key}",
+                    max_requests1=1,
+                    key2=f"export:{ip_key}",
+                    max_requests2=1,
                     window_seconds=60,
                 )
             )
@@ -180,16 +184,115 @@ def _reserve_export_rate_limit(request) -> bool:
             # unthrottled during a cache outage. One transaction keeps the
             # reservation all-or-nothing instead of burning the actor slot
             # when the IP key is already exhausted.
-            return surreal_db.check_rate_limit_pair_atomic(
-                f"export:{user_key}",
-                1,
-                f"export:{ip_key}",
-                1,
+            return surreal_db.consume_rate_limit_slot_pair_atomic(
+                key1=f"export:{user_key}",
+                max_requests1=1,
+                key2=f"export:{ip_key}",
+                max_requests2=1,
                 window_seconds=60,
             )
         except Exception as surreal_err:
             logger.warning("[ExportRateLimit] SurrealDB rate limit fallback error: %s", surreal_err)
             return False
+
+
+@dataclass(frozen=True)
+class _ExportSpec:
+    """Per-format knobs for the shared document-export post() pipeline."""
+
+    empty_message: str
+    generate: Callable[..., bytes]
+    audit_summary: str
+    content_type: str
+    filename_stem: str
+    extension: str
+    log_tag: str
+
+
+def _run_document_export_post(request: HttpRequest, spec: _ExportSpec) -> HttpResponse:
+    """Shared export pipeline: select → single-flight lock → rate limit → generate → audit → download."""
+    document_ids = [d.strip() for d in request.POST.getlist("selected_documents") if d.strip()][:1000]
+    if not document_ids:
+        messages.error(request, spec.empty_message)
+        return redirect("dashboard")
+
+    # Acquire the single-flight lock before consuming a rate-limit slot:
+    # a busy rejection must not burn the user's 1/min export quota (AUD-364).
+    lock_state, lock_token = _acquire_export_lock(request)
+    if lock_state == _EXPORT_LOCK_BUSY:
+        messages.error(request, EXPORT_BUSY_MSG)
+        return redirect("dashboard")
+
+    try:
+        if not _consume_export_rate_limit(request):
+            messages.error(request, EXPORT_RATE_LIMIT_MSG)
+            return redirect("dashboard")
+        export_data = spec.generate(document_ids, user=request.user, actor_id=view_common.get_request_actor_id(request))
+        view_common.record_view_audit(
+            request,
+            AuditAction.EXPORT,
+            f"Exported {len(document_ids)} documents {spec.audit_summary}",
+        )
+        response = HttpResponse(export_data, content_type=spec.content_type)
+        response["Content-Disposition"] = (
+            f'attachment; filename="{spec.filename_stem}_{timezone.now().strftime("%Y%m%d%H%M")}.{spec.extension}"'
+        )
+        response[HEADER_X_CONTENT_TYPE_OPTIONS] = "nosniff"
+        response["Cache-Control"] = HEADER_CACHE_PRIVATE_NO_TRANSFORM
+        return response
+    except ValueError as exc:
+        messages.error(request, str(exc))
+        return redirect("dashboard")
+    except Exception:
+        logger.exception("[Export] %s generation failed", spec.log_tag)
+        messages.error(request, EXPORT_FAILURE_MSG)
+        return redirect("dashboard")
+    finally:
+        if lock_state == _EXPORT_LOCK_ACQUIRED:
+            _release_export_lock(request, lock_token)
+
+
+# Each spec's ``generate`` is a late-binding lambda so ``mock.patch`` on the
+# module-level generator names still intercepts the call at request time.
+_ZIP_EXPORT_SPEC = _ExportSpec(
+    empty_message="No documents selected for export.",
+    generate=lambda *a, **k: generate_curated_zip_bundle(*a, **k),
+    audit_summary="as ZIP bundle.",
+    content_type="application/zip",
+    filename_stem="curated_literature_archive",
+    extension="zip",
+    log_tag="ZIP bundle",
+)
+
+_SFT_JSONL_EXPORT_SPEC = _ExportSpec(
+    empty_message="No documents selected for SFT JSONL export.",
+    generate=lambda *a, **k: generate_sft_jsonl_bundle(*a, **k),
+    audit_summary="as SFT JSONL dataset.",
+    content_type="application/x-jsonlines",
+    filename_stem="sft_dataset",
+    extension="jsonl",
+    log_tag="SFT JSONL",
+)
+
+_SQLITE_EXPORT_SPEC = _ExportSpec(
+    empty_message="No documents selected for SQLite database export.",
+    generate=lambda *a, **k: generate_curated_sqlite_bundle(*a, **k),
+    audit_summary="as SQLite FTS5 database.",
+    content_type="application/x-sqlite3",
+    filename_stem="curated_knowledge",
+    extension="db",
+    log_tag="SQLite",
+)
+
+_CSV_EXPORT_SPEC = _ExportSpec(
+    empty_message="No documents selected for CSV export.",
+    generate=lambda *a, **k: generate_curated_csv_bundle(*a, **k),
+    audit_summary="as CSV summary.",
+    content_type="text/csv; charset=utf-8",
+    filename_stem="curated_metadata",
+    extension="csv",
+    log_tag="CSV",
+)
 
 
 class ExportZipView(LoginRequiredMixin, View):
@@ -198,52 +301,16 @@ class ExportZipView(LoginRequiredMixin, View):
     bundling metadata manifests and a single 'master_archival_source.md' document.
     """
 
-    def post(self, request: HttpRequest):
-
-        document_ids = [d.strip() for d in request.POST.getlist("selected_documents") if d.strip()][:1000]
-        if not document_ids:
-            messages.error(request, "No documents selected for export.")
-            return redirect("dashboard")
-
-        # Acquire the single-flight lock before consuming a rate-limit slot:
-        # a busy rejection must not burn the user's 1/min export quota (AUD-364).
-        lock_state, lock_token = _acquire_export_lock(request)
-        if lock_state == _EXPORT_LOCK_BUSY:
-            messages.error(request, EXPORT_BUSY_MSG)
-            return redirect("dashboard")
-
-        try:
-            if not _reserve_export_rate_limit(request):
-                messages.error(request, EXPORT_RATE_LIMIT_MSG)
-                return redirect("dashboard")
-            zip_data = generate_curated_zip_bundle(
-                document_ids, user=request.user, actor_id=view_common.get_request_actor_id(request)
-            )
-            view_common.record_view_audit(
-                request,
-                AuditAction.EXPORT,
-                f"Exported {len(document_ids)} documents as ZIP bundle.",
-            )
-            response = HttpResponse(zip_data, content_type="application/zip")
-            response["Content-Disposition"] = (
-                f'attachment; filename="curated_literature_archive_{timezone.now().strftime("%Y%m%d%H%M")}.zip"'
-            )
-            response[HEADER_X_CONTENT_TYPE_OPTIONS] = "nosniff"
-            response["Cache-Control"] = HEADER_CACHE_PRIVATE_NO_TRANSFORM
-            return response
-        except Exception:
-            logger.exception("[Export] ZIP bundle generation failed")
-            messages.error(request, EXPORT_FAILURE_MSG)
-            return redirect("dashboard")
-        finally:
-            if lock_state == _EXPORT_LOCK_ACQUIRED:
-                _release_export_lock(request, lock_token)
+    def post(self, request: HttpRequest) -> HttpResponse:
+        return _run_document_export_post(request, _ZIP_EXPORT_SPEC)
 
 
-def _check_sft_preview_rate_limit(actor_id: str) -> JsonResponse | None:
+def _consume_sft_preview_rate_limit_slot(actor_id: str) -> JsonResponse | None:
     """Check SurrealDB (prod) or cache atomic sliding window for SFT preview endpoint."""
     rl_key = f"sft_preview_ratelimit_{actor_id}"
-    if not view_common.enforce_distributed_rate_limit(f"sft:{rl_key}", rl_key, max_requests=10, window_seconds=60):
+    if not view_common.consume_distributed_rate_limit_slot(
+        surreal_key=f"sft:{rl_key}", cache_key=rl_key, max_requests=10, window_seconds=60
+    ):
         logger.warning("[SFTPreviewRateLimit] SurrealDB rate limit fallback error or limit exceeded for %s", rl_key)
         return JsonResponse({"status": "error", "message": SFT_PREVIEW_RATE_LIMIT_MSG}, status=429)
     return None
@@ -252,20 +319,16 @@ def _check_sft_preview_rate_limit(actor_id: str) -> JsonResponse | None:
 class SFTDatasetPreviewView(LoginRequiredMixin, View):
     """Returns a JSON payload with SFT prompt-completion dataset preview pairs for a document."""
 
-    def get(self, request: HttpRequest, doc_uuid: str):
-        doc_uuid_str = str(doc_uuid) if doc_uuid else ""
-        if not doc_uuid_str or len(doc_uuid_str) > 64:
-            return JsonResponse({"status": "error", "message": "Invalid document identifier."}, status=400)
-
+    def get(self, request: HttpRequest, doc_uuid: str) -> HttpResponse:
         actor_id = view_common.get_request_actor_id(request)
-        rl_res = _check_sft_preview_rate_limit(actor_id)
+        rl_res = _consume_sft_preview_rate_limit_slot(actor_id)
         if rl_res:
             return rl_res
 
-        raw_doc, _doc, is_authorized, _ = view_common.get_authorized_wrapped_doc(request, doc_uuid_str)
-        if not raw_doc:
+        authorized = view_common.get_authorized_wrapped_doc(request, doc_uuid)
+        if not authorized.raw_doc:
             return JsonResponse({"status": "error", "message": view_common.DOCUMENT_NOT_FOUND_MSG}, status=404)
-        if not is_authorized:
+        if not authorized.is_authorized:
             return JsonResponse({"status": "error", "message": "Permission denied."}, status=403)
 
         try:
@@ -284,148 +347,25 @@ class SFTDatasetPreviewView(LoginRequiredMixin, View):
             )
         except Exception as exc:
             logger.warning("[SFTPreview] Failed to generate dataset preview: %s", exc)
-            return JsonResponse(
-                {
-                    "status": "error",
-                    "message": "Failed to generate dataset preview.",
-                },
-                status=400,
-            )
+            return JsonResponse({"error": view_common.ERR_SERVICE_UNAVAILABLE}, status=503)
 
 
 class ExportSftJsonlView(LoginRequiredMixin, View):
     """Exports structured instruction fine-tuning dataset in Hugging Face / OpenAI JSONL format."""
 
-    def post(self, request: HttpRequest):
-
-        document_ids = [d.strip() for d in request.POST.getlist("selected_documents") if d.strip()][:1000]
-        if not document_ids:
-            messages.error(request, "No documents selected for SFT JSONL export.")
-            return redirect("dashboard")
-
-        # Acquire the single-flight lock before consuming a rate-limit slot:
-        # a busy rejection must not burn the user's 1/min export quota (AUD-364).
-        lock_state, lock_token = _acquire_export_lock(request)
-        if lock_state == _EXPORT_LOCK_BUSY:
-            messages.error(request, EXPORT_BUSY_MSG)
-            return redirect("dashboard")
-
-        try:
-            if not _reserve_export_rate_limit(request):
-                messages.error(request, EXPORT_RATE_LIMIT_MSG)
-                return redirect("dashboard")
-            jsonl_data = generate_sft_jsonl_bundle(
-                document_ids,
-                user=request.user,
-                actor_id=view_common.get_request_actor_id(request),
-            )
-            view_common.record_view_audit(
-                request,
-                AuditAction.EXPORT,
-                f"Exported {len(document_ids)} documents as SFT JSONL dataset.",
-            )
-            response = HttpResponse(jsonl_data, content_type="application/x-jsonlines")
-            filename = f"sft_dataset_{timezone.now().strftime('%Y%m%d%H%M')}.jsonl"
-            response["Content-Disposition"] = f'attachment; filename="{filename}"'
-            response[HEADER_X_CONTENT_TYPE_OPTIONS] = "nosniff"
-            response["Cache-Control"] = HEADER_CACHE_PRIVATE_NO_TRANSFORM
-            return response
-        except Exception:
-            logger.exception("[Export] SFT JSONL generation failed")
-            messages.error(request, EXPORT_FAILURE_MSG)
-            return redirect("dashboard")
-        finally:
-            if lock_state == _EXPORT_LOCK_ACQUIRED:
-                _release_export_lock(request, lock_token)
+    def post(self, request: HttpRequest) -> HttpResponse:
+        return _run_document_export_post(request, _SFT_JSONL_EXPORT_SPEC)
 
 
 class ExportSqliteView(LoginRequiredMixin, View):
     """Exports standalone SQLite database with FTS5 search index for offline mobile/desktop integration."""
 
-    def post(self, request: HttpRequest):
-
-        document_ids = [d.strip() for d in request.POST.getlist("selected_documents") if d.strip()][:1000]
-        if not document_ids:
-            messages.error(request, "No documents selected for SQLite database export.")
-            return redirect("dashboard")
-
-        # Acquire the single-flight lock before consuming a rate-limit slot:
-        # a busy rejection must not burn the user's 1/min export quota (AUD-364).
-        lock_state, lock_token = _acquire_export_lock(request)
-        if lock_state == _EXPORT_LOCK_BUSY:
-            messages.error(request, EXPORT_BUSY_MSG)
-            return redirect("dashboard")
-
-        try:
-            if not _reserve_export_rate_limit(request):
-                messages.error(request, EXPORT_RATE_LIMIT_MSG)
-                return redirect("dashboard")
-            sqlite_data = generate_curated_sqlite_bundle(
-                document_ids,
-                user=request.user,
-                actor_id=view_common.get_request_actor_id(request),
-            )
-            view_common.record_view_audit(
-                request,
-                AuditAction.EXPORT,
-                f"Exported {len(document_ids)} documents as SQLite FTS5 database.",
-            )
-            response = HttpResponse(sqlite_data, content_type="application/x-sqlite3")
-            filename = f"curated_knowledge_{timezone.now().strftime('%Y%m%d%H%M')}.db"
-            response["Content-Disposition"] = f'attachment; filename="{filename}"'
-            response[HEADER_X_CONTENT_TYPE_OPTIONS] = "nosniff"
-            response["Cache-Control"] = HEADER_CACHE_PRIVATE_NO_TRANSFORM
-            return response
-        except Exception:
-            logger.exception("[Export] SQLite generation failed")
-            messages.error(request, EXPORT_FAILURE_MSG)
-            return redirect("dashboard")
-        finally:
-            if lock_state == _EXPORT_LOCK_ACQUIRED:
-                _release_export_lock(request, lock_token)
+    def post(self, request: HttpRequest) -> HttpResponse:
+        return _run_document_export_post(request, _SQLITE_EXPORT_SPEC)
 
 
 class ExportCsvView(LoginRequiredMixin, View):
     """Exports structured tabular CSV summary of document metadata, copyright, and content excerpts."""
 
-    def post(self, request: HttpRequest):
-
-        document_ids = [d.strip() for d in request.POST.getlist("selected_documents") if d.strip()][:1000]
-        if not document_ids:
-            messages.error(request, "No documents selected for CSV export.")
-            return redirect("dashboard")
-
-        # Acquire the single-flight lock before consuming a rate-limit slot:
-        # a busy rejection must not burn the user's 1/min export quota (AUD-364).
-        lock_state, lock_token = _acquire_export_lock(request)
-        if lock_state == _EXPORT_LOCK_BUSY:
-            messages.error(request, EXPORT_BUSY_MSG)
-            return redirect("dashboard")
-
-        try:
-            if not _reserve_export_rate_limit(request):
-                messages.error(request, EXPORT_RATE_LIMIT_MSG)
-                return redirect("dashboard")
-            csv_data = generate_curated_csv_bundle(
-                document_ids,
-                user=request.user,
-                actor_id=view_common.get_request_actor_id(request),
-            )
-            view_common.record_view_audit(
-                request,
-                AuditAction.EXPORT,
-                f"Exported {len(document_ids)} documents as CSV summary.",
-            )
-            response = HttpResponse(csv_data, content_type="text/csv; charset=utf-8")
-            filename = f"curated_metadata_{timezone.now().strftime('%Y%m%d%H%M')}.csv"
-            response["Content-Disposition"] = f'attachment; filename="{filename}"'
-            response[HEADER_X_CONTENT_TYPE_OPTIONS] = "nosniff"
-            response["Cache-Control"] = HEADER_CACHE_PRIVATE_NO_TRANSFORM
-            return response
-        except Exception:
-            logger.exception("[Export] CSV generation failed")
-            messages.error(request, EXPORT_FAILURE_MSG)
-            return redirect("dashboard")
-        finally:
-            if lock_state == _EXPORT_LOCK_ACQUIRED:
-                _release_export_lock(request, lock_token)
+    def post(self, request: HttpRequest) -> HttpResponse:
+        return _run_document_export_post(request, _CSV_EXPORT_SPEC)

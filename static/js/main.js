@@ -35,6 +35,9 @@ document.addEventListener('DOMContentLoaded', () => {
     initializeCancelActions();
     initializeDeleteActions();
 
+    // 9b. Dashboard page controls (upload triggers, library sort)
+    initializeDashboardPageControls();
+
     // 10. Auto-convert UTC timestamps to user/browser local timezone
     initializeLocalTimezones();
 
@@ -986,6 +989,31 @@ function selectAllCheckbox(select) {
 /**
  * Dynamic instant client-side filtering for the Library documents table with accessible clear control.
  */
+/**
+ * Dashboard page controls: upload trigger buttons and the library sort select.
+ * Replaces former inline onclick/onchange handlers so the CSP can tighten.
+ */
+function initializeDashboardPageControls() {
+    const fileInput = document.getElementById('file-input');
+    document.querySelectorAll('.js-upload-trigger').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            if (fileInput) fileInput.click();
+        });
+    });
+
+    const sortSelect = document.getElementById('sort-select');
+    if (sortSelect) {
+        sortSelect.addEventListener('change', () => {
+            const val = sortSelect.value;
+            if (/^[-a-zA-Z0-9_]+$/.test(val)) {
+                const url = new URL(window.location.href);
+                url.searchParams.set('sort_by', val);
+                window.location.href = url.pathname + url.search;
+            }
+        });
+    }
+}
+
 function initializeLibraryFilter() {
     const filterInput = document.getElementById('table-filter');
     if (!filterInput) return;
@@ -1028,8 +1056,12 @@ function initializeLibraryFilter() {
         filterInput.focus();
     });
 
-    // Support Escape key to clear or blur
+    // Support Escape key to clear or blur; Enter must not submit a surrounding form
     filterInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            return;
+        }
         if (e.key === 'Escape') {
             if (filterInput.value !== '') {
                 e.preventDefault();
@@ -1200,7 +1232,7 @@ function initializeRAGSearch() {
     }
 
     function _renderFallbackRagAnswer(data) {
-        ragAnswer.textContent = String(data?.answer || data?.answer_html || '');
+        ragAnswer.innerHTML = getRagAnswerHtml(data);
         renderRagSources(data?.sources);
     }
 
@@ -1893,6 +1925,25 @@ function getStatusBadgeHTML(status, display) {
 }
 
 
+/**
+ * Returns HTML safe for innerHTML insertion: the server's nh3-sanitized
+ * answer_html when present, otherwise the plain answer entity-encoded via
+ * the DOM text-node roundtrip (same idiom as getStatusBadgeHTML).
+ * @param {object} data - Parsed /rag-search/ JSON response.
+ * @returns {string} Sanitized or entity-encoded HTML.
+ */
+function getRagAnswerHtml(data) {
+    const serverHtml = data?.answer_html;
+    if (typeof serverHtml === 'string' && serverHtml) {
+        return serverHtml;
+    }
+    const tn = document.createTextNode(String(data?.answer || ''));
+    const div = document.createElement('div');
+    div.appendChild(tn);
+    return div.innerHTML;
+}
+
+
 function _setButtonLoading(btn, isLoading) {
     const icon = btn?.querySelector?.('[data-lucide]') || btn?.querySelector?.('i');
     if (icon) {
@@ -2107,6 +2158,7 @@ if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
         formatCompact,
         getStatusBadgeHTML,
+        getRagAnswerHtml,
         showClientSideAlert,
         dismissCard,
         initializeAlerts,

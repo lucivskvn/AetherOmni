@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -46,20 +46,22 @@ def kv_cache_get(key: str) -> Any | None:
     )
     rows = surreal_db.first_result(surreal_db.run(sql, {"cache_key": key}))
     if rows:
-        val_data = rows[0].get("cache_value") if "cache_value" in rows[0] else rows[0].get("val")
+        val_data = rows[0].get("cache_value")
         if val_data is not None:
             try:
                 if isinstance(val_data, str):
                     return json.loads(val_data)
                 return val_data
             except ValueError:
-                return val_data
+                # A corrupt or legacy non-JSON entry must read as a clean
+                # miss: returning the raw string leaks a wrong-typed value
+                # that truthiness checks treat as a hit (e.g. exchange rates).
+                logger.debug("[KV Cache] Discarding unparseable cache_value for key %s", key)
     return None
 
 
 def kv_cache_set(key: str, value: Any, *, ttl_seconds: int | None = None) -> None:
     """Store a value in the KV cache with optional TTL."""
-    from datetime import timedelta
 
     from extractor import surreal_db
 
@@ -109,7 +111,6 @@ def kv_cache_add(key: str, value: Any, *, ttl_seconds: int | None = None) -> boo
     cache_key index makes the check-and-set atomic). Expired rows are reclaimed
     first so a crashed lock holder cannot block the key until the hourly purge.
     """
-    from datetime import timedelta
 
     from extractor import surreal_db
 
@@ -184,4 +185,4 @@ def purge_expired_kv_cache() -> int:
     """Delete expired kv_cache rows (e.g. 24h RAG search cache); permanent entries are kept."""
     from extractor.surreal import surreal_cache
 
-    return surreal_cache._purge_expired_table("kv_cache")
+    return surreal_cache.purge_expired_table("kv_cache")

@@ -1,0 +1,468 @@
+# Copyright (c) 2026 KORDA Contributors.
+#
+# This file is part of KORDA.
+#
+# KORDA is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# KORDA is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
+
+"""Eventarc GCS raw-upload receiver and deferred digitalization pipeline.
+
+Handles the ``google.cloud.storage.object.v1.finalized`` Eventarc delivery
+for ``raw/`` objects: OIDC-verified webhook intake, payload unwrapping,
+source/anchor persistence via the SurrealDB facade, and budget-deferred
+re-enqueue through Cloud Tasks. Cloud Tasks *dispatch* (registry, OIDC/IP
+verification helpers) stays in ``task_handlers``; OIDC token verification
+lives in the dependency-free ``extractor.gcp.oidc`` leaf so neither module
+imports the other.
+
+Error contract: permanent ``ValueError`` outcomes are acknowledged and
+dropped at the webhook boundary; budget exhaustion is durably re-enqueued
+through Cloud Tasks; transient failures propagate so Eventarc retries.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import os
+import re
+from typing import Any, TypedDict
+
+from django.conf import settings
+from django.http import HttpRequest, JsonResponse
+from django.utils.decorators import method_decorator
+from django.views import View
+from django.views.decorators.csrf import csrf_exempt
+
+from extractor import json_security
+from extractor.gcp.oidc import verify_oidc_token
+from extractor.json_security import json_nesting_within_budget
+from extractor.task_state import DIGITALIZE_GCS_OBJECT_TASK, ENV_CLOUD_TASKS_SA, TaskPayload
+
+logger = logging.getLogger(__name__)
+
+_EVENTARC_MAX_MESSAGE_BYTES = 1024 * 1024
+
+
+def _decode_pubsub_message_data(raw_data: str) -> dict[str, Any]:
+    """Decode a base64 Pub/Sub ``message.data`` payload under size/depth budgets."""
+
+    raw_bytes = base64.b64decode(raw_data, validate=True)
+    if len(raw_bytes) > _EVENTARC_MAX_MESSAGE_BYTES:
+        raise ValueError("Decoded Pub/Sub Eventarc payload exceeds 1MB limit")
+    if not json_nesting_within_budget(raw_bytes):
+        raise ValueError("Decoded Pub/Sub Eventarc payload exceeds JSON nesting depth limit")
+    unwrapped = json.loads(raw_bytes.decode("utf-8"))
+    if not isinstance(unwrapped, dict):
+        raise ValueError("Decoded Pub/Sub Eventarc payload must be a JSON object")
+    return unwrapped
+
+
+def _unwrap_eventarc_envelope(request: HttpRequest, payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+    """Unwrap direct GCS object, Structured CloudEvent (`data`), or Pub/Sub (`message.data`) envelopes."""
+    event_type = str(request.headers.get("ce-type") or payload.get("type") or "")
+    if isinstance(payload.get("data"), dict):
+        return payload["data"], event_type
+    message = payload.get("message")
+    if isinstance(message, dict) and isinstance(message.get("data"), str):
+        return _decode_pubsub_message_data(message["data"]), event_type
+    return payload, event_type
+
+
+def _parse_eventarc_payload(request: HttpRequest) -> tuple[dict[str, Any] | None, str, JsonResponse | None]:
+    """Validate Eventarc request size, parse JSON, and unwrap CloudEvent/PubSub envelopes."""
+    payload, reject = json_security.read_json_dict_body(request)
+    if reject == "too_large":
+        return None, "", JsonResponse({"error": "Eventarc payload exceeds 1MB limit"}, status=413)
+    if reject == "invalid":
+        return None, "", JsonResponse({"error": "Invalid Eventarc JSON payload"}, status=400)
+    if reject == "not_object" or payload is None:
+        return None, "", JsonResponse({"error": "Eventarc payload must be a JSON object"}, status=400)
+    try:
+        unwrapped, event_type = _unwrap_eventarc_envelope(request, payload)
+    except ValueError, RecursionError:
+        return None, "", JsonResponse({"error": "Invalid Eventarc envelope"}, status=400)
+    return unwrapped, event_type, None
+
+
+def _attach_anchor_embeddings(anchors: list[dict[str, Any]], llm_stages) -> None:
+    embedded = 0
+    for anc in anchors:
+        if embedded >= MAX_ANCHOR_EMBEDDINGS:
+            break
+        if isinstance(anc, dict) and not anc.get("embedding") and anc.get("quote"):
+            emb = llm_stages.generate_query_embedding(str(anc["quote"]))
+            if emb:
+                anc["embedding"] = emb
+                embedded += 1
+
+
+def _record_eventarc_spend(model_used: str, input_tokens: int, output_tokens: int) -> None:
+    from extractor.llm.llm_gateway import record_llm_spend
+
+    record_llm_spend(model_used, input_tokens, output_tokens, log_tag="[KORDA Spend]")
+
+
+_ID_SAFE_RE = re.compile(r"^[A-Za-z0-9_.:@-]{1,128}$")
+_SLUG_SAFE_RE = re.compile(r"^[A-Za-z0-9_.:@-]{1,200}$")
+MAX_ANCHORS_PER_OBJECT = 500
+MAX_ANCHOR_EMBEDDINGS = 200
+
+
+def _namespaced_source_id(raw_source_id: Any, owner_id: str, doc_slug: str) -> str:
+    """Force caller-supplied source ids into the owner's namespace.
+
+    source_id keys the provenance source record globally; an id outside the
+    owner's "{owner}:" namespace could claim another owner's default
+    "{owner}:{slug}" identity before they ingest (AUD-281 follow-up).
+    """
+    source_id = str(raw_source_id or f"{owner_id}:{doc_slug}")
+    # A bare doc_slug is namespaced too: leaving it unprefixed would key the
+    # provenance record globally and collide across owners sharing a slug.
+    if not source_id.startswith(f"{owner_id}:"):
+        return f"{owner_id}:{source_id}"
+    return source_id
+
+
+def _first_nonblank(*values: Any, default: str = "") -> str:
+    for value in values:
+        if value:
+            text = str(value).strip()
+            if text:
+                return text
+    return default
+
+
+def _parse_object_generation(payload: dict[str, Any]) -> int:
+    try:
+        generation = int(str(payload.get("generation") or ""))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Eventarc finalized object is missing a valid generation") from exc
+    if generation <= 0 or generation > 9_223_372_036_854_775_807:
+        raise ValueError("Eventarc finalized object generation is out of range")
+    return generation
+
+
+class GcsEventMeta(TypedDict):
+    """Validated fields extracted from a finalized GCS object event."""
+
+    owner_id: str
+    doc_slug: str
+    gcs_uri: str
+    mime_type: str
+    sha256: str
+    gcs_generation: int
+    source_id: str
+    title: str
+
+
+class DigitalizeResult(TypedDict, total=False):
+    """Eventarc digitalization outcome serialized as the receiver's ack body.
+
+    ``reason`` appears only on ignored outcomes; every other key is always
+    present. ``status`` is ``"accepted"`` or ``"ignored"``.
+    """
+
+    status: str
+    reason: str
+    bucket: str
+    name: str
+    source_id: str
+    version: int
+    anchors_created: int
+
+
+def _parse_gcs_event_fields(payload: dict[str, Any], bucket_name: str, object_name: str) -> GcsEventMeta:
+    parts = [p for p in object_name.split("/") if p]
+    raw_metadata = payload.get("metadata")
+    metadata: dict[str, Any] = raw_metadata if isinstance(raw_metadata, dict) else {}
+    # The raw/{scope}/{owner}/{slug}/ path is server-controlled; object custom
+    # metadata is caller-influenced and must not override it (AUD-281).
+    path_owner = parts[2] if len(parts) >= 5 else ""
+    owner_id = _first_nonblank(path_owner, metadata.get("owner_id"), default="system")
+    # doc_slug follows the same rule as owner_id: the server-controlled path
+    # segment wins over caller-influenced object metadata.
+    path_slug = parts[3] if len(parts) >= 5 else ""
+    doc_slug = _first_nonblank(path_slug, metadata.get("doc_slug"), object_name)
+    source_id = _namespaced_source_id(metadata.get("source_id"), owner_id, doc_slug)
+    title = str(metadata.get("title") or (parts[-1] if parts else "") or doc_slug)
+    # Validate cheap fields before any LLM spend: malformed values would fail
+    # the schemafull provenance writes later and loop Eventarc retries (AUD-340).
+    if not _ID_SAFE_RE.match(owner_id) or not _ID_SAFE_RE.match(source_id):
+        raise ValueError("Eventarc object metadata produced an invalid owner_id/source_id")
+    if not _SLUG_SAFE_RE.match(doc_slug):
+        raise ValueError("Eventarc object metadata produced an invalid doc_slug")
+    generation = _parse_object_generation(payload)
+    return {
+        "owner_id": owner_id,
+        "doc_slug": doc_slug[:200],
+        "gcs_uri": f"gs://{bucket_name}/{object_name}",
+        "mime_type": str(payload.get("contentType") or "application/pdf"),
+        "sha256": str(metadata.get("sha256") or ""),
+        "gcs_generation": generation,
+        "source_id": source_id[:128],
+        "title": title[:300],
+    }
+
+
+def _stale_generation_result(
+    meta: GcsEventMeta, bucket_name: str, object_name: str, persisted_version: int, persisted_generation: int
+) -> DigitalizeResult:
+    logger.info(
+        "[EventarcGCSRaw] Ignored stale generation %d for %s; persisted generation is %d",
+        int(meta["gcs_generation"]),
+        meta["gcs_uri"],
+        persisted_generation,
+    )
+    return {
+        "status": "ignored",
+        "reason": "stale-generation",
+        "bucket": bucket_name,
+        "name": object_name,
+        "source_id": meta["source_id"],
+        "version": persisted_version,
+        "anchors_created": 0,
+    }
+
+
+def _digitalize_gcs_object(payload: dict[str, Any], bucket_name: str, object_name: str) -> DigitalizeResult:
+    """Upsert source metadata and extract verbatim anchors from a raw/ GCS object."""
+    from extractor import surreal_db
+    from extractor.llm import llm_gateway, llm_stages
+
+    meta = _parse_gcs_event_fields(payload, bucket_name, object_name)
+    existing_state = surreal_db.get_source_version_state(meta["source_id"])
+    if existing_state is not None and existing_state.is_stale_for(int(meta["gcs_generation"])):
+        return _stale_generation_result(
+            meta, bucket_name, object_name, existing_state.version, existing_state.gcs_generation
+        )
+    # BudgetExceededException propagates to the view, which acknowledges the
+    # event as deferred (2xx) instead of retrying a permanently-failing delivery.
+    llm_gateway.enforce_monthly_budget()
+
+    from extractor.gcp import gcs as gcs_helpers
+
+    access_uri = gcs_helpers.generate_v4_signed_url(meta["gcs_uri"], generation=meta["gcs_generation"])
+    if not access_uri:
+        raise RuntimeError("Could not sign generation-pinned GCS object URI")
+    extracted = llm_stages.extract_anchors_from_gcs_uri(
+        gcs_uri=meta["gcs_uri"], mime_type=meta["mime_type"], doc_slug=meta["doc_slug"], access_uri=access_uri
+    )
+    _record_eventarc_spend(
+        str(extracted.get("model_used") or settings.GEMINI_MODEL_LITE),
+        int(extracted.get("input_tokens") or 0),
+        int(extracted.get("output_tokens") or 0),
+    )
+    anchors = (extracted.get("anchors") or [])[:MAX_ANCHORS_PER_OBJECT]
+    _attach_anchor_embeddings(anchors, llm_stages)
+    version = surreal_db.get_next_source_version(meta["owner_id"], meta["doc_slug"])
+
+    saved_state = surreal_db.upsert_source_version_state(
+        surreal_db.SourceUpsert(
+            source_id=meta["source_id"],
+            doc_slug=meta["doc_slug"],
+            owner_id=meta["owner_id"],
+            title=meta["title"],
+            mime_type=meta["mime_type"],
+            gcs_uri=meta["gcs_uri"],
+            sha256=meta["sha256"],
+            gcs_generation=meta["gcs_generation"],
+            version=version,
+        )
+    )
+    # upsert_source may converge a retry onto the existing version; anchors
+    # must be written under the version actually persisted (AUD-264/285).
+    if saved_state.is_stale_for(int(meta["gcs_generation"])):
+        return _stale_generation_result(meta, bucket_name, object_name, saved_state.version, saved_state.gcs_generation)
+    persisted_version = saved_state.version
+    anchors_created = 0
+    if anchors:
+        anchors_created = surreal_db.create_anchors_with_provenance(
+            surreal_db.AnchorBatchWrite(
+                source_id=meta["source_id"],
+                doc_slug=meta["doc_slug"],
+                owner_id=meta["owner_id"],
+                version=persisted_version,
+                anchors=anchors,
+            )
+        )
+
+    logger.info(
+        "[EventarcGCSRaw] Digitalized %s v%d (%d anchors) for owner=%s",
+        meta["gcs_uri"],
+        persisted_version,
+        anchors_created,
+        meta["owner_id"],
+    )
+    return {
+        "status": "accepted",
+        "bucket": bucket_name,
+        "name": object_name,
+        "source_id": meta["source_id"],
+        "version": persisted_version,
+        "anchors_created": anchors_created,
+    }
+
+
+def _build_eventarc_audiences(request) -> list[str]:
+    worker_url = (getattr(settings, "WORKER_URL", "") or "").strip()
+    candidates = [
+        worker_url,
+        f"{worker_url.rstrip('/')}{request.path}" if worker_url else "",
+        request.build_absolute_uri(request.path),
+    ]
+    return [url for url in candidates if url]
+
+
+def _eventarc_service_accounts() -> tuple[str, ...]:
+    candidates = (
+        getattr(settings, "EVENTARC_SERVICE_ACCOUNT", "") or os.getenv("EVENTARC_SERVICE_ACCOUNT", ""),
+        getattr(settings, ENV_CLOUD_TASKS_SA, "") or os.getenv(ENV_CLOUD_TASKS_SA, ""),
+    )
+    return tuple(sa.strip() for sa in candidates if sa and sa.strip())
+
+
+DEFERRED_DIGITALIZATION_COUNTDOWN = 6 * 60 * 60
+
+
+def _enqueue_digitalization_retry(bucket_name: str, object_name: str, event: dict[str, Any]) -> None:
+    """Dispatch a budget-deferred digitalization on the long countdown.
+
+    The defer is the only durable retry path for a budget-deferred raw/
+    object; swallowing the enqueue failure would ack the delivery and
+    strand the object. Propagate so the delivery retries.
+    """
+    import extractor.tasks.cloud_tasks as cloud_tasks
+
+    try:
+        cloud_tasks.enqueue(
+            DIGITALIZE_GCS_OBJECT_TASK,
+            {"bucket": bucket_name, "name": object_name, "event": event},
+            countdown=DEFERRED_DIGITALIZATION_COUNTDOWN,
+        )
+    except Exception:
+        logger.exception("[EventarcGCSRaw] Failed to defer digitalization of gs://%s/%s", bucket_name, object_name)
+        raise
+
+
+def _defer_digitalization(payload: dict[str, Any], bucket_name: str, object_name: str) -> None:
+    """Re-drive a budget-deferred Eventarc object on a long countdown.
+
+    A 202 acknowledgement tells Eventarc not to retry, so without this the
+    object would never be digitalized and the raw/ lifecycle rule could
+    delete it before the monthly budget resets.
+    """
+    if settings.DEBUG:
+        return
+    _enqueue_digitalization_retry(bucket_name, object_name, payload)
+
+
+def digitalize_gcs_object_task(task_payload: TaskPayload) -> None:
+    """Cloud Tasks handler that retries a budget-deferred GCS digitalization."""
+    from extractor.llm import llm_gateway
+
+    event = task_payload.get("event")
+    bucket_name = str(task_payload.get("bucket") or "")
+    object_name = str(task_payload.get("name") or "")
+    if not isinstance(event, dict) or not bucket_name or not object_name:
+        logger.warning("[EventarcGCSRaw] Deferred digitalization task has an invalid payload; dropping.")
+        return
+    try:
+        _digitalize_gcs_object(event, bucket_name, object_name)
+    except llm_gateway.BudgetExceededException:
+        if settings.DEBUG:
+            return
+        # Same contract as _defer_digitalization: a swallowed enqueue
+        # failure would ack this delivery and strand the object.
+        _enqueue_digitalization_retry(bucket_name, object_name, event)
+    except ValueError as exc:
+        # The Eventarc receiver treats ValueError as a permanent 400. A deferred
+        # task must use the same terminal classification; otherwise Cloud Tasks
+        # retries an object that cannot become valid until its maximum retry
+        # budget is exhausted.
+        logger.warning(
+            "[EventarcGCSRaw] Deferred digitalization permanently failed for gs://%s/%s: %s",
+            bucket_name,
+            object_name,
+            exc,
+        )
+
+
+def _digitalize_or_error_response(payload, bucket_name, object_name):
+    """Run Eventarc digitalization, mapping outcomes to the receiver contract."""
+    from extractor.llm import llm_gateway
+
+    try:
+        return _digitalize_gcs_object(payload, bucket_name, object_name), None
+    except llm_gateway.BudgetExceededException as exc:
+        # Acknowledge (202) so Eventarc does not retry a permanently-failing
+        # delivery; the deferred Cloud Task re-drives it after the budget
+        # window instead of losing the object to the raw/ lifecycle rule.
+        logger.warning("[EventarcGCSRaw] Monthly budget exceeded for gs://%s/%s: %s", bucket_name, object_name, exc)
+        _defer_digitalization(payload, bucket_name, object_name)
+        return None, JsonResponse({"status": "deferred", "reason": "monthly-budget-exceeded"}, status=202)
+    except ValueError as exc:
+        logger.warning("[EventarcGCSRaw] Permanent failure for gs://%s/%s: %s", bucket_name, object_name, exc)
+        return None, JsonResponse({"error": "Invalid Eventarc digitalization request."}, status=400)
+    except Exception as exc:
+        logger.exception("[EventarcGCSRaw] Digitalization failed for gs://%s/%s: %s", bucket_name, object_name, exc)
+        return None, JsonResponse({"error": "Eventarc digitalization failed; retryable."}, status=503)
+
+
+def _accepts_eventarc_event_type(event_type: str) -> bool:
+    """Accept finalized storage events; empty type is allowed because Pub/Sub push deliveries carry the CloudEvent type in message attributes, not the body (AUD-284)."""
+    return not event_type or event_type == "google.cloud.storage.object.v1.finalized"
+
+
+def _raw_upload_ignore_reason(object_name: str, bucket_name: str, configured_bucket: str) -> str | None:
+    """Return the ignore reason for non-raw-path or foreign-bucket deliveries, else None."""
+    if not object_name.startswith("raw/") or ".." in object_name.split("/") or not bucket_name:
+        return "non-raw-prefix"
+    if configured_bucket and bucket_name != configured_bucket:
+        return "unrecognized-bucket"
+    return None
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class EventarcGCSRawView(View):
+    """OIDC-verified Eventarc receiver scoped strictly to raw/ GCS uploads."""
+
+    http_method_names = ["post"]
+
+    def post(self, request: HttpRequest) -> JsonResponse:
+        if not verify_oidc_token(
+            request,
+            _build_eventarc_audiences(request),
+            expected_service_accounts=_eventarc_service_accounts(),
+        ):
+            return JsonResponse({"error": "Unauthorized Eventarc invocation."}, status=401)
+
+        payload, event_type, error_response = _parse_eventarc_payload(request)
+        if error_response is not None or payload is None:
+            return error_response
+
+        if not _accepts_eventarc_event_type(event_type):
+            return JsonResponse({"status": "ignored", "reason": "non-finalized-event"})
+
+        object_name = str(payload.get("name") or "")
+        bucket_name = str(payload.get("bucket") or "")
+        configured_bucket = (getattr(settings, "GS_BUCKET_NAME", "") or "").strip()
+        ignore_reason = _raw_upload_ignore_reason(object_name, bucket_name, configured_bucket)
+        if ignore_reason:
+            return JsonResponse({"status": "ignored", "reason": ignore_reason})
+
+        result, error_response = _digitalize_or_error_response(payload, bucket_name, object_name)
+        if error_response is not None:
+            return error_response
+        return JsonResponse(result)

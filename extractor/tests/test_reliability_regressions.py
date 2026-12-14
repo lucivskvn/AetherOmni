@@ -5,6 +5,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from django.contrib.auth.models import User
@@ -14,13 +15,13 @@ from django.urls import reverse
 from django.utils import timezone
 from google.api_core.exceptions import NotFound
 
+import extractor.tasks.cloud_tasks as cloud_tasks
+import extractor.tasks.task_handlers as task_handlers
 from extractor import surreal_db
 from extractor.models import SourceDocument
 from extractor.surreal import surreal_documents
-from extractor.tasks import cloud_tasks, task_handlers
 from extractor.tasks.stage_results import Stage1Result
 from extractor.views import (
-    DocumentDeleteView,
     DocumentRAGSearchView,
     SFTDatasetPreviewView,
 )
@@ -41,14 +42,42 @@ class OfflineAtomicWriteTests(TransactionTestCase):
             return executor.submit(run).result()
 
     def test_worker_update_skips_cancelled_row_from_separate_connection(self):
-        doc = SourceDocument.objects.create(original_filename="cancelled.txt", status="EXTRACTING")
+        doc = SourceDocument.objects.create(
+            original_filename="cancelled.txt", status="EXTRACTING", cloud_task_name="task-1"
+        )
         SourceDocument.objects.filter(pk=doc.pk).update(cancel_requested=True)
 
-        result = self._separate_connection(lambda: surreal_db.update_document(str(doc.uuid), {"status": "REFINING"}))
+        # ContextVars do not cross threads, so the worker task identity must be
+        # set inside the connection that performs the fenced write.
+        def fenced_update():
+            token = surreal_db.document_task_name.set("task-1")
+            try:
+                return surreal_db.update_document(str(doc.uuid), {"status": "REFINING"})
+            finally:
+                surreal_db.document_task_name.reset(token)
 
-        self.assertEqual(result, {})
+        result = self._separate_connection(fenced_update)
+
+        self.assertIsNone(result)
         doc.refresh_from_db()
         self.assertEqual(doc.status, "EXTRACTING")
+
+    def test_unresolvable_owner_id_keeps_existing_owner_on_both_paths(self):
+        owner = User.objects.create_user(username="doc-owner", password="unused")
+        doc = SourceDocument.objects.create(original_filename="owned.txt", status="READY", uploaded_by=owner)
+
+        # Bulk .update() path: an unresolvable truthy owner id must omit the
+        # key (keep-on-miss) rather than clear uploaded_by to NULL.
+        result = surreal_db.update_document(str(doc.uuid), {"uploaded_by_id": 999999, "status": "READY"})
+        self.assertIsNotNone(result)
+        doc.refresh_from_db()
+        self.assertEqual(doc.uploaded_by_id, owner.id)
+
+        # Cancel-requested instance path resolves the same input to keep-old.
+        surreal_db.update_document(str(doc.uuid), {"uploaded_by_id": 999999, "cancel_requested": True})
+        doc.refresh_from_db()
+        self.assertEqual(doc.uploaded_by_id, owner.id)
+        self.assertTrue(doc.cancel_requested)
 
     def test_stage1_update_skips_cancelled_row_from_separate_connection(self):
         from extractor import tasks
@@ -64,7 +93,9 @@ class OfflineAtomicWriteTests(TransactionTestCase):
             output_tokens=2,
         )
 
-        _, saved = self._separate_connection(lambda: tasks._save_stage1_offline(str(doc.uuid), {}, stage1_result))
+        _, saved = self._separate_connection(
+            lambda: tasks.tasks_entry._save_stage1_offline(str(doc.uuid), {}, stage1_result)
+        )
 
         self.assertFalse(saved)
         doc.refresh_from_db()
@@ -111,14 +142,16 @@ class DashboardReliabilityTests(TestCase):
         }
         with (
             patch("extractor.views.view_dashboard.is_offline", return_value=False),
-            patch("extractor.views.view_dashboard._get_unbounded_doc_aggregates", return_value=agg),
+            patch("extractor.views.view_dashboard.get_unbounded_doc_aggregates", return_value=agg),
             patch(
                 "extractor.models.MonthlySpendLog.total_for_month_detail",
                 return_value=(Decimal("0"), False),
             ),
             patch("extractor.surreal_db.list_document_statuses", return_value=[]),
-            patch("extractor.surreal_db.deleted_document_spend_total", return_value=0.0),
-            patch("extractor.surreal_db.get_system_settings", return_value={"monthly_budget_usd": 10.0}),
+            patch(
+                "extractor.surreal_db.monthly_budget_evaluation",
+                return_value=SimpleNamespace(live_spent=Decimal("0"), deleted_spent=Decimal("0"), cap=Decimal("10.0")),
+            ),
         ):
             stats = view_dashboard._get_dashboard_stats(request)
         self.assertTrue(stats["spend_read_incomplete"])
@@ -142,14 +175,16 @@ class DashboardReliabilityTests(TestCase):
         }
         with (
             patch("extractor.views.view_dashboard.is_offline", return_value=False),
-            patch("extractor.views.view_dashboard._get_unbounded_doc_aggregates", return_value=agg),
+            patch("extractor.views.view_dashboard.get_unbounded_doc_aggregates", return_value=agg),
             patch(
                 "extractor.models.MonthlySpendLog.total_for_month_detail",
                 return_value=(Decimal("12.5"), True),
             ),
             patch("extractor.surreal_db.list_document_statuses", return_value=[]),
-            patch("extractor.surreal_db.deleted_document_spend_total", return_value=0.0),
-            patch("extractor.surreal_db.get_system_settings", return_value={"monthly_budget_usd": 10.0}),
+            patch(
+                "extractor.surreal_db.monthly_budget_evaluation",
+                return_value=SimpleNamespace(live_spent=Decimal("0"), deleted_spent=Decimal("0"), cap=Decimal("10.0")),
+            ),
         ):
             stats = view_dashboard._get_dashboard_stats(request)
         self.assertEqual(stats["monthly_spent"], Decimal("12.5"))
@@ -157,9 +192,10 @@ class DashboardReliabilityTests(TestCase):
         self.assertTrue(stats["budget_exceeded"])
 
     def test_dashboard_monthly_spend_uses_global_live_total(self):
-        """The budget card must mirror global enforcement: live spend is summed
-        across ALL documents (user_id=None), not the actor-scoped aggregate,
-        or budget_exceeded diverges from the worker gate and pre-check."""
+        """The budget card must mirror global enforcement: live spend comes
+        from the shared monthly-budget evaluation, which sums across ALL
+        documents (no actor scoping), not a per-actor aggregate, or
+        budget_exceeded diverges from the worker gate and pre-check."""
         from extractor.views import view_dashboard
 
         request = RequestFactory().get("/dashboard/")
@@ -174,19 +210,21 @@ class DashboardReliabilityTests(TestCase):
         }
         with (
             patch("extractor.views.view_dashboard.is_offline", return_value=False),
-            patch("extractor.views.view_dashboard._get_unbounded_doc_aggregates", return_value=agg),
+            patch("extractor.views.view_dashboard.get_unbounded_doc_aggregates", return_value=agg),
             patch(
                 "extractor.models.MonthlySpendLog.total_for_month_detail",
                 return_value=(Decimal("0"), True),
             ),
             patch("extractor.surreal_db.list_document_statuses", return_value=[]),
-            patch("extractor.surreal_db.get_user_total_spend", return_value=Decimal("7.5")) as mock_spend,
-            patch("extractor.surreal_db.deleted_document_spend_total", return_value=0.0),
-            patch("extractor.surreal_db.get_system_settings", return_value={"monthly_budget_usd": 10.0}),
+            patch(
+                "extractor.surreal_db.monthly_budget_evaluation",
+                return_value=SimpleNamespace(
+                    live_spent=Decimal("7.5"), deleted_spent=Decimal("0"), cap=Decimal("10.0")
+                ),
+            ) as mock_eval,
         ):
             stats = view_dashboard._get_dashboard_stats(request)
-        mock_spend.assert_called_once()
-        self.assertIsNone(mock_spend.call_args[0][0])
+        mock_eval.assert_called_once()
         self.assertEqual(stats["monthly_spent"], Decimal("7.5"))
 
     def test_total_for_month_detail_reports_ledger_leg_completeness(self):
@@ -383,6 +421,52 @@ class DashboardReliabilityTests(TestCase):
 
         self.assertEqual(claimed["status"], "EMBEDDING")
 
+    def test_processing_claim_transitions_pending_to_extracting_once(self):
+        doc = SourceDocument.objects.create(original_filename="pending.txt", status="PENDING")
+
+        claimed = surreal_db.claim_document_for_processing(str(doc.uuid))
+
+        self.assertIsNotNone(claimed)
+        self.assertEqual(claimed["status"], "EXTRACTING")
+        doc.refresh_from_db()
+        self.assertEqual(doc.status, "EXTRACTING")
+        # The status guard makes the claim single-winner: a duplicate
+        # at-least-once delivery finds no PENDING row left to claim.
+        self.assertIsNone(surreal_db.claim_document_for_processing(str(doc.uuid)))
+
+    def test_processing_claim_rejects_cancelled_non_pending_and_unknown(self):
+        cancelled = SourceDocument.objects.create(
+            original_filename="cancelled.txt", status="PENDING", cancel_requested=True
+        )
+        self.assertIsNone(surreal_db.claim_document_for_processing(str(cancelled.uuid)))
+
+        extracting = SourceDocument.objects.create(original_filename="busy.txt", status="EXTRACTING")
+        self.assertIsNone(surreal_db.claim_document_for_processing(str(extracting.uuid)))
+
+        self.assertIsNone(surreal_db.claim_document_for_processing("not-a-uuid"))
+
+    def test_processing_claim_enforces_task_identity_fence(self):
+        doc = SourceDocument.objects.create(original_filename="fenced.txt", status="PENDING", cloud_task_name="current")
+        token = surreal_db.document_task_name.set("stale")
+        try:
+            self.assertIsNone(surreal_db.claim_document_for_processing(str(doc.uuid)))
+        finally:
+            surreal_db.document_task_name.reset(token)
+
+        token = surreal_db.document_task_name.set("current")
+        try:
+            claimed = surreal_db.claim_document_for_processing(str(doc.uuid))
+        finally:
+            surreal_db.document_task_name.reset(token)
+        self.assertEqual(claimed["status"], "EXTRACTING")
+
+        # A delivery without task context stays claimable, matching the
+        # re-embedding claim's legacy-delivery contract.
+        legacy = SourceDocument.objects.create(
+            original_filename="legacy.txt", status="PENDING", cloud_task_name="other"
+        )
+        self.assertIsNotNone(surreal_db.claim_document_for_processing(str(legacy.uuid)))
+
     def test_upload_retry_preserves_reembed_marker_and_enqueues_reembed(self):
         """Re-uploading a FAILED doc that owes a re-embed must keep the marker
         and enqueue only the re-embed task — full re-extraction would overwrite
@@ -415,7 +499,7 @@ class DashboardReliabilityTests(TestCase):
         self.assertEqual(kwargs["allowed_pending_operations"], ["reembed"])
         payload = mock_cas.call_args[0][1]
         self.assertEqual(payload["pending_operation"], "reembed")
-        mock_enqueue.assert_called_once_with(REEMBED_DOCUMENT_TASK, doc_ref, doc_uuid)
+        mock_enqueue.assert_called_once_with(REEMBED_DOCUMENT_TASK, offline_doc=doc_ref, surreal_uuid=doc_uuid)
 
     def test_upload_retry_without_marker_runs_full_pipeline(self):
         """A FAILED doc with no re-embed marker (or a legacy row predating the
@@ -447,7 +531,7 @@ class DashboardReliabilityTests(TestCase):
         payload = mock_cas.call_args[0][1]
         self.assertEqual(payload["pending_operation"], "")
         self.assertEqual(payload["retry_count"], 2)
-        mock_enqueue.assert_called_once_with(PROCESS_DOCUMENT_TASK, doc_ref, doc_uuid)
+        mock_enqueue.assert_called_once_with(PROCESS_DOCUMENT_TASK, offline_doc=doc_ref, surreal_uuid=doc_uuid)
 
     def test_upload_retry_tolerates_none_retry_count(self):
         """Dict-shaped docs from rows predating the retry_count field can carry
@@ -478,7 +562,7 @@ class DashboardReliabilityTests(TestCase):
         self.assertEqual(result["status"], "success")
         payload = mock_cas.call_args[0][1]
         self.assertEqual(payload["retry_count"], 1)
-        mock_enqueue.assert_called_once_with(PROCESS_DOCUMENT_TASK, doc_ref, doc_uuid)
+        mock_enqueue.assert_called_once_with(PROCESS_DOCUMENT_TASK, offline_doc=doc_ref, surreal_uuid=doc_uuid)
 
     def test_upload_retry_surfaces_cas_rejection(self):
         from extractor.views.view_upload import _retry_failed_doc
@@ -508,7 +592,7 @@ class DashboardReliabilityTests(TestCase):
         )
         token = surreal_db.document_task_name.set("stale")
         try:
-            self.assertEqual(surreal_db.update_document(str(doc.uuid), {"status": "REFINING"}), {})
+            self.assertIsNone(surreal_db.update_document(str(doc.uuid), {"status": "REFINING"}))
         finally:
             surreal_db.document_task_name.reset(token)
 
@@ -516,13 +600,29 @@ class DashboardReliabilityTests(TestCase):
         self.assertEqual(doc.status, "EXTRACTING")
 
     @override_settings(SURREALDB_OFFLINE=True)
-    def test_offline_worker_update_skips_cancelled_legacy_delivery(self):
+    def test_offline_update_fence_matches_surreal_task_context_semantics(self):
+        # Parity with the Surreal leg: cancel/identity guards apply only under a
+        # worker task context. A legacy (task-name-less) write applies offline
+        # exactly as it does online; a fenced worker write on a cancelled doc
+        # is rejected on both backends.
         doc = SourceDocument.objects.create(
             original_filename="cancelled-legacy.txt", status="EXTRACTING", cancel_requested=True
         )
 
-        self.assertEqual(surreal_db.update_document(str(doc.uuid), {"status": "REFINING"}), {})
+        updated = surreal_db.update_document(str(doc.uuid), {"status": "REFINING"})
+        self.assertIsNotNone(updated)
+        doc.refresh_from_db()
+        self.assertEqual(doc.status, "REFINING")
 
+        doc.status = "EXTRACTING"
+        doc.cancel_requested = True
+        doc.cloud_task_name = "current"
+        doc.save()
+        token = surreal_db.document_task_name.set("current")
+        try:
+            self.assertIsNone(surreal_db.update_document(str(doc.uuid), {"status": "REFINING"}))
+        finally:
+            surreal_db.document_task_name.reset(token)
         doc.refresh_from_db()
         self.assertEqual(doc.status, "EXTRACTING")
 
@@ -537,12 +637,12 @@ class DashboardReliabilityTests(TestCase):
         try:
             with (
                 patch.object(
-                    tasks.tasks_core,
+                    tasks.tasks_entry,
                     "_get_doc_info_stage1",
                     return_value=(surreal_db.get_document(str(doc.uuid)), "txt", str(doc.uuid)),
                 ),
                 patch.object(
-                    tasks.tasks_core,
+                    tasks.tasks_entry,
                     "_acquire_stage1_raw_markdown",
                     return_value=Stage1Result(
                         raw_markdown="content",
@@ -553,9 +653,9 @@ class DashboardReliabilityTests(TestCase):
                         output_tokens=0,
                     ),
                 ),
-                patch.object(tasks.tasks_core, "broadcast_status_change") as broadcast,
+                patch.object(tasks.tasks_entry, "broadcast_status_change") as broadcast,
             ):
-                tasks._run_extraction_stage("unused", str(doc.uuid))
+                tasks.tasks_entry._run_extraction_stage("unused", str(doc.uuid))
         finally:
             surreal_db.document_task_name.reset(token)
 
@@ -572,12 +672,12 @@ class DashboardReliabilityTests(TestCase):
         )
         with (
             patch.object(
-                tasks.tasks_core,
+                tasks.tasks_entry,
                 "_get_doc_info_stage1",
                 return_value=(surreal_db.get_document(str(doc.uuid)), "txt", str(doc.uuid)),
             ),
             patch.object(
-                tasks.tasks_core,
+                tasks.tasks_entry,
                 "_acquire_stage1_raw_markdown",
                 return_value=Stage1Result(
                     raw_markdown="content",
@@ -588,9 +688,9 @@ class DashboardReliabilityTests(TestCase):
                     output_tokens=0,
                 ),
             ),
-            patch.object(tasks.tasks_core, "broadcast_status_change") as broadcast,
+            patch.object(tasks.tasks_entry, "broadcast_status_change") as broadcast,
         ):
-            tasks._run_extraction_stage("unused", str(doc.uuid))
+            tasks.tasks_entry._run_extraction_stage("unused", str(doc.uuid))
 
         doc.refresh_from_db()
         self.assertEqual(doc.status, "EXTRACTING")
@@ -607,7 +707,7 @@ class DashboardReliabilityTests(TestCase):
         )
         self.assertIsNone(_find_existing_doc_by_hash("same-private-hash", str(self.user.id)))
 
-    @patch("extractor.views.DocumentDeleteView._purge_physical_file", side_effect=RuntimeError("Storage unavailable"))
+    @patch("extractor.documents.document_teardown.purge_document_blob", side_effect=RuntimeError("Storage unavailable"))
     def test_failed_file_delete_retains_document(self, _purge):
         doc = SourceDocument.objects.create(original_filename="keep.txt", status="COMPLETED", uploaded_by=self.user)
         response = self.client.post(reverse("delete_document", args=[doc.uuid]), HTTP_X_REQUESTED_WITH="XMLHttpRequest")
@@ -622,7 +722,7 @@ class DashboardReliabilityTests(TestCase):
         self.assertEqual(response.status_code, 503)
         self.assertNotIn("Queue endpoint unavailable", response.json()["error"])
 
-    @patch("extractor.deployment.update_service_scale")
+    @patch("extractor.gcp.deployment.update_service_scale")
     def test_staff_cannot_change_scaling(self, scale):
         self.user.is_superuser = False
         self.user.save(update_fields=["is_superuser"])
@@ -631,8 +731,8 @@ class DashboardReliabilityTests(TestCase):
         scale.assert_not_called()
 
     @override_settings(WORKER_SERVICE_NAME="configured-worker")
-    @patch("extractor.deployment.update_service_scale")
-    @patch("extractor.deployment.get_service_config", side_effect=RuntimeError("Worker unavailable"))
+    @patch("extractor.gcp.deployment.update_service_scale")
+    @patch("extractor.gcp.deployment.get_service_config", side_effect=RuntimeError("Worker unavailable"))
     def test_worker_lookup_failure_never_scales_web(self, config, scale):
         response = self.client.post(reverse("deployment_controller"), {"mode": "hibernate"})
         self.assertEqual(response.status_code, 302)
@@ -641,11 +741,12 @@ class DashboardReliabilityTests(TestCase):
 
     @override_settings(SURREALDB_OFFLINE=False)
     @patch(
-        "extractor.deployment.check_service_dependencies_health", return_value={"surrealdb": False, "supabase": True}
+        "extractor.gcp.controller_checks.check_service_dependencies_health",
+        return_value={"surrealdb": False, "supabase": True},
     )
-    @patch("extractor.deployment.get_service_config", return_value={"spec": {}})
-    @patch("extractor.deployment.update_service_scale")
-    @patch("extractor.surreal_db.get_system_settings", return_value={})
+    @patch("extractor.gcp.deployment.get_service_config", return_value={"spec": {}})
+    @patch("extractor.gcp.deployment.update_service_scale")
+    @patch("extractor.surreal_db.get_or_create_system_settings_record", return_value={})
     def test_deployment_controller_preflight_warns_when_surreal_offline(self, _settings, scale, _config, probe):
         session = self.client.session
         session["supabase_user_id"] = "reliability-admin-subject"
@@ -659,7 +760,7 @@ class DashboardReliabilityTests(TestCase):
         self.assertTrue(any("Preflight alert" in str(m) for m in messages))
 
     @override_settings(DEBUG=False)
-    @patch("extractor.tasks.cloud_tasks._get_tasks_client")
+    @patch("extractor.tasks.cloud_tasks.get_tasks_client")
     def test_cancel_persists_marker_and_deletes_queue_task(self, client):
         doc = SourceDocument.objects.create(
             original_filename="cancel.txt", status="PENDING", cloud_task_name="projects/test/tasks/task-1"
@@ -672,7 +773,7 @@ class DashboardReliabilityTests(TestCase):
         client.return_value.delete_task.assert_called_once_with(name=doc.cloud_task_name)
 
     @override_settings(DEBUG=False)
-    @patch("extractor.tasks.cloud_tasks._get_tasks_client")
+    @patch("extractor.tasks.cloud_tasks.get_tasks_client")
     def test_queue_cleanup_failure_remains_retryable(self, client):
         doc = SourceDocument.objects.create(original_filename="cancel.txt", cloud_task_name="task-1")
         client.return_value.delete_task.side_effect = RuntimeError("Queue unavailable")
@@ -685,7 +786,7 @@ class DashboardReliabilityTests(TestCase):
         cloud_tasks.cancel_document_task(str(doc.uuid), surreal_db.get_document(str(doc.uuid)))
 
     @patch("django.core.cache.cache.add", side_effect=RuntimeError("Cache unreachable"))
-    @patch("extractor.surreal_db.check_rate_limit_atomic", return_value=False)
+    @patch("extractor.surreal_db.consume_rate_limit_slot_atomic", return_value=False)
     def test_rag_search_rate_limit_surreal_fallback_denies_on_limit(self, mock_atomic, _mock_cache):
         request = RequestFactory().get("/rag-search/?q=query")
         request.user = self.user
@@ -696,7 +797,7 @@ class DashboardReliabilityTests(TestCase):
         mock_atomic.assert_called_once()
 
     @patch("django.core.cache.cache.add", side_effect=RuntimeError("Cache unreachable"))
-    @patch("extractor.surreal_db.check_rate_limit_atomic", return_value=False)
+    @patch("extractor.surreal_db.consume_rate_limit_slot_atomic", return_value=False)
     def test_sft_preview_rate_limit_surreal_fallback_denies_on_limit(self, mock_atomic, _mock_cache):
         request = RequestFactory().get("/api/sft/preview/doc-123/")
         request.user = self.user
@@ -743,15 +844,15 @@ class DurableDeliveryTests(SimpleTestCase):
         from extractor import tasks
 
         with (
-            patch.object(tasks.tasks_core, "check_pipeline_active", return_value=True),
-            patch.object(tasks.tasks_core, "enforce_monthly_budget"),
-            patch.object(tasks.tasks_core, "_run_extraction_stage", return_value={}),
-            patch.object(tasks.tasks_core, "run_refinement_stage", return_value={}),
-            patch.object(tasks.tasks_core, "run_chunking_stage", return_value=None),
-            patch.object(tasks.tasks_core, "log_audit_event") as audit,
-            patch.object(tasks.tasks_core, "_handle_stage_failure") as failure,
+            patch.object(tasks.tasks_entry, "check_pipeline_active", return_value=True),
+            patch.object(tasks.tasks_entry, "enforce_monthly_budget"),
+            patch.object(tasks.tasks_entry, "_run_extraction_stage", return_value={}),
+            patch.object(tasks.tasks_entry, "run_refinement_stage", return_value={}),
+            patch.object(tasks.tasks_entry, "run_chunking_stage", return_value=None),
+            patch.object(tasks.tasks_entry, "log_audit_event") as audit,
+            patch.object(tasks.tasks_entry, "_handle_stage_failure") as failure,
         ):
-            self.assertFalse(tasks._run_pipeline_stages({}, "/unused", "doc-1"))
+            self.assertFalse(tasks.tasks_entry._run_pipeline_stages({}, "/unused", "doc-1"))
         audit.assert_not_called()
         failure.assert_not_called()
 
@@ -807,8 +908,9 @@ class DurableDeliveryTests(SimpleTestCase):
 
     @patch("django.core.files.storage.default_storage.exists", side_effect=OSError("Storage down"))
     def test_storage_errors_propagate_to_delete_view(self, _exists):
-        with self.assertRaisesRegex(RuntimeError, "retained"):
-            DocumentDeleteView._purge_physical_file("stored.txt", "hash", 0)
+        from extractor.documents import document_teardown
+
+        self.assertFalse(document_teardown.purge_document_blob("stored.txt", file_hash="hash", shared_references=0))
 
     @override_settings(DEBUG=True)
     def test_task_payload_must_be_an_object(self):
@@ -829,6 +931,7 @@ class DurableDeliveryTests(SimpleTestCase):
         mock_doc.status = "EXTRACTING"
         mock_doc.uploaded_by_id = "owner-42"
         mock_get_document.return_value = {"status": "EXTRACTING", "cloud_task_name": "task-abc"}
+        mock_cancel.return_value = {"status": "FAILED"}
 
         with patch("extractor.utils.broadcast_status_change") as mock_broadcast:
             _abort_inflight_processing(mock_doc, "doc-uuid-999")
@@ -836,7 +939,7 @@ class DurableDeliveryTests(SimpleTestCase):
             mock_broadcast.assert_called_once_with("doc-uuid-999", "FAILED", owner_id="owner-42")
 
     @patch("extractor.tasks.cloud_tasks.enqueue")
-    @patch("extractor.surreal_db.update_document_if_status")
+    @patch("extractor.surreal_db.update_document_lifecycle_if_status")
     def test_reaper_clears_cancel_requested_flag(self, mock_update, mock_enqueue):
         from extractor.task_state import CANCEL_REQUESTED
         from extractor.tasks.tasks_maintenance import _reap_single_stale_doc
@@ -863,7 +966,7 @@ class DurableDeliveryTests(SimpleTestCase):
             )
 
     @patch("extractor.tasks.cloud_tasks.enqueue")
-    @patch("extractor.surreal_db.update_document_if_status")
+    @patch("extractor.surreal_db.update_document_lifecycle_if_status")
     def test_reaper_skips_reenqueue_when_document_changed_state(self, mock_update, mock_enqueue):
         """CAS guard: a worker that completed the doc after the scan must not
         be overwritten with PENDING or receive a duplicate processing task."""
@@ -881,7 +984,7 @@ class DurableDeliveryTests(SimpleTestCase):
         mock_enqueue.assert_not_called()
 
     @patch("extractor.tasks.cloud_tasks.enqueue")
-    @patch("extractor.surreal_db.update_document_if_status")
+    @patch("extractor.surreal_db.update_document_lifecycle_if_status")
     def test_reaper_pins_scanned_pending_operation_marker(self, mock_update, mock_enqueue):
         """A COMPLETED doc whose reembed finished after the scan cleared its
         marker; the reaper CAS must require the live marker to still match the
@@ -914,7 +1017,7 @@ class DurableDeliveryTests(SimpleTestCase):
             self.assertTrue(_reap_single_stale_doc(plain))
         self.assertEqual(mock_update.call_args[1]["allowed_pending_operations"], [""])
 
-    @patch("extractor.llm.llm_stages._init_refinement_client")
+    @patch("extractor.llm.llm_stages.init_refinement_client")
     @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
     @patch("extractor.rag.rag_embeddings.generate_surreal_embeddings")
     @patch("extractor.surreal_db.add_user_memory")
@@ -936,8 +1039,8 @@ class DurableDeliveryTests(SimpleTestCase):
         # called_args: (client, model, contents=...)
         self.assertEqual(called_args[1], MODEL_GEMINI_FLASH_LITE)
 
-    @patch("extractor.tasks.tasks_maintenance._record_memory_distill_spend")
-    @patch("extractor.llm.llm_stages._init_refinement_client")
+    @patch("extractor.tasks.tasks_maintenance.record_memory_distill_spend")
+    @patch("extractor.llm.llm_stages.init_refinement_client")
     @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
     @patch("extractor.rag.rag_embeddings.generate_surreal_embeddings")
     @patch("extractor.surreal_db.add_user_memory")
@@ -959,8 +1062,8 @@ class DurableDeliveryTests(SimpleTestCase):
         mock_embeddings.assert_not_called()
         mock_add_memory.assert_not_called()
 
-    @patch("extractor.tasks.tasks_maintenance._record_memory_distill_spend")
-    @patch("extractor.llm.llm_stages._init_refinement_client")
+    @patch("extractor.tasks.tasks_maintenance.record_memory_distill_spend")
+    @patch("extractor.llm.llm_stages.init_refinement_client")
     @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
     @patch("extractor.rag.rag_embeddings.generate_surreal_embeddings")
     @patch("extractor.surreal_db.add_user_memory")
@@ -981,8 +1084,8 @@ class DurableDeliveryTests(SimpleTestCase):
         mock_embeddings.assert_called_once()
         mock_add_memory.assert_not_called()
 
-    @patch("extractor.tasks.tasks_maintenance._record_memory_distill_spend")
-    @patch("extractor.llm.llm_stages._init_refinement_client")
+    @patch("extractor.tasks.tasks_maintenance.record_memory_distill_spend")
+    @patch("extractor.llm.llm_stages.init_refinement_client")
     @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
     @patch("extractor.rag.rag_embeddings.generate_surreal_embeddings")
     @patch("extractor.surreal_db.add_user_memory")

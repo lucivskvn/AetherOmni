@@ -1,12 +1,16 @@
 -- ============================================================
 -- KORDA — SurrealDB Seed Data (dev/test only)
 -- Apply AFTER schema.surql via the /sql endpoint (same path as
--- scripts/init_surreal.py; `surreal import` requires a leading
+-- scripts/ops/init_surreal.py; `surreal import` requires a leading
 -- OPTION IMPORT; directive this file does not carry):
 --   curl -fsS -X POST "http://localhost:8001/sql" \
 --     -H "surreal-ns: korda" -H "surreal-db: extractor" \
 --     -H "Accept: application/json" -H "Content-Type: text/plain" \
 --     -u "root:root" --data-binary @db/seed.surql
+--
+-- Layout: dev/test seed data applied manually — never part of container
+-- boot. The bootstrapped schema is ../schema.surql; db/queries.surql holds
+-- the manual reference query suite.
 --
 -- /sql answers HTTP 200 with a per-statement JSON array, so `curl -f`
 -- alone cannot detect failure: a second run hits the UNIQUE indexes

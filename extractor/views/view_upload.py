@@ -15,24 +15,29 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Document upload view with hash deduplication and retry-clone paths.
+
+Error contract: view-layer convention — validation and backend failures
+surface as ``JsonResponse``/redirect-with-messages, not raised exceptions.
+"""
+
 from __future__ import annotations
 
 import logging
 import os
 import uuid
-from datetime import timedelta
-from typing import Any
 
-from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect
 from django.utils import timezone
 from django.views import View
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
-from extractor.documents.document_record import DocumentRecord
+from extractor.document_record import DocumentRecord, DocumentWritePayload
+from extractor.documents import document_lifecycle
 from extractor.documents.file_ingest import (
     ALLOWED_UPLOAD_EXTENSIONS,
     VIDEO_FILE_EXTENSIONS,
@@ -40,7 +45,10 @@ from extractor.documents.file_ingest import (
 )
 from extractor.models import AuditAction, DocumentStatus
 from extractor.request_utils import get_client_ip
-from extractor.task_state import CANCEL_REQUESTED, IN_FLIGHT_STATUSES, PENDING_OPERATION, PROCESS_DOCUMENT_TASK
+from extractor.task_state import (
+    IN_FLIGHT_STATUSES,
+    PROCESS_DOCUMENT_TASK,
+)
 from extractor.utils import broadcast_status_change
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
@@ -48,7 +56,7 @@ logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 # Aggregate batch cap: Cloud Run rejects requests over ~32MB before Django
 # runs, so an unbounded multi-file POST surfaces as an opaque platform 413.
 MAX_UPLOAD_BATCH_SIZE = 20
-MAX_UPLOAD_FILE_BYTES = 30 * 1024 * 1024
+MAX_UPLOAD_FILE_BYTES = 30 * 2**20
 
 
 def _upload_title_from_filename(orig_name: str) -> str:
@@ -81,101 +89,17 @@ def _find_existing_doc_by_hash(file_hash: str, user_id: str | None = None) -> Do
     """Return only a same-tenant duplicate; private documents are never globally shared."""
     if not user_id:
         return None
-    return surreal_db.get_document_by_hash(file_hash, str(user_id))
-
-
-def _get_dedup_field(existing_doc: Any, field_name: str, default: Any = None) -> Any:
-    """Helper to extract field values from either an ORM model or dict."""
-    if hasattr(existing_doc, field_name):
-        return getattr(existing_doc, field_name)
-    if isinstance(existing_doc, dict):
-        return existing_doc.get(field_name, default)
-    return default
-
-
-def _clone_deduplicated_doc(request, existing_doc, orig_name: str, file_hash: str) -> dict[str, str]:
-
-    ip = get_client_ip(request)
-    new_uuid = str(uuid.uuid4())
-    file_path = _get_dedup_field(existing_doc, "file")
-
-    data = {
-        "doc_uuid": new_uuid,
-        "file": file_path,
-        "original_filename": orig_name,
-        "file_hash": file_hash,
-        "status": DocumentStatus.COMPLETED,
-        "uploaded_by_id": view_common.get_request_actor_id(request),
-        "language": _get_dedup_field(existing_doc, "language"),
-        "author": _get_dedup_field(existing_doc, "author"),
-        "title": _get_dedup_field(existing_doc, "title"),
-        "publisher": _get_dedup_field(existing_doc, "publisher"),
-        "publication_year": _get_dedup_field(existing_doc, "publication_year"),
-        "license_type": _get_dedup_field(existing_doc, "license_type"),
-        "doi": _get_dedup_field(existing_doc, "doi"),
-        "document_type": _get_dedup_field(existing_doc, "document_type"),
-        "page_count": _get_dedup_field(existing_doc, "page_count", 0),
-        "raw_markdown": _get_dedup_field(existing_doc, "raw_markdown"),
-        "refined_markdown": _get_dedup_field(existing_doc, "refined_markdown"),
-        "yaml_metadata": _get_dedup_field(existing_doc, "yaml_metadata"),
-        "qa_dataset": _get_dedup_field(existing_doc, "qa_dataset"),
-        "cost_usd": 0.0,
-        "input_tokens": 0,
-        "output_tokens": 0,
-        "semantic_signature": _get_dedup_field(existing_doc, "semantic_signature"),
-        "retry_count": 0,
-        "created_at": view_common.format_datetime(timezone.now()),
-        "updated_at": view_common.format_datetime(timezone.now()),
-        "expires_at": view_common.format_datetime(
-            timezone.now() + timedelta(days=int(getattr(settings, "DATA_RETENTION_DAYS", 30)))
-        ),
-    }
-    doc = surreal_db.create_document(data)
-
-    try:
-        source_doc_uuid = view_common.extract_clean_doc_uuid(existing_doc)
-        if source_doc_uuid:
-            surreal_db.clone_chunks(source_doc_uuid, new_uuid)
-    except Exception as clone_err:
-        # The clone is marked COMPLETED but has no searchable chunks; enqueue a
-        # re-embed so the copied markdown is re-chunked and embedded instead of
-        # leaving a silently RAG-invisible document.
-        logger.warning("[Upload] SurrealDB chunk clone failed for %s: %s", new_uuid, clone_err)
-        try:
-            from extractor.task_state import REEMBED_DOCUMENT_TASK
-            from extractor.tasks import cloud_tasks
-
-            # claim_document_for_reembedding only claims documents carrying
-            # the pending_operation="reembed" marker, which is also what
-            # fences duplicate at-least-once deliveries after completion.
-            surreal_db.update_document(new_uuid, {PENDING_OPERATION: "reembed"})
-            cloud_tasks.enqueue_document_task(REEMBED_DOCUMENT_TASK, doc, new_uuid)
-        except Exception as enqueue_err:
-            logger.warning("[Upload] Failed to enqueue chunk-repair re-embed for %s: %s", new_uuid, enqueue_err)
-
-    view_common.record_view_audit(
-        request,
-        AuditAction.UPLOAD_CACHED,
-        f"File '{orig_name}' uploaded and instantly cached via de-duplication.",
-        document=doc,
-        ip=ip,
-    )
-    # The clone belongs to the acting user, not the source document's owner.
-    broadcast_status_change(new_uuid, DocumentStatus.COMPLETED, owner_id=view_common.get_request_actor_id(request))
-    return {"status": "cached", "name": orig_name}
+    return surreal_db.get_document_by_hash(file_hash, user_id=str(user_id))
 
 
 def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
+    import extractor.tasks.cloud_tasks as cloud_tasks
     from extractor.task_state import REEMBED_DOCUMENT_TASK
-    from extractor.tasks import cloud_tasks
 
     ip = get_client_ip(request)
     # Dict-shaped docs can carry retry_count=NONE from rows predating the
-    # schema field; .get's default only covers a missing key.
-    if hasattr(existing_doc, "retry_count"):
-        retry_cnt = existing_doc.retry_count
-    else:
-        retry_cnt = existing_doc.get("retry_count") or 0
+    # schema field; the default only covers a missing key/attribute.
+    retry_cnt = view_common.doc_field(existing_doc, "retry_count") or 0
     if retry_cnt >= 3:
         return {
             "status": "error",
@@ -190,31 +114,24 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
     # them (AUD-355). Keep the marker and re-enqueue only the re-embed,
     # mirroring the documents-view retry path. The marker is also pinned in
     # the CAS so a concurrent state change cannot be clobbered (AUD-433).
-    pending_marker = _get_dedup_field(existing_doc, PENDING_OPERATION) or ""
-    pending_reembed = pending_marker == "reembed"
-    # CAS on FAILED: a concurrent retry/reaper/cancel between the dedup read and
-    # this write must not be clobbered back to PENDING. Spend fields are left
-    # untouched — zeroing them would erase already-incurred cost from budget
-    # accounting (see AUD-311). update_document_cas (not update_document_if_status)
-    # is required: the reaper whitelist drops pending_operation writes.
-    doc_ref = surreal_db.update_document_cas(
+    # CAS on FAILED only: a concurrent retry/reaper/cancel between the dedup
+    # read and this write must not be clobbered back to PENDING, and a doc
+    # that reached COMPLETED concurrently must not be bounced backwards.
+    outcome = document_lifecycle.requeue_document_for_reprocessing(
         doc_uuid,
-        {
-            "status": DocumentStatus.PENDING,
-            PENDING_OPERATION: "reembed" if pending_reembed else "",
-            "error_message": "",
-            CANCEL_REQUESTED: False,
-            "retry_count": retry_cnt + 1,
-        },
+        existing_doc,
+        retry_count=retry_cnt,
+        is_restart=False,
         allowed_statuses=[DocumentStatus.FAILED],
-        allowed_pending_operations=[pending_marker],
     )
-    if doc_ref is None:
+    if outcome is None:
         return {
             "status": "error",
             "name": orig_name,
             "error": f"File '{orig_name}' changed state while retrying; refresh and try again.",
         }
+    doc_ref = outcome.doc_ref
+    pending_reembed = outcome.reembed_only
 
     view_common.record_view_audit(
         request,
@@ -225,10 +142,10 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
     )
 
     task_name = REEMBED_DOCUMENT_TASK if pending_reembed else PROCESS_DOCUMENT_TASK
-    cloud_tasks.enqueue_document_task(task_name, doc_ref, doc_uuid)
+    cloud_tasks.enqueue_document_task(task_name, offline_doc=doc_ref, surreal_uuid=doc_uuid)
 
     # Reprocessing may change derived content; drop cached answers built on it.
-    view_common.invalidate_doc_rag_caches(doc_uuid, actor_id)
+    view_common.invalidate_doc_rag_caches(doc_uuid, actor_id, shared_corpus=bool(doc_ref.get("is_public")))
     broadcast_status_change(str(doc_uuid), DocumentStatus.PENDING, owner_id=actor_id)
     return {"status": "success", "name": f"{orig_name} (re-enqueued)"}
 
@@ -237,7 +154,7 @@ def _create_fresh_uploaded_doc(request, uploaded_file, file_hash: str) -> dict[s
 
     from django.core.files.storage import default_storage
 
-    from extractor.tasks import cloud_tasks
+    import extractor.tasks.cloud_tasks as cloud_tasks
 
     orig_name = uploaded_file.name
     ip = get_client_ip(request)
@@ -252,7 +169,7 @@ def _create_fresh_uploaded_doc(request, uploaded_file, file_hash: str) -> dict[s
     saved_path = default_storage.save(filename, uploaded_file)
 
     new_uuid = str(uuid.uuid4())
-    data = {
+    data: DocumentWritePayload = {
         "doc_uuid": new_uuid,
         "file": saved_path,
         "original_filename": orig_name,
@@ -278,7 +195,7 @@ def _create_fresh_uploaded_doc(request, uploaded_file, file_hash: str) -> dict[s
             ip=ip,
         )
 
-        cloud_tasks.enqueue_document_task(PROCESS_DOCUMENT_TASK, doc, new_uuid)
+        cloud_tasks.enqueue_document_task(PROCESS_DOCUMENT_TASK, offline_doc=doc, surreal_uuid=new_uuid)
     except Exception:
         if doc_created:
             # Remove the Surreal record too — otherwise the reaper picks up a
@@ -296,11 +213,11 @@ def _create_fresh_uploaded_doc(request, uploaded_file, file_hash: str) -> dict[s
     return {"status": "success", "name": orig_name}
 
 
-def _handle_existing_doc_match(
+def _resolve_existing_doc_match(
     request, existing_doc, orig_name: str, file_hash: str, actor_id: str
 ) -> dict[str, str] | None:
-    status = existing_doc.get("status")
-    uploaded_by_id = existing_doc.get("uploaded_by_id")
+    status = view_common.doc_field(existing_doc, "status")
+    uploaded_by_id = view_common.doc_owner_id(existing_doc)
     if status == DocumentStatus.COMPLETED:
         if uploaded_by_id == actor_id:
             logger.info(
@@ -309,7 +226,8 @@ def _handle_existing_doc_match(
             )
             return {"status": "cached", "name": orig_name}
 
-        return _clone_deduplicated_doc(request, existing_doc, orig_name, file_hash)
+        # Unreachable via the tenant-scoped hash lookup; never clone or
+        # reuse another owner's document — fall through to a fresh upload.
     elif status in IN_FLIGHT_STATUSES:
         return {
             "status": "error",
@@ -341,7 +259,7 @@ def _process_single_upload_file(request, uploaded_file, processed_hashes: set[st
 
     try:
         if existing_doc:
-            res = _handle_existing_doc_match(request, existing_doc, orig_name, file_hash, actor_id)
+            res = _resolve_existing_doc_match(request, existing_doc, orig_name, file_hash, actor_id)
             if res is not None:
                 return res
 
@@ -365,7 +283,7 @@ class UploadView(LoginRequiredMixin, View):
     Supports multi-file batch uploads.
     """
 
-    def post(self, request):
+    def post(self, request: HttpRequest) -> HttpResponse:
         uploaded_files = request.FILES.getlist("file")
         if not uploaded_files:
             messages.error(request, "No file uploaded.")
@@ -387,7 +305,9 @@ class UploadView(LoginRequiredMixin, View):
         # files, so unbounded upload POSTs could flood storage and the task queue.
         actor_id = view_common.get_request_actor_id(request)
         rl_key = f"upload:{actor_id}"
-        if not view_common.enforce_distributed_rate_limit(rl_key, rl_key, max_requests=10, window_seconds=60):
+        if not view_common.consume_distributed_rate_limit_slot(
+            surreal_key=rl_key, cache_key=rl_key, max_requests=10, window_seconds=60
+        ):
             messages.error(request, view_common.ERR_RATE_LIMIT)
             return redirect("dashboard")
 

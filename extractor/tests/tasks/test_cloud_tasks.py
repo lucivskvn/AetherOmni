@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, patch
 
 from django.test import TestCase
 
-from extractor.tasks import cloud_tasks
+import extractor.tasks.cloud_tasks as cloud_tasks
 
 
 class CloudTasksTestCase(TestCase):
@@ -16,17 +16,17 @@ class CloudTasksTestCase(TestCase):
     def test_enqueue_local_thread_fallback(self, mock_logger):
         from extractor.models import SourceDocument
 
-        # We test that in local environment (where get_gcp_project_details returns None)
-        # the task triggers execution inside a local Thread pool fallback
+        # Local environment (get_gcp_project_details returns None) triggers
+        # execution inside a local Thread pool fallback
         with self.settings(DEBUG=True), patch("extractor.tasks.cloud_tasks.get_gcp_project_details") as mock_details:
             mock_details.return_value = {"project_id": None, "region": "us-central1"}
 
-            # Let's mock the actual target task runner in extractor.tasks
+            # Mock the actual target task runner in extractor.tasks
             # to verify it gets invoked inside the fallback thread
             mock_target = MagicMock()
             document = SourceDocument.objects.create(original_filename="local-queued.txt")
             with patch(
-                "extractor.tasks.task_handlers.get_task_registry", return_value={"process_document": mock_target}
+                "extractor.tasks.task_handlers.ensure_task_registry", return_value={"process_document": mock_target}
             ):
                 cloud_tasks.enqueue("process_document", {"document_id": document.id})
 
@@ -63,7 +63,6 @@ class CloudTasksTestCase(TestCase):
         mock_client = MagicMock()
         mock_client_class.return_value = mock_client
 
-        # Mock project ID to return dummy
         with self.settings(
             DEBUG=False,
             APP_URL="https://my-app.run.app",
@@ -73,24 +72,21 @@ class CloudTasksTestCase(TestCase):
         ):
             cloud_tasks.enqueue("process_document", {"document_id": document.id})
 
-            # Check that the Cloud Tasks client was used to create a task
             mock_client.create_task.assert_called_once()
             args, kwargs = mock_client.create_task.call_args
             parent = kwargs.get("parent") or args[0]
             self.assertIn("projects/my-gcp-project/locations/asia-southeast2/queues/", parent)
 
             task = kwargs.get("task") or args[1]
-            self.assertEqual(task["http_request"]["url"], "https://my-app.run.app/internal/tasks/process_document/")
-            self.assertEqual(task["http_request"]["headers"]["Content-Type"], "application/json")
+            self.assertEqual(task.http_request.url, "https://my-app.run.app/internal/tasks/process_document/")
+            self.assertEqual(task.http_request.headers["Content-Type"], "application/json")
             self.assertEqual(
-                task["http_request"]["oidc_token"],
-                {
-                    "service_account_email": "tasks-invoker@my-gcp-project.iam.gserviceaccount.com",
-                    "audience": "https://my-app.run.app",
-                },
+                task.http_request.oidc_token.service_account_email,
+                "tasks-invoker@my-gcp-project.iam.gserviceaccount.com",
             )
+            self.assertEqual(task.http_request.oidc_token.audience, "https://my-app.run.app")
             document.refresh_from_db()
-            self.assertEqual(document.cloud_task_name, task["name"])
+            self.assertEqual(document.cloud_task_name, task.name)
 
     @patch("extractor.tasks.cloud_tasks.get_gcp_project_details")
     @patch("extractor.tasks.cloud_tasks.tasks_v2.CloudTasksClient")
@@ -108,7 +104,7 @@ class CloudTasksTestCase(TestCase):
             cloud_tasks.enqueue("reap_stale_tasks", {})
 
         task = mock_client_class.return_value.create_task.call_args.kwargs["task"]
-        payload = json.loads(task["http_request"]["body"])
+        payload = json.loads(task.http_request.body)
         self.assertNotIn("cloud_task_name", payload)
 
     @patch("extractor.tasks.cloud_tasks.get_gcp_project_details")
@@ -122,7 +118,7 @@ class CloudTasksTestCase(TestCase):
             cloud_tasks.enqueue("process_document", {"document_id": 99})
 
     @patch("extractor.tasks.cloud_tasks._persist_document_task")
-    @patch("extractor.tasks.cloud_tasks._get_tasks_client")
+    @patch("extractor.tasks.cloud_tasks.get_tasks_client")
     @patch("extractor.tasks.cloud_tasks.get_gcp_project_details")
     def test_missing_task_identity_fails_before_persistence_or_api_calls(self, mock_details, mock_client, mock_persist):
         mock_details.return_value = {"project_id": "my-gcp-project", "region": "asia-southeast1"}

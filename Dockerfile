@@ -47,7 +47,7 @@ COPY core/ /app/core/
 COPY extractor/ /app/extractor/
 COPY static/ /app/static/
 COPY manage.py schema.surql /app/
-COPY scripts/entrypoint.py scripts/init_surreal.py /app/
+COPY scripts/entrypoint.py scripts/ops/init_surreal.py /app/
 
 # Ensure application files and static_root are owned by django-user
 RUN mkdir -p /app/static_root && \

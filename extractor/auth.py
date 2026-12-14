@@ -15,22 +15,30 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Supabase authentication leaf: Django user sync and the auth backend.
+
+Owns ``SupabaseAuthBackend``, ``sync_supabase_user``/``generate_unique_username``,
+admin-claim evaluation, CAPTCHA forwarding, and session attach. Wired through
+Django's ``AUTHENTICATION_BACKENDS`` and the auth views; flat-tier residency
+per AGENTS.md.
+"""
+
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import re
-import urllib.request
 import uuid
 from typing import Any, cast
 
+import httpx
 from django.conf import settings
 from django.contrib.auth.backends import ModelBackend
 from django.contrib.auth.models import User
 from django.db import IntegrityError, transaction
 from django.http import HttpRequest
 
+from extractor import http_utils
 from extractor.request_utils import APPLICATION_JSON
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.utils import validate_url_scheme
@@ -40,6 +48,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "SupabaseAuthBackend",
     "generate_unique_username",
+    "sync_supabase_user",
 ]
 
 
@@ -105,7 +114,7 @@ def _get_or_create_django_user(user_email: str, django_username: str) -> tuple[U
     raise RuntimeError(f"Django user creation failed for {user_email}")
 
 
-def _evaluate_admin_claim(user_email: str, user_info: dict) -> bool:
+def _evaluate_admin_claim(user_email: str, user_info: dict[str, Any]) -> bool:
     admin_email = getattr(settings, "ADMIN_EMAIL", "").strip()
     # SEC-04: Only ADMIN_EMAIL server-side env var grants Django superuser.
     # app_metadata.is_admin is NOT trusted — any Supabase service-role holder
@@ -121,7 +130,7 @@ def _evaluate_admin_claim(user_email: str, user_info: dict) -> bool:
     return bool(admin_emails) and user_email.lower() in admin_emails
 
 
-def _attach_supabase_session(request: HttpRequest | None, user_info: dict) -> None:
+def _attach_supabase_session(request: HttpRequest | None, user_info: dict[str, Any]) -> None:
     supabase_user_id = user_info.get("id", "")
     if request and supabase_user_id:
         try:
@@ -132,7 +141,7 @@ def _attach_supabase_session(request: HttpRequest | None, user_info: dict) -> No
 
 def sync_supabase_user(
     request: HttpRequest | None,
-    resp_data: dict,
+    resp_data: dict[str, Any],
     username: str | None,
 ) -> User | None:
     """
@@ -198,7 +207,7 @@ class SupabaseAuthBackend(ModelBackend):
         target_email = (username or "").strip()
         is_email = "@" in target_email
 
-        def _fallback_local_auth():
+        def _fallback_local_auth() -> User | None:
             if is_email:
                 user = User.objects.filter(email=target_email).first()
                 if user:
@@ -252,7 +261,7 @@ class SupabaseAuthBackend(ModelBackend):
         captcha_token = request.POST.get("cf-turnstile-response", "") if request else ""
         if not _supabase_captcha_allows(captcha_token):
             return None
-        body: dict = {"email": target_email, "password": password}
+        body: dict[str, Any] = {"email": target_email, "password": password}
         if captcha_token:
             body["gotrue_meta_security"] = {"captcha_token": captcha_token}
 
@@ -280,7 +289,7 @@ def _mark_auth_unavailable(request: HttpRequest | None) -> None:
 
 
 def _request_supabase_token(
-    request: HttpRequest | None, supabase_url: str, supabase_key: str, body: dict
+    request: HttpRequest | None, supabase_url: str, supabase_key: str, body: dict[str, Any]
 ) -> dict[str, Any] | None:
     """POST the password grant to GoTrue; returns the token response or None."""
     url = f"{supabase_url.rstrip('/')}/auth/v1/token?grant_type=password"
@@ -288,17 +297,18 @@ def _request_supabase_token(
     headers = {
         "apikey": supabase_key,
         "Content-Type": APPLICATION_JSON,
-        "User-Agent": f"AetherOmni-AuthClient/{app_ver}",
+        "User-Agent": f"KORDA-AuthClient/{app_ver}",
     }
-    payload = json.dumps(body).encode()
     try:
         validate_url_scheme(url)
-        req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=5) as response:  # nosec B310 nosemgrep
-            return cast(dict[str, Any] | None, json.loads(response.read().decode("utf-8")))
-    except urllib.error.HTTPError as e:
-        logger.warning("[Auth] Supabase authentication rejected: HTTP %s", e.code)
-        if e.code == 429 or e.code >= 500:
+        return cast(
+            dict[str, Any] | None,
+            http_utils.request_json("POST", url, headers=headers, json_body=body, timeout=5),
+        )
+    except httpx.HTTPStatusError as e:
+        status_code = e.response.status_code
+        logger.warning("[Auth] Supabase authentication rejected: HTTP %s", status_code)
+        if status_code == 429 or status_code >= 500:
             # Rate limiting and upstream outages are transient, not bad
             # credentials — surface them as unavailable (AUD-417).
             _mark_auth_unavailable(request)

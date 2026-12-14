@@ -20,9 +20,14 @@
 Owns ``format_datetime``, route/header/knative constants,
 ``AuditEvent``/``log_audit_event``/``broadcast_status_change``, and URL
 validation. Domain symbols live in their canonical satellite modules
-(``currency``, ``file_ingest``, ``file_markup``, ``export_generators``,
-``request_utils``, ``llm_gateway``, ``rag``, ``document_chunking``,
-``task_state``) — import them from there, not through this module.
+(``currency``, ``documents.file_ingest``, ``documents.file_markup``,
+``documents.export_generators``, ``request_utils``, ``llm.llm_gateway``,
+``rag``, ``documents.document_chunking``, ``task_state``) — import them from
+there, not through this module.
+
+Error contract: helpers degrade-and-log by default (audit broadcasts, status
+notifications never break the caller's flow); URL/validation helpers raise
+``ValueError`` on contract violations.
 """
 
 from __future__ import annotations
@@ -30,10 +35,14 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from extractor.request_utils import APPLICATION_JSON
 from extractor.surreal.surreal_offline_store import is_offline
+from extractor.task_state import AuditActionValue
+
+if TYPE_CHECKING:
+    from extractor.documents.document_projection import DocumentLike
 
 logger = logging.getLogger(__name__)
 
@@ -98,12 +107,12 @@ KNATIVE_MAX_SCALE = "autoscaling.knative.dev/maxScale"
 class AuditEvent:
     """Encapsulates data for an audit log entry."""
 
-    action: str
+    action: AuditActionValue
     user: Any = None
-    document: Any = None
+    document: DocumentLike = None
     details: str = ""
     ip_address: str | None = None
-    metadata: dict | None = None
+    metadata: dict[str, Any] | None = None
     actor_id: str | None = None
 
 
@@ -121,14 +130,12 @@ def _resolve_audit_user_id(event: AuditEvent) -> str:
     return "system"
 
 
-def _resolve_audit_doc_uuid(document: Any) -> str | None:
+def _resolve_audit_doc_uuid(document: DocumentLike) -> str | None:
     if not document:
         return None
-    if hasattr(document, "uuid"):
-        return str(document.uuid)
-    if isinstance(document, dict):
-        return document.get("doc_uuid")
-    return None
+    from extractor.documents.document_projection import extract_clean_doc_uuid
+
+    return extract_clean_doc_uuid(document) or None
 
 
 def _write_sqlite_audit(event: AuditEvent, audit_log_model) -> None:
@@ -158,8 +165,10 @@ def _write_sqlite_audit(event: AuditEvent, audit_log_model) -> None:
 
 def log_audit_event(event: AuditEvent) -> None:
     """
-    Dual-write audit log to both SQLite (Django ORM) and SurrealDB.
-    Failures in either leg are logged but do not raise to avoid disrupting the main flow.
+    Write an audit event to SurrealDB, plus SQLite (Django ORM) only when
+    offline or DEBUG — the SQLite leg is offline/debug-only and SurrealDB is
+    the sole production audit authority. Failures in either leg are logged
+    but do not raise to avoid disrupting the main flow.
     """
     from django.conf import settings
 
@@ -179,7 +188,7 @@ def log_audit_event(event: AuditEvent) -> None:
         user_id = _resolve_audit_user_id(event)
         doc_uuid = _resolve_audit_doc_uuid(event.document)
 
-        surreal_db.log_audit(
+        surreal_db.insert_audit_log_row(
             action=event.action,
             user_id=user_id,
             doc_uuid=doc_uuid,
@@ -226,8 +235,7 @@ def broadcast_status_change(doc_uuid: str, status: str, owner_id: str | None = N
         return
 
     try:
-        import json
-        import urllib.request
+        from extractor import http_utils
 
         # Use Supabase Realtime HTTP broadcast REST endpoint. The channel is
         # public (anon key), so scope the topic per owner — a shared topic would
@@ -236,8 +244,18 @@ def broadcast_status_change(doc_uuid: str, status: str, owner_id: str | None = N
         owner_topic = (str(owner_id).strip() if owner_id else "") or "shared"
         broadcast_url = f"{supabase_url.rstrip('/')}/realtime/v1/api/broadcast"
         validate_url_scheme(broadcast_url)
-        payload = json.dumps(
-            {
+
+        app_ver = getattr(settings, "APP_VERSION", "unknown")
+        response = http_utils.request(
+            "POST",
+            broadcast_url,
+            headers={
+                "apikey": supabase_key,
+                "Authorization": f"Bearer {supabase_key}",
+                "Content-Type": APPLICATION_JSON,
+                "User-Agent": f"KORDA-RealtimeClient/{app_ver}",
+            },
+            json_body={
                 "messages": [
                     {
                         "topic": f"document-updates:{owner_topic}",
@@ -252,23 +270,10 @@ def broadcast_status_change(doc_uuid: str, status: str, owner_id: str | None = N
                         "payload": {"status": status},
                     }
                 ]
-            }
-        ).encode("utf-8")
-
-        app_ver = getattr(settings, "APP_VERSION", "unknown")
-        req = urllib.request.Request(
-            broadcast_url,
-            data=payload,
-            headers={
-                "apikey": supabase_key,
-                "Authorization": f"Bearer {supabase_key}",
-                "Content-Type": APPLICATION_JSON,
-                "User-Agent": f"AetherOmni-RealtimeClient/{app_ver}",
             },
-            method="POST",
+            timeout=3,
         )
-        with urllib.request.urlopen(req, timeout=3) as response:  # nosec B310 nosemgrep
-            logger.debug("[Broadcast] Status '%s' sent for doc %s: %s", status, doc_uuid, response.status)
+        logger.debug("[Broadcast] Status '%s' sent for doc %s: %s", status, doc_uuid, response.status_code)
     except Exception as exc:
         # Never crash a task because Supabase is unavailable
         logger.warning("[Broadcast] Failed to broadcast status '%s' for doc %s: %s", status, doc_uuid, exc)

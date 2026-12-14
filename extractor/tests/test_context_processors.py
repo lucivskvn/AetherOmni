@@ -28,7 +28,6 @@ class SystemSettingsContextProcessorTestCase(TestCase):
         with patch.dict(os.environ, {"RELEASE_VERSION": "v1.2.3", "COMMIT_SHA": "497a1f8"}):
             context = system_settings(self.request)
 
-            # Check context keys and values
             self.assertIn("system_settings", context)
             self.assertIsInstance(context["system_settings"], SystemSettings)
 

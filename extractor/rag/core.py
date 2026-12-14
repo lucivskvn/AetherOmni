@@ -23,17 +23,22 @@ Provides:
   - HNSW 768 cosine vector similarity search via SurrealDB
   - Dynamic reranking and context-aware citation synthesis
   - Semantic query caching and token-budget aware context assembly
+
+Error contract: raises for query-contract failures (embedding provider down,
+SurrealDB retrieval unavailable); returns ``None`` only for opportunistic
+cache hits/misses and optional enrichment paths.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
-import uuid
 from collections.abc import Iterator
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
-from extractor.documents.document_record import ChunkSearchRecord, DocumentMetadataRecord
+from extractor.document_record import ChunkSearchRecord, DocumentMetadataRecord
+from extractor.documents.document_projection import split_document_ids
 from extractor.llm.llm_gateway import (
     generate_llm_content_unified,
     generate_llm_stream_unified,
@@ -43,6 +48,9 @@ from extractor.rag import rag_chunks, rag_embeddings
 from extractor.rag.rag_record import RagAnswerRecord, RagSourceRecord
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
+
+if TYPE_CHECKING:
+    from django.db.models import Q
 
 logger = logging.getLogger(__name__)
 
@@ -84,19 +92,29 @@ def _rag_scope_key(allowed_uuids: list[str] | None) -> str:
     return digest[:16]
 
 
-def _lookup_semantic_cache(
-    user_part: str,
+def lookup_semantic_cache(
     cache_key: str,
+    *,
     query_embedding: list[float],
-    user: Any,
-    document_ids: list[str] | list[int] | None,
-    actor_id: str | None = None,
-    allowed_uuids: list[str] | None = None,
+    user_part: str,
+    allowed_uuids: list[str] | None,
 ) -> RagAnswerRecord | None:
+    """Return a semantic-cache hit for ``cache_key``, or ``None`` on any miss path.
+
+    ``allowed_uuids`` is the caller's already-resolved document scope
+    (``None`` = unrestricted staff scope, resolved upstream by
+    ``rag_request_context``/``_get_allowed_doc_uuids``). ``None`` deliberately
+    conflates cache miss, access-control denial, and backend failure — every
+    outcome falls through to a live RAG call, so callers must not distinguish
+    them. Cached answers are untrusted input: every cited source UUID is
+    re-validated against ``allowed_uuids`` before the hit is served, and a
+    hit outside the caller's document scope is treated as a miss.
+
+    Side effect: on a validated hit the answer is also written to the exact-match
+    KV tier (``kv_cache_set``, 24h TTL) so repeat queries skip the HNSW scan.
+    """
     from extractor import surreal_db
 
-    if allowed_uuids is None:
-        allowed_uuids = _get_allowed_doc_uuids(user, document_ids, actor_id=actor_id)
     try:
         sem_hits = surreal_db.search_rag_cache_hnsw(user_part, query_embedding, threshold=0.15)
         if sem_hits:
@@ -147,17 +165,27 @@ def _save_caches(
         logger.debug("[Semantic Cache] Failed to KV-cache result: %s", exc)
 
 
-def _lookup_kv_cache(
-    cache_key, user, document_ids, actor_id: str | None = None, allowed_uuids=None
+def lookup_kv_cache(
+    cache_key: str,
+    *,
+    allowed_uuids: list[str] | None,
 ) -> RagAnswerRecord | None:
+    """Return the KV-cached answer for ``cache_key``, or ``None`` on any miss path.
+
+    ``allowed_uuids`` is the caller's already-resolved document scope
+    (``None`` = unrestricted staff scope). ``None`` conflates miss,
+    access-control denial, and backend failure — all fall through to a live
+    RAG call. The cached payload is re-authorized on read: cited source UUIDs
+    must all sit inside ``allowed_uuids`` or the entry is treated as a miss,
+    so a scope change after caching cannot leak answers across document
+    boundaries.
+    """
     from extractor import surreal_db
 
     try:
         cached_result = surreal_db.kv_cache_get(cache_key)
         if cached_result:
             # Enforce access control and filter boundaries on cached KV result
-            if allowed_uuids is None:
-                allowed_uuids = _get_allowed_doc_uuids(user, document_ids, actor_id=actor_id)
             cached_sources = [s.get("uuid") for s in cached_result.get("sources", [])]
             if allowed_uuids is None or all(s in allowed_uuids for s in cached_sources):
                 logger.info("[Cache Hit] KV cache hit for key '%s' ($0.00 LLM cost)", cache_key)
@@ -167,7 +195,7 @@ def _lookup_kv_cache(
     return None
 
 
-def _ensure_chunks_loaded(allowed_uuids):
+def _ensure_chunks_loaded(allowed_uuids: list[str] | None) -> None:
     if allowed_uuids is not None:
         rag_chunks.ensure_document_chunks_loaded(allowed_uuids)
         return
@@ -227,7 +255,14 @@ def _retrieve_matching_chunks(
         return None
 
 
-def _get_query_embedding(query_cleaned: str) -> list[float]:
+def get_query_embedding(query_cleaned: str) -> list[float]:
+    """Embed the query for dense retrieval.
+
+    Raises on provider failure in production — deterministic pseudo-embeddings
+    live in a different vector space and would return meaningless neighbours;
+    the deterministic fallback applies only in offline mode where the whole
+    corpus shares that space.
+    """
 
     from extractor.llm.llm_gateway import GeminiProcessingError, execute_embed_content_with_fallback
 
@@ -250,7 +285,8 @@ def _get_query_embedding(query_cleaned: str) -> list[float]:
         raise
 
 
-def _get_selected_rag_model() -> str:
+def get_selected_rag_model() -> str:
+    """Return the configured RAG model, degrading to ``"auto"`` on settings failure."""
     from extractor.models import SystemSettings
 
     try:
@@ -261,12 +297,33 @@ def _get_selected_rag_model() -> str:
         return "auto"
 
 
-def _rag_request_context(
+class RagRequestContext(NamedTuple):
+    """Resolved RAG request scope shared by sync and streaming pipelines."""
+
+    query_cleaned: str
+    scope_part: str
+    cache_key: str
+    allowed_uuids: list[str] | None
+
+
+class GroundedContext(NamedTuple):
+    """Chunk retrieval plus assembled grounding context.
+
+    ``matching_chunks`` is ``None`` when the retrieval backend is unavailable,
+    which is the outage signal callers must distinguish from an empty result.
+    """
+
+    matching_chunks: list[ChunkSearchRecord] | None
+    context_str: str
+    sources: list[RagSourceRecord]
+
+
+def rag_request_context(
     query: str,
     document_ids: list[str] | list[int] | None,
     user: Any,
     actor_id: str | None,
-) -> tuple[str, str, str, list[str] | None]:
+) -> RagRequestContext:
     """Resolve the shared RAG scope, cache key, and allowed-document filter.
 
     The cache key must distinguish scoped from unscoped searches or a
@@ -276,34 +333,46 @@ def _rag_request_context(
 
     query_cleaned = query.strip()
     query_hash = hashlib.sha256(query_cleaned.lower().encode("utf-8")).hexdigest()
-    user_part = actor_id or (str(user.id) if (user and user.is_authenticated) else "guest")
+    if actor_id:
+        user_part = actor_id
+    elif is_offline():
+        # Offline mode has no Supabase subject; the local Django PK is the
+        # only durable owner key (mirrors get_request_actor_id).
+        user_part = str(user.id) if (user and user.is_authenticated) else "guest"
+    elif user and user.is_authenticated:
+        # Production sessions scope cache identity by the Supabase subject
+        # only; a missing actor id fails closed rather than minting a
+        # Django-PK namespace parallel to the subject keys (AUD-377).
+        user_part = ""
+    else:
+        user_part = "guest"
     allowed_uuids = _get_allowed_doc_uuids(user, document_ids, actor_id=actor_id)
     scope_part = f"{user_part}:{_rag_scope_key(allowed_uuids)}"
     cache_key = f"{surreal_db.RAG_SEARCH_CACHE_PREFIX}{scope_part}:{query_hash}"
-    return query_cleaned, scope_part, cache_key, allowed_uuids
+    return RagRequestContext(query_cleaned, scope_part, cache_key, allowed_uuids)
 
 
-def _retrieve_grounded_context(
+def retrieve_grounded_context(
     query_embedding: list[float],
     query_cleaned: str,
     allowed_uuids: list[str] | None,
     top_k: int,
-) -> tuple[list[ChunkSearchRecord] | None, str, list[RagSourceRecord]]:
+) -> GroundedContext:
     """Run chunk retrieval and context assembly shared by sync and streaming RAG.
 
-    Returns ``(matching_chunks, context_str, sources)``; ``matching_chunks`` is
-    ``None`` when the retrieval backend is unavailable.
+    ``matching_chunks`` is ``None`` when the retrieval backend is unavailable.
     """
     _ensure_chunks_loaded(allowed_uuids)
     matching_chunks = _retrieve_matching_chunks(query_embedding, query_cleaned, allowed_uuids, top_k)
     if not matching_chunks:
-        return matching_chunks, "", []
+        return GroundedContext(matching_chunks, "", [])
     context_str, sources = _get_grounded_context_and_sources(matching_chunks)
-    return matching_chunks, context_str, sources
+    return GroundedContext(matching_chunks, context_str, sources)
 
 
 def query_semantic_knowledge_rag(
     query: str,
+    *,
     document_ids: list[str] | list[int] | None = None,
     top_k: int = 5,
     user: Any = None,
@@ -320,7 +389,10 @@ def query_semantic_knowledge_rag(
     if plan.status == "cache_hit":
         return cast(RagAnswerRecord, plan.result)
     if plan.status == "embedding_failed":
-        raise plan.error  # type: ignore[misc]
+        # prepare_rag_plan populates plan.error whenever it marks
+        # embedding_failed; the fallback keeps the raise total if the
+        # status-to-field pairing ever drifts.
+        raise plan.error or RuntimeError("RAG query embedding failed.")
     if plan.status == "unavailable":
         # Surface the outage as a server error instead of a 200 "no context"
         # response that is indistinguishable from an empty corpus (AUD-349).
@@ -446,12 +518,11 @@ def _stream_query_rag_events(
     top_k: int = 5,
     user: Any = None,
     actor_id: str | None = None,
-):
+) -> Iterator[str]:
     """
     Streams grounded RAG answers as Server-Sent Events (SSE).
     Yields initial JSON metadata event with sources, followed by incremental tokens, and a final done event.
     """
-    import json
 
     from extractor.rag import pipeline
 
@@ -482,7 +553,7 @@ def _stream_query_rag_events(
 
     system_instruction, rag_prompt = _build_rag_prompt(plan.query_cleaned, plan.context_str, plan.user_memories_block)
 
-    # 2. Stream answer tokens
+    # Stream answer tokens
     accumulated_tokens = []
     try:
         for token in generate_llm_stream_unified(
@@ -504,19 +575,19 @@ def _stream_query_rag_events(
         yield f"data: {json.dumps({'error': 'Failed to generate response.'})}\n\n"
         return
 
-    # 3. Final completion event
+    # Final completion event
     yield f"data: {json.dumps({'done': True})}\n\n"
 
 
 def stream_query_rag(
     query: str,
+    *,
     document_ids: list[str] | list[int] | None = None,
     top_k: int = 5,
     user: Any = None,
     actor_id: str | None = None,
 ) -> Iterator[str]:
     """SSE wrapper that converts pre-stream failures into a client-visible error event."""
-    import json
 
     try:
         yield from _stream_query_rag_events(
@@ -533,24 +604,7 @@ def stream_query_rag(
         yield f"data: {json.dumps({'error': 'Search is temporarily unavailable. Please try again.'})}\n\n"
 
 
-def _parse_offline_document_ids(document_ids):
-
-    uuids = []
-    ids_int = []
-
-    for x in document_ids:
-        x_str = str(x).strip()
-        if x_str:
-            try:
-                uuid.UUID(x_str)
-                uuids.append(x_str)
-            except ValueError:
-                if x_str.isdigit():
-                    ids_int.append(int(x_str))
-    return uuids, ids_int
-
-
-def _offline_document_id_filter(document_ids):
+def _offline_document_id_filter(document_ids: list[str] | list[int] | None) -> Q | None:
     """Build a Q filter for explicit document_ids, or None when none resolve.
 
     Returns a Q that matches nothing when the caller supplied IDs but none
@@ -558,28 +612,25 @@ def _offline_document_id_filter(document_ids):
     """
     from django.db.models import Q
 
-    uuids, ids_int = _parse_offline_document_ids(document_ids)
-    if not uuids and not ids_int:
+    if document_ids is None:
+        return None
+    uuid_strs, int_ids, _unparsed = split_document_ids(document_ids)
+    if not uuid_strs and not int_ids:
         return Q(pk__in=[])
     q_filter = Q()
-    if uuids:
-        q_filter |= Q(uuid__in=uuids)
-    if ids_int:
-        q_filter |= Q(id__in=ids_int)
+    if uuid_strs:
+        q_filter |= Q(uuid__in=uuid_strs)
+    if int_ids:
+        q_filter |= Q(id__in=int_ids)
     return q_filter
 
 
 def _get_offline_uuids(user, document_ids) -> list[str] | None:
-    from django.db.models import Q
-
     from extractor.models import SourceDocument
+    from extractor.surreal.surreal_tenant_scope import offline_document_visibility_q
 
-    if not user or not user.is_authenticated:
-        qs = SourceDocument.objects.filter(uploaded_by__isnull=True)
-    elif not is_staff_or_admin(user):
-        qs = SourceDocument.objects.filter(Q(uploaded_by=user) | Q(uploaded_by__isnull=True))
-    else:
-        qs = SourceDocument.objects.all()
+    visibility_q = offline_document_visibility_q(user)
+    qs = SourceDocument.objects.all() if visibility_q is None else SourceDocument.objects.filter(visibility_q)
 
     if document_ids:
         qs = qs.filter(_offline_document_id_filter(document_ids))
@@ -587,22 +638,14 @@ def _get_offline_uuids(user, document_ids) -> list[str] | None:
 
 
 def _resolve_doc_id_inputs(document_ids) -> tuple[list[str], list[int]]:
-    """Partition input document IDs into valid UUID strings and integers."""
+    """Partition input document IDs into valid UUID strings and integers.
 
-    str_uuids: list[str] = []
-    int_ids: list[int] = []
-    for item in document_ids:
-        if not item:
-            continue
-        item_str = str(item).strip()
-        try:
-            str_uuids.append(str(uuid.UUID(item_str)))
-        except ValueError, TypeError, AttributeError:
-            try:
-                int_ids.append(int(item_str))
-            except ValueError, TypeError:
-                str_uuids.append(item_str)
-    return str_uuids, int_ids
+    Unparseable candidates are retained alongside the UUID strings: the RAG
+    id filter is a membership check where non-matching entries are harmless,
+    unlike ``uuid__in`` ORM lookups which reject invalid UUIDs outright.
+    """
+    uuid_strs, int_ids, unparsed = split_document_ids(document_ids)
+    return uuid_strs + unparsed, int_ids
 
 
 def _resolve_allowed_uuids_filter(document_ids) -> list[str]:
@@ -632,9 +675,21 @@ def _get_surreal_uuids(user, document_ids, actor_id: str | None = None) -> list[
         # An explicit filter that resolves to nothing must not widen the
         # search to every document the user can see.
         return []
+    if not authenticated or staff:
+        scoped_user_id = None
+    elif actor_id:
+        scoped_user_id = actor_id
+    elif is_offline():
+        # Offline mode has no Supabase subject; the local Django PK is the
+        # only durable owner key (mirrors get_request_actor_id).
+        scoped_user_id = str(user.id)
+    else:
+        # Production sessions must scope by the Supabase subject only; a
+        # missing actor id fails closed to the public corpus (AUD-377).
+        scoped_user_id = ""
     return surreal_db.list_document_uuids(
         anonymous=not authenticated,
-        user_id=None if (not authenticated or staff) else (actor_id or str(user.id)),
+        user_id=scoped_user_id,
         document_uuids=resolved_uuids,
     )
 
@@ -662,7 +717,7 @@ def _get_doc_metadata(doc_uuid: str) -> DocumentMetadataRecord:
         doc = surreal_db.get_document(doc_uuid)
         if doc:
             raw_id = doc.get("id") or doc.get("doc_uuid") or doc_uuid
-            # Always normalise to string: SurrealDB returns RecordID objects online,
+            # Always normalize to string: SurrealDB returns RecordID objects online,
             # Django returns int in offline mode. A stable string contract keeps
             # serialisation, caching, and test assertions consistent across both paths.
             doc_id = str(raw_id)
@@ -688,46 +743,3 @@ def _get_doc_metadata(doc_uuid: str) -> DocumentMetadataRecord:
         "license_type": "Unknown",
         "doi": "",
     }
-
-
-def strict_librarian_search(
-    query_text: str,
-    *,
-    owner_id: str,
-    query_embedding: list[float] | None = None,
-    limit: int = 10,
-    doc_slug: str | None = None,
-) -> dict[str, Any]:
-    """Zero-LLM Strict Librarian Mode: returns verbatim evidence + deterministic coordinates."""
-    from extractor import surreal_db
-    from extractor.documents import compiler
-    from extractor.llm import llm_stages
-
-    if query_embedding is None:
-        try:
-            query_embedding = llm_stages.generate_query_embedding(query_text)
-        except Exception as exc:
-            logger.warning(
-                "[Strict Librarian] Query embedding failed; falling back to keyword-only anchor search: %s", exc
-            )
-            query_embedding = None
-
-    anchors = surreal_db.search_anchors_hybrid(
-        query_text,
-        owner_id=owner_id,
-        query_embedding=query_embedding,
-        limit=limit,
-        doc_slug=doc_slug,
-    )
-    evidence = [
-        {
-            "anchor_id": anc.get("anchor_id"),
-            "source_id": anc.get("source_id"),
-            "doc_slug": anc.get("doc_slug"),
-            "quote": anc.get("quote", ""),
-            "coord": compiler.format_anchor_coord(anc),
-            "rrf_score": anc.get("rrf_score", 0.0),
-        }
-        for anc in anchors
-    ]
-    return {"mode": "strict_librarian", "query": query_text, "evidence": evidence}

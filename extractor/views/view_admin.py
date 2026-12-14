@@ -25,12 +25,12 @@ from urllib.parse import urlparse
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
-from django.http import HttpRequest
+from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect
 from django.views import View
 
 import extractor.views.view_common as view_common
-from core.settings import is_shared_service_wildcard
+from core.url_security import is_shared_service_wildcard
 from extractor import surreal_db
 from extractor.models import AuditAction
 from extractor.request_utils import KEY_CSRF_TRUSTED_ORIGINS, is_superuser_only
@@ -45,7 +45,7 @@ class SaveSettingsView(LoginRequiredMixin, UserPassesTestMixin, View):
     Saves the configurable Monthly Budget, Source Library URI, LLM Model, and Custom Public Domains dynamically in SystemSettings.
     """
 
-    def test_func(self):
+    def test_func(self) -> bool:
         return is_superuser_only(self.request.user)
 
     @staticmethod
@@ -93,7 +93,7 @@ class SaveSettingsView(LoginRequiredMixin, UserPassesTestMixin, View):
                 bad.append(origin)
         return bad
 
-    def post(self, request: HttpRequest):
+    def post(self, request: HttpRequest) -> HttpResponse:
         monthly_budget_usd = request.POST.get("monthly_budget_usd", "10.00").strip()
         selected_model = request.POST.get("selected_model", "auto").strip()
         currency = request.POST.get("currency", "auto").strip()

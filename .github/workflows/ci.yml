@@ -201,13 +201,13 @@ jobs:
         run: ruff check .
 
       - name: Code Quality & Cognitive Complexity Gate
-        run: python scripts/check_code_quality.py
+        run: python scripts/checks/check_code_quality.py
 
       - name: Reliability Contract Gate
-        run: python scripts/check_reliability_contracts.py
+        run: python scripts/checks/check_reliability_contracts.py
 
       - name: Security Boundary Gate
-        run: python scripts/check_security_boundaries.py
+        run: python scripts/checks/check_security_boundaries.py
 
       - name: Bandit Python Security Audit
         run: python -m bandit -c bandit.yaml -r extractor/ core/ scripts/ -ll
@@ -223,7 +223,7 @@ jobs:
           DATABASE_URL: "sqlite:///:memory:"
 
       - name: JavaScript Lint (eslint)
-        run: ./node_modules/.bin/eslint --no-warn-ignored --max-warnings 0 "static/js/**/*.js"
+        run: ./node_modules/.bin/eslint --no-warn-ignored --max-warnings 0 "static/js/**/*.js" "tests/js/**/*.js"
 
       - name: YAML Lint (yamllint)
         run: |
@@ -254,7 +254,7 @@ jobs:
       - name: Python Tests → coverage.xml
         run: |
           export DJANGO_SECRET_KEY="ci-test-key-50-chars-long-for-local-testing-7Tn4Qp9Wm2Kx8Vz5Hr6Ls3Bc1Df"
-          python scripts/verify_templates_and_assets.py
+          python scripts/checks/verify_templates_and_assets.py
           python manage.py collectstatic --noinput
           rm -f .coverage .coverage.* coverage.xml semgrep.sarif semgrep.log semgrep.exit
 
@@ -324,7 +324,7 @@ jobs:
 
       - name: Filter source-suppressed Semgrep SARIF results
         if: always() && hashFiles('semgrep.sarif') != ''
-        run: python scripts/filter_sarif_suppressions.py semgrep.sarif semgrep.sarif
+        run: python scripts/checks/filter_sarif_suppressions.py semgrep.sarif semgrep.sarif
 
       - name: Publish Semgrep SARIF to GitHub code scanning
         if: |

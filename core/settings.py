@@ -18,13 +18,18 @@
 import logging
 import logging.config
 import os
+import secrets
 import sys
 import tempfile
 import urllib.parse
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
 
 from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
+
+from core.url_security import is_shared_service_wildcard
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -34,12 +39,15 @@ load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 # Configure private per-process cache directories. Cloud Run exposes /tmp, but
 # fixed paths there are shared by concurrent processes and are not safe defaults.
+# mkdtemp must stay lazy: setdefault evaluates its argument eagerly, which would
+# orphan a fresh directory on every process start when the variable is preset.
 for cache_variable, cache_prefix in (
-    ("HF_HOME", "aetheromni-hf-"),
-    ("XDG_CACHE_HOME", "aetheromni-xdg-"),
-    ("MPLCONFIGDIR", "aetheromni-mpl-"),
+    ("HF_HOME", "korda-hf-"),
+    ("XDG_CACHE_HOME", "korda-xdg-"),
+    ("MPLCONFIGDIR", "korda-mpl-"),
 ):
-    os.environ.setdefault(cache_variable, tempfile.mkdtemp(prefix=cache_prefix))
+    if cache_variable not in os.environ:
+        os.environ[cache_variable] = tempfile.mkdtemp(prefix=cache_prefix)
 
 TESTING = "test" in sys.argv
 SURREALDB_OFFLINE = TESTING or os.getenv("SURREALDB_OFFLINE", "False").lower() in ("true", "1", "t")
@@ -135,7 +143,6 @@ if not _raw_secret:
         raise ImproperlyConfigured(
             "DJANGO_SECRET_KEY environment variable is not set. Production deployments require an explicit secret key."
         )
-    import secrets
 
     _raw_secret = secrets.token_urlsafe(50)
 
@@ -157,42 +164,6 @@ for host in django_allowed_hosts.split(","):
             host_clean = host_clean[1:]  # *.run.app -> .run.app
         ALLOWED_HOSTS.append(host_clean)
 
-# Registerable shared-service suffixes: a wildcard over these extends trust
-# to every tenant of the platform — any Cloudflare Zero Trust team can claim
-# <team>.cloudflareaccess.com and every GCP customer shares *.run.app — so
-# they must never appear in host or CSRF origin allowlists. Exact
-# deployment-owned hosts (e.g. team.cloudflareaccess.com) remain allowed.
-_SHARED_WILDCARD_SUFFIXES = ("cloudflareaccess.com", "run.app")
-
-
-def _normalized_wildcard_host(value: str) -> tuple[bool, str]:
-    """Return (is_wildcard, bare_host) for host-or-origin strings."""
-    normalized = value.strip().lower().rstrip(".")
-    if "://" in normalized:
-        normalized = urllib.parse.urlparse(normalized).hostname or ""
-    is_wildcard = normalized.startswith(("*.", "."))
-    return is_wildcard, normalized.removeprefix("*.").removeprefix(".")
-
-
-def _is_wildcard_over_suffix(value: str, suffixes: tuple[str, ...]) -> bool:
-    is_wildcard, bare = _normalized_wildcard_host(value)
-    return is_wildcard and any(bare == suffix or bare.endswith("." + suffix) for suffix in suffixes)
-
-
-def is_cloudflare_access_wildcard(value: str) -> bool:
-    """True for the registerable Cloudflare Access wildcard, not exact team hosts."""
-    return _is_wildcard_over_suffix(value, ("cloudflareaccess.com",))
-
-
-def is_shared_service_wildcard(value: str) -> bool:
-    """True for wildcards over registerable shared-service suffixes.
-
-    Covers every suffix in ``_SHARED_WILDCARD_SUFFIXES`` at any subdomain
-    depth; non-wildcard hosts and exact deployment-owned origins are unaffected.
-    """
-    return _is_wildcard_over_suffix(value, _SHARED_WILDCARD_SUFFIXES)
-
-
 custom_domain = os.getenv("CUSTOM_DOMAIN")
 if custom_domain:
     if is_shared_service_wildcard(custom_domain):
@@ -202,8 +173,6 @@ if custom_domain:
 
 app_url = os.getenv("APP_URL")
 if app_url:
-    from urllib.parse import urlparse
-
     # .hostname strips port and any userinfo — netloc would leak
     # "user:pass@host:port" verbatim into ALLOWED_HOSTS (AUD-430).
     parsed = urlparse(app_url)
@@ -251,22 +220,23 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     "core.middleware.ContentSecurityPolicyMiddleware",
     "django.middleware.security.SecurityMiddleware",
+    # Must precede CommonMiddleware (APPEND_SLASH calls get_host) and
+    # KordaCsrfViewMiddleware: it stashes per-request CSRF trusted-origin
+    # extras and installs the DB-derived ALLOWED_HOSTS fallback
+    # (core/middleware.py).
+    "core.middleware.DynamicCsrfTrustedOriginsMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     # GZIP Compression Middleware (Compresses outputs by up to 80% dynamically)
     "django.middleware.gzip.GZipMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
-    # Must precede CsrfViewMiddleware: it rebuilds CSRF_TRUSTED_ORIGINS and
-    # ALLOWED_HOSTS from SystemSettings on each request and patches the CSRF
-    # middleware's origin check at import time (core/middleware.py).
-    "core.middleware.DynamicCsrfTrustedOriginsMiddleware",
-    "django.middleware.csrf.CsrfViewMiddleware",
+    "core.middleware.KordaCsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "core.middleware.SupabaseSubjectSessionMiddleware",
     "core.middleware.ForcePasswordChangeMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
-]
+]  # NOSONAR python:S4502 -- KordaCsrfViewMiddleware subclasses django.middleware.csrf.CsrfViewMiddleware; the stock dotted path cannot coexist with per-request origin hydration
 
 ROOT_URLCONF = "core.urls"
 
@@ -297,7 +267,9 @@ ASGI_APPLICATION = "core.asgi.application"
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 
 
-def _database_config_for_runtime(database_url: str, *, is_cloud_run: bool, offline: bool, base_dir: Path) -> dict:
+def _database_config_for_runtime(
+    database_url: str, *, is_cloud_run: bool, offline: bool, base_dir: Path
+) -> dict[str, Any]:
     if is_cloud_run and offline:
         raise ImproperlyConfigured("SURREALDB_OFFLINE cannot be enabled for production Cloud Run deployments.")
 
@@ -392,7 +364,7 @@ if GS_BUCKET_NAME:
     GS_EXPIRATION = 900  # 15-minute signed URLs
     MEDIA_URL = "/media/"
     MEDIA_ROOT = os.path.join(BASE_DIR, "media")
-    logger.info(f"[Storage] Using Google Cloud Storage private bucket: {GS_BUCKET_NAME}")
+    logger.info("[Storage] Using Google Cloud Storage private bucket: %s", GS_BUCKET_NAME)
 else:
     MEDIA_URL = "/media/"
     MEDIA_ROOT = os.path.join(BASE_DIR, "media")
@@ -619,8 +591,6 @@ if not DEBUG:
             CSRF_TRUSTED_ORIGINS.append(origin_https)
 
     if app_url:
-        from urllib.parse import urlparse
-
         u = urlparse(app_url)
         # startswith("http") also matches junk like "httpxyz"; require a real
         # scheme+authority or a malformed "://" string lands in trusted origins.
@@ -757,7 +727,7 @@ if SENTRY_DSN:
             _sentry_privacy_options(send_pii, supports_data_collection="data_collection" in SENTRY_DEFAULT_OPTIONS)
         )
 
-        sentry_sdk.init(**sentry_kwargs)  # type: ignore[arg-type]
+        sentry_sdk.init(**sentry_kwargs)  # type: ignore[arg-type]  # sentry_kwargs is assembled dynamically from settings; the SDK's TypedDict signature cannot express the optional-key union
         logger.info("[Observability] Sentry release tracking active (release=%s).", release_ver)
     except ImportError:
         logger.debug("[Observability] sentry-sdk not installed; skipping Sentry initialization.")

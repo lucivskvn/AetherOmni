@@ -26,6 +26,7 @@ import httpx
 from django.test import SimpleTestCase, override_settings
 
 from extractor import surreal_db as sdb
+from extractor.surreal import surreal_exam
 
 ROOT = Path(__file__).resolve().parents[3]
 SCHEMA_PATH = ROOT / "schema.surql"
@@ -151,9 +152,9 @@ class SurrealLiveContractTests(SimpleTestCase):
 
     def test_rate_limit_atomic_denies_after_quota(self) -> None:
         key = f"rl-{uuid.uuid4().hex}"
-        self.assertTrue(sdb.check_rate_limit_atomic(key, max_requests=2, window_seconds=60))
-        self.assertTrue(sdb.check_rate_limit_atomic(key, max_requests=2, window_seconds=60))
-        self.assertFalse(sdb.check_rate_limit_atomic(key, max_requests=2, window_seconds=60))
+        self.assertTrue(sdb.consume_rate_limit_slot_atomic(key, max_requests=2, window_seconds=60))
+        self.assertTrue(sdb.consume_rate_limit_slot_atomic(key, max_requests=2, window_seconds=60))
+        self.assertFalse(sdb.consume_rate_limit_slot_atomic(key, max_requests=2, window_seconds=60))
 
     def test_upsert_source_rejects_cross_owner_write(self) -> None:
         source_id = f"src-{uuid.uuid4().hex[:8]}"
@@ -184,8 +185,8 @@ class SurrealLiveContractTests(SimpleTestCase):
     def test_tombstone_source_owner_fencing(self) -> None:
         source_id = f"src-{uuid.uuid4().hex[:8]}"
         self._create_source(source_id, self.owner_a)
-        self.assertFalse(sdb.tombstone_source(source_id, self.owner_b))
-        self.assertTrue(sdb.tombstone_source(source_id, self.owner_a))
+        self.assertFalse(sdb.tombstone_source(self.owner_b, source_id))
+        self.assertTrue(sdb.tombstone_source(self.owner_a, source_id))
         rows = sdb.first_result(
             sdb.run("SELECT gcs_status, gcs_uri FROM source WHERE source_id = $sid;", {"sid": source_id})
         )
@@ -268,21 +269,25 @@ class SurrealLiveContractTests(SimpleTestCase):
         self.assertEqual(retry["version"], 2)
         self.assertEqual(
             sdb.create_anchors_with_provenance(
-                source_id=f"{self.owner_a}:b",
-                doc_slug=slug,
-                owner_id=self.owner_a,
-                version=2,
-                anchors=[{"quote": "stale slug version"}],
+                sdb.AnchorBatchWrite(
+                    source_id=f"{self.owner_a}:b",
+                    doc_slug=slug,
+                    owner_id=self.owner_a,
+                    version=2,
+                    anchors=[{"quote": "stale slug version"}],
+                )
             ),
             0,
         )
         self.assertEqual(
             sdb.create_anchors_with_provenance(
-                source_id=f"{self.owner_a}:a",
-                doc_slug=slug,
-                owner_id=self.owner_a,
-                version=3,
-                anchors=[{"quote": "current slug version"}],
+                sdb.AnchorBatchWrite(
+                    source_id=f"{self.owner_a}:a",
+                    doc_slug=slug,
+                    owner_id=self.owner_a,
+                    version=3,
+                    anchors=[{"quote": "current slug version"}],
+                )
             ),
             1,
         )
@@ -345,11 +350,13 @@ class SurrealLiveContractTests(SimpleTestCase):
 
         def write_batch(_index: int) -> int:
             return sdb.create_anchors_with_provenance(
-                source_id=source_id,
-                doc_slug=doc_slug,
-                owner_id=self.owner_a,
-                version=1,
-                anchors=anchors,
+                sdb.AnchorBatchWrite(
+                    source_id=source_id,
+                    doc_slug=doc_slug,
+                    owner_id=self.owner_a,
+                    version=1,
+                    anchors=anchors,
+                )
             )
 
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -377,11 +384,13 @@ class SurrealLiveContractTests(SimpleTestCase):
         sdb.upsert_source(sdb.SourceUpsert(**base, sha256="sha-v1", version=1))
         self.assertEqual(
             sdb.create_anchors_with_provenance(
-                source_id=source_id,
-                doc_slug=doc_slug,
-                owner_id=self.owner_a,
-                version=1,
-                anchors=[{"anchor_id": "initial", "quote": "initial quote"}],
+                sdb.AnchorBatchWrite(
+                    source_id=source_id,
+                    doc_slug=doc_slug,
+                    owner_id=self.owner_a,
+                    version=1,
+                    anchors=[{"anchor_id": "initial", "quote": "initial quote"}],
+                )
             ),
             1,
         )
@@ -390,11 +399,13 @@ class SurrealLiveContractTests(SimpleTestCase):
         def write_batch(item: tuple[int, int]) -> int:
             version, index = item
             return sdb.create_anchors_with_provenance(
-                source_id=source_id,
-                doc_slug=doc_slug,
-                owner_id=self.owner_a,
-                version=version,
-                anchors=[{"anchor_id": f"mixed-{version}-{index}", "quote": f"quote {version}-{index}"}],
+                sdb.AnchorBatchWrite(
+                    source_id=source_id,
+                    doc_slug=doc_slug,
+                    owner_id=self.owner_a,
+                    version=version,
+                    anchors=[{"anchor_id": f"mixed-{version}-{index}", "quote": f"quote {version}-{index}"}],
+                )
             )
 
         tasks = [(1, 0), (2, 0), (1, 1), (2, 1), (2, 2), (1, 2)]
@@ -430,11 +441,13 @@ class SurrealLiveContractTests(SimpleTestCase):
         )
         self.assertEqual(
             sdb.create_anchors_with_provenance(
-                source_id=source_id,
-                doc_slug=doc_slug,
-                owner_id=self.owner_a,
-                version=1,
-                anchors=[{"quote": "old quote"}],
+                sdb.AnchorBatchWrite(
+                    source_id=source_id,
+                    doc_slug=doc_slug,
+                    owner_id=self.owner_a,
+                    version=1,
+                    anchors=[{"quote": "old quote"}],
+                )
             ),
             1,
         )
@@ -449,11 +462,13 @@ class SurrealLiveContractTests(SimpleTestCase):
         )
         self.assertEqual(
             sdb.create_anchors_with_provenance(
-                source_id=source_id,
-                doc_slug=doc_slug,
-                owner_id=self.owner_a,
-                version=1,
-                anchors=[{"quote": "old quote"}],
+                sdb.AnchorBatchWrite(
+                    source_id=source_id,
+                    doc_slug=doc_slug,
+                    owner_id=self.owner_a,
+                    version=1,
+                    anchors=[{"quote": "old quote"}],
+                )
             ),
             1,
         )
@@ -482,21 +497,25 @@ class SurrealLiveContractTests(SimpleTestCase):
         self.assertEqual(updated_source_rows, initial_source_rows)
         self.assertEqual(
             sdb.create_anchors_with_provenance(
-                source_id=source_id,
-                doc_slug=doc_slug,
-                owner_id=self.owner_a,
-                version=2,
-                anchors=[{"quote": "new quote"}],
+                sdb.AnchorBatchWrite(
+                    source_id=source_id,
+                    doc_slug=doc_slug,
+                    owner_id=self.owner_a,
+                    version=2,
+                    anchors=[{"quote": "new quote"}],
+                )
             ),
             1,
         )
         self.assertEqual(
             sdb.create_anchors_with_provenance(
-                source_id=source_id,
-                doc_slug=doc_slug,
-                owner_id=self.owner_a,
-                version=1,
-                anchors=[{"quote": "stale retry"}],
+                sdb.AnchorBatchWrite(
+                    source_id=source_id,
+                    doc_slug=doc_slug,
+                    owner_id=self.owner_a,
+                    version=1,
+                    anchors=[{"quote": "stale retry"}],
+                )
             ),
             0,
         )
@@ -715,8 +734,8 @@ class SurrealLiveContractTests(SimpleTestCase):
         anchor_id = f"anc-{uuid.uuid4().hex[:8]}"
         self._create_source(source_id, self.owner_a)
         self._create_anchor(anchor_id, source_id, self.owner_a)
-        self.assertEqual(sdb.get_anchors_by_ids([anchor_id], self.owner_b), {})
-        result = sdb.get_anchors_by_ids([anchor_id], self.owner_a)
+        self.assertEqual(surreal_exam.get_anchors_by_ids(self.owner_b, [anchor_id]), {})
+        result = surreal_exam.get_anchors_by_ids(self.owner_a, [anchor_id])
         self.assertIn(anchor_id, result)
         self.assertEqual(result[anchor_id]["gcs_status"], "active")
 

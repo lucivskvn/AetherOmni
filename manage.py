@@ -20,23 +20,13 @@
 
 import os
 import sys
-import tempfile
 
 from dotenv import load_dotenv
 
 load_dotenv()
 
-# Use private per-process cache directories when a deployment has not supplied
-# an explicit cache location. Fixed paths below /tmp are shared and unsafe.
-for cache_variable, cache_prefix in (
-    ("HF_HOME", "aetheromni-hf-"),
-    ("XDG_CACHE_HOME", "aetheromni-xdg-"),
-    ("MPLCONFIGDIR", "aetheromni-mpl-"),
-):
-    os.environ.setdefault(cache_variable, tempfile.mkdtemp(prefix=cache_prefix))
 
-
-def main():
+def main() -> None:
     """Run administrative tasks."""
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "core.settings")
     try:

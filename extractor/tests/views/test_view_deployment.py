@@ -21,15 +21,14 @@ class DeploymentControllerViewTestCase(TestCase):
         # Class-wide mocks for deployment helpers
         self.patchers = [
             patch("extractor.views.DeploymentControllerView.test_func", return_value=True),
-            patch("extractor.deployment.get_gcp_project_details"),
-            patch("extractor.deployment.get_service_config"),
-            patch("extractor.deployment.get_service_logs"),
-            patch("extractor.deployment.run_qa_checks"),
-            patch("extractor.deployment.update_service_scale"),
+            patch("extractor.gcp.deployment.get_gcp_project_details"),
+            patch("extractor.gcp.deployment.get_service_config"),
+            patch("extractor.gcp.deployment.get_service_logs"),
+            patch("extractor.gcp.controller_checks.render_qa_report"),
+            patch("extractor.gcp.deployment.update_service_scale"),
         ]
         self.mocks = [p.start() for p in self.patchers]
 
-        # Set default values for mocks
         self.mocks[1].return_value = {"project_id": "test-project-123", "region": "us-central1"}
         self.mocks[2].return_value = {
             "spec": {
@@ -72,6 +71,34 @@ class DeploymentControllerViewTestCase(TestCase):
         finally:
             self.patchers[0].start()
 
+    def test_staff_get_renders_console_without_logs(self):
+        # Staff pass the is_staff_or_admin gate but container logs can carry
+        # document content — the panels stay empty and no log fetch runs.
+        self.client.force_login(self.staff)
+        self.mocks[3].return_value = [{"timestamp": "2026-06-20", "message": "secret", "severity": "INFO"}]
+        self.patchers[0].stop()
+        try:
+            response = self.client.get(reverse("deployment_controller"))
+        finally:
+            self.patchers[0].start()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.context["can_view_logs"])
+        self.assertEqual(response.context["worker_logs"], [])
+        self.assertEqual(response.context["web_logs"], [])
+        self.mocks[3].assert_not_called()
+
+    def test_staff_post_scaling_forbidden(self):
+        self.client.force_login(self.staff)
+        self.patchers[0].stop()
+        try:
+            response = self.client.post(reverse("deployment_controller"), {"mode": "hibernate"})
+        finally:
+            self.patchers[0].start()
+
+        self.assertEqual(response.status_code, 403)
+        self.mocks[5].assert_not_called()
+
     def test_get_dashboard_gcp_active(self):
         # Configure mocks specifically for this test
         self.mocks[2].side_effect = lambda service: {
@@ -111,8 +138,8 @@ class DeploymentControllerViewTestCase(TestCase):
         self.assertEqual(response.context["web_min"], 1)
         self.assertEqual(response.context["web_max"], 5)
         self.assertEqual(response.context["current_mode"], "on-demand")
-        self.assertTrue(any("Could not load worker config from GCP" in message for message in log_capture.output))
-        self.assertTrue(any("Could not load web config from GCP" in message for message in log_capture.output))
+        self.assertTrue(any("Could not load korda-worker config from GCP" in message for message in log_capture.output))
+        self.assertTrue(any("Could not load korda-web config from GCP" in message for message in log_capture.output))
 
     def test_post_hibernate(self):
         response = self.client.post(reverse("deployment_controller"), {"mode": "hibernate"})
@@ -133,3 +160,17 @@ class DeploymentControllerViewTestCase(TestCase):
         response = self.client.post(reverse("deployment_controller"), {"mode": "invalid-mode"})
         self.assertRedirects(response, reverse("deployment_controller"))
         self.mocks[5].assert_not_called()
+
+    def test_post_scaling_permission_denied_shows_actionable_error(self):
+        import httpx
+        from django.contrib.messages import get_messages
+
+        req = httpx.Request("PUT", "https://korda-worker-123.us-central1.run.app")
+        resp = httpx.Response(403, request=req)
+        self.mocks[5].side_effect = httpx.HTTPStatusError("Forbidden", request=req, response=resp)
+
+        response = self.client.post(reverse("deployment_controller"), {"mode": "hibernate"})
+        self.assertRedirects(response, reverse("deployment_controller"))
+        texts = [str(m) for m in get_messages(response.wsgi_request)]
+        self.assertTrue(any("cannot modify Cloud Run scaling" in t for t in texts))
+        self.assertFalse(any("try again later" in t for t in texts))

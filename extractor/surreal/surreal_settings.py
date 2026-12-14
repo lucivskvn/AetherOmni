@@ -27,8 +27,7 @@ import logging
 from collections.abc import Mapping
 from typing import Any, cast
 
-from extractor.documents.document_record import SystemSettingsRecord
-from extractor.request_utils import KEY_CSRF_TRUSTED_ORIGINS
+from extractor.document_record import SystemSettingsRecord
 from extractor.surreal.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
@@ -42,15 +41,15 @@ class SurrealSettings:
     local row. Writes are rejected: settings persist via SaveSettingsView.
     """
 
-    def __init__(self, raw_data: Mapping[str, Any]) -> None:
+    def __init__(self, raw_data: SystemSettingsRecord) -> None:
         from decimal import Decimal
 
         self.id = 1
         self.pk = 1
-        self.monthly_budget_usd = Decimal(str(raw_data.get("monthly_budget_usd", 10.0)))
-        self.selected_model = raw_data.get("selected_model", "auto")
-        self.currency = raw_data.get("currency", "auto")
-        self.csrf_trusted_origins = raw_data.get(KEY_CSRF_TRUSTED_ORIGINS, "")
+        self.monthly_budget_usd: Decimal = Decimal(str(raw_data.get("monthly_budget_usd", 10.0)))
+        self.selected_model: str = raw_data.get("selected_model", "auto")
+        self.currency: str = raw_data.get("currency", "auto")
+        self.csrf_trusted_origins: str = raw_data.get("csrf_trusted_origins", "")
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         raise RuntimeError("SurrealSettings is a read-only proxy; persist settings via SaveSettingsView.")
@@ -69,7 +68,7 @@ _SYSTEM_SETTINGS_CACHE_KEY = "surreal:system_settings"
 _SYSTEM_SETTINGS_CACHE_TTL = 30
 
 
-def get_system_settings() -> SystemSettingsRecord:
+def get_or_create_system_settings_record() -> SystemSettingsRecord:
     """Get the global system settings record. Creates default if missing."""
 
     from extractor import surreal_db
@@ -120,7 +119,13 @@ ALLOWED_SETTINGS_KEYS = frozenset(
 
 
 def save_system_settings(data: Mapping[str, Any]) -> SystemSettingsRecord:
-    """Upsert system settings record in SurrealDB."""
+    """Upsert system settings record in SurrealDB.
+
+    Returns the persisted settings row on both backends. If the SurrealDB
+    ``UPSERT ... MERGE`` response carries no row (backend dropped the
+    statement output), the record is re-read so callers never receive an
+    empty dict masquerading as a ``SystemSettingsRecord``.
+    """
 
     from extractor import surreal_db
 
@@ -142,4 +147,7 @@ def save_system_settings(data: Mapping[str, Any]) -> SystemSettingsRecord:
     from django.core.cache import cache
 
     cache.delete(_SYSTEM_SETTINGS_CACHE_KEY)
-    return cast(SystemSettingsRecord, rows[0]) if rows else {}
+    if rows:
+        return cast(SystemSettingsRecord, rows[0])
+    logger.warning("[Settings] UPSERT returned no row; re-reading system_settings:1.")
+    return get_or_create_system_settings_record()

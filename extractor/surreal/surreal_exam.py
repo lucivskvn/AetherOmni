@@ -15,14 +15,16 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Exam session store: SurrealDB-backed quiz/exam record persistence."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from typing import Any, TypedDict, cast
+from datetime import UTC, datetime, timedelta
+from typing import Any, Final, TypedDict, cast
 
-from extractor.documents.document_record import AnchorRecord, AttemptRecord, ExamItemRecord
+from extractor.document_record import AnchorRecord, AttemptRecord, ExamItemRecord
+from extractor.provenance_state import GCS_STATUS_ACTIVE
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline
 
@@ -33,7 +35,7 @@ FIELD_FSRS_DIFFICULTY = "fsrs_difficulty"
 # Canonical quiz difficulty vocabulary — shared by generation (quiz_studio)
 # and persistence/query filtering in this module.
 SUPPORTED_DIFFICULTIES = ("Easy", "Medium", "Hard")
-FIELD_DISTRACTOR_RATIONALES = "distractor_rationales"
+FIELD_DISTRACTOR_RATIONALES: Final = "distractor_rationales"
 
 
 class GeneratedExamItemRaw(TypedDict, total=False):
@@ -168,8 +170,7 @@ def list_exam_items(
             due_rows = [
                 it
                 for it in all_rows
-                if it.get("fsrs_due_at") is None
-                or (isinstance(it.get("fsrs_due_at"), datetime) and it["fsrs_due_at"] <= now_dt)
+                if (due_at := it.get("fsrs_due_at")) is None or (isinstance(due_at, datetime) and due_at <= now_dt)
             ]
             if due_rows:
                 return due_rows[:k_limit]
@@ -225,7 +226,7 @@ def get_exam_items_with_anchor_map(
     """
     items = get_exam_items_by_ids(owner_id, item_ids)
     anchor_ids = list({aid for item in items for aid in (item.get("anchor_ids") or []) if aid})
-    return items, get_anchors_by_ids(anchor_ids, owner_id)
+    return items, get_anchors_by_ids(owner_id, anchor_ids)
 
 
 def _apply_offline_fsrs(
@@ -237,7 +238,6 @@ def _apply_offline_fsrs(
     base_difficulty: float | None = None,
     increment_reps: bool = True,
 ) -> None:
-    from datetime import timedelta
 
     stability = float(
         base_stability if base_stability is not None else (cast(float, item.get("fsrs_stability")) or 1.0)
@@ -441,7 +441,7 @@ def attempt_session_exists(*, session_id: str, item_id: str, owner_id: str) -> b
     return bool(surreal_db.last_non_null_result(res))
 
 
-def _offline_get_anchors_by_ids(anchor_ids: list[str], owner_id: str) -> dict[str, AnchorRecord]:
+def _offline_get_anchors_by_ids(owner_id: str, anchor_ids: list[str]) -> dict[str, AnchorRecord]:
 
     anchors_map: dict[str, AnchorRecord] = {}
     for aid in anchor_ids:
@@ -452,7 +452,7 @@ def _offline_get_anchors_by_ids(anchor_ids: list[str], owner_id: str) -> dict[st
         src = surreal_offline_store.offline_korda_sources.get(str(anc.get("source_id") or ""))
         if src:
             enriched.setdefault("gcs_uri", src.get("gcs_uri", ""))
-            enriched.setdefault("gcs_status", src.get("gcs_status", "active"))
+            enriched.setdefault("gcs_status", src.get("gcs_status", GCS_STATUS_ACTIVE))
             enriched.setdefault("sha256", src.get("sha256", ""))
             enriched.setdefault("gcs_generation", src.get("gcs_generation"))
             enriched.setdefault("source_title", src.get("title", ""))
@@ -460,14 +460,14 @@ def _offline_get_anchors_by_ids(anchor_ids: list[str], owner_id: str) -> dict[st
     return anchors_map
 
 
-def get_anchors_by_ids(anchor_ids: list[str], owner_id: str) -> dict[str, AnchorRecord]:
+def get_anchors_by_ids(owner_id: str, anchor_ids: list[str]) -> dict[str, AnchorRecord]:
     """Fetch anchor evidence records enriched with parent source GCS/Tombstone metadata."""
     from extractor import surreal_db
 
     if not anchor_ids:
         return {}
     if is_offline():
-        return _offline_get_anchors_by_ids(anchor_ids, owner_id)
+        return _offline_get_anchors_by_ids(owner_id, anchor_ids)
     sql = "SELECT * FROM anchor WHERE owner_id = $owner_id AND anchor_id INSIDE $anchor_ids;"
     rows = surreal_db.first_result(surreal_db.run(sql, {"owner_id": str(owner_id), "anchor_ids": list(anchor_ids)}))
     anchors_map: dict[str, AnchorRecord] = {
@@ -486,7 +486,7 @@ def get_anchors_by_ids(anchor_ids: list[str], owner_id: str) -> dict[str, Anchor
         src = src_map.get(str(anc.get("source_id") or ""))
         if src:
             anc.setdefault("gcs_uri", src.get("gcs_uri", ""))
-            anc.setdefault("gcs_status", src.get("gcs_status", "active"))
+            anc.setdefault("gcs_status", src.get("gcs_status", GCS_STATUS_ACTIVE))
             anc.setdefault("sha256", src.get("sha256", ""))
             anc.setdefault("gcs_generation", src.get("gcs_generation"))
             anc.setdefault("source_title", src.get("source_title", ""))

@@ -22,18 +22,28 @@ Realtime pricing fetch/resolve and token-cost calculation split out of
 ``llm_gateway.py`` which re-exports this module's public pricing API.
 Pricing helpers call each other directly; provider transport modules
 (httpx/os/time) are shared imports.
+
+Error contract: raises ``ValueError`` on malformed persisted pricing data;
+returns ``Decimal`` costs and ``None`` only for absent optional pricing
+lookups that fall back to static tiers.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
+
+if TYPE_CHECKING:
+    from django.core.cache.backends.base import BaseCache
+
+from extractor import http_utils, surreal_db
 
 logger = logging.getLogger(__name__)
 
@@ -41,12 +51,14 @@ OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 OPENROUTER_REFERER = "https://korda.app"
 
 
-def _get_cached_realtime_pricing(cache) -> dict[str, dict[str, Decimal]] | None:
-    """Helper to check SurrealDB or Django cache for realtime pricing."""
+def get_cached_realtime_pricing(cache: BaseCache) -> dict[str, dict[str, Decimal]] | None:
+    """Return realtime pricing from SurrealDB or the Django cache.
+
+    Side effect: a cached payload that fails Decimal coercion is deleted
+    from both backends so the next fetch can repopulate clean data.
+    """
     cached_pricing = None
     try:
-        from extractor import surreal_db
-
         cached_pricing = surreal_db.kv_cache_get("realtime_model_pricing")
     except (RuntimeError, ValueError, KeyError, AttributeError) as exc:
         logger.debug("[Pricing API] Failed to read cached pricing: %s", exc)
@@ -72,8 +84,6 @@ def _get_cached_realtime_pricing(cache) -> dict[str, dict[str, Decimal]] | None:
             except Exception:
                 logger.debug("[Pricing API] Failed to delete malformed Django cache entry.", exc_info=True)
             try:
-                from extractor import surreal_db
-
                 surreal_db.kv_cache_delete("realtime_model_pricing")
             except Exception:
                 logger.debug("[Pricing API] Failed to delete malformed SurrealDB cache entry.", exc_info=True)
@@ -81,8 +91,8 @@ def _get_cached_realtime_pricing(cache) -> dict[str, dict[str, Decimal]] | None:
     return None
 
 
-def _parse_openrouter_pricing_response(data: dict) -> dict[str, dict[str, str]]:
-    """Helper to extract model prompt and completion rates from OpenRouter API payload."""
+def _parse_openrouter_pricing_response(data: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """Extract model prompt and completion rates from an OpenRouter API payload."""
     pricing_map = {}
     for m in data.get("data", []):
         m_id = m.get("id", "").lower().strip()
@@ -115,6 +125,7 @@ def _parse_openrouter_pricing_response(data: dict) -> dict[str, dict[str, str]]:
 # OpenRouter request whenever the endpoint is unreachable.
 _PRICING_FETCH_RETRY_AFTER = 300.0
 _pricing_fetch_failed_at = 0.0
+_pricing_fetch_lock = threading.Lock()
 
 
 def fetch_realtime_model_pricing() -> dict[str, dict[str, Decimal]] | None:
@@ -126,52 +137,50 @@ def fetch_realtime_model_pricing() -> dict[str, dict[str, Decimal]] | None:
     global _pricing_fetch_failed_at
     from django.core.cache import cache
 
-    cached = _get_cached_realtime_pricing(cache)
+    cached = get_cached_realtime_pricing(cache)
     if cached:
         return cached
 
-    if time.time() - _pricing_fetch_failed_at < _PRICING_FETCH_RETRY_AFTER:
+    with _pricing_fetch_lock:
+        fetch_cooling_down = time.time() - _pricing_fetch_failed_at < _PRICING_FETCH_RETRY_AFTER
+    if fetch_cooling_down:
         return None
 
-    # SEC-05 fix: Fetch live pricing using httpx with explicit SSL verification
+    # SEC-05 fix: TLS verification is enforced inside the shared http_utils
+    # boundary; non-2xx raises httpx.HTTPStatusError into the handler below.
     try:
         headers = {
             "User-Agent": "KORDA-Platform/1.5",
             "HTTP-Referer": OPENROUTER_REFERER,
         }
-        response = httpx.get(OPENROUTER_MODELS_URL, headers=headers, timeout=5.0, verify=True)
-        if response.status_code == 200:
-            pricing_map = _parse_openrouter_pricing_response(response.json())
-            if pricing_map:
-                try:
-                    from extractor import surreal_db
+        response = http_utils.request("GET", OPENROUTER_MODELS_URL, headers=headers, timeout=5.0)
+        pricing_map = _parse_openrouter_pricing_response(response.json())
+        if pricing_map:
+            try:
+                surreal_db.kv_cache_set("realtime_model_pricing", pricing_map, ttl_seconds=86400)
+            except (RuntimeError, ValueError, KeyError, AttributeError) as exc:
+                logger.debug("[Pricing API] Failed to write cache: %s", exc)
 
-                    surreal_db.kv_cache_set("realtime_model_pricing", pricing_map, ttl_seconds=86400)
-                except (RuntimeError, ValueError, KeyError, AttributeError) as exc:
-                    logger.debug("[Pricing API] Failed to write cache: %s", exc)
-
-                cache.set("realtime_model_pricing", pricing_map, 86400)
-                return {
-                    k: {
-                        "prompt": Decimal(v["prompt"]),
-                        "completion": Decimal(v["completion"]),
-                    }
-                    for k, v in pricing_map.items()
+            cache.set("realtime_model_pricing", pricing_map, 86400)
+            return {
+                k: {
+                    "prompt": Decimal(v["prompt"]),
+                    "completion": Decimal(v["completion"]),
                 }
-            # An empty-but-200 payload is as unusable as an error: {} is falsy
-            # so it would never hit the cache reads below, and without arming
-            # the negative cache every cost calculation would block on a fresh
-            # 5s request while the endpoint stays degraded.
-            logger.warning("[Pricing API] OpenRouter pricing endpoint returned no usable model rates.")
-        else:
-            # Non-200 responses (429/5xx) are as unavailable as transport errors:
-            # without arming the negative cache every cost calculation would block
-            # on a fresh 5s request while the endpoint stays degraded.
-            logger.warning("[Pricing API] OpenRouter pricing endpoint returned HTTP %s.", response.status_code)
-        _pricing_fetch_failed_at = time.time()
+                for k, v in pricing_map.items()
+            }
+        # An empty-but-200 payload is as unusable as an error: {} is falsy
+        # so it would never hit the cache reads below, and without arming
+        # the negative cache every cost calculation would block on a fresh
+        # 5s request while the endpoint stays degraded. Non-2xx responses
+        # (429/5xx) take the same path via httpx.HTTPStatusError below.
+        logger.warning("[Pricing API] OpenRouter pricing endpoint returned no usable model rates.")
+        with _pricing_fetch_lock:
+            _pricing_fetch_failed_at = time.time()
     except (httpx.HTTPError, httpx.InvalidURL, ArithmeticError, ValueError, TypeError, KeyError, OSError) as exc:
         logger.exception("[Pricing API] Failed to fetch real-time model pricing: %s. Falling back.", exc)
-        _pricing_fetch_failed_at = time.time()
+        with _pricing_fetch_lock:
+            _pricing_fetch_failed_at = time.time()
 
     return None
 
@@ -210,7 +219,7 @@ def resolve_realtime_pricing(model_name: str) -> tuple[Decimal, Decimal] | None:
     return None
 
 
-def _soft_match_pricing(model_name: str, pricing_map: dict) -> tuple[Decimal, Decimal] | None:
+def _soft_match_pricing(model_name: str, pricing_map: dict[str, dict[str, Decimal]]) -> tuple[Decimal, Decimal] | None:
     """Resolve pricing by fuzzy model-name match.
 
     Prefers the candidate whose model tail is closest in length to the
@@ -222,7 +231,7 @@ def _soft_match_pricing(model_name: str, pricing_map: dict) -> tuple[Decimal, De
     map entry "google/gemini-2.5-flash-001").
     """
     request_is_free = "free" in model_name
-    best_match: tuple[int, dict] | None = None
+    best_match: tuple[int, dict[str, Decimal]] | None = None
     for m_id, pricing in pricing_map.items():
         tail = m_id.split("/")[-1]
         if not (model_name in tail or tail in model_name or model_name in m_id or m_id in model_name):
@@ -252,10 +261,18 @@ def usage_token_counts(usage: Any) -> tuple[int, int]:
 def _embedding_input_cost_per_1m() -> Decimal:
     """Env-configurable embedding rate, read at call time so tests and
     settings changes are not frozen by an import-time snapshot."""
-    try:
-        return Decimal(os.getenv("GEMINI_EMBEDDING_COST_PER_1M", "0.15"))
-    except Exception:
+    raw = os.getenv("GEMINI_EMBEDDING_COST_PER_1M")
+    if raw is None:
         return Decimal("0.15")
+    try:
+        rate = Decimal(raw)
+    except (ArithmeticError, ValueError, TypeError) as exc:
+        logger.warning("[Pricing] Invalid GEMINI_EMBEDDING_COST_PER_1M=%r; using default 0.15: %s", raw, exc)
+        return Decimal("0.15")
+    if not rate.is_finite() or rate <= 0:
+        logger.warning("[Pricing] Non-positive GEMINI_EMBEDDING_COST_PER_1M=%r; using default 0.15", raw)
+        return Decimal("0.15")
+    return rate
 
 
 def _estimate_embedding_tokens(contents: Any) -> int:
@@ -291,21 +308,24 @@ def record_llm_spend(
     calculate_gemini_cost. All ledger writes share this single warning
     contract and UTC clock.
     """
-    in_tok, out_tok = int(input_tokens or 0), int(output_tokens or 0)
-    if in_tok <= 0 and out_tok <= 0:
+    input_tokens = int(input_tokens or 0)
+    output_tokens = int(output_tokens or 0)
+    if input_tokens <= 0 and output_tokens <= 0:
         return
     try:
         from extractor.models import MonthlySpendLog
 
         if cost is None:
-            cost = calculate_gemini_cost(model_name, in_tok, out_tok)
-        if not MonthlySpendLog.add_cost(datetime.now(UTC), Decimal(str(cost)), in_tok=in_tok, out_tok=out_tok):
+            cost = calculate_gemini_cost(model_name, input_tokens, output_tokens)
+        if not MonthlySpendLog.add_cost(
+            datetime.now(UTC), Decimal(str(cost)), input_tokens=input_tokens, output_tokens=output_tokens
+        ):
             logger.warning("%s Spend ledger write returned False.", log_tag)
     except Exception as exc:
         logger.warning("%s Failed to record spend: %s", log_tag, exc)
 
 
-def _record_embedding_spend(model_name: str, contents: Any) -> None:
+def record_embedding_spend(model_name: str, contents: Any) -> None:
     """Ledger estimated embedding spend; never breaks the caller."""
 
     try:
@@ -330,6 +350,12 @@ def _priced_cost(input_tokens: int, output_tokens: int, rt_pricing: tuple[Decima
 
 
 def calculate_gemini_cost(model_name: str, input_tokens: int, output_tokens: int) -> Decimal:
+    """Return the USD cost for a Gemini call as ``Decimal``.
+
+    Embedding models route to ``calculate_embedding_cost`` (no output tokens);
+    chat models resolve realtime pricing first, then tiered static fallback.
+    Token counts are clamped to non-negative ints.
+    """
 
     model_name = model_name.lower().strip()
     input_tokens = max(0, int(input_tokens))

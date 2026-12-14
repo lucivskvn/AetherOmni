@@ -6,25 +6,41 @@ requires-python = ">=3.14"
 readme = "README.md"
 license = { text = "AGPL-3.0" }
 dependencies = [
-    "bleach>=6.4.0",
     "defusedxml>=0.7.1",
     "django-storages[google]>=1.14.6",
-    "django>=6.0.8",
+    # <7 ceiling: settings/middleware surface is exercised across the whole
+    # codebase; cap pending Django 7.x compat eval.
+    "django>=6.0.8,<7",
     "google-cloud-tasks>=2.24.0",
-    "google-genai>=2.17.0",
-    "gunicorn>=26.0.0",
+    # Declared directly: gcs.py generate_v4_signed_url and the backup command
+    # import google.cloud.storage (previously only a django-storages extra).
+    "google-cloud-storage>=3.0.0",
+    # Declared directly: production imports google.api_core.exceptions and
+    # google.auth/oauth2 for tasks OIDC, GCS signing, and ID-token verify.
+    "google-api-core>=2.34.0",
+    "google-auth>=2.56.3",
+    # <3 ceiling: genai.Client/types/errors surface is used across llm_transport,
+    # llm_stages*, and view_quiz; cap pending 3.x compat eval (same convention
+    # as surrealdb/websockets/sentry-sdk/pymupdf).
+    "google-genai>=2.17.0,<3",
+    # <28 ceiling: worker entrypoint depends on gunicorn worker hooks and
+    # graceful-timeout behavior; cap pending 28.x compat eval.
+    "gunicorn>=26.0.0,<28",
     "httpx>=0.28.1",
     "markdown>=3.10.3",
     "protobuf>=7.35.1",
     "psycopg[binary]>=3.3.4",
     "python-dotenv>=1.2.3",
     "pyyaml>=6.0.3",
+    # <3 ceiling: the client wraps the SurrealDB wire protocol used by every
+    # satellite store; cap pending 3.x protocol compat eval.
     "surrealdb>=2.0.0,<3.0.0",
-    # <17 ceiling: extractor/surreal_db.py imports the semi-private
-    # websockets.protocol.State for the connection liveness probe.
-    "websockets>=16,<17",
+    "websockets>=16",
     "whitenoise>=6.12.0",
+    # <4 ceiling: event/tracing integration surface is pinned by release
+    # correlation; cap pending sentry-sdk 4.x compat eval.
     "sentry-sdk>=3.0.2,<4",
+    "nh3>=0.3.8",
 ]
 
 [project.optional-dependencies]
@@ -42,7 +58,9 @@ dev = [
 # `pip install 'korda[parsers]'`.
 parsers = [
     "openpyxl>=3.1.5",
-    "pymupdf>=1.24.0",
+    # <2 ceiling: optional local-parser extra; cap pending PyMuPDF 2.x API
+    # compat eval before the shipped image adopts it.
+    "pymupdf>=1.24.0,<2",
     "pypdf>=5.0.0",
 ]
 
@@ -120,7 +138,7 @@ ignore = [
 "extractor/tests/**" = ["S105", "S106", "S101"]
 "extractor/tests.py" = ["S105", "S106", "S101"]
 "core/settings.py" = ["S105", "S106"]
-"scripts/init_surreal.py" = ["S105", "S106"]
+"scripts/ops/init_surreal.py" = ["S105", "S106"]
 "extractor/views/view_auth.py" = ["S105"]  # S105 triggers on TEMPLATE_FORGOT_PASSWORD template path constant
 
 
@@ -140,6 +158,7 @@ include = [
     "core/*",
     "extractor/*.py",
     "extractor/*/*.py",
+    "extractor/*/*/*.py",
 ]
 omit = [
     "*/tests/*",
@@ -152,6 +171,11 @@ omit = [
 branch = false
 
 [tool.coverage.report]
+# Repo-wide statement-coverage floor enforced by `coverage report` in
+# run_checks.sh after `coverage combine`. Deliberately below the SonarCloud
+# new-code gate (which applies to changed lines only) so ordinary churn does
+# not trip it; it exists to catch catastrophic coverage regressions locally.
+fail_under = 70
 skip_empty = true
 exclude_lines = [
     "pragma: no cover",
@@ -184,17 +208,16 @@ module = [
     "extractor.apps",
     "extractor.context_processors",
     "extractor.currency",
-    "extractor.data_lifecycle",
     "extractor.json_security",
-    "extractor.oidc",
     "extractor.request_utils",
     "extractor.task_state",
     "extractor.urls",
-    "extractor.documents.compiler",
+    "extractor.documents.markdown_compiler",
     "extractor.documents.document_chunking",
     "extractor.documents.document_projection",
-    "extractor.documents.document_record",
+    "extractor.document_record",
     "extractor.documents.quiz_studio",
+    "extractor.gcp.oidc",
     "extractor.llm.llm_gateway",
     "extractor.llm.llm_response_parsing",
     "extractor.llm.llm_routing",
@@ -211,6 +234,7 @@ module = [
     "extractor.surreal.surreal_provenance_anchors",
     "extractor.surreal.surreal_provenance_crystals",
     "extractor.surreal.surreal_provenance_sources",
+    "extractor.surreal.surreal_purge",
     "extractor.surreal.surreal_rate_limit",
     "extractor.surreal.surreal_settings",
     "extractor.tasks.stage_results",

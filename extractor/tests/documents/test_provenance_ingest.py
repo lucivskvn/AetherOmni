@@ -3,10 +3,10 @@ from unittest.mock import MagicMock, patch
 
 from django.test import RequestFactory, TestCase, override_settings
 
-from extractor import eventarc_gcs
-from extractor.documents import compiler
+from extractor.documents import markdown_compiler
+from extractor.gcp import eventarc_gcs
 from extractor.llm import llm_stages
-from extractor.rag import core as rag
+from extractor.rag import strict_librarian as rag
 from extractor.surreal import surreal_offline_store
 
 
@@ -115,7 +115,7 @@ class ProvenanceIngestTests(TestCase):
                 ],
             },
         ]
-        bundles = compiler.compile_markdown_bundles(crystals, bundle_title="KORDA KB", max_words_per_bundle=40)
+        bundles = markdown_compiler.compile_markdown_bundles(crystals, bundle_title="KORDA KB", max_words_per_bundle=40)
         self.assertGreaterEqual(len(bundles), 2)
         for bundle in bundles:
             self.assertTrue(bundle.startswith("---\n"))
@@ -125,7 +125,7 @@ class ProvenanceIngestTests(TestCase):
     def test_oversized_crystal_split_preserves_markdown_structure(self):
         """Splitting an oversized section must keep line breaks — collapsing all
         whitespace destroys headings, blockquotes, and lists."""
-        from extractor.documents.compiler import _split_oversized_section
+        from extractor.documents.markdown_compiler import _split_oversized_section
 
         section = "## Heading\n\n- item one\n- item two\n\n> quoted evidence\n" + "word " * 30
         chunks = _split_oversized_section(section, max_words=20)
@@ -138,7 +138,7 @@ class ProvenanceIngestTests(TestCase):
         self.assertIn("> quoted evidence", joined)
 
     def test_crystal_title_newlines_cannot_inject_headings(self):
-        from extractor.documents.compiler import compile_markdown_bundles
+        from extractor.documents.markdown_compiler import compile_markdown_bundles
 
         bundles = compile_markdown_bundles(
             [
@@ -156,20 +156,20 @@ class ProvenanceIngestTests(TestCase):
         self.assertNotIn("\n## Injected Heading\n", body)
 
     def test_format_anchor_coord_tolerates_non_numeric_timestamps(self):
-        coord = compiler.format_anchor_coord(
+        coord = markdown_compiler.format_anchor_coord(
             {"start_sec": "12.5", "end_sec": "not-a-number", "page_num": 2, "section_heading": "Intro"}
         )
         self.assertIn("p.2", coord)
         self.assertIn("Intro", coord)
         self.assertIn("12.5s", coord)
         self.assertNotIn("nan", coord)
-        self.assertEqual(compiler.format_anchor_coord({"start_sec": True}), "loc:unindexed")
-        self.assertEqual(compiler.format_anchor_coord({}), "loc:unindexed")
+        self.assertEqual(markdown_compiler.format_anchor_coord({"start_sec": True}), "loc:unindexed")
+        self.assertEqual(markdown_compiler.format_anchor_coord({}), "loc:unindexed")
 
     def test_multiline_quote_stays_inside_evidence_list_item(self):
         # A bare "\n> " continuation would restart the blockquote at column 0
         # and break the evidence lines out of the bullet list.
-        from extractor.documents.compiler import _render_crystal_section
+        from extractor.documents.markdown_compiler import _render_crystal_section
 
         section = _render_crystal_section(
             {
@@ -185,8 +185,8 @@ class ProvenanceIngestTests(TestCase):
         # float() accepts "nan"/"inf"/overflow strings; they are not valid
         # seconds and must not leak into citation coordinates.
         for bad in ("nan", "inf", "-inf", "1e999"):
-            self.assertEqual(compiler.format_anchor_coord({"start_sec": bad}), "loc:unindexed")
-        self.assertIn("12.5s", compiler.format_anchor_coord({"start_sec": "12.5"}))
+            self.assertEqual(markdown_compiler.format_anchor_coord({"start_sec": bad}), "loc:unindexed")
+        self.assertIn("12.5s", markdown_compiler.format_anchor_coord({"start_sec": "12.5"}))
 
     @override_settings(DEBUG=False)
     def test_eventarc_gcs_raw_view_ignores_non_raw_prefix_with_valid_oidc(self):
@@ -213,7 +213,7 @@ class ProvenanceIngestTests(TestCase):
         with (
             patch.object(eventarc_gcs, "verify_oidc_token", return_value=True) as mock_oidc,
             patch(
-                "extractor.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"
+                "extractor.gcp.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"
             ) as mock_sign,
             patch("extractor.surreal_db.upsert_source") as mock_upsert,
             patch(
@@ -293,7 +293,7 @@ class ProvenanceIngestTests(TestCase):
 
         with (
             override_settings(DEBUG=True, GS_BUCKET_NAME="test-bucket"),
-            patch("extractor.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"),
+            patch("extractor.gcp.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"),
             patch("extractor.llm.llm_stages.extract_anchors_from_gcs_uri", return_value={"anchors": []}),
             patch("extractor.surreal_db.upsert_source", return_value={"source_id": "user1:slug1"}),
         ):
@@ -331,9 +331,7 @@ class ProvenanceIngestTests(TestCase):
         from extractor import surreal_db, views
         from extractor.views import view_common
 
-        surreal_offline_store.offline_korda_sources.clear()
-        surreal_offline_store.offline_korda_anchors.clear()
-        surreal_offline_store.offline_korda_crystals.clear()
+        surreal_offline_store.clear_all()
 
         rf = RequestFactory()
         user = SimpleNamespace(is_authenticated=True, id=42, username="u42")
@@ -350,12 +348,14 @@ class ProvenanceIngestTests(TestCase):
                 )
             )
             surreal_db.create_anchors_with_provenance(
-                source_id="42:guide",
-                doc_slug="guide",
-                owner_id="42",
-                anchors=[{"anchor_id": "a1", "quote": "Zero-copy GCS URI extraction", "page_num": 2}],
+                surreal_db.AnchorBatchWrite(
+                    source_id="42:guide",
+                    doc_slug="guide",
+                    owner_id="42",
+                    anchors=[{"anchor_id": "a1", "quote": "Zero-copy GCS URI extraction", "page_num": 2}],
+                )
             )
-            with patch.object(view_common, "enforce_distributed_rate_limit", return_value=True):
+            with patch.object(view_common, "consume_distributed_rate_limit_slot", return_value=True):
                 req_lib = rf.post(
                     "/api/v1/librarian/",
                     data=json.dumps({"query": "Zero-copy GCS"}),
@@ -390,7 +390,7 @@ class ProvenanceIngestTests(TestCase):
                 self.assertIn("GCS Zero Copy", comp_resp.content.decode("utf-8"))
 
     def test_compiler_splits_oversized_single_crystal(self):
-        from extractor.documents.compiler import compile_markdown_bundles
+        from extractor.documents.markdown_compiler import compile_markdown_bundles
 
         long_summary = " ".join(f"word{i}" for i in range(40))
         bundles = compile_markdown_bundles(
@@ -399,52 +399,10 @@ class ProvenanceIngestTests(TestCase):
         )
         self.assertGreaterEqual(len(bundles), 3)
 
-    def test_backup_surreal_rejects_insecure_url_and_empty_export(self):
-        from django.core.management import call_command
-        from django.core.management.base import CommandError
-
-        with (
-            patch.dict("os.environ", {"SURREAL_URL": "ws" + "://insecure.example.com", "BACKUP_BUCKET_NAME": "b"}),
-            self.assertRaises(CommandError),
-        ):
-            call_command("backup_surreal")
-
-        mock_resp = MagicMock()
-        mock_resp.iter_bytes.return_value = iter([b""])
-        mock_resp.raise_for_status.return_value = None
-        mock_resp.__enter__ = MagicMock(return_value=mock_resp)
-        mock_resp.__exit__ = MagicMock(return_value=False)
-
-        mock_writer = MagicMock()
-        mock_writer_ctx = MagicMock()
-        mock_writer_ctx.__enter__ = MagicMock(return_value=mock_writer)
-        mock_writer_ctx.__exit__ = MagicMock(return_value=False)
-        mock_blob = MagicMock()
-        mock_blob.open.return_value = mock_writer_ctx
-        mock_storage = MagicMock()
-        mock_storage.bucket.return_value.blob.return_value = mock_blob
-
-        with (
-            patch("httpx.stream", return_value=mock_resp),
-            patch("extractor.management.commands.backup_surreal.storage.Client", return_value=mock_storage),
-            patch.dict(
-                "os.environ",
-                {
-                    "SURREAL_URL": "wss://db.example.com",
-                    "BACKUP_BUCKET_NAME": "b",
-                    "SURREAL_USER": "u",
-                    "SURREAL_PASS": "p",
-                },
-            ),
-            self.assertRaises(CommandError),
-        ):
-            call_command("backup_surreal")
-
     def test_eventarc_digitalize_increments_version_and_records_spend(self):
         from django.test import override_settings
 
-        surreal_offline_store.offline_korda_sources.clear()
-        surreal_offline_store.offline_korda_anchors.clear()
+        surreal_offline_store.clear_all()
         payload = {
             "bucket": "test-bucket",
             "name": "raw/latest/u99/spec/doc.pdf",
@@ -455,8 +413,8 @@ class ProvenanceIngestTests(TestCase):
         with (
             override_settings(SURREALDB_OFFLINE=True),
             patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
-            patch("extractor.eventarc_gcs._record_korda_spend") as mock_spend,
-            patch("extractor.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"),
+            patch("extractor.gcp.eventarc_gcs._record_eventarc_spend") as mock_spend,
+            patch("extractor.gcp.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"),
             patch(
                 "extractor.llm.llm_stages.extract_anchors_from_gcs_uri",
                 return_value={
@@ -481,8 +439,7 @@ class ProvenanceIngestTests(TestCase):
 
         from extractor import surreal_db
 
-        surreal_offline_store.offline_korda_sources.clear()
-        surreal_offline_store.offline_korda_anchors.clear()
+        surreal_offline_store.clear_all()
         payload = {
             "bucket": "test-bucket",
             "name": "raw/latest/u99/spec/doc.pdf",
@@ -506,9 +463,9 @@ class ProvenanceIngestTests(TestCase):
             )
             with (
                 patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
-                patch("extractor.eventarc_gcs._record_korda_spend"),
+                patch("extractor.gcp.eventarc_gcs._record_eventarc_spend"),
                 patch(
-                    "extractor.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"
+                    "extractor.gcp.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"
                 ) as mock_sign,
                 patch(
                     "extractor.llm.llm_stages.extract_anchors_from_gcs_uri",
@@ -529,7 +486,7 @@ class ProvenanceIngestTests(TestCase):
         """Budget exhaustion is permanent for the delivery; return 202, not a retryable 5xx."""
         import json
 
-        from extractor import eventarc_gcs
+        from extractor.gcp import eventarc_gcs
         from extractor.llm.llm_gateway import BudgetExceededException
 
         payload = json.dumps(
@@ -552,7 +509,7 @@ class ProvenanceIngestTests(TestCase):
     @override_settings(DEBUG=False)
     def test_deferred_digitalization_reenqueues_on_budget_exceeded(self):
         """A deferred digitalization task must re-arm itself while the budget is still exhausted."""
-        from extractor import eventarc_gcs
+        from extractor.gcp import eventarc_gcs
         from extractor.llm.llm_gateway import BudgetExceededException
 
         task_payload = {

@@ -26,6 +26,7 @@ of ``surreal_cache.py``; infrastructure resolves through
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from typing import Any
 
 from extractor.surreal.surreal_offline_store import is_offline
@@ -33,7 +34,35 @@ from extractor.surreal.surreal_offline_store import is_offline
 logger = logging.getLogger(__name__)
 
 
-def check_rate_limit_atomic(key: str, max_requests: int, *, window_seconds: int = 3600) -> bool:
+def _execute_rate_limit_txn(sql: str, params: dict[str, Any], heuristic_max: int) -> bool | None:
+    """Run a rate-limit transaction with one UNIQUE-key retry (AUD-374).
+
+    The key column is UNIQUE-indexed: under concurrent first-requests the
+    loser's INSERT aborts the transaction, so a single retry lets the second
+    attempt observe the committed row and decide correctly instead of a
+    spurious deny. Returns the parsed allow/deny decision, or ``None`` when
+    the statement result shape is indeterminate. Re-raises the last backend
+    error when attempts failed without producing a decision; callers own the
+    fail-closed warning-and-deny tail.
+    """
+    from extractor import surreal_db
+
+    decision = None
+    last_exc: Exception | None = None
+    for _attempt in range(2):
+        try:
+            res = surreal_db.run(sql, params)
+            decision = _parse_rate_limit_transaction_result(res, heuristic_max)
+            break
+        except Exception as exc:
+            last_exc = exc
+            logger.debug("[RateLimit] Transaction attempt %d failed: %s", _attempt + 1, exc)
+    if last_exc is not None and decision is None:
+        raise last_exc
+    return decision
+
+
+def consume_rate_limit_slot_atomic(key: str, max_requests: int, *, window_seconds: int) -> bool:
     """
     Atomic fixed-window rate limit checker in SurrealDB (window anchored at
     first request, not sliding). Every call records/consumes one request slot
@@ -48,14 +77,10 @@ def check_rate_limit_atomic(key: str, max_requests: int, *, window_seconds: int 
       response shape returns False (fail-closed): backend outages are
       indistinguishable from quota exhaustion for callers.
     """
-    from extractor import surreal_db
-
     if is_offline():
         return True
 
     try:
-        from datetime import timedelta
-
         from django.utils import timezone as tz
 
         window_sec = max(1, int(window_seconds))
@@ -76,22 +101,7 @@ def check_rate_limit_atomic(key: str, max_requests: int, *, window_seconds: int 
             "COMMIT TRANSACTION;"
         )
         params = {"key": key, "max_requests": max_requests, "expires_at": expires_at}
-        # The key column is UNIQUE-indexed: under concurrent first-requests the
-        # loser's INSERT aborts the transaction. Retry once so the second
-        # attempt observes the committed row and returns a correct decision
-        # instead of a spurious deny (AUD-374).
-        decision = None
-        last_exc: Exception | None = None
-        for _attempt in range(2):
-            try:
-                res = surreal_db.run(sql, params)
-                decision = _parse_rate_limit_transaction_result(res, max_requests)
-                break
-            except Exception as exc:
-                last_exc = exc
-                logger.debug("[RateLimit] Transaction attempt %d failed: %s", _attempt + 1, exc)
-        if last_exc is not None and decision is None:
-            raise last_exc
+        decision = _execute_rate_limit_txn(sql, params, max_requests)
         if decision is not None:
             return decision
         logger.warning("[RateLimit] Unexpected SurrealDB transaction result; denying request.")
@@ -101,13 +111,13 @@ def check_rate_limit_atomic(key: str, max_requests: int, *, window_seconds: int 
         return False
 
 
-def check_rate_limit_pair_atomic(
+def consume_rate_limit_slot_pair_atomic(
+    *,
     key1: str,
     max_requests1: int,
     key2: str,
     max_requests2: int,
-    *,
-    window_seconds: int = 60,
+    window_seconds: int,
 ) -> bool:
     """
     Atomic two-key fixed-window rate limit check in SurrealDB.
@@ -116,22 +126,18 @@ def check_rate_limit_pair_atomic(
     all: callers that gate on two independent keys (e.g. export's per-actor
     and per-IP limits) must not leave a partial reservation burning the
     first key's quota when the second key is already exhausted. Identical
-    keys delegate to ``check_rate_limit_atomic`` with the stricter cap.
+    keys delegate to ``consume_rate_limit_slot_atomic`` with the stricter cap.
 
     Returns True only when both windows have quota remaining; backend
     errors or indeterminate results return False (fail-closed), matching
-    ``check_rate_limit_atomic``.
+    ``consume_rate_limit_slot_atomic``.
     """
-    from extractor import surreal_db
-
     if is_offline():
         return True
     if key1 == key2:
-        return check_rate_limit_atomic(key1, min(max_requests1, max_requests2), window_seconds=window_seconds)
+        return consume_rate_limit_slot_atomic(key1, min(max_requests1, max_requests2), window_seconds=window_seconds)
 
     try:
-        from datetime import timedelta
-
         from django.utils import timezone as tz
 
         window_sec = max(1, int(window_seconds))
@@ -168,21 +174,7 @@ def check_rate_limit_pair_atomic(
             "max2": max(1, int(max_requests2)),
             "expires_at": expires_at,
         }
-        # Same retry rationale as check_rate_limit_atomic: the UNIQUE key
-        # index aborts losing concurrent first-request transactions; one
-        # retry observes the committed rows and decides correctly (AUD-374).
-        decision = None
-        last_exc: Exception | None = None
-        for _attempt in range(2):
-            try:
-                res = surreal_db.run(sql, params)
-                decision = _parse_rate_limit_transaction_result(res, max(params["max1"], params["max2"]))
-                break
-            except Exception as exc:
-                last_exc = exc
-                logger.debug("[RateLimit] Pair transaction attempt %d failed: %s", _attempt + 1, exc)
-        if last_exc is not None and decision is None:
-            raise last_exc
+        decision = _execute_rate_limit_txn(sql, params, min(params["max1"], params["max2"]))
         if decision is not None:
             return decision
         logger.warning("[RateLimit] Unexpected SurrealDB pair transaction result; denying request.")
@@ -246,4 +238,4 @@ def purge_expired_rate_limits() -> int:
     """Delete expired rate_limits windows for keys that are never reused."""
     from extractor.surreal import surreal_cache
 
-    return surreal_cache._purge_expired_table("rate_limits")
+    return surreal_cache.purge_expired_table("rate_limits")

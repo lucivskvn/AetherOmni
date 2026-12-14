@@ -4,7 +4,7 @@ from pathlib import Path
 
 from django.test import SimpleTestCase
 
-from scripts import filter_sarif_suppressions as sarif_filter
+from scripts.checks import filter_sarif_suppressions as sarif_filter
 
 
 class FilterSarifSuppressionsTests(SimpleTestCase):

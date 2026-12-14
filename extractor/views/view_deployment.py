@@ -20,12 +20,15 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+import threading
+import time
+from typing import Any, cast
 
+import httpx
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
-from django.http import HttpRequest, JsonResponse
+from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
 from django.utils.decorators import method_decorator
 from django.views import View
@@ -35,58 +38,62 @@ import extractor.views.view_common as view_common
 from extractor.models import AuditAction
 from extractor.request_utils import get_client_ip, is_staff_or_admin, is_superuser_only
 from extractor.surreal.surreal_offline_store import is_offline
-from extractor.utils import KNATIVE_MIN_SCALE
+from extractor.utils import KNATIVE_MAX_SCALE, KNATIVE_MIN_SCALE
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
 
 _GCP_CONSOLE_CACHE: dict[str, tuple[float, Any]] = {}
 _GCP_CONSOLE_CACHE_TTL = 60.0
+_GCP_CONSOLE_CACHE_LOCK = threading.Lock()
 
 
 def _cached_gcp_console_call(name: str, fn, *args, **kwargs):
     """Cache GCP console reads for ~60s so page loads don't burn API quota (AUD-312)."""
-    import time
 
     now = time.time()
-    hit = _GCP_CONSOLE_CACHE.get(name)
-    if hit and now - hit[0] < _GCP_CONSOLE_CACHE_TTL:
-        return hit[1]
+    with _GCP_CONSOLE_CACHE_LOCK:
+        hit = _GCP_CONSOLE_CACHE.get(name)
+        if hit and now - hit[0] < _GCP_CONSOLE_CACHE_TTL:
+            return hit[1]
     result = fn(*args, **kwargs)
-    _GCP_CONSOLE_CACHE[name] = (now, result)
+    with _GCP_CONSOLE_CACHE_LOCK:
+        _GCP_CONSOLE_CACHE[name] = (now, result)
     return result
 
 
-def _fetch_service_logs_or_error(service_name: str):
+def _fetch_service_logs_or_error(service_name: str) -> list[dict[str, Any]]:
     """Fetch the last 50 log rows for a Cloud Run service, or an error entry."""
-    from extractor.deployment import get_service_logs
+    from extractor.gcp.deployment import get_service_logs
 
     try:
-        return _cached_gcp_console_call(f"svc_logs:{service_name}", get_service_logs, service_name, limit=50)
+        return cast(
+            list[dict[str, Any]],
+            _cached_gcp_console_call(f"svc_logs:{service_name}", get_service_logs, service_name, limit=50),
+        )
     except Exception as e:
         return [{"timestamp": "", "message": f"Log retrieval error: {e}", "severity": "ERROR"}]
 
 
-def _resolve_worker_config(worker_config_default):
-    """Try to load live GCP service configs; fall back to local defaults."""
+def _resolve_service_config(service_name: str, default_config: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Return ``(config, found)``: the live GCP service config, or the local default."""
 
-    from extractor.deployment import get_service_config
-
-    worker_config = worker_config_default
-    gcp_active = False
-    worker_service_name = settings.WORKER_SERVICE_NAME
+    from extractor.gcp.deployment import get_service_config
 
     try:
-        worker_real = _cached_gcp_console_call(
-            f"svc_cfg:{worker_service_name}", get_service_config, worker_service_name
-        )
-        if worker_real:
-            worker_config = worker_real
-            gcp_active = True
+        real = _cached_gcp_console_call(f"svc_cfg:{service_name}", get_service_config, service_name)
     except Exception as e:
-        logger.warning(f"Could not load worker config from GCP (local fallback): {e}")
+        logger.warning("Could not load %s config from GCP (local fallback): %s", service_name, e)
+        return default_config, False
+    return (real, True) if real else (default_config, False)
 
-    return worker_config, gcp_active, worker_service_name
+
+def _scaling_failure_message(exc: Exception) -> str:
+    # The runtime identity is intentionally read-only (run.viewer); a GCP 403
+    # means scaling must be changed by a deployment operator via gcloud/Pulumi.
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 403:
+        return "The runtime identity cannot modify Cloud Run scaling; use gcloud or Pulumi instead."
+    return "Cloud Run scaling update failed. Please try again later."
 
 
 @method_decorator(never_cache, name="dispatch")
@@ -99,21 +106,20 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
     - View live aggregated container logs (superuser-only; staff see the console without logs).
     """
 
-    def test_func(self):
+    def test_func(self) -> bool:
         return is_staff_or_admin(self.request.user)
 
-    def handle_no_permission(self):
+    def handle_no_permission(self) -> HttpResponse:
         if self.request.user.is_authenticated:
             messages.error(self.request, "Access restricted to system administrators.")
             return redirect("dashboard")
         return super().handle_no_permission()
 
-    def get(self, request: HttpRequest):
+    def get(self, request: HttpRequest) -> HttpResponse:
 
-        from extractor.deployment import (
+        from extractor.gcp.deployment import (
             extract_knative_scaling,
             get_gcp_project_details,
-            get_service_config,
         )
 
         details = get_gcp_project_details()
@@ -127,7 +133,7 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
                     "metadata": {
                         "annotations": {
                             KNATIVE_MIN_SCALE: "0",
-                            "autoscaling.knative.dev/maxScale": "5",
+                            KNATIVE_MAX_SCALE: "5",
                         }
                     }
                 }
@@ -139,7 +145,7 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
                     "metadata": {
                         "annotations": {
                             KNATIVE_MIN_SCALE: "1",
-                            "autoscaling.knative.dev/maxScale": "5",
+                            KNATIVE_MAX_SCALE: "5",
                         }
                     }
                 }
@@ -148,18 +154,9 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
         worker_logs = []
         web_logs = []
         worker_service_name = settings.WORKER_SERVICE_NAME
-        gcp_active = False
 
-        worker_config, gcp_active, worker_service_name = _resolve_worker_config(worker_config)
-
-        try:
-            web_real = _cached_gcp_console_call(
-                f"svc_cfg:{settings.WEB_SERVICE_NAME}", get_service_config, settings.WEB_SERVICE_NAME
-            )
-            if web_real:
-                web_config = web_real
-        except Exception as e:
-            logger.warning(f"Could not load web config from GCP (local fallback): {e}")
+        worker_config, gcp_active = _resolve_service_config(worker_service_name, worker_config)
+        web_config, _ = _resolve_service_config(settings.WEB_SERVICE_NAME, web_config)
 
         # Extract scaling values (default worker fallback: min=0, max=5 for on-demand)
         worker_min, worker_max = extract_knative_scaling(worker_config, 0, 5)
@@ -181,8 +178,7 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
             worker_logs = _fetch_service_logs_or_error(worker_service_name)
             web_logs = _fetch_service_logs_or_error(settings.WEB_SERVICE_NAME)
 
-        # Check SurrealDB & downstream dependencies health status
-        from extractor.deployment import check_service_dependencies_health
+        from extractor.gcp.controller_checks import check_service_dependencies_health
 
         health_probes = _cached_gcp_console_call("dep_health", check_service_dependencies_health)
 
@@ -203,10 +199,10 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
         }
         return render(request, "extractor/deployment_controller.html", context)
 
-    def post(self, request: HttpRequest):
+    def post(self, request: HttpRequest) -> HttpResponse:
 
-        from extractor.deployment import (
-            check_service_dependencies_health,
+        from extractor.gcp.controller_checks import check_service_dependencies_health
+        from extractor.gcp.deployment import (
             get_service_config,
             update_service_scale,
         )
@@ -229,7 +225,6 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
             messages.error(request, "Invalid deployment scaling mode selected.")
             return redirect(view_common.ROUTE_DEPLOYMENT_CONTROLLER)
 
-        # Preflight health check
         health_status = check_service_dependencies_health()
         if not health_status.get("surrealdb") and not is_offline():
             messages.warning(request, "Preflight alert: SurrealDB is currently offline or unreachable.")
@@ -238,7 +233,7 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
         # to empty: sanitize_gcp_token would otherwise fall back to the web
         # service default and scale the wrong Cloud Run service.
         target_service = settings.WORKER_SERVICE_NAME
-        from extractor.deployment import GCP_TOKEN_RE, sanitize_gcp_token
+        from extractor.gcp.deployment import GCP_TOKEN_RE, sanitize_gcp_token
 
         if not target_service or not GCP_TOKEN_RE.match(sanitize_gcp_token(target_service, "")):
             messages.error(
@@ -250,8 +245,9 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
             if not get_service_config(target_service):
                 raise RuntimeError("Worker configuration is unavailable; scaling was not changed.")
             update_service_scale(target_service, min_scale, max_scale)
-            _GCP_CONSOLE_CACHE.pop(f"svc_cfg:{target_service}", None)
-            _GCP_CONSOLE_CACHE.pop(f"svc_logs:{target_service}", None)
+            with _GCP_CONSOLE_CACHE_LOCK:
+                _GCP_CONSOLE_CACHE.pop(f"svc_cfg:{target_service}", None)
+                _GCP_CONSOLE_CACHE.pop(f"svc_logs:{target_service}", None)
             messages.success(request, f"Successfully toggled scaling mode of {target_service} to {mode_display}!")
             view_common.record_view_audit(
                 request,
@@ -260,8 +256,8 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
                 ip=get_client_ip(request),
             )
 
-        except Exception:
+        except Exception as exc:
             logger.exception("[Deployment] Cloud Run scaling update failed")
-            messages.error(request, "Cloud Run scaling update failed. Please try again later.")
+            messages.error(request, _scaling_failure_message(exc))
 
         return redirect(view_common.ROUTE_DEPLOYMENT_CONTROLLER)

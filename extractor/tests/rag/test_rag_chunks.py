@@ -1,0 +1,189 @@
+from unittest.mock import MagicMock, patch
+
+from django.test import TestCase
+
+from extractor.rag.rag_chunks import ensure_document_chunks_loaded
+
+
+class RagPerformanceTestCase(TestCase):
+    @patch("extractor.surreal_db.run")
+    def test_ensure_chunks_loaded_single_uuid(self, mock_run):
+        # 1. Single UUID (string) should query database once
+        mock_run.return_value = [
+            {"status": "OK", "result": [{"n": 5, "doc_uuid": "11111111-1111-1111-1111-111111111111"}]}
+        ]
+        doc_uuid = "11111111-1111-1111-1111-111111111111"
+
+        ensure_document_chunks_loaded(doc_uuid)
+        self.assertEqual(mock_run.call_count, 1)
+
+    @patch("extractor.surreal_db.run")
+    def test_ensure_chunks_loaded_optimized_bulk(self, mock_run):
+        # 2. Multiple UUIDs should query database exactly once (solving N+1!)
+        mock_run.return_value = [
+            {
+                "status": "OK",
+                "result": [
+                    {"n": 5, "doc_uuid": "11111111-1111-1111-1111-111111111111"},
+                    {"n": 2, "doc_uuid": "22222222-2222-2222-2222-222222222222"},
+                    {"n": 10, "doc_uuid": "33333333-3333-3333-3333-333333333333"},
+                ],
+            }
+        ]
+
+        doc_uuids = [
+            "11111111-1111-1111-1111-111111111111",
+            "22222222-2222-2222-2222-222222222222",
+            "33333333-3333-3333-3333-333333333333",
+        ]
+
+        ensure_document_chunks_loaded(doc_uuids)
+
+        # Verify that only a SINGLE database call was made
+        self.assertEqual(mock_run.call_count, 1)
+
+        # Verify the query has $doc_uuids passed
+        args, kwargs = mock_run.call_args
+        params = args[1] if len(args) > 1 else kwargs.get("params", {})
+        self.assertIn("doc_uuids", params)
+        self.assertEqual(params["doc_uuids"], doc_uuids)
+
+    @patch("extractor.surreal_db.get_document")
+    @patch("extractor.surreal_db.count_documents_chunks", side_effect=RuntimeError("count query failed"))
+    def test_ensure_chunks_loaded_skips_regen_when_count_fails(self, _mock_count, mock_get_doc):
+        # A failed chunk-count read must not be treated as "all docs missing":
+        # that would enqueue a re-embed task per document in scope.
+        ensure_document_chunks_loaded(["11111111-1111-1111-1111-111111111111"])
+        mock_get_doc.assert_not_called()
+
+    def test_sync_postgres_memories_to_surreal_queries(self):
+        from unittest.mock import MagicMock
+
+        from django.contrib.auth import get_user_model
+
+        from extractor.models import UserMemory
+        from extractor.rag.rag_memory import _sync_postgres_memories_to_surreal
+
+        User = get_user_model()
+        user = User.objects.create_user(username="testsyncuser", password="password")
+        UserMemory.objects.create(user=user, memory_text="mem1", embedding=[0.1] * 768)
+        UserMemory.objects.create(user=user, memory_text="mem2", embedding=[0.2] * 768)
+
+        mock_surreal_db = MagicMock()
+
+        with self.assertNumQueries(1):
+            _sync_postgres_memories_to_surreal(user, mock_surreal_db, UserMemory)
+
+        self.assertEqual(mock_surreal_db.add_user_memory.call_count, 2)
+
+
+class RegenerateChunksDecisionTreeTestCase(TestCase):
+    """Branch coverage for the re-embed regeneration guard.
+
+    The CAS mark-before-enqueue and rollback-on-enqueue-failure are the
+    AUD-348/AUD-contract reliability semantics: a COMPLETED doc must never
+    carry a stale pending_operation marker, and a failed dispatch must not
+    strand the document in a skipped-forever state.
+    """
+
+    DOC_UUID = "11111111-1111-1111-1111-111111111111"
+
+    def _doc(self, **overrides):
+        doc = {"status": "COMPLETED", "refined_markdown": "# content", "pending_operation": ""}
+        doc.update(overrides)
+        return doc
+
+    def _sdb(self, cas_result=None):
+        sdb = MagicMock()
+        sdb.kv_cache_get.return_value = None
+        sdb.update_document_cas.return_value = {"id": self.DOC_UUID} if cas_result is None else cas_result
+        return sdb
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    def test_skips_non_completed_status(self, mock_enqueue):
+        from extractor.rag.rag_chunks import _regenerate_chunks_for_doc
+
+        sdb = self._sdb()
+        _regenerate_chunks_for_doc(self._doc(status="PROCESSING"), self.DOC_UUID, sdb)
+        sdb.kv_cache_get.assert_not_called()
+        sdb.update_document_cas.assert_not_called()
+        mock_enqueue.assert_not_called()
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    def test_skips_empty_refined_markdown(self, mock_enqueue):
+        from extractor.rag.rag_chunks import _regenerate_chunks_for_doc
+
+        sdb = self._sdb()
+        _regenerate_chunks_for_doc(self._doc(refined_markdown="   "), self.DOC_UUID, sdb)
+        sdb.update_document_cas.assert_not_called()
+        mock_enqueue.assert_not_called()
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    def test_skips_when_reembed_already_pending(self, mock_enqueue):
+        from extractor.rag.rag_chunks import _regenerate_chunks_for_doc
+
+        sdb = self._sdb()
+        _regenerate_chunks_for_doc(self._doc(pending_operation="reembed"), self.DOC_UUID, sdb)
+        sdb.kv_cache_get.assert_not_called()
+        sdb.update_document_cas.assert_not_called()
+        mock_enqueue.assert_not_called()
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    def test_skips_when_regen_marker_present(self, mock_enqueue):
+        from extractor.rag.rag_chunks import _regenerate_chunks_for_doc
+
+        sdb = self._sdb()
+        sdb.kv_cache_get.return_value = True
+        _regenerate_chunks_for_doc(self._doc(), self.DOC_UUID, sdb)
+        sdb.update_document_cas.assert_not_called()
+        mock_enqueue.assert_not_called()
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    def test_continues_when_marker_lookup_fails(self, mock_enqueue):
+        from extractor.rag.rag_chunks import _regenerate_chunks_for_doc
+
+        sdb = self._sdb()
+        sdb.kv_cache_get.side_effect = RuntimeError("kv down")
+        _regenerate_chunks_for_doc(self._doc(), self.DOC_UUID, sdb)
+        mock_enqueue.assert_called_once()
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    def test_cas_mark_failure_skips_enqueue(self, mock_enqueue):
+        from extractor.rag.rag_chunks import _regenerate_chunks_for_doc
+
+        sdb = self._sdb(cas_result=None)
+        sdb.update_document_cas.return_value = None
+        _regenerate_chunks_for_doc(self._doc(), self.DOC_UUID, sdb)
+        mock_enqueue.assert_not_called()
+        sdb.kv_cache_set.assert_not_called()
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    def test_success_marks_enqueues_then_sets_marker(self, mock_enqueue):
+        from extractor.models import DocumentStatus
+        from extractor.rag.rag_chunks import _regen_marker_key, _regenerate_chunks_for_doc
+        from extractor.task_state import PENDING_OPERATION, REEMBED_DOCUMENT_TASK
+
+        sdb = self._sdb()
+        _regenerate_chunks_for_doc(self._doc(), self.DOC_UUID, sdb)
+
+        sdb.update_document_cas.assert_called_once_with(
+            self.DOC_UUID, {PENDING_OPERATION: "reembed"}, allowed_statuses=[DocumentStatus.COMPLETED]
+        )
+        mock_enqueue.assert_called_once_with(REEMBED_DOCUMENT_TASK, {"document_uuid": self.DOC_UUID})
+        sdb.kv_cache_set.assert_called_once_with(_regen_marker_key(self.DOC_UUID), True, ttl_seconds=900)
+
+    @patch("extractor.tasks.cloud_tasks.enqueue", side_effect=RuntimeError("queue down"))
+    def test_enqueue_failure_rolls_back_pending_marker(self, _mock_enqueue):
+        from extractor.models import DocumentStatus
+        from extractor.rag.rag_chunks import _regenerate_chunks_for_doc
+        from extractor.task_state import PENDING_OPERATION
+
+        sdb = self._sdb()
+        # Must not raise: the outer guard logs and degrades gracefully.
+        _regenerate_chunks_for_doc(self._doc(), self.DOC_UUID, sdb)
+
+        self.assertEqual(sdb.update_document_cas.call_count, 2)
+        rollback = sdb.update_document_cas.call_args_list[1]
+        self.assertEqual(rollback.args[1], {PENDING_OPERATION: ""})
+        self.assertEqual(rollback.kwargs["allowed_statuses"], [DocumentStatus.COMPLETED])
+        sdb.kv_cache_set.assert_not_called()

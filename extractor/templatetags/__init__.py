@@ -1,1 +1,1 @@
-# Marks this directory as a Python template tags package
+"""Custom Django template tags for KORDA views."""

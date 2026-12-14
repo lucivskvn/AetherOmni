@@ -20,7 +20,7 @@
 Lane 1 anchor functions split out of ``surreal_db.py``: anchor
 payload construction, batched anchor persistence with provenance edges,
 offline mirrors, and hybrid (BM25 + HNSW RRF) anchor search.
-Infrastructure (``run``, result helpers, offline ``_test_korda_*``
+Infrastructure (``run``, result helpers, offline ``offline_korda_*``
 stores) is resolved through ``extractor.surreal_db`` at call time to
 preserve mock.patch semantics.
 """
@@ -28,13 +28,30 @@ preserve mock.patch semantics.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any, cast
 
-from extractor.documents.document_record import AnchorRecord
+from extractor.document_record import AnchorRecord
+from extractor.provenance_state import ANCHOR_STATUS_ACTIVE, ANCHOR_STATUS_SUPERSEDED
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline
 
 _ANCHOR_ID_SAFE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,200}$")
+
+
+@dataclass(frozen=True)
+class AnchorBatchWrite:
+    """Payload for create_anchors_with_provenance: one anchor batch plus its provenance scope.
+
+    Groups the same owner/doc_slug/version identity fields SourceUpsert carries
+    so the provenance persistence family is uniformly object-in.
+    """
+
+    source_id: str
+    doc_slug: str
+    owner_id: str
+    anchors: list[dict[str, Any]]
+    version: int = 1
 
 
 def _resolve_anchor_id(source_id: str, ver: int, idx: int, raw: Any, seen_ids: set[str]) -> str:
@@ -98,9 +115,9 @@ def _offline_supersede_prior_anchors(owner_id: str, doc_slug: str, ver: int) -> 
             existing_anc.get("owner_id") == str(owner_id)
             and existing_anc.get("doc_slug") == doc_slug
             and int(existing_anc.get("version") or 1) < ver
-            and existing_anc.get("status") == "active"
+            and existing_anc.get("status") == ANCHOR_STATUS_ACTIVE
         ):
-            existing_anc["status"] = "superseded"
+            existing_anc["status"] = ANCHOR_STATUS_SUPERSEDED
 
 
 def _persist_offline_anchors(
@@ -125,31 +142,24 @@ def _persist_offline_anchors(
                 "doc_slug": doc_slug,
                 "owner_id": str(owner_id),
                 "version": ver,
-                "status": "active",
+                "status": ANCHOR_STATUS_ACTIVE,
             },
         )
     return len(payload_anchors)
 
 
-def create_anchors_with_provenance(
-    *,
-    source_id: str,
-    doc_slug: str,
-    owner_id: str,
-    version: int = 1,
-    anchors: list[dict[str, Any]],
-) -> int:
+def create_anchors_with_provenance(batch: AnchorBatchWrite) -> int:
     """Persist verbatim anchors and RELATE anchored_in edges inside a batched SurrealDB transaction."""
     from extractor import surreal_db
 
-    if not anchors:
+    if not batch.anchors:
         return 0
 
-    ver = max(1, int(version))
-    payload_anchors = _build_anchor_payloads(source_id, ver, anchors)
+    ver = max(1, int(batch.version))
+    payload_anchors = _build_anchor_payloads(batch.source_id, ver, batch.anchors)
 
     if is_offline():
-        return _persist_offline_anchors(source_id, doc_slug, owner_id, ver, payload_anchors)
+        return _persist_offline_anchors(batch.source_id, batch.doc_slug, batch.owner_id, ver, payload_anchors)
 
     sql = """
     BEGIN TRANSACTION;
@@ -177,9 +187,9 @@ def create_anchors_with_provenance(
         // only surfaces quotes from the current version (AUD-367). Same-version
         // re-ingest is unaffected (version < $version is false). Stale batches
         // must not reactivate anchors after a newer version has committed.
-        UPDATE anchor SET status = "superseded"
+        UPDATE anchor SET status = $anchor_status_superseded
         WHERE owner_id = $owner_id AND doc_slug = $doc_slug
-              AND version < $version AND status = "active";
+              AND version < $version AND status = $anchor_status_active;
         FOR $anc IN $anchors {
             LET $a = type::record("anchor", $anc.anchor_id);
             // UPSERT + edge cleanup keeps re-ingest idempotent: a retried Eventarc
@@ -192,7 +202,7 @@ def create_anchors_with_provenance(
                 doc_slug: $doc_slug,
                 owner_id: $owner_id,
                 version: $version,
-                status: "active",
+                status: $anchor_status_active,
                 quote: $anc.quote,
                 page_num: IF $anc.page_num != NONE AND $anc.page_num != NULL THEN $anc.page_num ELSE NONE END,
                 section_heading: IF $anc.section_heading != NONE AND $anc.section_heading != NULL THEN $anc.section_heading ELSE NONE END,
@@ -210,11 +220,13 @@ def create_anchors_with_provenance(
     res = surreal_db.execute_write_transaction(
         sql,
         {
-            "source_id": source_id,
-            "doc_slug": doc_slug,
-            "owner_id": str(owner_id),
+            "source_id": batch.source_id,
+            "doc_slug": batch.doc_slug,
+            "owner_id": str(batch.owner_id),
             "version": ver,
             "anchors": payload_anchors,
+            "anchor_status_active": ANCHOR_STATUS_ACTIVE,
+            "anchor_status_superseded": ANCHOR_STATUS_SUPERSEDED,
         },
     )
     accepted = bool(surreal_db.last_non_null_result(res))
@@ -226,7 +238,7 @@ def _offline_search_anchors(query_text: str, owner_id: str, limit: int) -> list[
     terms = [t for t in query_text.lower().split() if t]
     matches: list[AnchorRecord] = []
     for anc in surreal_offline_store.offline_korda_anchors.values():
-        if anc.get("owner_id") != str(owner_id) or anc.get("status") != "active":
+        if anc.get("owner_id") != str(owner_id) or anc.get("status") != ANCHOR_STATUS_ACTIVE:
             continue
         quote_lower = str(anc.get("quote") or "").lower()
         score = sum(1 for t in terms if t in quote_lower) if terms else 1
@@ -265,7 +277,7 @@ def search_anchors_hybrid(
         SELECT anchor_id, source_id, doc_slug, quote, page_num, section_heading, start_sec, end_sec, figure_id,
                search::score(1) AS bm25_score, search::highlight('**', '**', 1) AS highlighted_quote
         FROM anchor
-        WHERE owner_id = $owner_id AND status = "active"{doc_filter} AND quote @1@ $query_text
+        WHERE owner_id = $owner_id AND status = "{ANCHOR_STATUS_ACTIVE}"{doc_filter} AND quote @1@ $query_text
         ORDER BY bm25_score DESC
         LIMIT $limit;
         """  # nosec B608 # noqa: S608 -- static doc_filter clause
@@ -280,7 +292,7 @@ def search_anchors_hybrid(
         SELECT anchor_id, source_id, doc_slug, quote, page_num, section_heading, start_sec, end_sec, figure_id,
                vector::distance::knn() AS dist
         FROM anchor
-        WHERE owner_id = $owner_id AND status = "active"{doc_filter} AND embedding != NONE
+        WHERE owner_id = $owner_id AND status = "{ANCHOR_STATUS_ACTIVE}"{doc_filter} AND embedding != NONE
               AND embedding <|{hnsw_k},40|> $query_embedding
         ORDER BY dist ASC
         LIMIT $limit;

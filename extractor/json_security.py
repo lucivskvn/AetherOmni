@@ -20,8 +20,12 @@
 from __future__ import annotations
 
 import json
+from typing import Any, Literal
 
 MAX_JSON_NESTING_DEPTH = 64
+MAX_JSON_BODY_BYTES = 1024 * 1024
+
+JsonBodyReject = Literal["too_large", "invalid", "not_object"]
 
 _QUOTE = 0x22
 _BACKSLASH = 0x5C
@@ -89,3 +93,33 @@ def loads_json_within_budget(raw: bytes | str) -> object:
         snippet = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
         raise json.JSONDecodeError("JSON nesting depth exceeded", snippet, 0)
     return json.loads(raw)
+
+
+def read_json_dict_body(
+    request: Any, max_bytes: int = MAX_JSON_BODY_BYTES
+) -> tuple[dict[str, Any] | None, JsonBodyReject | None]:
+    """Read and parse a JSON-object request body under the byte cap.
+
+    ``request`` is duck-typed (Django ``HttpRequest``): reads ``META['CONTENT_LENGTH']``,
+    ``.body``, and ``.read()``. Returns ``(body, None)`` on success or
+    ``(None, reason)`` where reason is ``"too_large"``, ``"invalid"``, or
+    ``"not_object"``. Chunked or missing Content-Length bodies are read at most
+    ``max_bytes + 1`` so the cap applies before the body is fully buffered.
+    """
+    content_length = request.META.get("CONTENT_LENGTH", "")
+    has_length = content_length.isdigit()
+    if has_length and int(content_length) > max_bytes:
+        return None, "too_large"
+    try:
+        if has_length:
+            raw_body = request.body
+        else:
+            raw_body = request.read(max_bytes + 1)
+            if len(raw_body) > max_bytes:
+                return None, "too_large"
+        body = loads_json_within_budget(raw_body)
+    except UnicodeDecodeError, json.JSONDecodeError, RecursionError:
+        return None, "invalid"
+    if not isinstance(body, dict):
+        return None, "not_object"
+    return body, None

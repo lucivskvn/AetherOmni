@@ -1,1 +1,1 @@
-# Marks this directory as containing Django migration modules
+"""Django migration modules for the extractor app."""

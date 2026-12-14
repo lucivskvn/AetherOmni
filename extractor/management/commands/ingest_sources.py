@@ -15,6 +15,10 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Management command: ingest external source documents into the pipeline."""
+
+from __future__ import annotations
+
 import os
 from datetime import timedelta
 from decimal import Decimal
@@ -25,12 +29,13 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
 
+import extractor.tasks.cloud_tasks as cloud_tasks
 from extractor.documents.file_ingest import calculate_file_sha256
 from extractor.llm.llm_gateway import BudgetExceededException, enforce_monthly_budget
 from extractor.models import DocumentStatus, SourceDocument
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import PROCESS_DOCUMENT_TASK
-from extractor.tasks import cloud_tasks, process_document_task
+from extractor.tasks.tasks_entry import process_document_task
 
 
 class Command(BaseCommand):
@@ -175,6 +180,9 @@ class Command(BaseCommand):
                 qa_dataset=existing_doc.qa_dataset,
                 cost_usd=Decimal("0.00"),
                 semantic_signature=existing_doc.semantic_signature,
+                # Ingested corpus documents are the explicit shared corpus:
+                # non-staff users may read them regardless of owner.
+                is_public=True,
                 expires_at=timezone.now() + timedelta(days=int(getattr(settings, "DATA_RETENTION_DAYS", 30))),
             )
 
@@ -211,7 +219,12 @@ class Command(BaseCommand):
             django_file = File(f, name=filename)
             with transaction.atomic():
                 return SourceDocument.objects.create(
-                    file=django_file, original_filename=filename, file_hash=file_hash, status=DocumentStatus.PENDING
+                    file=django_file,
+                    original_filename=filename,
+                    file_hash=file_hash,
+                    status=DocumentStatus.PENDING,
+                    # Ingested corpus documents are the explicit shared corpus.
+                    is_public=True,
                 )
 
     def _process_document(self, doc, sync_mode):
