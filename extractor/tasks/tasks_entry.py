@@ -298,20 +298,20 @@ def _get_working_path_offline(doc_or_id: Any, download: bool) -> str:
     return temp_path
 
 
+def _resolve_surreal_document(doc_or_id: Any) -> tuple[str, DocumentRecord | dict[Any, Any] | None]:
+    """Resolve a document reference (record dict, record object, or bare id) to ``(doc_id, record)``."""
+    if isinstance(doc_or_id, dict):
+        doc = doc_or_id
+        return str(doc.get("doc_uuid") or doc.get("id", "")), doc
+    doc_id = str(doc_or_id.doc_uuid) if hasattr(doc_or_id, "doc_uuid") else str(doc_or_id)
+    return doc_id, surreal_db.get_document(doc_id)
+
+
 def _get_working_path_surreal(doc_or_id: Any, download: bool) -> str:
 
     from extractor.gcp.gcs import get_gcs_bucket
 
-    doc: DocumentRecord | dict[Any, Any] | None
-    if isinstance(doc_or_id, dict):
-        doc = doc_or_id
-        doc_id = doc.get("doc_uuid") or str(doc.get("id", ""))
-    elif hasattr(doc_or_id, "doc_uuid"):
-        doc_id = str(doc_or_id.doc_uuid)
-        doc = surreal_db.get_document(doc_id)
-    else:
-        doc_id = str(doc_or_id)
-        doc = surreal_db.get_document(doc_id)
+    doc_id, doc = _resolve_surreal_document(doc_or_id)
 
     if not doc:
         raise ValueError(f"Document {doc_id} not found in SurrealDB")
@@ -758,6 +758,34 @@ def _recreate_and_embed_chunks(
     return existing_pages if existing_pages > 0 else len(chunks)
 
 
+def _record_reembed_completion(doc_uuid: str, doc: DocumentRecord, final_page_count: int) -> bool:
+    """CAS the re-embed completion write, then emit audit and status broadcast."""
+    completed = surreal_db.update_document_cas(
+        doc_uuid,
+        {"page_count": final_page_count, "status": DocumentStatus.COMPLETED, PENDING_OPERATION: ""},
+        allowed_statuses=[DocumentStatus.EMBEDDING],
+    )
+    if completed is None:
+        logger.info(
+            "[Worker] Re-embed completion write rejected for %s; document left EMBEDDING concurrently.", doc_uuid
+        )
+        return False
+    logger.info("[Worker] Re-embedding successful for Document UUID: %s!", doc_uuid)
+    uploaded_by_id = doc.get("uploaded_by_id")
+    user = resolve_user_by_id(uploaded_by_id)
+    log_audit_event(
+        AuditEvent(
+            action=AuditAction.DOCUMENT_EDITED,
+            user=user,
+            actor_id=uploaded_by_id,
+            document=doc,
+            details=f"Re-embedding completed successfully for '{doc.get('original_filename')}' (Pages: {final_page_count}).",
+        )
+    )
+    broadcast_status_change(doc_uuid, DocumentStatus.COMPLETED, owner_id=doc.get("uploaded_by_id"))
+    return True
+
+
 def reembed_edited_document_task(payload: TaskPayload) -> None:
     """
     Lightweight task to re-chunk and re-embed a document after manual user edits.
@@ -806,29 +834,8 @@ def reembed_edited_document_task(payload: TaskPayload) -> None:
         # chunk replacement and this write must not be flapped to COMPLETED —
         # the same guard the failure-restore path below already uses. Legacy
         # deliveries without a task identity get no fence from update_document.
-        completed = surreal_db.update_document_cas(
-            doc_uuid,
-            {"page_count": final_page_count, "status": DocumentStatus.COMPLETED, PENDING_OPERATION: ""},
-            allowed_statuses=[DocumentStatus.EMBEDDING],
-        )
-        if completed is None:
-            logger.info(
-                "[Worker] Re-embed completion write rejected for %s; document left EMBEDDING concurrently.", doc_uuid
-            )
+        if not _record_reembed_completion(doc_uuid, doc, final_page_count):
             return
-        logger.info("[Worker] Re-embedding successful for Document UUID: %s!", doc_uuid)
-        uploaded_by_id = doc.get("uploaded_by_id")
-        user = resolve_user_by_id(uploaded_by_id)
-        log_audit_event(
-            AuditEvent(
-                action=AuditAction.DOCUMENT_EDITED,
-                user=user,
-                actor_id=uploaded_by_id,
-                document=doc,
-                details=f"Re-embedding completed successfully for '{doc.get('original_filename')}' (Pages: {final_page_count}).",
-            )
-        )
-        broadcast_status_change(doc_uuid, DocumentStatus.COMPLETED, owner_id=doc.get("uploaded_by_id"))
 
     except BudgetExceededException as exc:
         logger.warning("[Worker] Budget exceeded during re-embedding for doc %s: %s", doc_uuid, exc)

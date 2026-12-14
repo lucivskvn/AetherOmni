@@ -42,7 +42,6 @@ from typing import Any, cast
 
 import httpx
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("surreal_migrator")
 
 # Must cover every DEFINE TABLE in schema.surql; check_reliability_contracts.py
@@ -449,6 +448,7 @@ class SurrealNamespaceMigrator:
 
 
 def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
     parser = argparse.ArgumentParser(description="Migrate SurrealDB data from source namespace to target namespace.")
     parser.add_argument("--url", default=os.getenv("SURREAL_URL", "http://localhost:8001"), help="SurrealDB URL")
     parser.add_argument("--user", default=os.getenv("SURREAL_USER", "root"), help="SurrealDB User")

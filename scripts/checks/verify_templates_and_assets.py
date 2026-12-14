@@ -35,8 +35,6 @@ import urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
 
 # URLconf resolution requires Django settings; offline mode keeps this check
 # independent of SurrealDB credentials, matching run_checks.sh test invocations.
@@ -98,15 +96,17 @@ def _check_file_sri(path: Path, allowed_unhashed: tuple[str, ...]) -> list[str]:
 def _get_registered_url_names() -> set[str]:
     names: set[str] = set()
     try:
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
         import django
+        from django.apps import apps
 
         os.environ.setdefault("DJANGO_SETTINGS_MODULE", "core.settings")
-        try:
-            django.setup()
-        except RuntimeError:
-            pass
-        except Exception as setup_err:
-            print(f"[Django Setup] Note: {setup_err}", file=sys.stderr)
+        if not apps.ready:
+            try:
+                django.setup()
+            except Exception as setup_err:
+                print(f"[Django Setup] Note: {setup_err}", file=sys.stderr)
         from django.urls import get_resolver
 
         def _extract_names(patterns: list) -> None:

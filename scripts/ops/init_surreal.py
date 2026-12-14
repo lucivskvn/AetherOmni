@@ -38,7 +38,6 @@ import httpx
 
 APPLICATION_JSON = "application/json"
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("init_surreal")
 
 
@@ -300,6 +299,7 @@ def init_django_admin() -> None:
 
 
 def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
     init_django_admin()
     # If SURREALDB_OFFLINE is set, skip initialization
     if os.getenv("SURREALDB_OFFLINE", "False").lower() in ("true", "1", "yes"):

@@ -51,6 +51,7 @@ from extractor.llm.llm_pricing import (
     record_embedding_spend,
     usage_token_counts,
 )
+from extractor.llm.llm_results import StreamUsageSink
 from extractor.request_utils import APPLICATION_JSON
 
 logger = logging.getLogger(__name__)
@@ -391,7 +392,7 @@ def call_gemini_with_fallback(
     raise RuntimeError("LLM request failed with no specific error.")
 
 
-def _capture_stream_usage(usage_sink: dict | None, chunk: Any) -> None:
+def _capture_stream_usage(usage_sink: StreamUsageSink | None, chunk: Any) -> None:
     """Retain the latest usage_metadata seen on a streaming chunk."""
     if usage_sink is None:
         return
@@ -412,7 +413,9 @@ class StreamTruncatedError(Exception):
     """The provider stream ended mid-answer; the partial text must not be cached as complete."""
 
 
-def _stream_vertex_region(client: Any, model_name: str, contents: list[Any], config: Any, usage_sink: dict | None):
+def _stream_vertex_region(
+    client: Any, model_name: str, contents: list[Any], config: Any, usage_sink: StreamUsageSink | None
+):
     """Yield text chunks for a single Vertex region, classifying failures."""
     emitted = False
     try:
@@ -433,7 +436,7 @@ def _try_stream_vertex_fallback_chain(
     model_name: str,
     contents: list[Any],
     config: types.GenerateContentConfig,
-    usage_sink: dict | None = None,
+    usage_sink: StreamUsageSink | None = None,
 ):
     """Attempt streaming content across regional Vertex AI endpoints."""
     for region in vertex_region_fallback_chain():
@@ -464,7 +467,7 @@ def _try_stream_ai_studio(
     model_name: str,
     contents: list[Any],
     config: types.GenerateContentConfig,
-    usage_sink: dict | None = None,
+    usage_sink: StreamUsageSink | None = None,
 ):
     """Attempt streaming content on AI Studio fallback."""
     api_key = getattr(settings, "GEMINI_API_KEY", "")
@@ -484,7 +487,9 @@ def _try_stream_ai_studio(
                 usage_sink["truncated"] = True
 
 
-def stream_gemini_direct(model_name: str, prompt: str, system_instruction: str | None, usage_sink: dict | None = None):
+def stream_gemini_direct(
+    model_name: str, prompt: str, system_instruction: str | None, usage_sink: StreamUsageSink | None = None
+):
     gemini_model = model_name
     if gemini_model.startswith(PREFIX_GOOGLE):
         gemini_model = gemini_model.replace(PREFIX_GOOGLE, "")

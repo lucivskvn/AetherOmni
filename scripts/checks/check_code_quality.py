@@ -212,7 +212,8 @@ def _get_all_tracked_python_files() -> dict[str, Path]:
                     canon_rel = os.path.relpath(canon_abs, str(ROOT))
                     file_map[canon_abs] = path
                     file_map[canon_rel] = path
-                except OSError, ValueError:
+                except (OSError, ValueError) as exc:
+                    print(f"[check_code_quality] WARNING: skipping unresolvable path {path}: {exc}", file=sys.stderr)
                     continue
     return file_map
 
@@ -223,11 +224,9 @@ def _match_target_file(f_str: str, allowed_map: dict[str, Path]) -> Path | None:
         return allowed_map[clean_str]
     try:
         resolved = os.path.realpath(clean_str if os.path.isabs(clean_str) else os.path.join(str(ROOT), clean_str))
-        if resolved in allowed_map:
-            return allowed_map[resolved]
     except OSError, ValueError:
-        pass
-    return None
+        return None
+    return allowed_map.get(resolved)
 
 
 def collect_target_files(target_files: list[str] | None) -> list[Path]:

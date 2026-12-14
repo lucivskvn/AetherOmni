@@ -43,6 +43,7 @@ from google.genai import types  # noqa: F401  # consumed as llm_gateway.types by
 from extractor import surreal_db
 from extractor.llm import llm_routing as _routing, llm_transport as _transport
 from extractor.llm.llm_pricing import record_llm_spend, usage_token_counts
+from extractor.llm.llm_results import StreamUsageSink
 from extractor.surreal.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
@@ -165,7 +166,7 @@ def generate_llm_stream_unified(
 
     if not use_openrouter:
         streamed = False
-        usage_sink: dict[str, Any] = {}
+        usage_sink: StreamUsageSink = {}
         gemini_model = final_model
         if gemini_model.startswith(_transport.PREFIX_GOOGLE):
             gemini_model = gemini_model.replace(_transport.PREFIX_GOOGLE, "")

@@ -80,6 +80,7 @@ def _read_untracked_files() -> list[tuple[str, int, str]]:
             try:
                 lines = file_path.read_text(encoding="utf-8").splitlines()
             except UnicodeDecodeError:
+                print(f"[check_suppressions] WARNING: skipping non-UTF-8 file {path}", file=sys.stderr)
                 continue
             result.extend((path, index, line) for index, line in enumerate(lines, 1))
     return result
@@ -118,6 +119,7 @@ def tracked_lines() -> list[tuple[str, int, str]]:
                 (path, index, line) for index, line in enumerate(file_path.read_text(encoding="utf-8").splitlines(), 1)
             )
         except UnicodeDecodeError:
+            print(f"[check_suppressions] WARNING: skipping non-UTF-8 file {path}", file=sys.stderr)
             continue
     return result
 

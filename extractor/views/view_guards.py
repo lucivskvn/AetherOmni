@@ -131,20 +131,27 @@ def consume_distributed_rate_limit_slot(
             return False
 
 
+def _coerce_ip_literal(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        return ipaddress.ip_address(text)
+    except ValueError:
+        return None
+
+
 def _literal_ip_address(hostname: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     """Resolve a hostname to a literal IP, or None when it is not IP-shaped.
 
     inet_aton normalization catches shorthand forms browsers still resolve —
     "127.1", "2130706433", "0x7f.1" all mean 127.0.0.1 (AUD-429).
     """
+    direct = _coerce_ip_literal(hostname.strip("[]"))
+    if direct is not None:
+        return direct
     try:
-        return ipaddress.ip_address(hostname.strip("[]"))
-    except ValueError:
-        pass
-    try:
-        return ipaddress.ip_address(socket.inet_ntoa(socket.inet_aton(hostname)))
+        normalized = socket.inet_ntoa(socket.inet_aton(hostname))
     except OSError, ValueError:
         return None
+    return _coerce_ip_literal(normalized)
 
 
 def safe_metadata_source_link(value: object) -> str:

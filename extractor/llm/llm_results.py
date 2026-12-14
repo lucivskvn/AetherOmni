@@ -70,3 +70,15 @@ class AnchorResult(TypedDict):
     model_used: str
     input_tokens: int
     output_tokens: int
+
+
+class StreamUsageSink(TypedDict, total=False):
+    """Mutable sink threaded through streaming provider calls.
+
+    ``usage`` carries the latest provider-reported usage metadata observed on a
+    stream chunk; ``truncated`` is set when the stream ends before the provider
+    signals completion.
+    """
+
+    usage: Any
+    truncated: bool

@@ -24,6 +24,7 @@ import ast
 import re
 import sys
 from pathlib import Path
+from typing import TypeGuard
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -537,6 +538,24 @@ def _check_view_authz_contracts(errors: list[str], sources: dict[str, str]) -> N
             errors.append(violation)
 
 
+def _derives_from_view(node: ast.AST) -> TypeGuard[ast.ClassDef]:
+    return isinstance(node, ast.ClassDef) and any(
+        (isinstance(base, ast.Name) and base.id == "View") or (isinstance(base, ast.Attribute) and base.attr == "View")
+        for base in node.bases
+    )
+
+
+def _calls_oidc_verify(node: ast.AST) -> bool:
+    return any(
+        isinstance(sub, ast.Call)
+        and (
+            (isinstance(sub.func, ast.Name) and sub.func.id == "verify_oidc_token")
+            or (isinstance(sub.func, ast.Attribute) and sub.func.attr == "verify_oidc_token")
+        )
+        for sub in ast.walk(node)
+    )
+
+
 def _check_service_receiver_contracts(errors: list[str], sources: dict[str, str]) -> None:
     """Routed machine receivers outside extractor/views must verify OIDC tokens.
 
@@ -556,24 +575,9 @@ def _check_service_receiver_contracts(errors: list[str], sources: dict[str, str]
             errors.append(f"{label} must remain parseable Python for receiver contract checks.")
             continue
         for node in ast.walk(tree):
-            if not (
-                isinstance(node, ast.ClassDef)
-                and any(
-                    (isinstance(base, ast.Name) and base.id == "View")
-                    or (isinstance(base, ast.Attribute) and base.attr == "View")
-                    for base in node.bases
-                )
-            ):
+            if not _derives_from_view(node):
                 continue
-            verifies_oidc = any(
-                isinstance(sub, ast.Call)
-                and (
-                    (isinstance(sub.func, ast.Name) and sub.func.id == "verify_oidc_token")
-                    or (isinstance(sub.func, ast.Attribute) and sub.func.attr == "verify_oidc_token")
-                )
-                for sub in ast.walk(node)
-            )
-            if not verifies_oidc:
+            if not _calls_oidc_verify(node):
                 errors.append(f"Service receiver {node.name} in {label} must call verify_oidc_token before dispatch.")
 
 
