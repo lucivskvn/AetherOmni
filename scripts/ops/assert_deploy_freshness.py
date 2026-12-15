@@ -48,7 +48,7 @@ from datetime import UTC, datetime
 
 
 def _run_gcloud(args: list[str]) -> str:
-    result = subprocess.run(  # nosec B603 B607 -- fixed argv form, no shell, gcloud resolved from image PATH deliberately
+    result = subprocess.run(  # NOSONAR pythonsecurity:S8705 -- allowlisted args, no shell, values are Cloud Build platform env  # nosec B603 B607
         ["gcloud", *args],
         capture_output=True,
         text=True,
@@ -124,7 +124,7 @@ def main() -> int:
         own = describe_own_build(args.project, args.build_id)
         builds = list_trigger_builds(args.project)
         conflicts = find_newer_conflicting_builds(own, builds)
-    except (RuntimeError, KeyError, ValueError, json.JSONDecodeError) as exc:
+    except (RuntimeError, KeyError, ValueError) as exc:
         print(
             f"[DeployFreshness] FAIL CLOSED: cannot verify build ordering ({exc}); not mutating production.",
             file=sys.stderr,
