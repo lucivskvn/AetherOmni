@@ -554,6 +554,49 @@ FSRS scheduling, Markdown export projections) and
 through the same `/sql` endpoint. Neither file is referenced by application
 code; both are operator-run artifacts.
 
+### Backup and Restore Operations
+
+Scheduled backups export the namespace as gzip-compressed SurrealQL into the
+write-only `backups/` prefix of the backup bucket. The export streams to a
+`staging/` object first and is server-side promoted only after completing, so
+the final prefix never holds a truncated snapshot. Every backup object carries
+`uncompressed_bytes` and `uncompressed_sha256` metadata recorded at export
+time. Operators never need to inspect or mutate these objects directly —
+list them with:
+
+```bash
+gcloud storage ls "gs://${PROJECT_ID}-backup-korda/backups/korda/extractor/" --project="${PROJECT_ID}"
+```
+
+Restore with the reviewed management command. It downloads the object twice:
+the first pass only recomputes the uncompressed SHA-256 and compares it
+against the export-time metadata — a corrupt or truncated backup dies before
+any byte reaches the database. The second pass streams the verified payload
+into `/import`. Nothing spools through memory-backed `/tmp`:
+
+```bash
+# 1. Inspect first — verifies integrity without touching the database:
+python manage.py restore_surreal \
+  --backup "backups/korda/extractor/<STAMP>.surql.gz" --dry-run
+
+# 2. Restore only after the dry run verifies cleanly:
+python manage.py restore_surreal \
+  --backup "backups/korda/extractor/<STAMP>.surql.gz" --confirm-restore
+```
+
+The command refuses objects without integrity metadata, refuses empty
+snapshots, and requires the explicit confirmation flag because importing
+overwrites and merges live state. Run it from the same reviewed image as the
+backup job (Cloud Run job execution or an operator shell with the production
+environment); it needs only `BACKUP_BUCKET_NAME` and the standard SurrealDB
+connection variables, never new credentials.
+
+> [!IMPORTANT]
+> A backup that has never been restored is not a backup. After the first
+> production backup lands, perform one dry-run verification and one restore
+> drill into a scratch namespace so the recovery path is proven before it is
+> needed.
+
 ---
 
 ## 9. Deploying to Cloud Run
