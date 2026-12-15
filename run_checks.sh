@@ -175,6 +175,9 @@ if [[ "$DOCS_ONLY" = true ]]; then
     fi
 
     # Filter changed markdown files
+    echo -e "${YELLOW}[Docs Sync] Verifying workflow/scanner changes carry canonical documentation updates...${NC}"
+    echo "$CHANGED_FILES" | "$PYTHON_BIN" scripts/checks/check_docs_sync.py || exit 1
+
     CHANGED_MD=$(echo "$CHANGED_FILES" | grep -E '\.(md|markdown)$' || true)
     if [[ -n "$CHANGED_MD" ]]; then
         if ! command -v markdownlint &> /dev/null; then

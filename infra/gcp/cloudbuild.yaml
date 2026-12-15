@@ -52,6 +52,9 @@ substitutions:
   # Leave empty for the canonical commit-derived version. A rollback trigger may
   # supply an explicit MAJOR.MINOR.PATCH version.
   _RELEASE_VERSION: ""
+  # "true" bypasses the deploy-freshness guard for intentional rollback deploys
+  # of an older commit; merge-train builds must leave it false.
+  _ALLOW_STALE_DEPLOY: "false"
 
 steps:
   # 0. Compute dynamic RELEASE_VERSION from VERSION file + git commit count + SHA
@@ -345,10 +348,22 @@ steps:
           --project="${PROJECT_ID}" --project-number="${PROJECT_NUMBER}" \
           --region="${_REGION}" --queue-region="${_QUEUE_REGION}"
 
+  # 9-pre. Deploy-freshness guard: merge-train overlap must never let an older
+  # commit's build mutate production after a newer commit's build (OPS-DEPLOY-01).
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk:slim@sha256:11901dc1a8e6da464f2a7259d503166ab7c55092dbc41373b65c7c676ff6f8f4'
+    id: 'assert-deploy-freshness'
+    waitFor: ['validate-prerequisites', 'wait-for-quality-gate', 'attach-sbom']
+    entrypoint: bash
+    args:
+      - '-euc'
+      - |
+        ALLOW_STALE_DEPLOY='${_ALLOW_STALE_DEPLOY}' \
+          python3 scripts/ops/assert_deploy_freshness.py \
+          --project="${PROJECT_ID}" --build-id="$BUILD_ID"
   # 9. Production GCP Cloud Run Worker Service Deployment
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk:slim@sha256:11901dc1a8e6da464f2a7259d503166ab7c55092dbc41373b65c7c676ff6f8f4'
     id: 'deploy-worker'
-    waitFor: ['validate-prerequisites', 'wait-for-quality-gate', 'attach-sbom']
+    waitFor: ['assert-deploy-freshness']
     entrypoint: bash
     args:
       - '-euc'
