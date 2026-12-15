@@ -12,13 +12,47 @@ import re
 from collections.abc import Iterator
 from urllib.parse import urlparse
 
-# Matches export lines like:
+# Export lines look like:
 #   DEFINE FIELD OVERWRITE correct_answer ON exam_item TYPE string | array<string> PERMISSIONS FULL;
-# capturing (path, table, type-expression). TYPE is captured lazily up to the
-# first clause keyword so union types containing spaces survive intact.
-_DEFINE_FIELD_RE = re.compile(
-    rb"^DEFINE FIELD (?:OVERWRITE )?(\S+) ON (?:TABLE )?(\S+) TYPE (.+?)\s*(?:ASSERT|DEFAULT|PERMISSIONS|VALUE|REFERENCE|;).*$"
-)
+# The type expression ends at the first clause keyword or the statement-final
+# semicolon. Parsing is deliberately regex-free: whitespace-free head tokens are
+# split sequentially and the type tail is cut with substring scans, so worst-case
+# runtime stays linear in the line length.
+_TYPE_CLAUSE_MARKERS = (b" ASSERT", b" DEFAULT", b" PERMISSIONS", b" VALUE", b" REFERENCE", b";")
+
+_LOCAL_WS_SCHEME = "ws://"  # NOSONAR python:S5332 -- cleartext scheme literal for transport validation only; no socket is opened here. nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket -- same justification: scheme comparison literal, no connection is made.
+_LOCAL_HTTP_SCHEME = "http://"  # NOSONAR python:S5332 -- cleartext scheme literal for loopback-only drill transport validation; off-host plaintext is rejected before any connection.
+
+
+def _parse_define_field(line: bytes) -> tuple[bytes, bytes, bytes] | None:
+    """Parse one DEFINE FIELD export line into (path, table, type-expression).
+
+    Returns None for lines that are not field definitions so callers pass them
+    through untouched. Type expressions may contain spaces (union types), so
+    only the whitespace-free head tokens are split; the type tail ends at the
+    first clause keyword or the statement-final semicolon.
+    """
+    if not line.startswith(b"DEFINE FIELD "):
+        return None
+    rest = line[len(b"DEFINE FIELD ") :]
+    if rest.startswith(b"OVERWRITE "):
+        rest = rest[len(b"OVERWRITE ") :]
+    path, sep, rest = rest.partition(b" ")
+    if not sep or not path or not rest.startswith(b"ON "):
+        return None
+    rest = rest[len(b"ON ") :]
+    if rest.startswith(b"TABLE "):
+        rest = rest[len(b"TABLE ") :]
+    table, sep, rest = rest.partition(b" ")
+    if not sep or not table or not rest.startswith(b"TYPE "):
+        return None
+    type_part = rest[len(b"TYPE ") :]
+    end = len(type_part)
+    for marker in _TYPE_CLAUSE_MARKERS:
+        idx = type_part.find(marker)
+        if idx != -1 and idx < end:
+            end = idx
+    return path, table, type_part[:end].strip()
 
 
 def is_loopback_host(hostname: str) -> bool:
@@ -49,12 +83,11 @@ def normalize_offhost_http_url(surreal_url: str) -> str:
         return "https://" + normalized_url.removeprefix("wss://")
     if normalized_url.startswith("https://"):
         return normalized_url
-    local_ws_scheme = "ws://"  # NOSONAR python:S5332 -- cleartext scheme literal for transport validation only; no socket is opened here. nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket -- same justification: scheme comparison literal, no connection is made.
-    for plain_scheme in ("http://", local_ws_scheme):
+    for plain_scheme in (_LOCAL_HTTP_SCHEME, _LOCAL_WS_SCHEME):
         if normalized_url.startswith(plain_scheme):
             host = urlparse(normalized_url).hostname or ""
             if is_loopback_host(host):
-                return "http://" + normalized_url.removeprefix(plain_scheme)
+                return _LOCAL_HTTP_SCHEME + normalized_url.removeprefix(plain_scheme)
             raise ValueError("SURREAL_URL must use wss:// or https:// for off-host backup operations.")
     raise ValueError("SURREAL_URL must use wss:// or https:// for off-host backup operations.")
 
@@ -83,10 +116,10 @@ def _extract_array_element_type(type_expr: bytes) -> bytes | None:
 
 def _process_export_line(line: bytes, field_types: dict[tuple[bytes, bytes], bytes]) -> bytes | None:
     """Classify one export line, returning the line to keep or None to drop it."""
-    match = _DEFINE_FIELD_RE.match(line)
-    if match is None:
+    parsed = _parse_define_field(line)
+    if parsed is None:
         return line
-    path, table, type_expr = match.group(1), match.group(2), match.group(3)
+    path, table, type_expr = parsed
     if not path.endswith(b".*"):
         field_types[(table, path)] = type_expr
         return line
