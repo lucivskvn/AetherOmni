@@ -41,6 +41,12 @@ substitutions:
   _GITHUB_REPOSITORY: lucivskvn/AetherOmni
   # Optional public application URL. Resolved dynamically if left empty.
   _APP_URL: ""
+  # Optional Sentry deploy markers. The record-sentry-deploy step skips cleanly
+  # when the SENTRY_AUTH_TOKEN secret does not exist, so these only take effect
+  # after operators create that secret (see docs/gcp_deployment_guide.md).
+  _SENTRY_ORG: fainko
+  _SENTRY_PROJECT: aetheromni
+  _SENTRY_BASE_URL: https://de.sentry.io
   # Manual/rollback builds must identify a commit whose mainline SonarQube gate passed.
   _DEPLOY_COMMIT_SHA: ""
   # Leave empty for the canonical commit-derived version. A rollback trigger may
@@ -557,6 +563,44 @@ steps:
               fi
             fi
           fi
+        fi
+
+  # 13. Record the deployment in Sentry so each release gains a production
+  # deploy marker. Optional by design: when the SENTRY_AUTH_TOKEN secret is
+  # absent or disabled the step skips cleanly, and marker failures warn without
+  # failing an otherwise successful deployment.
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk:slim@sha256:11901dc1a8e6da464f2a7259d503166ab7c55092dbc41373b65c7c676ff6f8f4'
+    id: 'record-sentry-deploy'
+    waitFor: ['verify-release-identity']
+    entrypoint: bash
+    args:
+      - '-euc'
+      - |
+        . /workspace/release_version.env
+        state="$$(gcloud secrets versions describe latest --secret=SENTRY_AUTH_TOKEN --project="${PROJECT_ID}" --format='value(state)' 2>/dev/null || echo missing)"
+        if [ "$${state}" != "ENABLED" ]; then
+          echo "SENTRY_AUTH_TOKEN is $${state}; skipping deploy marker. Create the secret to enable release deploy tracking."
+          exit 0
+        fi
+        RELEASE="korda@$${RELEASE_VERSION}"
+        TOKEN="$$(gcloud secrets versions access latest --secret=SENTRY_AUTH_TOKEN --project="${PROJECT_ID}" 2>/dev/null)"
+        if [ -z "$${TOKEN}" ]; then
+          echo "WARNING: SENTRY_AUTH_TOKEN is empty or unreadable; skipping deploy marker." >&2
+          exit 0
+        fi
+        # Ensure the release exists (the runtime SDK normally registers it at
+        # boot, but the marker can race a slow cold start). 4xx responses are
+        # tolerated here because a concurrently registered release conflicts.
+        curl -sS -o /dev/null -X POST "${_SENTRY_BASE_URL}/api/0/organizations/${_SENTRY_ORG}/releases/" \
+          -H "Authorization: Bearer $${TOKEN}" -H "Content-Type: application/json" \
+          -d "{\"version\": \"$${RELEASE}\", \"projects\": [\"${_SENTRY_PROJECT}\"]}" --max-time 20 || true
+        if curl -sS -f -o /dev/null -X POST \
+            "${_SENTRY_BASE_URL}/api/0/organizations/${_SENTRY_ORG}/releases/$${RELEASE}/deploys/" \
+            -H "Authorization: Bearer $${TOKEN}" -H "Content-Type: application/json" \
+            -d "{\"environment\": \"production\"}" --max-time 20; then
+          echo "Recorded Sentry deploy marker for $${RELEASE} (production)."
+        else
+          echo "WARNING: Sentry deploy marker failed for $${RELEASE}; deployment itself is unaffected." >&2
         fi
 
 options:

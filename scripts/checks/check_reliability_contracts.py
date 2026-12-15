@@ -149,6 +149,18 @@ def _check_infra_contracts(
         ),
         "Cloud Build must retain memory floors, a private worker, explicit trusted proxy CIDRs, and a required Supabase database secret.",
     )
+
+    if "id: 'record-sentry-deploy'" in cloudbuild:
+        step_span = cloudbuild.split("id: 'record-sentry-deploy'", 1)[1]
+        step_span = step_span.split("\n  - name:", 1)[0].split("\noptions:", 1)[0]
+        _require(
+            errors,
+            step_span,
+            ('"$${state}" != "ENABLED"', "waitFor: ['verify-release-identity']"),
+            "The Sentry deploy-marker step must wait for release verification and skip unless the token secret is enabled.",
+        )
+        if "exit 1" in step_span:
+            errors.append("The Sentry deploy-marker step must never fail an otherwise successful deployment.")
     _check_sonar_autoscan_contract(errors, sonar_autoscan)
 
 
