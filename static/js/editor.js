@@ -374,21 +374,40 @@ function _escapeCssIdentifier(value) {
     return value.replaceAll(/[^a-zA-Z0-9_-]/g, String.raw`\$&`);
 }
 
+// Tracks the hash whose deep-link scroll has already fired. Preview
+// re-renders call initDeepLinkScroll on every keystroke; without this latch
+// each edit would yank the user's scroll back to the anchor while a hash is
+// present. A hash only latches once its target actually exists and the scroll
+// has been scheduled — if the content has not rendered the anchor yet, the
+// next pass retries.
+let _consumedDeepLinkHash = null;
+
 /**
  * Smoothly scrolls to the target anchor matching window.location.hash and triggers
  * a temporary glowing pulse animation on the matching DOM element.
+ * Fires at most once per distinct hash value.
  * @param {HTMLElement} container - The container element to search within.
  */
 function initDeepLinkScroll(container) {
-    if (!globalThis.location?.hash) return;
+    if (!globalThis.location?.hash) {
+        // Clearing the hash re-arms the latch: navigating back to the same
+        // anchor later must scroll again.
+        _consumedDeepLinkHash = null;
+        return;
+    }
     const rawHash = globalThis.location.hash.replace(/^#/, '');
-    if (!rawHash) return;
+    if (!rawHash) {
+        _consumedDeepLinkHash = null;
+        return;
+    }
+    if (rawHash === _consumedDeepLinkHash) return;
 
     try {
         const decodedHash = decodeURIComponent(rawHash).toLowerCase();
         const escaped = _escapeCssIdentifier(decodedHash);
         const target = (container || document).querySelector(`#${escaped}`);
         if (target) {
+            _consumedDeepLinkHash = rawHash;
             setTimeout(() => {
                 target.scrollIntoView({ behavior: 'smooth', block: 'center' });
                 target.classList.remove('deep-link-pulse');
