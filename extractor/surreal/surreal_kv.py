@@ -118,7 +118,10 @@ def kv_cache_add(key: str, value: Any, *, ttl_seconds: int | None = None) -> boo
     # kv_cache_get treats expires_at <= now as expired; reclaim those rows before
     # the INSERT-only attempt or the unique index rejects the key until purge.
     sql = (
-        "DELETE FROM kv_cache WHERE cache_key = $cache_key AND expires_at <= time::now();"
+        # NONE sorts below every datetime in SurrealDB, so an unguarded
+        # `expires_at <=` would also reclaim permanent (no-TTL) entries —
+        # silently voiding mutual exclusion for permanent lock holders.
+        "DELETE FROM kv_cache WHERE cache_key = $cache_key AND expires_at IS NOT NONE AND expires_at <= time::now();"
         "INSERT INTO kv_cache {"
         "  cache_key: $cache_key,"
         "  cache_value: $cache_value,"
