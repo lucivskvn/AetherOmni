@@ -380,6 +380,67 @@ stops if spend-ledger persistence fails.
 
 ---
 
+## 7A. Troubleshooting: Deployment Pipeline Blocked at `validate-prerequisites`
+
+**Symptom**: every merge to `main` is green on all PR checks, yet the
+`AetherOmni-main` Cloud Build check-run concludes `failure` on every commit
+and production stops advancing (no new `korda@<version>` release appears in
+Sentry). Merges continue normally because nothing in the PR path exercises the
+deployment pipeline.
+
+**Cause**: `validate-prerequisites` verifies live IAM/storage contracts against
+the Pulumi-managed infrastructure before any deployment mutation. When a pull
+request adds a new infrastructure requirement (for example the runtime service
+account's self-scoped `roles/iam.serviceAccountTokenCreator`, which backs
+IAM-signed provenance URLs) the Pulumi program declares it, but Cloud Build
+never applies Pulumi — a reviewed `pulumi up` must reconcile live
+infrastructure first. Until then every build fails closed at the prerequisite
+step, which is the intended behavior.
+
+**Diagnosis** (metadata only, no secret values):
+
+```bash
+# Confirm the failure pattern on recent main commits
+gh api repos/<owner>/<repo>/commits/$(git rev-parse origin/main)/check-runs \
+  --jq '.check_runs[] | select(.name | startswith("AetherOmni-main")) | .conclusion'
+
+# Identify the missing binding from the build log, then confirm against live IAM
+gcloud iam service-accounts get-iam-policy \
+  korda-runtime@<PROJECT>.iam.gserviceaccount.com --project=<PROJECT>
+```
+
+**Remediation** — grant the missing binding, then re-run the latest failed
+build or push the next merge (the pipeline is self-resuming):
+
+```bash
+# Targeted console/gcloud path for the TokenCreator self-binding:
+gcloud iam service-accounts add-iam-policy-binding \
+  korda-runtime@<PROJECT>.iam.gserviceaccount.com \
+  --member="serviceAccount:korda-runtime@<PROJECT>.iam.gserviceaccount.com" \
+  --role="roles/iam.serviceAccountTokenCreator" --project=<PROJECT>
+```
+
+The preferred path is the reviewed Pulumi reconcile, which converges every
+binding rather than one:
+
+```bash
+pulumi preview --stack prod --policy-pack ./policy   # review first
+pulumi up --stack prod --yes --policy-pack ./policy
+```
+
+**Process rule**: any pull request that changes `infra/pulumi/` resource or IAM
+shape must note in its description whether a `pulumi up` reconcile is required
+before the next deployment can pass; merges that add prerequisites without a
+completed reconcile are expected to stall deployments by design.
+
+**Detection**: the scheduled `Deployment Watchdog` workflow
+(`scripts/ops/check_deployment_freshness.py`) reads the deployment check-run
+conclusion on the newest `main` commit every few hours and fails loudly when
+the build is missing, stuck, or failed, so a stalled pipeline cannot go
+unnoticed again.
+
+---
+
 ## 8. SurrealDB Setup and HNSW Vector Indexes
 
 ### Automated Schema Bootstrap
