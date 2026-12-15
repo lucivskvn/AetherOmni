@@ -17,52 +17,72 @@ function _decodeHtmlEntities(text) {
         .replace(/&amp;/g, '&');
 }
 
+/**
+ * Decode a pre-escaped fragment once, then attribute-encode it. Composing the
+ * two steps in one helper keeps every image/link call site free of the
+ * double-encoding hazard this ordering prevents.
+ * @param {string} text - Entity-encoded input fragment.
+ * @returns {string} Attribute-safe encoded text.
+ */
+function _attrEncodePreEscaped(text) {
+    return escapeHtmlAttribute(_decodeHtmlEntities(text));
+}
+
+/**
+ * Decode a pre-escaped fragment once, then content-encode it.
+ * @param {string} text - Entity-encoded input fragment.
+ * @returns {string} Element-content-safe encoded text.
+ */
+function _contentEncodePreEscaped(text) {
+    return escapeHtml(_decodeHtmlEntities(text));
+}
+
+function _transformNonCodeSegment(seg) {
+    let t = seg;
+
+    // Strikethrough ~~text~~
+    t = t.replaceAll(/~~([^~]+)~~/g, '<del>$1</del>');
+
+    // Bold+italic ***text***
+    t = t.replaceAll(/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>');
+
+    // Bold **text** or __text__
+    t = t.replaceAll(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    t = t.replaceAll(/__([^_]+)__/g, '<strong>$1</strong>');
+
+    // Italic *text* or _text_ — '_' must not open/close emphasis inside a
+    // word (snake_case identifiers like a_b_c must stay literal).
+    t = t.replaceAll(/\*([^*\n]+)\*/g, '<em>$1</em>');
+    t = t.replaceAll(/(?<!\w)_([^_\n]+)_(?!\w)/g, '<em>$1</em>');
+
+    // Image: ![alt](src)
+    t = t.replaceAll(/!\[([^\]]*)\]\(([^()]+)\)/g, (match, alt, src) => {
+        // Input is pre-escaped by compileMarkdown: decode exactly once,
+        // then re-encode for the attribute context. Re-encoding without
+        // decoding would double-encode '&' and mangle query strings.
+        const cleanSrc = src ? _decodeHtmlEntities(src.trim()) : '';
+        if (!cleanSrc || !isSafePreviewUrl(cleanSrc)) {
+            return '';
+        }
+        return `<img src="${escapeHtmlAttribute(cleanSrc)}" alt="${_attrEncodePreEscaped(alt)}" style="max-width:100%;border-radius:6px;margin:8px 0;">`;
+    });
+
+    // Link: [text](href)
+    return replaceMarkdownLinks(t);
+}
+
 function parseInline(text) {
-        let t = text;
-
-        // Inline code spans are extracted into placeholders first so emphasis,
-        // image, and link transforms cannot consume markup across span
-        // boundaries (e.g. `**kwargs` in one span and `**args` in another must
-        // not pair into a bold range). Restored after all other transforms.
-        const codeSpans = [];
-        t = t.replaceAll(/`([^`]+)`/g, (match, code) => {
-            codeSpans.push(code);
-            return `\x00MC${codeSpans.length - 1}\x00`;
-        });
-
-        // Strikethrough ~~text~~
-        t = t.replaceAll(/~~([^~]+)~~/g, '<del>$1</del>');
-
-        // Bold+italic ***text***
-        t = t.replaceAll(/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>');
-
-        // Bold **text** or __text__
-        t = t.replaceAll(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-        t = t.replaceAll(/__([^_]+)__/g, '<strong>$1</strong>');
-
-        // Italic *text* or _text_ — '_' must not open/close emphasis inside a
-        // word (snake_case identifiers like a_b_c must stay literal).
-        t = t.replaceAll(/\*([^*\n]+)\*/g, '<em>$1</em>');
-        t = t.replaceAll(/(?<!\w)_([^_\n]+)_(?!\w)/g, '<em>$1</em>');
-
-        // Image: ![alt](src)
-        t = t.replaceAll(/!\[([^\]]*)\]\(([^()]+)\)/g, (match, alt, src) => {
-            // Input is pre-escaped by compileMarkdown: decode exactly once,
-            // then re-encode for the attribute context. Re-encoding without
-            // decoding would double-encode '&' and mangle query strings.
-            const cleanSrc = src ? _decodeHtmlEntities(src.trim()) : '';
-            if (!cleanSrc || !isSafePreviewUrl(cleanSrc)) {
-                return '';
-            }
-            return `<img src="${escapeHtmlAttribute(cleanSrc)}" alt="${escapeHtmlAttribute(_decodeHtmlEntities(alt))}" style="max-width:100%;border-radius:6px;margin:8px 0;">`;
-        });
-
-        // Link: [text](href)
-        t = replaceMarkdownLinks(t);
-
-        t = t.replaceAll(/\x00MC(\d+)\x00/g, (match, idx) => `<code class="inline-code">${codeSpans[Number(idx)]}</code>`);
-        return t;
-    }
+    // Split on inline code spans: with the capture group, odd-indexed segments
+    // are code content and even-indexed segments are regular text. Emphasis,
+    // image, and link transforms apply only to even segments, so markup can
+    // never pair across span boundaries (e.g. `**kwargs` in one span and
+    // `**args` in another must not merge into a bold range). Unmatched
+    // backticks do not split and stay literal, matching prior behavior.
+    return text
+        .split(/`([^`]+)`/g)
+        .map((seg, idx) => (idx % 2 === 1 ? `<code class="inline-code">${seg}</code>` : _transformNonCodeSegment(seg)))
+        .join('');
+}
 
 /**
  * editor.js — Split-pane live Markdown editor with scroll sync, RTL detection,
@@ -120,8 +140,8 @@ function replaceMarkdownLinks(text) {
         // Input is pre-escaped by compileMarkdown: decode exactly once before
         // re-encoding for the output context, or '&' double-encodes and both
         // query strings and label text are mangled.
-        const safeLabel = escapeHtml(_decodeHtmlEntities(label));
-        output += `${remaining.slice(0, start)}<a href="${escapeHtmlAttribute(_decodeHtmlEntities(url))}" target="_blank" rel="noopener" class="preview-link">${safeLabel}</a>`;
+        const safeLabel = _contentEncodePreEscaped(label);
+        output += `${remaining.slice(0, start)}<a href="${_attrEncodePreEscaped(url)}" target="_blank" rel="noopener" class="preview-link">${safeLabel}</a>`;
         remaining = remaining.slice(urlEnd + 1);
     }
 
