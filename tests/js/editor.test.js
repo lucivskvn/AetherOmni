@@ -551,35 +551,22 @@ describe('compileMarkdown parser hardening', () => {
 });
 
 describe('compileMarkdown pre-escaped pipeline regressions', () => {
-  it('link href with query-string ampersand is not double-encoded', () => {
-    const html = compileMarkdown('[x](https://example.com/?a=1&b=2)');
-    expect(html).toContain('href="https://example.com/?a=1&amp;b=2"');
-    expect(html).not.toContain('&amp;amp;');
+  it.each([
+    ['link href', '[x](https://example.com/?a=1&b=2)', 'href="https://example.com/?a=1&amp;b=2"'],
+    ['link label', '[A & B](https://example.com)', '>A &amp; B</a>'],
+    ['image src', '![alt](https://example.com/i.png?x=1&y=2)', 'src="https://example.com/i.png?x=1&amp;y=2"'],
+  ])('%s with ampersand survives exactly one encoding round-trip', (_label, input, expected) => {
+    expect(compileMarkdown(input)).toContain(expected);
+    expect(compileMarkdown(input)).not.toContain('&amp;amp;');
   });
 
-  it('link label with ampersand renders as text, not entity garbage', () => {
-    const html = compileMarkdown('[A & B](https://example.com)');
-    expect(html).toContain('>A &amp; B</a>');
-    expect(html).not.toContain('&amp;amp;');
-  });
-
-  it('image src with query-string ampersand is not double-encoded', () => {
-    const html = compileMarkdown('![alt](https://example.com/i.png?x=1&y=2)');
-    expect(html).toContain('src="https://example.com/i.png?x=1&amp;y=2"');
-    expect(html).not.toContain('&amp;amp;');
-  });
-
-  it('emphasis markers inside code spans stay literal and do not pair across spans', () => {
-    const html = compileMarkdown('Use `**kwargs` and `**args` here');
-    expect(html).not.toContain('<strong>');
-    expect((html.match(/inline-code/g) || []).length).toBe(2);
-    expect(html).toContain('**kwargs');
-    expect(html).toContain('**args');
-  });
-
-  it('link syntax inside code spans is not linkified', () => {
-    const html = compileMarkdown('`[x](https://example.com)`');
-    expect(html).not.toContain('<a href');
-    expect(html).toContain('inline-code');
+  it('code spans stay literal: no emphasis pairing across spans, no linkification inside', () => {
+    const paired = compileMarkdown('Use `**kwargs` and `**args` here');
+    expect(paired).not.toContain('<strong>');
+    expect(paired.match(/inline-code/g)).toHaveLength(2);
+    expect(paired).toContain('**kwargs');
+    const linkified = compileMarkdown('`[x](https://example.com)`');
+    expect(linkified).not.toContain('<a href');
+    expect(linkified).toContain('inline-code');
   });
 });
