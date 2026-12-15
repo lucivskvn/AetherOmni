@@ -126,8 +126,13 @@ class QuizStudioView(LoginRequiredMixin, _TemplateView):
             logger.warning("[QuizStudio] Failed to load items/crystals for actor=%s: %s", actor_id, exc)
             items = []
             crystals = []
+        try:
+            bank_probe = surreal_db.list_exam_items(actor_id, due_only=False, limit=1)
+        except Exception:
+            bank_probe = []
         ctx["exam_session"] = quiz_studio.build_mock_exam_session(items)
         ctx["item_count"] = len(items)
+        ctx["has_bank_items"] = bool(bank_probe)
         ctx["crystals"] = crystals
         return ctx
 

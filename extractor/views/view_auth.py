@@ -216,11 +216,15 @@ def register_view(request: HttpRequest) -> HttpResponse:
     """
     Handles new user signups via Supabase Auth.
     """
+    prefill: dict[str, str] = {}
     if request.method == "POST":
+        email = request.POST.get("email", "").strip()
+        # Preserve the typed email across error re-renders; wiping it forces
+        # users to retype after every validation/rate-limit/Turnstile failure.
+        prefill = {"prefill_email": email}
         if _auth_post_rate_limited(request, "register"):
             messages.error(request, RATE_LIMIT_MESSAGE)
-            return render(request, TEMPLATE_REGISTER)
-        email = request.POST.get("email", "").strip()
+            return render(request, TEMPLATE_REGISTER, prefill)
         password = request.POST.get("password", "")
         confirm_password = request.POST.get("confirm_password", "")
 
@@ -228,12 +232,12 @@ def register_view(request: HttpRequest) -> HttpResponse:
         error_msg = _validate_registration_inputs(email, password, confirm_password, ctx.url, ctx.key)
         if error_msg:
             messages.error(request, error_msg)
-            return render(request, TEMPLATE_REGISTER)
+            return render(request, TEMPLATE_REGISTER, prefill)
 
         turnstile_error = _turnstile_token_error(request)
         if turnstile_error:
             messages.error(request, turnstile_error)
-            return render(request, TEMPLATE_REGISTER)
+            return render(request, TEMPLATE_REGISTER, prefill)
 
         success, error_msg = _register_supabase_user(email, password, ctx)
         if success:
@@ -242,7 +246,7 @@ def register_view(request: HttpRequest) -> HttpResponse:
         else:
             messages.error(request, error_msg)
 
-    return render(request, TEMPLATE_REGISTER)
+    return render(request, TEMPLATE_REGISTER, prefill)
 
 
 def _send_supabase_recovery(
@@ -281,33 +285,34 @@ def forgot_password_view(request: HttpRequest) -> HttpResponse:
     Dispatches a password recovery email via Supabase Auth.
     """
     if request.method == "POST":
+        email = request.POST.get("email", "").strip()
         if _auth_post_rate_limited(request, "password_recovery"):
             messages.error(request, RATE_LIMIT_MESSAGE)
-            return render(request, TEMPLATE_FORGOT_PASSWORD)
-        email = request.POST.get("email", "").strip()
+            return render(request, TEMPLATE_FORGOT_PASSWORD, {"prefill_email": email})
         if not email:
             messages.error(request, "Email is required.")
             return render(request, TEMPLATE_FORGOT_PASSWORD)
 
         if not _validate_email_format(email):
             messages.error(request, "Invalid email format.")
-            return render(request, TEMPLATE_FORGOT_PASSWORD)
+            return render(request, TEMPLATE_FORGOT_PASSWORD, {"prefill_email": email})
 
         ctx = _supabase_auth_context(request)
         if not ctx.url or not ctx.key:
             messages.error(request, "Supabase integration is not configured.")
-            return render(request, TEMPLATE_FORGOT_PASSWORD)
+            return render(request, TEMPLATE_FORGOT_PASSWORD, {"prefill_email": email})
 
         turnstile_error = _turnstile_token_error(request)
         if turnstile_error:
             messages.error(request, turnstile_error)
-            return render(request, TEMPLATE_FORGOT_PASSWORD)
+            return render(request, TEMPLATE_FORGOT_PASSWORD, {"prefill_email": email})
 
         success, error_msg = _send_supabase_recovery(email, ctx)
         if success:
             messages.success(request, ACCOUNT_RECOVERY_NEUTRAL_MESSAGE)
             return redirect("login")
         _report_recovery_failure(request, error_msg)
+        return render(request, TEMPLATE_FORGOT_PASSWORD, {"prefill_email": email})
 
     return render(request, TEMPLATE_FORGOT_PASSWORD)
 

@@ -11,8 +11,10 @@
         <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem;">
             <span id="exam-timer" class="badge badge-pending" role="timer" aria-live="off" data-duration="{{ exam_session.duration_seconds|default:900 }}" aria-label="Remaining exam time" {% if not exam_session.questions %}style="display: none;"{% endif %}>15:00</span>
             <span id="exam-timer-status" class="visually-hidden" aria-live="polite"></span>
+            {% if has_bank_items %}
             <a href="{% url 'quiz_export_markdown' %}?answers=1" class="btn btn-secondary">Export w/ Key (.md)</a>
             <a href="{% url 'quiz_export_markdown' %}?answers=0" class="btn btn-secondary">Export Exam Only (.md)</a>
+            {% endif %}
         </div>
     </header>
 

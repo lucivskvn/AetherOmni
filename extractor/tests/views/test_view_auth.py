@@ -134,6 +134,15 @@ class TurnstileDispatchContractTests(TestCase):
 class SecurityAuthTestCase(TestCase):
     """Verifies that various authentication, registration, recovery, and settings input checks are secure."""
 
+    def setUp(self):
+        # The offline rate limiter shares the Django cache across tests in a
+        # run, so cumulative POSTs in one test can exhaust the per-scope budget
+        # of a later test — an ordering-dependent false failure. Reset it per
+        # test so each exercises the view logic, not the suite's history.
+        from django.core.cache import cache
+
+        cache.clear()
+
     def assert_supabase_captcha_payload(self, mock_request):
         request_body = mock_request.call_args.kwargs["json_body"]
         self.assertNotIn("captcha_token", request_body)
@@ -226,6 +235,26 @@ class SecurityAuthTestCase(TestCase):
             )
             self.assertEqual(response.status_code, 200)
             self.assertContains(response, "Invalid email format.")
+
+    def test_register_view_preserves_typed_email_on_error(self):
+        # Error re-renders must repopulate the email input — wiping it forces
+        # users to retype after every validation/Turnstile/rate-limit failure.
+        with self.settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="mock-public-key"):
+            response = self.client.post(
+                reverse("register"),
+                {"email": "typed@example.com", "password": "password123", "confirm_password": "different456"},
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertContains(response, 'value="typed@example.com"')
+
+    def test_forgot_password_preserves_typed_email_on_error(self):
+        with self.settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="mock-public-key"):
+            response = self.client.post(
+                reverse("forgot_password"),
+                {"email": "not-an-email"},
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertContains(response, 'value="not-an-email"')
 
     @patch("extractor.http_utils.request")
     def test_register_view_scheme_validation(self, mock_request):
