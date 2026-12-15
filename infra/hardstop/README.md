@@ -33,17 +33,16 @@ small surface area (one file) and the audit runbook below.
 
 ## Operator action items (not automated, by design)
 
-1. **Flip the trigger retry policy** — the single highest-value change:
-
-   ```bash
-   gcloud functions deploy hardstop-billing \
-     --region=asia-southeast1 --project=esbpcs-lab-un \
-     --retry
-   ```
-
-   Disabling billing is idempotent (verified: the function checks
-   `billing_enabled` first), so retries are safe, and budget notifications
-   effectively arrive once per threshold.
+1. **Flip the trigger retry policy** — the single highest-value change.
+   Do **not** use a bare `gcloud functions deploy` for this: omitting
+   `--source` makes gcloud upload the *current working directory* as the
+   function source, silently replacing the shield with non-function code.
+   Either flip the toggle in the Console (Cloud Functions → hardstop-billing
+   → Edit → trigger → retry on failure) or deploy the hardened copy in
+   item 3, which includes `--retry` in the same command. Disabling billing
+   is idempotent (verified: the function checks `billing_enabled` first),
+   so retries are safe, and budget notifications effectively arrive once
+   per threshold.
 
 2. **Verify budget wiring in the console** (requires billing-account access):
    the budget's notification rule must publish to
