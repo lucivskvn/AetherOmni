@@ -92,6 +92,27 @@ class RepairAndParseQaJsonTests(SimpleTestCase):
     def test_non_list_json_returns_empty(self):
         self.assertEqual(lrp._repair_and_parse_qa_json('{"question": "Q"}'), [])
 
+    def test_direct_parse_filters_wrong_shaped_items(self):
+        # A syntactically valid JSON list must still satisfy the Q&A shape —
+        # schema drift or document-injected arrays must not reach qa_dataset
+        # and contaminate SFT training exports.
+        raw = json.dumps(
+            [
+                {"question": "Q", "answer": "A"},
+                {"q": "wrong keys", "a": "wrong keys"},
+                [1, 2, 3],
+                "plain string",
+                {"question": "missing answer"},
+            ]
+        )
+        items = lrp._repair_and_parse_qa_json(raw)
+        self.assertEqual(items, [{"question": "Q", "answer": "A"}])
+
+    def test_repair_path_filters_wrong_shaped_items(self):
+        raw = '[{"question": "Q", "answer": "A"}, {"q": "x", "a": "y"}'
+        items = lrp._repair_and_parse_qa_json(raw)
+        self.assertEqual(items, [{"question": "Q", "answer": "A"}])
+
     def test_empty_input(self):
         self.assertEqual(lrp._repair_and_parse_qa_json("   "), [])
 

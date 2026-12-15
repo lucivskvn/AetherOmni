@@ -130,13 +130,25 @@ def _advance_json_string_state(char: str, escaped: bool) -> tuple[bool, bool]:
     return char != '"', False
 
 
+def _filter_valid_qa_items(items: list[Any]) -> list[Any]:
+    """Keep only well-formed Q&A objects.
+
+    The balanced-extraction fallback has always enforced this shape; the
+    direct-parse and repair paths must apply the same filter — a syntactically
+    valid JSON list of wrong-shaped elements (model schema drift, or an array
+    injected by document content) must never reach qa_dataset and contaminate
+    SFT training exports.
+    """
+    return [item for item in items if isinstance(item, dict) and "question" in item and "answer" in item]
+
+
 def _repair_and_parse_qa_json(raw_json_str: str) -> list[Any]:
     raw = raw_json_str.strip()
     if not raw:
         return []
     try:
         parsed = loads_json_within_budget(raw)
-        return parsed if isinstance(parsed, list) else []
+        return _filter_valid_qa_items(parsed) if isinstance(parsed, list) else []
     except json.JSONDecodeError:
         logger.debug("[Refinement Pass 2] Direct Q&A JSON parse failed; attempting repair.")
 
@@ -144,7 +156,7 @@ def _repair_and_parse_qa_json(raw_json_str: str) -> list[Any]:
         try:
             parsed = loads_json_within_budget(raw + "]")
             if isinstance(parsed, list):
-                return parsed
+                return _filter_valid_qa_items(parsed)
         except json.JSONDecodeError:
             logger.debug("[Refinement Pass 2] Repaired Q&A JSON parse failed; extracting complete objects.")
 

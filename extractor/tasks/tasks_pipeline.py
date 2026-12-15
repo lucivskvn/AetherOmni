@@ -152,7 +152,27 @@ def _update_doc_metadata(doc_ref: DocumentRecord, parsed_meta: dict[str, str | N
         doc_ref["doi"] = _truncate(clean_doi, 255)
 
 
-def _execute_stage2_chunks_refinement(raw_markdown: str, selected_model: str, refine_cache_key: str) -> Stage2Result:
+def _stage2_chunk_halt_reason(doc_uuid: str) -> str | None:
+    """Return the halt reason when the next chunk must not be refined, else None.
+
+    Two independent gates guard every paid chunk call: document liveness
+    (cancellation, deletion, or supersession makes the outcome pure spend
+    waste because the persistence fence discards it) and the monthly budget
+    (a large document can contain dozens of chunks while the stage-level gate
+    runs only once before the loop).
+    """
+    if not check_pipeline_active(doc_uuid):
+        return "pipeline no longer active"
+    try:
+        enforce_monthly_budget()
+    except (BudgetExceededException, RuntimeError) as budget_err:
+        return f"budget gate: {budget_err}"
+    return None
+
+
+def _execute_stage2_chunks_refinement(
+    raw_markdown: str, selected_model: str, refine_cache_key: str, doc_uuid: str
+) -> Stage2Result:
     """Process markdown chunks through LLM editorial refinement."""
 
     chunks = split_markdown_into_chunks(raw_markdown)
@@ -165,26 +185,24 @@ def _execute_stage2_chunks_refinement(raw_markdown: str, selected_model: str, re
     stage2_input_tokens = 0
     stage2_output_tokens = 0
 
+    all_refined = True
     for idx, chunk in enumerate(chunks, 1):
-        # Per-chunk budget gate: a single large document can contain dozens of
-        # chunks, and the stage-level gate runs only once before the loop. Stop
-        # refining (keeping raw chunk text) once the monthly budget is reached
-        # or can no longer be verified, bounding per-document overshoot.
-        try:
-            enforce_monthly_budget()
-        except (BudgetExceededException, RuntimeError) as budget_err:
+        halt_reason = _stage2_chunk_halt_reason(doc_uuid)
+        if halt_reason is not None:
             logger.warning(
-                "[Worker] Stage 2 budget gate halted refinement at chunk %d/%d: %s",
+                "[Worker] Stage 2 halted refinement at chunk %d/%d: %s",
                 idx,
                 total_chunks,
-                budget_err,
+                halt_reason,
             )
+            all_refined = False
             refined_parts.extend(chunks[idx - 1 :])
             break
         try:
             chunk_results = run_stage2_editorial_refinement(chunk, model_name=selected_model)
         except Exception as chunk_err:
             logger.exception("[Worker] Stage 2 chunk %d/%d failed: %s", idx, total_chunks, chunk_err)
+            all_refined = False
             refined_parts.append(chunk)
             continue
 
@@ -205,7 +223,11 @@ def _execute_stage2_chunks_refinement(raw_markdown: str, selected_model: str, re
 
     refined_markdown = "\n\n---\n\n".join(p for p in refined_parts if p.strip())
 
-    if refine_cache_key and refined_markdown:
+    # Cache only complete refinements: a partial result (failed or
+    # budget/liveness-truncated chunks filled with raw text) cached without a
+    # TTL would permanently suppress re-refinement of this file and propagate
+    # the degraded output to same-owner re-uploads of the same bytes.
+    if refine_cache_key and refined_markdown and all_refined:
         surreal_db.kv_cache_set(
             refine_cache_key,
             {
@@ -266,7 +288,7 @@ def run_refinement_stage(raw_markdown: str, doc_uuid: str) -> DocumentRecord:
             output_tokens=0,
         )
     else:
-        stage2_result = _execute_stage2_chunks_refinement(raw_markdown, selected_model, refine_key)
+        stage2_result = _execute_stage2_chunks_refinement(raw_markdown, selected_model, refine_key, doc_uuid)
 
     parsed_meta = parse_yaml_metadata(
         stage2_result.yaml_metadata,
@@ -379,6 +401,18 @@ def run_chunking_stage(text_for_chunks: str, doc_uuid: str) -> DocumentRecord | 
     retention_days = int(getattr(settings, "DATA_RETENTION_DAYS", 30))
 
     if chunks:
+        # Liveness fence BEFORE the paid embedding pass: if the document was
+        # cancelled, deleted, or superseded, the recreate fence below would
+        # discard the outcome either way — embeddings purchased first are pure
+        # spend waste.
+        pre_doc = surreal_db.get_document(doc_uuid)
+        if not pre_doc or not check_pipeline_active(doc_uuid):
+            logger.warning(
+                "[Worker] Document %s inactive before Stage 3 embeddings. Aborting before paid calls.",
+                doc_uuid,
+            )
+            return None
+
         embeddings = generate_surreal_embeddings(chunks, model_name="text-embedding-004")
         doc_lang = doc.get("language") or ""
         chunk_payloads = [

@@ -234,13 +234,96 @@ class Stage2ChunksRefinementYamlTests(SimpleTestCase):
         with (
             patch.object(tp, "split_markdown_into_chunks", return_value=["chunk1 text", "chunk2 text"]),
             patch.object(tp, "enforce_monthly_budget"),
+            patch.object(tp, "check_pipeline_active", return_value=True),
             patch.object(tp, "run_stage2_editorial_refinement", side_effect=fake_refine),
         ):
-            result = tp._execute_stage2_chunks_refinement("# md", "auto", "")
+            result = tp._execute_stage2_chunks_refinement("# md", "auto", "", "doc-1")
 
         self.assertEqual(result.yaml_metadata, "title: From Chunk Two")
         self.assertIn("chunk1 text", result.refined_markdown)
         self.assertIn("refined-2", result.refined_markdown)
+
+
+class Stage2SpendLivenessTests(SimpleTestCase):
+    """Paid chunk calls must stop the moment the pipeline is cancelled,
+    deleted, or superseded — the persistence fence discards the output either
+    way, so continuing refinement is pure spend waste."""
+
+    def test_liveness_abort_stops_remaining_paid_chunks(self):
+        active = iter([True, False])
+
+        def fake_refine(chunk, model_name=None):
+            return {
+                "refined_markdown": f"refined-{chunk}",
+                "yaml_metadata": "",
+                "qa_dataset": [],
+                "cost_usd": 0.01,
+                "input_tokens": 1,
+                "output_tokens": 1,
+            }
+
+        with (
+            patch.object(tp, "split_markdown_into_chunks", return_value=["c1", "c2", "c3"]),
+            patch.object(tp, "enforce_monthly_budget"),
+            patch.object(tp, "check_pipeline_active", side_effect=lambda _doc: next(active)),
+            patch.object(tp, "run_stage2_editorial_refinement", side_effect=fake_refine) as mock_refine,
+        ):
+            result = tp._execute_stage2_chunks_refinement("# md", "auto", "", "doc-1")
+
+        # First chunk refined (paid), then liveness failed — chunks 2 and 3
+        # must fall through raw without further provider calls.
+        self.assertEqual(mock_refine.call_count, 1)
+        self.assertIn("c2", result.refined_markdown)
+        self.assertIn("c3", result.refined_markdown)
+
+    def test_partial_refinement_is_not_cached(self):
+        def fake_refine(chunk, model_name=None):
+            if chunk == "c2":
+                raise RuntimeError("provider exploded")
+            return {
+                "refined_markdown": f"refined-{chunk}",
+                "yaml_metadata": "",
+                "qa_dataset": [],
+                "cost_usd": 0.01,
+                "input_tokens": 1,
+                "output_tokens": 1,
+            }
+
+        with (
+            patch.object(tp, "split_markdown_into_chunks", return_value=["c1", "c2"]),
+            patch.object(tp, "enforce_monthly_budget"),
+            patch.object(tp, "check_pipeline_active", return_value=True),
+            patch.object(tp, "run_stage2_editorial_refinement", side_effect=fake_refine),
+            patch.object(tp.surreal_db, "kv_cache_set") as mock_cache,
+        ):
+            result = tp._execute_stage2_chunks_refinement("# md", "auto", "refine:owner:hash", "doc-1")
+
+        # The degraded result is still produced for this run, but must never
+        # be cached — a permanent cache entry would suppress re-refinement.
+        self.assertIn("refined-c1", result.refined_markdown)
+        mock_cache.assert_not_called()
+
+    def test_complete_refinement_is_cached(self):
+        def fake_refine(chunk, model_name=None):
+            return {
+                "refined_markdown": f"refined-{chunk}",
+                "yaml_metadata": "",
+                "qa_dataset": [],
+                "cost_usd": 0.01,
+                "input_tokens": 1,
+                "output_tokens": 1,
+            }
+
+        with (
+            patch.object(tp, "split_markdown_into_chunks", return_value=["c1", "c2"]),
+            patch.object(tp, "enforce_monthly_budget"),
+            patch.object(tp, "check_pipeline_active", return_value=True),
+            patch.object(tp, "run_stage2_editorial_refinement", side_effect=fake_refine),
+            patch.object(tp.surreal_db, "kv_cache_set") as mock_cache,
+        ):
+            tp._execute_stage2_chunks_refinement("# md", "auto", "refine:owner:hash", "doc-1")
+
+        mock_cache.assert_called_once()
 
 
 class HeartbeatTests(SimpleTestCase):

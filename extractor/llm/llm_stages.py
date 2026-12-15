@@ -126,6 +126,18 @@ def _log_vertex_model_failure(attempt_model: str, region: str, ve: Exception) ->
         )
 
 
+def _vertex_error_is_terminal(err: Exception) -> bool:
+    """Return whether ``err`` must end the region-by-model cascade immediately.
+
+    Quota-cap exhaustion is project-wide, and terminal client errors (auth,
+    validation, oversized payload) fail identically in every region and
+    model — mirroring the transport layer's early-exit classification.
+    """
+    if _llm.is_quota_cap_error(err):
+        return True
+    return not _llm.is_cascadable_error(err)
+
+
 def _execute_vertex_fallback(
     fallback_list: list[str], config: Any, vertex_contents: list[Any]
 ) -> GenerateContentOutcome:
@@ -154,9 +166,9 @@ def _execute_vertex_fallback(
                     attempt_model,
                 )
             except Exception as ve:
-                if _llm.is_quota_cap_error(ve):
-                    # Every region/model shares the same project quota; stop the
-                    # cascade instead of burning task deadline on doomed calls.
+                if _vertex_error_is_terminal(ve):
+                    # Doomed calls must not burn task deadline across the full
+                    # region-by-model matrix.
                     raise ve
                 _log_vertex_model_failure(attempt_model, region, ve)
                 last_error = ve
