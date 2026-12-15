@@ -73,8 +73,12 @@ def validate_scale_to_zero_cloud_run(args: ResourceValidationArgs, report_violat
         return
     template = args.props.get("template") or {}
     scaling = template.get("scaling") or {}
+    # Protobuf serialization omits zero-value scalars, so an absent key already
+    # means scale-to-zero in Cloud Run semantics. Only an explicitly positive
+    # floor violates the $0-idle-cost contract (non-zero values survive
+    # serialization and are caught here).
     min_count = scaling.get("minInstanceCount")
-    if min_count is None or int(min_count) > 0:
+    if min_count is not None and int(min_count) > 0:
         report_violation(
             f"Cloud Run service '{args.props.get('name', args.name)}' must set minInstanceCount=0 for $0 idle cost."
         )

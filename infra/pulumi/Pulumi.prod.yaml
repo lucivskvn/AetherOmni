@@ -1,5 +1,8 @@
-environment:
-  - korda/prod
+# NOTE: no `environment:` ESC reference here — the korda/prod ESC environment
+# templated under infra/pulumi/esc/ has never been instantiated in Pulumi
+# Cloud, and a dangling reference fails every stack operation at config
+# load. Supply inputs via environment variables (GCP_PROJECT_ID,
+# RELEASE_VERSION, IMAGE_TAG) or `pulumi config set` until ESC adoption.
 config:
   gcp:region: asia-southeast2
   gcp:disableGlobalProjectWarning: "true"
