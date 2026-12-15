@@ -1,7 +1,7 @@
 """Direct tests for extractor.tasks.tasks_maintenance cleanup and stale-task reaper."""
 
 from datetime import UTC
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
@@ -346,3 +346,100 @@ class CleanupExpiredDocumentsTestCase(TestCase):
             # carrying the reembed marker.
             self.assertEqual(mock_run.call_count, 2)
             self.assertEqual(mock_first_res.call_count, 2)
+
+
+class AssertRlsPostureTestCase(TestCase):
+    """The hourly RLS invariant assertion must skip non-Postgres and fail loud."""
+
+    def test_skips_non_postgres_backend(self):
+        from extractor.tasks.tasks_maintenance import _assert_rls_posture
+
+        with patch("extractor.tasks.tasks_maintenance.connection") as mock_conn:
+            mock_conn.vendor = "sqlite"
+            with patch("extractor.tasks.tasks_maintenance.logger") as mock_logger:
+                _assert_rls_posture()
+        mock_logger.error.assert_not_called()
+        mock_conn.cursor.assert_not_called()
+
+    def test_quiet_when_all_tables_protected(self):
+        from extractor.tasks.tasks_maintenance import _assert_rls_posture
+
+        cursor = MagicMock()
+        cursor.fetchall.return_value = []
+        cm = MagicMock()
+        cm.__enter__.return_value = cursor
+        with patch("extractor.tasks.tasks_maintenance.connection") as mock_conn:
+            mock_conn.vendor = "postgresql"
+            mock_conn.cursor.return_value = cm
+            with patch("extractor.tasks.tasks_maintenance.logger") as mock_logger:
+                _assert_rls_posture()
+        mock_logger.error.assert_not_called()
+
+    def test_loud_error_names_unprotected_tables(self):
+        from extractor.tasks.tasks_maintenance import _assert_rls_posture
+
+        cursor = MagicMock()
+        cursor.fetchall.return_value = [("auth_user",), ("django_session",)]
+        cm = MagicMock()
+        cm.__enter__.return_value = cursor
+        with patch("extractor.tasks.tasks_maintenance.connection") as mock_conn:
+            mock_conn.vendor = "postgresql"
+            mock_conn.cursor.return_value = cm
+            with patch("extractor.tasks.tasks_maintenance.logger") as mock_logger:
+                _assert_rls_posture()
+        mock_logger.error.assert_called_once()
+        args = mock_logger.error.call_args.args
+        rendered = args[0] % args[1:]
+        self.assertIn("auth_user", rendered)
+        self.assertIn("django_session", rendered)
+
+    def test_indeterminate_check_is_reportable_not_silent(self):
+        from extractor.tasks.tasks_maintenance import _assert_rls_posture
+
+        with patch("extractor.tasks.tasks_maintenance.connection") as mock_conn:
+            mock_conn.vendor = "postgresql"
+            mock_conn.cursor.side_effect = Exception("catalog unreachable")
+            with patch("extractor.tasks.tasks_maintenance.logger") as mock_logger:
+                _assert_rls_posture()
+        mock_logger.error.assert_called_once()
+        self.assertIn("could not complete", mock_logger.error.call_args.args[0])
+
+    def test_probe_includes_partitioned_table_parents(self):
+        from extractor.tasks.tasks_maintenance import _assert_rls_posture
+
+        cursor = MagicMock()
+        cursor.fetchall.return_value = []
+        cm = MagicMock()
+        cm.__enter__.return_value = cursor
+        with patch("extractor.tasks.tasks_maintenance.connection") as mock_conn:
+            mock_conn.vendor = "postgresql"
+            mock_conn.cursor.return_value = cm
+            _assert_rls_posture()
+        # Partitioned parents are relkind 'p', not 'r': excluding them would
+        # leave a partitioned public table outside the safety net.
+        sql = cursor.execute.call_args.args[0]
+        assert "IN ('r', 'p')" in sql
+
+    @patch("extractor.tasks.tasks_maintenance._reconcile_source_assets")
+    @patch("extractor.surreal_db.purge_expired_user_memories")
+    @patch("extractor.surreal_db.purge_expired_rate_limits")
+    @patch("extractor.surreal_db.purge_expired_kv_cache")
+    @patch("extractor.surreal_db.purge_expired_rag_cache")
+    @patch("extractor.surreal_db.list_expired_documents", side_effect=RuntimeError("surreal down"))
+    def test_probe_runs_despite_surreal_outage(self, _list, _rag, _kv, _rl, _um, _reconcile):
+        from extractor.tasks.tasks_maintenance import cleanup_expired_documents_task
+
+        cursor = MagicMock()
+        cursor.fetchall.return_value = []
+        cm = MagicMock()
+        cm.__enter__.return_value = cursor
+        with patch("extractor.tasks.tasks_maintenance.connection") as mock_conn:
+            mock_conn.vendor = "postgresql"
+            mock_conn.cursor.return_value = cm
+            try:
+                cleanup_expired_documents_task()
+            except RuntimeError:
+                pass
+        # The probe is PostgreSQL-only and independent of the engine outage:
+        # it must have executed before the Surreal-backed sweep raised.
+        cursor.execute.assert_called_once()

@@ -34,6 +34,7 @@ from datetime import timedelta
 from typing import Any
 
 from django.core.files.storage import default_storage
+from django.db import connection
 from django.utils import timezone
 
 from extractor import surreal_db
@@ -160,6 +161,10 @@ def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:
     logger.info("[Cron] Starting reference-counted expired document cleanup...")
     now = timezone.now()
 
+    # The RLS probe is PostgreSQL-only and independent of SurrealDB: run it
+    # before the Surreal-backed sweep so an engine outage cannot skip it.
+    _assert_rls_posture()
+
     expired_docs = surreal_db.list_expired_documents(now)
     expired_paths = {str(doc.get("file") or "").strip() for doc in expired_docs}
     expired_paths.discard("")
@@ -206,6 +211,42 @@ def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:
     _reconcile_source_assets()
 
     logger.info("[Cron] Cleanup finished. Deleted %s expired records.", purged_count)
+
+
+def _assert_rls_posture() -> None:
+    """Fail loud when any public-schema table loses row-level security.
+
+    Supabase exposes every public table through PostgREST, and the default
+    ACL grants give anon/authenticated broad table privileges, so RLS
+    deny-all is the sole enforcement layer for backend-owned tables. The
+    database carries a manually installed ``ensure_rls`` event trigger that
+    auto-enables RLS on CREATE TABLE, but nothing else notices if that
+    automation is dropped or errors: the next created table would be
+    world-readable and world-writable through the publishable key. This
+    hourly assertion is the compensating detection layer. Postgres catalog
+    introspection is offline-inapplicable, so non-Postgres backends skip.
+    """
+    if connection.vendor != "postgresql":
+        return
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT c.relname FROM pg_class c"
+                " JOIN pg_namespace n ON n.oid = c.relnamespace"
+                " WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND NOT c.relrowsecurity"
+            )
+            unprotected = sorted(row[0] for row in cursor.fetchall())
+    except Exception as exc:
+        # An indeterminate posture check is itself reportable: silence would
+        # masquerade as verified.
+        logger.error("[Security] RLS posture check could not complete: %s", exc)
+        return
+    if unprotected:
+        logger.error(
+            "[Security] Row-level security is DISABLED on public tables: %s. "
+            "PostgREST exposes them to the publishable key with broad ACL grants — re-enable RLS immediately.",
+            ", ".join(unprotected),
+        )
 
 
 def _reconcile_source_assets(limit: int = 200) -> None:
