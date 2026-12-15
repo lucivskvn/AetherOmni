@@ -168,11 +168,37 @@ def verify_output_elements() -> list[str]:
     return errors
 
 
-# HTML5 end tags may carry trailing whitespace (and browsers close the element even
-# when a parse-error attribute precedes `>`), so the strip must tolerate both or the
-# inline-handler scan below silently covers unstripped script source.
-SCRIPT_BLOCK_PATTERN = re.compile(r"<script\b[^>]*>.*?</script(?:\s[^>]*)?>", re.IGNORECASE | re.DOTALL)
+# The strip is imperative rather than a single "open .*? close" regex: a non-greedy
+# body adjacent to a whitespace-tolerant end tag is super-linear under backtracking
+# (python:S8786), while explicit searching is linear in the input size. HTML5 end
+# tags may carry trailing whitespace before `>`, so the close pattern must tolerate
+# it or the inline-handler scan below silently covers unstripped script source.
+# Reuses the attribute-capturing SCRIPT_OPEN_PATTERN above; the capture group is
+# load-bearing for the SRI checker and harmless for stripping.
+SCRIPT_CLOSE_PATTERN = re.compile(r"</script\s*>", re.IGNORECASE)
 INLINE_HANDLER_PATTERN = re.compile(r"<[a-zA-Z][^>]*?\son[a-z]+\s*=\s*[\"']", re.DOTALL)
+
+
+def strip_script_blocks(content: str) -> str:
+    """Remove complete ``<script>...</script>`` blocks in linear time.
+
+    Unterminated blocks are left in place: stripping nothing is the safe
+    direction because the inline-handler scan then covers more source, never
+    less.
+    """
+    out: list[str] = []
+    pos = 0
+    while True:
+        open_match = SCRIPT_OPEN_PATTERN.search(content, pos)
+        if open_match is None:
+            break
+        close_match = SCRIPT_CLOSE_PATTERN.search(content, open_match.end())
+        if close_match is None:
+            break
+        out.append(content[pos : open_match.start()])
+        pos = close_match.end()
+    out.append(content[pos:])
+    return "".join(out)
 
 
 def verify_no_inline_event_handlers() -> list[str]:
@@ -184,7 +210,7 @@ def verify_no_inline_event_handlers() -> list[str]:
                 continue
             path = Path(root) / file
             rel_path = path.relative_to(ROOT)
-            content = SCRIPT_BLOCK_PATTERN.sub("", path.read_text(encoding="utf-8"))
+            content = strip_script_blocks(path.read_text(encoding="utf-8"))
             for match in INLINE_HANDLER_PATTERN.finditer(content):
                 tag = match.group(0)
                 attr = re.search(r"\son([a-z]+)\s*=", tag)

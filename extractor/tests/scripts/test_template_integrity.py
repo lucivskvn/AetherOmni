@@ -81,17 +81,23 @@ class TemplateIntegrityTestCase(TestCase):
 
     def test_script_block_strip_tolerates_whitespace_end_tags(self):
         """HTML5 end tags with trailing whitespace must still strip the script block."""
-        from scripts.checks.verify_templates_and_assets import INLINE_HANDLER_PATTERN, SCRIPT_BLOCK_PATTERN
+        from scripts.checks.verify_templates_and_assets import INLINE_HANDLER_PATTERN, strip_script_blocks
 
         for end_tag in ("</script>", "</script >", "</script\t>", "</SCRIPT >"):
             content = f"<script>var x = 1;{end_tag}<div>clean</div>"
-            stripped = SCRIPT_BLOCK_PATTERN.sub("", content)
+            stripped = strip_script_blocks(content)
             self.assertNotIn("var x", stripped, f"script block not stripped for end tag {end_tag!r}")
             self.assertIn("<div>clean</div>", stripped)
 
+        multi = "<script>a</script>mid<script>b</script >end"
+        self.assertEqual(strip_script_blocks(multi), "midend")
+
+        unterminated = "<script>never closed"
+        self.assertEqual(strip_script_blocks(unterminated), unterminated)
+
         unstripped = '<script src="x"></scriptx><div onclick="evil()">x</div>'
         self.assertIsNotNone(
-            INLINE_HANDLER_PATTERN.search(SCRIPT_BLOCK_PATTERN.sub("", unstripped)),
+            INLINE_HANDLER_PATTERN.search(strip_script_blocks(unstripped)),
             "inline handler after a non-script end tag must remain visible to the scan",
         )
 
