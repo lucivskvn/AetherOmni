@@ -69,7 +69,7 @@ PUBLIC_VIEW_NAMES = frozenset(
         "KordaLoginView",
         "SupabaseSessionExchangeView",
         "favicon_view",
-        "healthz_view",
+        "livez_view",
         "release_metadata_view",
         "register_view",
         "forgot_password_view",
