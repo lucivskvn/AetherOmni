@@ -1642,3 +1642,107 @@ describe('_updateTokenMetricCard', () => {
     expect(tokenValue.textContent).toBe('100');
   });
 });
+
+// ---------------------------------------------------------------------------
+// Budget-cap reload guard — must never destroy unsaved editor content
+// ---------------------------------------------------------------------------
+describe('budget_exceeded reload guard', () => {
+  const metricScaffold = () => {
+    document.body.innerHTML = `
+      <div class="metrics-row">
+        <div class="metric-card"><span class="metric-value">$0.00</span><div class="metric-sub"><div class="budget-bar-fill" style="width:0%"></div></div></div>
+        <div class="metric-card"><span class="metric-value">0</span></div>
+        <div class="metric-card"><span id="active-tasks-count">0</span></div>
+        <div class="metric-card"><span class="token-value-text">0</span><span class="token-sub-text"></span></div>
+      </div>
+    `;
+  };
+
+  beforeEach(() => {
+    delete globalThis._reloadTriggered;
+    delete globalThis.location;
+    globalThis.location = { reload: vi.fn() };
+  });
+
+  afterEach(() => {
+    delete globalThis._reloadTriggered;
+  });
+
+  const exceededStats = () => ({
+    formatted_monthly_spent: '$99.00',
+    percent_spent: 100,
+    total_pages: 0,
+    PENDING: 0, EXTRACTING: 0, REFINING: 0, EMBEDDING: 0,
+    total_tokens: 0, prompt_tokens: 0, candidates_tokens: 0,
+    budget_exceeded: true,
+  });
+
+  it('reloads to render the billing banner when no editor form exists', () => {
+    metricScaffold();
+    updateDashboardStats(exceededStats());
+    expect(globalThis.location.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('never reloads while the editor form exists — unsaved edits survive', () => {
+    metricScaffold();
+    document.body.insertAdjacentHTML('beforeend', '<form id="editor-form"><textarea id="markdown-input">unsaved work</textarea></form>');
+    updateDashboardStats(exceededStats());
+    expect(globalThis.location.reload).not.toHaveBeenCalled();
+    expect(globalThis._reloadTriggered).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// RAG search re-entrancy guard — concurrent streams must not interleave
+// ---------------------------------------------------------------------------
+describe('RAG search re-entrancy guard', () => {
+  beforeEach(() => {
+    document.body.innerHTML = `
+      <form id="rag-search-form">
+        <input type="text" id="rag-query" value="epigraphy" />
+        <button type="submit" id="rag-btn">Search</button>
+      </form>
+      <div id="rag-loader" style="display: none;">Searching...</div>
+      <div id="rag-results-container" style="display: none;">
+        <div id="rag-answer"></div>
+        <ul id="rag-sources-list"></ul>
+      </div>
+    `;
+    globalThis.fetch = vi.fn();
+  });
+
+  const neverResolvingStream = () => new Promise(() => {});
+
+  it('ignores re-entrant submits while a search is in flight', async () => {
+    initializeRAGSearch();
+    globalThis.fetch.mockImplementation(neverResolvingStream);
+
+    const form = document.getElementById('rag-search-form');
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('accepts a new search after the previous one completes', async () => {
+    initializeRAGSearch();
+    const encoder = new TextEncoder();
+    const completedStream = () => new globalThis.ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"done":true}\n\n'));
+        controller.close();
+      },
+    });
+    globalThis.fetch.mockImplementation(async () => ({ ok: true, body: completedStream() }));
+
+    const form = document.getElementById('rag-search-form');
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+  });
+});

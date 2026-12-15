@@ -1406,8 +1406,14 @@ function initializeRAGSearch() {
         }
     }
 
+    let ragSearchInFlight = false;
+
     async function runSemanticRAG() {
         if (!ragQuery || !ragBtn || !ragLoader || !ragResults || !ragAnswer || !ragSourcesList) return;
+        // Re-entrant submissions (Enter inside the query input re-fires the
+        // form even while the button is disabled) would start a second SSE
+        // stream whose tokens interleave into the same answer element.
+        if (ragSearchInFlight) return;
         const query = ragQuery.value.trim();
         if (!query) {
             ragQuery.focus();
@@ -1417,6 +1423,7 @@ function initializeRAGSearch() {
             return;
         }
 
+        ragSearchInFlight = true;
         _setRagSearchBusy(true);
 
         try {
@@ -1426,12 +1433,13 @@ function initializeRAGSearch() {
             } else {
                 await _executeStreamingOrFallbackRag(query);
             }
-            _setRagSearchBusy(false);
             ragResults.style.display = 'block';
         } catch (err) {
-            _setRagSearchBusy(false);
             showClientSideAlert(err.message || 'An error occurred during vector search.');
             console.error(err);
+        } finally {
+            ragSearchInFlight = false;
+            _setRagSearchBusy(false);
         }
     }
 
@@ -1711,14 +1719,25 @@ function updateDashboardStats(stats) {
 
     _updateTokenMetricCard(stats);
 
+    _syncBillingBanner(stats);
+}
+
+function _syncBillingBanner(stats) {
     const billingAlert = document.querySelector('.billing-cap-alert') || document.querySelector('.alert-error');
     const isBillingBanner = billingAlert?.textContent.includes('Monthly API Billing Cap Triggered');
     if (isBillingBanner) {
         if (!stats.budget_exceeded) billingAlert.remove();
-    } else if (stats.budget_exceeded && !globalThis._reloadTriggered) {
-        globalThis._reloadTriggered = true;
-        globalThis.location.reload();
+        return;
     }
+    if (!stats.budget_exceeded || globalThis._reloadTriggered) return;
+    // The reload re-renders the server-side billing banner, but it must
+    // never fire while the editor form exists: a hard reload silently
+    // discards unsaved refined_markdown edits (the terminal-state reload
+    // is guarded the same way). The banner renders naturally on the
+    // user's next navigation.
+    if (document.getElementById('editor-form')) return;
+    globalThis._reloadTriggered = true;
+    globalThis.location.reload();
 }
 
 

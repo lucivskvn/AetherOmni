@@ -79,7 +79,11 @@
     <i data-lucide="shield-alert"></i>
     <div>
         <strong class="alert-card-title">Monthly API Billing Cap Triggered</strong>
+        {% if user.is_superuser or user.is_staff %}
         <span class="alert-card-desc">The platform has safely paused out-of-boundary AI API calls since cumulative expenses reached your customized limit. All fresh uploads will queue as 'PENDING'. Adjust your monthly budget in the <button type="button" id="error-settings-trigger" class="btn-link" aria-haspopup="dialog" aria-controls="settings-modal">Console Settings</button> to resume processing.</span>
+        {% else %}
+        <span class="alert-card-desc">The platform has safely paused out-of-boundary AI API calls since cumulative expenses reached the platform's monthly limit. All fresh uploads will queue as 'PENDING' until an administrator adjusts the platform budget to resume processing.</span>
+        {% endif %}
     </div>
 </div>
 {% endif %}
