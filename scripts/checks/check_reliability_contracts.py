@@ -27,6 +27,8 @@ from pathlib import Path
 from typing import TypeGuard
 
 ROOT = Path(__file__).resolve().parents[2]
+_SURREAL_DB_FACADE = "extractor.surreal_db"
+_EVENTARC_RECEIVER_PATH = "extractor/gcp/eventarc_gcs.py"
 
 
 def _read(relative_path: str) -> str:
@@ -121,7 +123,7 @@ def _check_infra_contracts(
     )
     # Direct GCS finalization events support only type+bucket filters, so the
     # raw/ object-prefix contract is enforced server-side by the receiver.
-    eventarc_receiver = _read("extractor/gcp/eventarc_gcs.py")
+    eventarc_receiver = _read(_EVENTARC_RECEIVER_PATH)
     _require(
         errors,
         eventarc_receiver,
@@ -287,7 +289,7 @@ def _load_contract_sources() -> dict[str, str]:
         "surreal_schema": _read("schema.surql"),
         "sonar_autoscan": _read(".sonarcloud.properties"),
         "json_security": _read("extractor/json_security.py"),
-        "eventarc": _read("extractor/gcp/eventarc_gcs.py"),
+        "eventarc": _read(_EVENTARC_RECEIVER_PATH),
         "task_handlers": _read("extractor/tasks/task_handlers.py"),
         "tasks_source": "\n".join(_read(path) for path in task_paths),
     }
@@ -661,7 +663,7 @@ def _check_service_receiver_contracts(errors: list[str], sources: dict[str, str]
     """
     for key, label in (
         ("task_handlers", "extractor/tasks/task_handlers.py"),
-        ("eventarc", "extractor/gcp/eventarc_gcs.py"),
+        ("eventarc", _EVENTARC_RECEIVER_PATH),
     ):
         src = sources.get(key, "")
         try:
@@ -713,7 +715,7 @@ def _check_settings_write_contracts(errors: list[str], sources: dict[str, str]) 
 _DEFERRED_IMPORT_BOUNDARIES: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
     (
         "extractor/surreal",
-        ("extractor.surreal_db", "extractor.models"),
+        (_SURREAL_DB_FACADE, "extractor.models"),
         "exact",
         "surreal satellites must reach the facade and the Django ORM through function-local imports",
     ),
@@ -731,13 +733,13 @@ _DEFERRED_IMPORT_BOUNDARIES: tuple[tuple[str, tuple[str, ...], str, str], ...] =
     ),
     (
         "extractor/utils.py",
-        ("extractor.documents.document_projection", "extractor.surreal_db"),
+        ("extractor.documents.document_projection", _SURREAL_DB_FACADE),
         "exact",
         "utils must keep document_projection and the surreal_db facade function-local to avoid import cycles",
     ),
     (
         "extractor/documents",
-        ("extractor.surreal_db", "extractor.models"),
+        (_SURREAL_DB_FACADE, "extractor.models"),
         "exact",
         "documents satellites must reach the surreal_db facade and the Django ORM through function-local imports",
     ),

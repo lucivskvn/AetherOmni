@@ -43,6 +43,7 @@ from extractor.request_utils import APPLICATION_JSON, get_client_ip
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
+RATE_LIMIT_MESSAGE = "Too many attempts. Please wait a minute and try again."
 TEMPLATE_REGISTER = "extractor/register.html"
 TEMPLATE_FORGOT_PASSWORD = "extractor/forgot_password.html"  # nosec B105
 AUTHENTICATION_FAILED_MESSAGE = "Authentication failed."
@@ -217,7 +218,7 @@ def register_view(request: HttpRequest) -> HttpResponse:
     """
     if request.method == "POST":
         if _auth_post_rate_limited(request, "register"):
-            messages.error(request, "Too many attempts. Please wait a minute and try again.")
+            messages.error(request, RATE_LIMIT_MESSAGE)
             return render(request, TEMPLATE_REGISTER)
         email = request.POST.get("email", "").strip()
         password = request.POST.get("password", "")
@@ -281,7 +282,7 @@ def forgot_password_view(request: HttpRequest) -> HttpResponse:
     """
     if request.method == "POST":
         if _auth_post_rate_limited(request, "password_recovery"):
-            messages.error(request, "Too many attempts. Please wait a minute and try again.")
+            messages.error(request, RATE_LIMIT_MESSAGE)
             return render(request, TEMPLATE_FORGOT_PASSWORD)
         email = request.POST.get("email", "").strip()
         if not email:
@@ -369,7 +370,7 @@ class KordaLoginView(LoginView):
 
     def post(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
         if _auth_post_rate_limited(request, "login"):
-            messages.error(request, "Too many attempts. Please wait a minute and try again.")
+            messages.error(request, RATE_LIMIT_MESSAGE)
             return self.render_to_response(self.get_context_data())
         return super().post(request, *args, **kwargs)
 

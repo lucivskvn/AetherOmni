@@ -44,6 +44,8 @@ from extractor.management.commands._surreal_backup_common import (
 
 logger = logging.getLogger(__name__)
 
+_JSON_MIME = "application/json"
+
 CHUNK_SIZE = 65536
 
 
@@ -139,13 +141,13 @@ class Command(BaseCommand):
         # Pre-define namespace and database so imports into a fresh or
         # recovered instance behave like the bootstrap schema application.
         auth = (user, password) if user else None
-        headers = {"surreal-ns": ns, "surreal-db": db, "Accept": "application/json"}
+        headers = {"surreal-ns": ns, "surreal-db": db, "Accept": _JSON_MIME}
         with httpx.Client(base_url=http_url, auth=auth, timeout=300.0) as client:
-            client.post("/sql", content=f"DEFINE NAMESPACE `{ns}`;".encode(), headers={"Accept": "application/json"})
+            client.post("/sql", content=f"DEFINE NAMESPACE `{ns}`;".encode(), headers={"Accept": _JSON_MIME})
             client.post(
                 "/sql",
                 content=f"DEFINE DATABASE `{db}`;".encode(),
-                headers={"surreal-ns": ns, "Accept": "application/json"},
+                headers={"surreal-ns": ns, "Accept": _JSON_MIME},
             )
             resp = client.post(
                 "/import",

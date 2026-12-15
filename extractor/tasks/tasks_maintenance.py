@@ -58,6 +58,8 @@ from extractor.utils import AuditEvent, broadcast_status_change, log_audit_event
 
 logger = logging.getLogger(__name__)
 
+_CRON_LOG_PREFIX = "[Cron]"
+
 
 def _resolve_local_doc_obj(doc_uuid):
 
@@ -89,7 +91,7 @@ def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict[str, int]
         owner_id=doc.get("uploaded_by_id"),
         document=doc,
         log_level=logging.DEBUG,
-        log_prefix="[Cron]",
+        log_prefix=_CRON_LOG_PREFIX,
     )
 
     doc_obj = _resolve_local_doc_obj(doc_uuid)
@@ -100,7 +102,7 @@ def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict[str, int]
         shared_references=shared_references,
         file_obj=doc_obj.file if doc_obj is not None else None,
         storage=default_storage,
-        log_prefix="[Cron]",
+        log_prefix=_CRON_LOG_PREFIX,
     ):
         return False
 
@@ -141,7 +143,7 @@ def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict[str, int]
         logger.debug("[Cron] SQLite cleanup for doc_uuid=%s skipped: %s", doc_uuid, sqlite_cleanup_err)
 
     if shared_references != 0 and file_path:
-        document_teardown.sweep_orphaned_blob(file_path, file_hash=str(file_hash or ""), log_prefix="[Cron]")
+        document_teardown.sweep_orphaned_blob(file_path, file_hash=str(file_hash or ""), log_prefix=_CRON_LOG_PREFIX)
 
     document_teardown.broadcast_document_deleted(str(doc_uuid), owner_id=doc.get("uploaded_by_id"), swallow_errors=True)
     return True
