@@ -37,6 +37,8 @@ def _parse_define_field(line: bytes) -> tuple[bytes, bytes, bytes] | None:
     rest = line[len(b"DEFINE FIELD ") :]
     if rest.startswith(b"OVERWRITE "):
         rest = rest[len(b"OVERWRITE ") :]
+    elif rest.startswith(b"IF NOT EXISTS "):
+        rest = rest[len(b"IF NOT EXISTS ") :]
     path, sep, rest = rest.partition(b" ")
     if not sep or not path or not rest.startswith(b"ON "):
         return None
@@ -114,22 +116,52 @@ def _extract_array_element_type(type_expr: bytes) -> bytes | None:
     return None
 
 
-def _process_export_line(line: bytes, field_types: dict[tuple[bytes, bytes], bytes]) -> bytes | None:
-    """Classify one export line, returning the line to keep or None to drop it."""
+def _wildcard_verdict(parent_type: bytes, wildcard_type: bytes) -> bool:
+    """True when the wildcard exactly re-declares the parent's array element type.
+
+    Only then is the explicit definition redundant engine materialization —
+    a divergent type is a deliberate user override and must always survive.
+    """
+    element_type = _extract_array_element_type(parent_type)
+    return element_type is not None and wildcard_type.strip() == element_type
+
+
+def _process_export_line(
+    line: bytes,
+    field_types: dict[tuple[bytes, bytes], bytes],
+    pending_wildcards: dict[tuple[bytes, bytes], list[tuple[bytes, bool]]],
+    terminated: bool = True,
+) -> list[tuple[bytes, bool]]:
+    """Classify one export line, returning the ordered lines to emit.
+
+    Wildcard decisions are order-immune: when a ``field.*`` definition arrives
+    before its parent (the engine does not guarantee export ordering), the line
+    is deferred until the parent resolves it or the stream ends — an early
+    pass-through would re-import the exact redundant definition this sanitizer
+    exists to drop.
+    """
     parsed = _parse_define_field(line)
     if parsed is None:
-        return line
+        return [(line, terminated)]
     path, table, type_expr = parsed
     if not path.endswith(b".*"):
         field_types[(table, path)] = type_expr
-        return line
+        emitted: list[tuple[bytes, bool]] = [(line, terminated)]
+        # A parent definition resolves every deferred wildcard beneath it.
+        # Survivors emit here — after their parent, the safe definition order —
+        # each with the terminator fidelity of its original arrival.
+        for deferred, deferred_terminated in pending_wildcards.pop((table, path), []):
+            deferred_parsed = _parse_define_field(deferred)
+            if deferred_parsed is None or not _wildcard_verdict(type_expr, deferred_parsed[2]):
+                emitted.append((deferred, deferred_terminated))
+        return emitted
     parent_type = field_types.get((table, path[:-2]))
     if parent_type is None:
-        return line
-    element_type = _extract_array_element_type(parent_type)
-    if element_type is not None and type_expr.strip() == element_type:
-        return None
-    return line
+        pending_wildcards.setdefault((table, path[:-2]), []).append((line, terminated))
+        return []
+    if _wildcard_verdict(parent_type, type_expr):
+        return []
+    return [(line, terminated)]
 
 
 def sanitize_export_stream(chunks: Iterator[bytes]) -> Iterator[bytes]:
@@ -143,19 +175,28 @@ def sanitize_export_stream(chunks: Iterator[bytes]) -> Iterator[bytes]:
     wildcard. The strip is provably lossless: it only applies when the wildcard
     type exactly matches the parent's array element type, which is precisely the
     definition the engine re-materializes on import. Byte fidelity is preserved
-    for every retained line, including statement-final newlines.
+    for every retained line, including statement-final newlines. Wildcard
+    decisions are order-immune: a wildcard preceding its parent is deferred
+    until the parent resolves it, and survivors emit after their parent — the
+    safe definition order — or at stream end when no parent ever arrives.
     """
     field_types: dict[tuple[bytes, bytes], bytes] = {}
+    pending_wildcards: dict[tuple[bytes, bytes], list[tuple[bytes, bool]]] = {}
     buffer = b""
+
+    def _emit(results: list[tuple[bytes, bool]]) -> Iterator[bytes]:
+        for emitted_line, line_terminated in results:
+            yield emitted_line + (b"\n" if line_terminated else b"")
+
     for chunk in chunks:
         buffer += chunk
         lines = buffer.split(b"\n")
         buffer = lines.pop()
         for line in lines:
-            emitted = _process_export_line(line, field_types)
-            if emitted is not None:
-                yield emitted + b"\n"
+            yield from _emit(_process_export_line(line, field_types, pending_wildcards, terminated=True))
     if buffer:
-        emitted = _process_export_line(buffer, field_types)
-        if emitted is not None:
-            yield emitted
+        yield from _emit(_process_export_line(buffer, field_types, pending_wildcards, terminated=False))
+    # Wildcards whose parent never appeared pass through unresolved — the
+    # pre-redesign behavior — in their original relative order.
+    for deferred_group in pending_wildcards.values():
+        yield from _emit(deferred_group)
