@@ -253,10 +253,24 @@ def _setup_local_admin(admin_email, admin_password, supabase_url):
         return _create_local_superuser_full(admin_email, admin_password)
 
 
+def _django_project_root() -> str:
+    """Locate the Django project root across both execution layouts.
+
+    Repo layout is scripts/ops/init_surreal.py (parents[2] = repo root); the
+    Dockerfile copies this file flat to /app/, where parents[2] does not exist
+    and the Django project sits alongside the script. The unguarded index
+    crashed the whole bootstrap on every container boot.
+    """
+    script_path = Path(__file__).resolve()
+    if len(script_path.parents) > 2:
+        return str(script_path.parents[2])
+    return str(script_path.parent)
+
+
 def init_django_admin() -> None:
     logger.info("Initializing Django administrative superuser...")
     try:
-        repo_root = str(Path(__file__).resolve().parents[2])
+        repo_root = _django_project_root()
         if repo_root not in sys.path:
             sys.path.insert(0, repo_root)
 

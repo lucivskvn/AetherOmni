@@ -133,3 +133,14 @@ class InitSurrealTestCase(TestCase):
         # names at request time, so the boot path must not carry a second,
         # unversioned migration.
         self.assertFalse(hasattr(init_surreal, "_migrate_system_settings"))
+
+    def test_django_project_root_survives_flat_container_layout(self):
+        # The Dockerfile copies init_surreal.py flat to /app/, where parents[2]
+        # does not exist; the unguarded index raised IndexError on every
+        # container boot and killed the admin bootstrap (production logs).
+        with patch.object(init_surreal, "__file__", "/app/init_surreal.py"):
+            self.assertEqual(init_surreal._django_project_root(), "/app")
+
+    def test_django_project_root_repo_layout(self):
+        with patch.object(init_surreal, "__file__", "/home/dev/repo/scripts/ops/init_surreal.py"):
+            self.assertEqual(init_surreal._django_project_root(), "/home/dev/repo")
