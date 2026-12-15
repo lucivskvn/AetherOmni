@@ -591,11 +591,32 @@ backup job (Cloud Run job execution or an operator shell with the production
 environment); it needs only `BACKUP_BUCKET_NAME` and the standard SurrealDB
 connection variables, never new credentials.
 
+The import stream is adapted at the restore boundary: SurrealDB exports
+serialize auto-materialized array-element wildcard field definitions, which
+the importer rejects when the parent type is a scalar/array union (the
+`correct_answer` field). The restore strips only wildcard definitions whose
+type exactly matches the parent array element type — provably lossless,
+because the engine re-materializes the identical definition from the parent.
+Without this adaptation the engine's own export cannot round-trip through its
+own importer.
+
+For drills against a local ephemeral engine (`surreal start memory`), plaintext
+`http://` loopback URLs are accepted — the encrypted-transport requirement
+applies only to off-host endpoints. A drill is therefore:
+
+```bash
+surreal start --user root --pass root memory &
+SURREAL_URL="http://127.0.0.1:8000" SURREAL_USER=root SURREAL_PASS=root \
+python manage.py restore_surreal \
+  --backup "backups/korda/extractor/<STAMP>.surql.gz" --confirm-restore
+```
+
 > [!IMPORTANT]
 > A backup that has never been restored is not a backup. After the first
 > production backup lands, perform one dry-run verification and one restore
 > drill into a scratch namespace so the recovery path is proven before it is
-> needed.
+> needed. This drill was performed against the first production backup; the
+> wildcard-adaptation behavior above is what it surfaced.
 
 ---
 

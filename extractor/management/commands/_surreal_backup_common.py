@@ -1,0 +1,128 @@
+"""Shared SurrealDB backup/restore transport helpers.
+
+Owns the off-host URL normalization for backup and restore commands and the
+export-stream sanitizer that adapts engine exports to engine import
+constraints. Underscore-prefixed so Django does not register it as a command.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import re
+from collections.abc import Iterator
+from urllib.parse import urlparse
+
+# Matches export lines like:
+#   DEFINE FIELD OVERWRITE correct_answer ON exam_item TYPE string | array<string> PERMISSIONS FULL;
+# capturing (path, table, type-expression). TYPE is captured lazily up to the
+# first clause keyword so union types containing spaces survive intact.
+_DEFINE_FIELD_RE = re.compile(
+    rb"^DEFINE FIELD (?:OVERWRITE )?(\S+) ON (?:TABLE )?(\S+) TYPE (.+?)\s*(?:ASSERT|DEFAULT|PERMISSIONS|VALUE|REFERENCE|;).*$"
+)
+
+
+def is_loopback_host(hostname: str) -> bool:
+    """True when the hostname unambiguously resolves to this machine.
+
+    Used to exempt drill/development restores from the encrypted-transport
+    requirement; anything that is not provably loopback fails closed.
+    """
+    host = hostname.strip().lower().rstrip(".")
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def normalize_offhost_http_url(surreal_url: str) -> str:
+    """Normalize a SurrealDB endpoint to the HTTP(S) base used by /export and /import.
+
+    Encrypted transports are required for off-host backups: ``wss://`` maps to
+    ``https://`` and ``https://`` passes through. Plaintext websocket/HTTP schemes
+    are accepted only for provably loopback targets so local drills and
+    development restores are possible; everything else raises ValueError.
+    """
+    normalized_url = surreal_url.strip().rstrip("/").removesuffix("/rpc")
+    if normalized_url.startswith("wss://"):
+        return "https://" + normalized_url.removeprefix("wss://")
+    if normalized_url.startswith("https://"):
+        return normalized_url
+    local_ws_scheme = "ws://"  # NOSONAR python:S5332 -- cleartext scheme literal for transport validation only; no socket is opened here. nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket -- same justification: scheme comparison literal, no connection is made.
+    for plain_scheme in ("http://", local_ws_scheme):
+        if normalized_url.startswith(plain_scheme):
+            host = urlparse(normalized_url).hostname or ""
+            if is_loopback_host(host):
+                return "http://" + normalized_url.removeprefix(plain_scheme)
+            raise ValueError("SURREAL_URL must use wss:// or https:// for off-host backup operations.")
+    raise ValueError("SURREAL_URL must use wss:// or https:// for off-host backup operations.")
+
+
+def _extract_array_element_type(type_expr: bytes) -> bytes | None:
+    """Extract the element type of the first ``array<...>`` in a TYPE expression.
+
+    Returns ``b"any"`` for a bare ``array`` type and ``None`` when the
+    expression declares no array type at all.
+    """
+    idx = type_expr.find(b"array<")
+    if idx == -1:
+        return b"any" if re.search(rb"\barray\b", type_expr) else None
+    start = idx + len(b"array<")
+    depth = 1
+    for pos in range(start, len(type_expr)):
+        byte = type_expr[pos : pos + 1]
+        if byte == b"<":
+            depth += 1
+        elif byte == b">":
+            depth -= 1
+            if depth == 0:
+                return type_expr[start:pos].strip()
+    return None
+
+
+def _process_export_line(line: bytes, field_types: dict[tuple[bytes, bytes], bytes]) -> bytes | None:
+    """Classify one export line, returning the line to keep or None to drop it."""
+    match = _DEFINE_FIELD_RE.match(line)
+    if match is None:
+        return line
+    path, table, type_expr = match.group(1), match.group(2), match.group(3)
+    if not path.endswith(b".*"):
+        field_types[(table, path)] = type_expr
+        return line
+    parent_type = field_types.get((table, path[:-2]))
+    if parent_type is None:
+        return line
+    element_type = _extract_array_element_type(parent_type)
+    if element_type is not None and type_expr.strip() == element_type:
+        return None
+    return line
+
+
+def sanitize_export_stream(chunks: Iterator[bytes]) -> Iterator[bytes]:
+    """Drop redundant array-element wildcard field definitions from an export stream.
+
+    SurrealDB materializes ``field.*`` definitions automatically for array-typed
+    parents, and /export serializes them as explicit DEFINE FIELD statements. For
+    parents whose type is a union with a scalar (``string | array<string>``) the
+    re-import of that explicit wildcard fails with a type mismatch, breaking
+    restores even though the parent definition alone regenerates the identical
+    wildcard. The strip is provably lossless: it only applies when the wildcard
+    type exactly matches the parent's array element type, which is precisely the
+    definition the engine re-materializes on import. Byte fidelity is preserved
+    for every retained line, including statement-final newlines.
+    """
+    field_types: dict[tuple[bytes, bytes], bytes] = {}
+    buffer = b""
+    for chunk in chunks:
+        buffer += chunk
+        lines = buffer.split(b"\n")
+        buffer = lines.pop()
+        for line in lines:
+            emitted = _process_export_line(line, field_types)
+            if emitted is not None:
+                yield emitted + b"\n"
+    if buffer:
+        emitted = _process_export_line(buffer, field_types)
+        if emitted is not None:
+            yield emitted
