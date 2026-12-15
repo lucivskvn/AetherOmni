@@ -69,13 +69,19 @@ def describe_own_build(project: str, build_id: str) -> dict:
     }
 
 
-def list_trigger_builds(project: str, limit: int = 30) -> list[dict]:
+def list_newer_builds(project: str, create_time: str, limit: int = 100) -> list[dict]:
+    # Server-side time filtering is load-bearing for correctness: client-side
+    # truncation can never hide a conflicting newer build behind unrelated or
+    # same-window builds. The limit is only a payload safety bound — reaching
+    # it means 100+ overlapping newer builds, in which case conflicts are
+    # virtually certain to already be present in the window.
     output = _run_gcloud(
         [
             "builds",
             "list",
             "--project",
             project,
+            f"--filter=create_time>'{create_time}'",
             f"--limit={limit}",
             "--sort-by=~create_time",
             "--format=json",
@@ -97,7 +103,14 @@ def find_newer_conflicting_builds(own: dict, builds: list[dict]) -> list[str]:
     own_time = _parse_rfc3339(own["create_time"])
     conflicts: list[str] = []
     for row in builds:
-        if row.get("buildTriggerId") != own["trigger_id"]:
+        row_trigger = row.get("buildTriggerId") or ""
+        # Manual `gcloud builds submit` runs carry no trigger id; they deploy
+        # the same services and must count as conflicts (operator-initiated
+        # production builds racing the train are a documented incident-era
+        # pattern). Builds of *other* triggers are out of scope by design:
+        # the trigger fires only on ^main$ pushes, so same-trigger rows are
+        # exactly the production deploy lineage.
+        if row_trigger not in {own["trigger_id"], ""}:
             continue
         row_time_raw = row.get("createTime") or ""
         if not row_time_raw:
@@ -122,7 +135,9 @@ def main() -> int:
 
     try:
         own = describe_own_build(args.project, args.build_id)
-        builds = list_trigger_builds(args.project)
+        if not own["create_time"]:
+            raise RuntimeError("own build metadata has no createTime")
+        builds = list_newer_builds(args.project, own["create_time"])
         conflicts = find_newer_conflicting_builds(own, builds)
     except (RuntimeError, KeyError, ValueError) as exc:
         print(

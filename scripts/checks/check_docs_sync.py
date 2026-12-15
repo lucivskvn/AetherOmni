@@ -51,6 +51,7 @@ _TRIGGER_FILES = {
     "pyproject.toml",
     "bandit.yaml",
     "sonar-project.properties",
+    ".sonarcloud.properties",
 }
 _CANONICAL_DOCS = {"AGENTS.md", "docs/scanner_setup.md"}
 

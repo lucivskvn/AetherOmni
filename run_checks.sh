@@ -176,7 +176,9 @@ if [[ "$DOCS_ONLY" = true ]]; then
 
     # Filter changed markdown files
     echo -e "${YELLOW}[Docs Sync] Verifying workflow/scanner changes carry canonical documentation updates...${NC}"
-    echo "$CHANGED_FILES" | "$PYTHON_BIN" scripts/checks/check_docs_sync.py || exit 1
+    # Deletions count as workflow/scanner changes for the documentation mandate
+    # (the linting input above correctly excludes them because the files no longer exist).
+    { git diff --name-only --diff-filter=ACMRD HEAD; git ls-files --others --exclude-standard; } | sort -u | "$PYTHON_BIN" scripts/checks/check_docs_sync.py || exit 1
 
     CHANGED_MD=$(echo "$CHANGED_FILES" | grep -E '\.(md|markdown)$' || true)
     if [[ -n "$CHANGED_MD" ]]; then

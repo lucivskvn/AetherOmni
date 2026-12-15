@@ -57,6 +57,13 @@ class NewerConflictDetectionTests(SimpleTestCase):
         rows = [_build_row("b4", "trig-OTHER", "2026-12-15T11:00:00Z", "zzz999")]
         self.assertEqual(guard.find_newer_conflicting_builds(OWN, rows), [])
 
+    def test_triggerless_manual_builds_conflict(self) -> None:
+        # manual gcloud builds submit runs deploy the same services and race the train
+        rows = [_build_row("b6", "", "2026-12-15T11:00:00Z", "zzz999")]
+        self.assertEqual(len(guard.find_newer_conflicting_builds(OWN, rows)), 1)
+        rows_missing = [{"id": "b7", "createTime": "2026-12-15T11:00:00Z", "substitutions": {"COMMIT_SHA": "zzz999"}}]
+        self.assertEqual(len(guard.find_newer_conflicting_builds(OWN, rows_missing)), 1)
+
     def test_missing_own_create_time_fails_closed(self) -> None:
         broken = {"trigger_id": "trig-1", "create_time": "", "commit_sha": "aaa111"}
         with self.assertRaises(RuntimeError):
@@ -79,7 +86,7 @@ class MainFlowTests(SimpleTestCase):
         with (
             mock.patch.object(guard.sys, "argv", argv),
             mock.patch.object(guard, "describe_own_build", return_value=own),
-            mock.patch.object(guard, "list_trigger_builds", return_value=builds),
+            mock.patch.object(guard, "list_newer_builds", return_value=builds),
             mock.patch.dict(guard.os.environ, env, clear=False),
         ):
             return guard.main()

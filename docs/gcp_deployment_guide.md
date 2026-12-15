@@ -427,8 +427,9 @@ are last-writer-wins: without protection, an older commit's build finishing
 after a newer commit's build would silently regress production while every
 individual build reports green. The `assert-deploy-freshness` step runs after
 the quality gate and before the first production mutation: it inspects builds
-of the same trigger and aborts when a newer build carrying a different commit
-exists, so only the newest commit's build may deploy. Same-commit rebuilds
+of the same trigger (plus trigger-less manual `gcloud builds submit` runs, which
+deploy the same services) and aborts when a newer build carrying a different
+commit exists, so only the newest commit's build may deploy. Same-commit rebuilds
 never block each other. The guard fails closed when build metadata is
 unreadable, matching the pipeline's supply-chain posture. The scheduled
 deploy-watchdog workflow remains the detection layer for staleness that

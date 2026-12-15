@@ -37,9 +37,13 @@ small surface area (one file) and the audit runbook below.
    Do **not** use a bare `gcloud functions deploy` for this: omitting
    `--source` makes gcloud upload the *current working directory* as the
    function source, silently replacing the shield with non-function code.
-   Either flip the toggle in the Console (Cloud Functions → hardstop-billing
+   Flip the toggle in the Console (Cloud Functions → hardstop-billing
    → Edit → trigger → retry on failure) or deploy the hardened copy in
-   item 3, which includes `--retry` in the same command. Disabling billing
+   item 3, which includes `--retry` in the same command. **Ordering
+   constraint:** retries are only safe once the hardened copy is live —
+   the console-deployed original crashes on malformed notifications, so
+   enabling retries on it first would loop-invoke a message that can
+   never succeed. Deploy item 3 first (or simultaneously). Disabling billing
    is idempotent (verified: the function checks `billing_enabled` first),
    so retries are safe, and budget notifications effectively arrive once
    per threshold.
