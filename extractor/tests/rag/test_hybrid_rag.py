@@ -280,6 +280,87 @@ class HybridRAGTestCase(TestCase):
         payload = json.loads(events[0][len("data: ") :].strip())
         self.assertIn("error", payload)
 
+    def test_stream_cache_write_failure_after_delivery_still_completes(self):
+        """A cache-write failure after the full answer streamed must not emit
+        an error event: the client treats error events as fatal even when every
+        token already rendered, so a transient backend hiccup would contradict
+        the correct answer sitting on screen."""
+        import json
+        from types import SimpleNamespace
+
+        from extractor.rag.core import _stream_query_rag_events
+
+        plan = SimpleNamespace(
+            status="ok",
+            sources=[{"uuid": "u1"}],
+            query_cleaned="query",
+            context_str="context",
+            user_memories_block="",
+            selected_model="model",
+            scope_part="scope",
+            cache_key="key",
+            query_embedding=[0.1],
+            error=None,
+            result=None,
+        )
+
+        def fake_stream(*args, **kwargs):
+            yield "Hello"
+            yield " world"
+
+        with (
+            patch("extractor.rag.pipeline.prepare_rag_plan", return_value=plan),
+            patch("extractor.rag.core._build_rag_prompt", return_value=("sys", "prompt")),
+            patch("extractor.rag.core.generate_llm_stream_unified", side_effect=fake_stream),
+            patch("extractor.rag.core._save_caches", side_effect=RuntimeError("surreal hiccup")),
+        ):
+            events = list(_stream_query_rag_events(query="query", user=None))
+
+        payloads = [json.loads(event[len("data: ") :].strip()) for event in events]
+        self.assertNotIn("error", [key for payload in payloads for key in payload])
+        self.assertEqual(payloads[-1], {"done": True})
+        tokens = "".join(payload["token"] for payload in payloads if "token" in payload)
+        self.assertEqual(tokens, "Hello world")
+
+    def test_stream_generation_failure_midstream_emits_error_without_done(self):
+        """A provider failure during generation still surfaces as an error
+        event and never writes a truncated answer into the caches."""
+        import json
+        from types import SimpleNamespace
+
+        from extractor.rag.core import _stream_query_rag_events
+
+        plan = SimpleNamespace(
+            status="ok",
+            sources=[],
+            query_cleaned="query",
+            context_str="context",
+            user_memories_block="",
+            selected_model="model",
+            scope_part="scope",
+            cache_key="key",
+            query_embedding=[0.1],
+            error=None,
+            result=None,
+        )
+
+        def failing_stream(*args, **kwargs):
+            yield "partial"
+            raise RuntimeError("provider died")
+
+        with (
+            patch("extractor.rag.pipeline.prepare_rag_plan", return_value=plan),
+            patch("extractor.rag.core._build_rag_prompt", return_value=("sys", "prompt")),
+            patch("extractor.rag.core.generate_llm_stream_unified", side_effect=failing_stream),
+            patch("extractor.rag.core._save_caches") as mock_save,
+        ):
+            events = list(_stream_query_rag_events(query="query", user=None))
+
+        payloads = [json.loads(event[len("data: ") :].strip()) for event in events]
+        self.assertIn({"error": "Failed to generate response."}, payloads)
+        self.assertNotIn({"done": True}, payloads)
+        mock_save.assert_not_called()
+
     def test_rag_scope_key_distinguishes_document_scopes(self):
         """Scoped and unscoped RAG searches must not share cache entries (AUD-154)."""
         from extractor.rag.core import _rag_scope_key

@@ -14,7 +14,10 @@ class ExtractorConfigReadyTest(TestCase):
     @patch.object(type(apps.get_app_config("extractor")), "_start_periodic_cleanup")
     @patch.object(type(apps.get_app_config("extractor")), "_start_periodic_reaper")
     def test_ready_skips_django_autoreload_parent(self, start_reaper, start_cleanup):
-        self.app_config.ready()
+        # sys.argv must not carry the "test" marker or ready() returns at the
+        # test-runner bypass before evaluating the RUN_MAIN branch under test.
+        with patch("sys.argv", ["manage.py", "runserver"]):
+            self.app_config.ready()
 
         start_reaper.assert_not_called()
         start_cleanup.assert_not_called()
@@ -24,7 +27,8 @@ class ExtractorConfigReadyTest(TestCase):
     @patch.object(type(apps.get_app_config("extractor")), "_start_periodic_cleanup")
     @patch.object(type(apps.get_app_config("extractor")), "_start_periodic_reaper")
     def test_ready_skips_gunicorn_child_worker(self, start_reaper, start_cleanup):
-        self.app_config.ready()
+        with patch("sys.argv", ["gunicorn"]):
+            self.app_config.ready()
 
         start_reaper.assert_not_called()
         start_cleanup.assert_not_called()
