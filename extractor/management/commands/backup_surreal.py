@@ -29,6 +29,8 @@ import httpx
 from django.core.management.base import BaseCommand, CommandError
 from google.cloud import storage
 
+from extractor.management.commands._surreal_backup_common import normalize_offhost_http_url
+
 logger = logging.getLogger(__name__)
 
 
@@ -46,13 +48,10 @@ class Command(BaseCommand):
         if not backup_bucket or not surreal_url:
             raise CommandError("BACKUP_BUCKET_NAME and SURREAL_URL are required.")
 
-        normalized_url = surreal_url.rstrip("/").removesuffix("/rpc")
-        if normalized_url.startswith("wss://"):
-            http_url = "https://" + normalized_url.removeprefix("wss://")
-        elif normalized_url.startswith("https://"):
-            http_url = normalized_url
-        else:
-            raise CommandError("SURREAL_URL must use wss:// or https:// for off-host backup exports.")
+        try:
+            http_url = normalize_offhost_http_url(surreal_url)
+        except ValueError as exc:
+            raise CommandError(str(exc)) from exc
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         blob_name = f"backups/{surreal_ns}/{surreal_db}/{stamp}.surql.gz"
         # staging/ is the only prefix where the runtime identity holds

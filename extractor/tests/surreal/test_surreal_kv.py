@@ -126,7 +126,10 @@ class KvCacheAddTests(SimpleTestCase):
     def test_add_reclaims_expired_key_before_insert(self, mock_run):
         self.assertTrue(surreal_kv.kv_cache_add("k", "v", ttl_seconds=10))
         sql = mock_run.call_args[0][0]
-        self.assertIn("DELETE FROM kv_cache WHERE cache_key = $cache_key AND expires_at <= time::now()", sql)
+        self.assertIn(
+            "DELETE FROM kv_cache WHERE cache_key = $cache_key AND expires_at IS NOT NONE AND expires_at <= time::now()",
+            sql,
+        )
         self.assertLess(sql.index("DELETE FROM kv_cache"), sql.index("INSERT INTO kv_cache"))
 
     @patch("extractor.surreal_db.run", return_value=[{"status": "ERR", "detail": "permission denied"}])

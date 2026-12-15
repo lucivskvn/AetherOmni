@@ -134,6 +134,47 @@ class RestoreSurrealCommandTestCase(TestCase):
         body_iter = import_calls[0].kwargs["content"]
         self.assertEqual(b"".join(body_iter), PAYLOAD)
 
+    def test_confirmed_restore_strips_redundant_array_wildcards(self):
+        # Engine exports serialize auto-materialized array-element wildcards;
+        # for scalar-union parents the importer rejects them (OPS-BACKUP-03).
+        # The restore must adapt the stream so real backups import cleanly.
+        defect_payload = (
+            b"DEFINE FIELD OVERWRITE correct_answer ON exam_item TYPE string | array<string> PERMISSIONS FULL;\n"
+            b"DEFINE FIELD OVERWRITE correct_answer.* ON exam_item TYPE string PERMISSIONS FULL;\n"
+            b"INSERT INTO documents { id: documents:a, title: 'x' };\n"
+        )
+        blob = _make_blob(defect_payload, _sha256(defect_payload))
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_client = MagicMock()
+        mock_client.post.return_value = mock_response
+        mock_client_ctx = MagicMock()
+        mock_client_ctx.__enter__ = MagicMock(return_value=mock_client)
+        mock_client_ctx.__exit__ = MagicMock(return_value=False)
+        with patch("extractor.management.commands.restore_surreal.httpx") as mock_httpx:
+            mock_httpx.Client.return_value = mock_client_ctx
+            self._run(blob, "--confirm-restore")
+        import_calls = [c for c in mock_client.post.call_args_list if c.args[0] == "/import"]
+        self.assertEqual(len(import_calls), 1)
+        body = b"".join(import_calls[0].kwargs["content"])
+        self.assertNotIn(b"correct_answer.*", body)
+        self.assertIn(b"correct_answer ON exam_item", body)
+        self.assertIn(b"INSERT INTO documents", body)
+
+    def test_loopback_http_url_accepted_for_drills(self):
+        blob = _make_blob(PAYLOAD, _sha256(PAYLOAD))
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_client = MagicMock()
+        mock_client.post.return_value = mock_response
+        mock_client_ctx = MagicMock()
+        mock_client_ctx.__enter__ = MagicMock(return_value=mock_client)
+        mock_client_ctx.__exit__ = MagicMock(return_value=False)
+        with patch("extractor.management.commands.restore_surreal.httpx") as mock_httpx:
+            mock_httpx.Client.return_value = mock_client_ctx
+            self._run(blob, "--confirm-restore", env=self._env(SURREAL_URL="http://127.0.0.1:8100"))
+        self.assertTrue(mock_client.post.called)
+
     def test_insecure_url_rejected(self):
         blob = _make_blob(PAYLOAD, _sha256(PAYLOAD))
         with self.assertRaises(CommandError):
