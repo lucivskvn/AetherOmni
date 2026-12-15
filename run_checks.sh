@@ -58,6 +58,9 @@ echo -e "${YELLOW}[Reliability Contracts] Verifying task, recovery, export, and 
 echo -e "${YELLOW}[Security Boundaries] Verifying Phase-0 IAM, bucket, and transport controls...${NC}"
 "$PYTHON_BIN" scripts/checks/check_security_boundaries.py
 
+echo -e "${YELLOW}[Runtime Grammar] Verifying infra components parse under their deployment-target grammars...${NC}"
+"$PYTHON_BIN" scripts/checks/check_infra_runtime_grammar.py
+
 APP_VERSION=$("$PYTHON_BIN" scripts/update_docs.py --print-version 2>/dev/null || echo "0.0.0")
 
 echo -e "${CYAN}======================================================================${NC}"
