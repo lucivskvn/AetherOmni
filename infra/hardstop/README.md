@@ -28,18 +28,15 @@ small surface area (one file) and the audit runbook below.
 | --- | --- | --- |
 | 1 | `json.loads`/`base64` failures crash the invocation — a permanently malformed notification loop-retries or is silently dropped | Unparseable envelopes are acknowledged with a log line (poison messages must not consume retries) |
 | 2 | Non-numeric/NaN cost or budget amounts crash with TypeError | Explicit finite-number coercion, acknowledged when invalid |
-| 3 | `requirements.txt` floats (`functions-framework==3.*`, `google-cloud-billing==1.*`) | Exact pins |
+| 3 | `requirements.txt` uses floating major-version constraints | Exact pins (see `requirements.txt`) |
 | 4 | **Trigger retry policy is `RETRY_POLICY_DO_NOT_RETRY`** — a transient cold-start or billing-API failure consumes the threshold's single shot | Transient billing-API failures deliberately re-raise so retries are meaningful — but **the trigger must be flipped**, see below |
 
 ## Operator action items (not automated, by design)
 
-1. **Flip the trigger retry policy** — the single highest-value change:
-
-   ```bash
-   gcloud functions deploy hardstop-billing \
-     --region=asia-southeast1 --project=esbpcs-lab-un \
-     --retry
-   ```
+1. **Flip the trigger retry policy** — the single highest-value change. Use
+   the Cloud Console (Cloud Functions → hardstop-billing → Edit → enable
+   retries) rather than a bare `gcloud functions deploy`: without `--source`,
+   the CLI replaces the function source with the current working directory.
 
    Disabling billing is idempotent (verified: the function checks
    `billing_enabled` first), so retries are safe, and budget notifications
