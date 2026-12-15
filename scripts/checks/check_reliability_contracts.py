@@ -156,8 +156,8 @@ def _check_infra_contracts(
         _require(
             errors,
             step_span,
-            ('"$${state}" != "ENABLED"', "waitFor: ['verify-release-identity']"),
-            "The Sentry deploy-marker step must wait for release verification and skip unless the token secret is enabled.",
+            ('"$${state}" != "ENABLED"', "waitFor: ['verify-release-identity']", "if ! TOKEN="),
+            "The Sentry deploy-marker step must wait for release verification, skip unless the token secret is enabled, and guard the token read against errexit.",
         )
         if "exit 1" in step_span:
             errors.append("The Sentry deploy-marker step must never fail an otherwise successful deployment.")

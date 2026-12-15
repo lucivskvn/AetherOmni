@@ -583,9 +583,12 @@ steps:
           exit 0
         fi
         RELEASE="korda@$${RELEASE_VERSION}"
-        TOKEN="$$(gcloud secrets versions access latest --secret=SENTRY_AUTH_TOKEN --project="${PROJECT_ID}" 2>/dev/null)"
+        if ! TOKEN="$$(gcloud secrets versions access latest --secret=SENTRY_AUTH_TOKEN --project="${PROJECT_ID}" 2>/dev/null)"; then
+          echo "WARNING: SENTRY_AUTH_TOKEN read failed; skipping deploy marker." >&2
+          exit 0
+        fi
         if [ -z "$${TOKEN}" ]; then
-          echo "WARNING: SENTRY_AUTH_TOKEN is empty or unreadable; skipping deploy marker." >&2
+          echo "WARNING: SENTRY_AUTH_TOKEN is empty; skipping deploy marker." >&2
           exit 0
         fi
         # Ensure the release exists (the runtime SDK normally registers it at

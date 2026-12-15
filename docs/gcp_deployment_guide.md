@@ -326,7 +326,9 @@ done
 > ```bash
 > gcloud secrets create SENTRY_AUTH_TOKEN --replication-policy="automatic" --project="${PROJECT_ID}"
 > printf "%s" "YOUR_SENTRY_INTERNAL_INTEGRATION_TOKEN" | gcloud secrets versions add SENTRY_AUTH_TOKEN --data-file=- --project="${PROJECT_ID}"
-> # The Cloud Build service account reads the token at build time (not the runtime SA):
+> # The Cloud Build service account reads the token at build time (not the runtime
+> # SA). PROJECT_NUMBER is not part of the base setup — resolve it explicitly:
+> PROJECT_NUMBER="$(gcloud projects describe "${PROJECT_ID}" --format='value(projectNumber)')"
 > gcloud secrets add-iam-policy-binding SENTRY_AUTH_TOKEN \
 >   --project="${PROJECT_ID}" \
 >   --member="serviceAccount:${PROJECT_NUMBER}@cloudbuild.gserviceaccount.com" \
