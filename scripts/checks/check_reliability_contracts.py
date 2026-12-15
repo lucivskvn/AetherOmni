@@ -408,6 +408,22 @@ def _check_provenance_contracts(errors: list[str], sources: dict[str, str]) -> N
     )
     _require(
         errors,
+        sources["eventarc"],
+        (
+            '"status": "dropped", "reason": "permanent-validation-failure"',
+            '"status": "dropped", "reason": "invalid-envelope"',
+        ),
+        "Eventarc terminal validation failures must ack-drop (200): a 4xx is a NACK to Pub/Sub and loops "
+        "the immutable poison message for the full subscription retention window with no dead-letter parking.",
+    )
+    _require(
+        errors,
+        sources["eventarc"],
+        ("_deferred_object_still_exists", "ending the defer chain"),
+        "Deferred digitalization must probe the pinned generation and end the chain when lifecycle rules delete the object.",
+    )
+    _require(
+        errors,
         surreal,
         (
             "execute_write_transaction",

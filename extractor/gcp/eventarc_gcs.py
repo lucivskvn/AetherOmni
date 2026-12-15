@@ -83,16 +83,20 @@ def _unwrap_eventarc_envelope(request: HttpRequest, payload: dict[str, Any]) -> 
 def _parse_eventarc_payload(request: HttpRequest) -> tuple[dict[str, Any] | None, str, JsonResponse | None]:
     """Validate Eventarc request size, parse JSON, and unwrap CloudEvent/PubSub envelopes."""
     payload, reject = json_security.read_json_dict_body(request)
+    # Every rejection here is terminal: Pub/Sub redelivers the identical
+    # immutable bytes, so no retry can parse differently — ack-drop (200) or
+    # the message loops against the webhook until the 24h retention window
+    # expires. Transient failures belong to the extraction path, not parsing.
     if reject == "too_large":
-        return None, "", JsonResponse({"error": "Eventarc payload exceeds 1MB limit"}, status=413)
+        return None, "", JsonResponse({"status": "dropped", "reason": "payload-too-large"})
     if reject == "invalid":
-        return None, "", JsonResponse({"error": "Invalid Eventarc JSON payload"}, status=400)
+        return None, "", JsonResponse({"status": "dropped", "reason": "invalid-json-payload"})
     if reject == "not_object" or payload is None:
-        return None, "", JsonResponse({"error": "Eventarc payload must be a JSON object"}, status=400)
+        return None, "", JsonResponse({"status": "dropped", "reason": "payload-not-object"})
     try:
         unwrapped, event_type = _unwrap_eventarc_envelope(request, payload)
     except ValueError, RecursionError:
-        return None, "", JsonResponse({"error": "Invalid Eventarc envelope"}, status=400)
+        return None, "", JsonResponse({"status": "dropped", "reason": "invalid-envelope"})
     return unwrapped, event_type, None
 
 
@@ -368,6 +372,35 @@ def _defer_digitalization(payload: dict[str, Any], bucket_name: str, object_name
     _enqueue_digitalization_retry(bucket_name, object_name, payload)
 
 
+def _deferred_object_still_exists(bucket_name: str, object_name: str, event: dict[str, Any]) -> bool:
+    """Best-effort existence check for the generation pinned by a deferred task.
+
+    A budget-deferred object is retried on a long countdown chain, but raw/
+    lifecycle rules can delete it before the monthly budget resets. Once the
+    pinned generation is gone no retry can ever succeed — the chain must end
+    instead of re-enqueueing forever. When the existence probe itself errors
+    the probe is inconclusive and the normal retry semantics decide, so this
+    returns True (proceed) rather than silently dropping legitimate work.
+    """
+    try:
+        generation = _parse_object_generation(event)
+    except ValueError:
+        generation = None
+    try:
+        from extractor.gcp import gcs as gcs_helpers
+
+        client = gcs_helpers.get_storage_client()
+        blob_kwargs: dict[str, Any] = {}
+        if generation is not None:
+            blob_kwargs["generation"] = int(generation)
+        return bool(client.bucket(bucket_name).blob(object_name, **blob_kwargs).exists())
+    except Exception as exc:
+        logger.warning(
+            "[EventarcGCSRaw] Existence probe inconclusive for gs://%s/%s: %s", bucket_name, object_name, exc
+        )
+        return True
+
+
 def digitalize_gcs_object_task(task_payload: TaskPayload) -> None:
     """Cloud Tasks handler that retries a budget-deferred GCS digitalization."""
     from extractor.llm import llm_gateway
@@ -377,6 +410,14 @@ def digitalize_gcs_object_task(task_payload: TaskPayload) -> None:
     object_name = str(task_payload.get("name") or "")
     if not isinstance(event, dict) or not bucket_name or not object_name:
         logger.warning("[EventarcGCSRaw] Deferred digitalization task has an invalid payload; dropping.")
+        return
+    if not _deferred_object_still_exists(bucket_name, object_name, event):
+        logger.warning(
+            "[EventarcGCSRaw] Deferred object gs://%s/%s no longer exists (lifecycle expiry or overwrite); "
+            "ending the defer chain. The document cannot be digitalized from this object.",
+            bucket_name,
+            object_name,
+        )
         return
     try:
         _digitalize_gcs_object(event, bucket_name, object_name)
@@ -413,8 +454,13 @@ def _digitalize_or_error_response(payload, bucket_name, object_name):
         _defer_digitalization(payload, bucket_name, object_name)
         return None, JsonResponse({"status": "deferred", "reason": "monthly-budget-exceeded"}, status=202)
     except ValueError as exc:
+        # ValueError outcomes are terminal: they derive from immutable object
+        # properties (path, slug, metadata, generation), so no redelivery can
+        # succeed. Ack-drop (200) per the module error contract — a 400/4xx is
+        # a NACK to Pub/Sub and loops the poison message for the full 24h
+        # subscription retention window with no dead-letter parking.
         logger.warning("[EventarcGCSRaw] Permanent failure for gs://%s/%s: %s", bucket_name, object_name, exc)
-        return None, JsonResponse({"error": "Invalid Eventarc digitalization request."}, status=400)
+        return None, JsonResponse({"status": "dropped", "reason": "permanent-validation-failure"})
     except Exception as exc:
         logger.exception("[EventarcGCSRaw] Digitalization failed for gs://%s/%s: %s", bucket_name, object_name, exc)
         return None, JsonResponse({"error": "Eventarc digitalization failed; retryable."}, status=503)
