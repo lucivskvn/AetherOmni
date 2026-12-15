@@ -40,7 +40,10 @@ class PurgeExpiredTableTests(SimpleTestCase):
         self.assertIn("DELETE FROM rag_cache", sql)
         self.assertIn("expires_at < time::now()", sql)
         self.assertIn("BEGIN TRANSACTION", sql)
-        self.assertNotIn("IS NONE", sql)
+        # NONE sorts below every datetime in SurrealDB, so the bare comparison
+        # would match permanent rows; the guard is what retains them.
+        self.assertIn("expires_at IS NOT NONE AND expires_at < time::now()", sql)
+        self.assertNotIn(" OR expires_at IS NONE", sql)
 
     @patch("extractor.surreal_db.check_surreal_error")
     @patch("extractor.surreal_db.run")

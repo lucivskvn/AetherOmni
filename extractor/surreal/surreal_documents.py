@@ -1115,8 +1115,17 @@ def list_expired_documents(now: datetime) -> list[DocumentRecord]:
 
     from extractor.utils import format_datetime
 
+    # expires_at is `none | datetime` and absent until stage-3 completion, so
+    # every in-flight/FAILED row carries NONE. SurrealDB ordering sorts NONE
+    # below every datetime, which makes `expires_at <= $now` match those rows:
+    # unguarded, the hourly sweep would purge every document still processing
+    # or awaiting retry. The Django offline leg excludes NULL rows from `__lte`
+    # natively, so the guard is only needed — and only observable — here.
     rows = surreal_db.first_result(
-        surreal_db.run("SELECT * FROM documents WHERE expires_at <= <datetime> $now;", {"now": format_datetime(now)})
+        surreal_db.run(
+            "SELECT * FROM documents WHERE expires_at IS NOT NONE AND expires_at <= <datetime> $now;",
+            {"now": format_datetime(now)},
+        )
     )
     return cast(list[DocumentRecord], rows)
 
