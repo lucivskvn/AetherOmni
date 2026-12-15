@@ -13,7 +13,9 @@ Deployment manifests must use the computed release image, the independently
 configured queue location, the active queue name, and the Supabase database
 secret. Cloud Build must bind submitted source to the approved commit, fail if
 history cannot be unshallowed, and deploy and verify both services against the
-same resolved image digest used for the SBOM.
+same resolved image digest used for the SBOM. Before the first production mutation,
+the freshness guard aborts overlapping merge-train builds whose commit is no
+longer the newest for the trigger; intentional rollbacks bypass it explicitly.
 
 `run_checks.sh` is the canonical local verification entrypoint. The deprecated
 `scripts/verify-pipeline.sh` compatibility shim is frozen for legacy callers,

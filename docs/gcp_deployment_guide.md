@@ -420,6 +420,26 @@ stops if spend-ledger persistence fails.
 
 ---
 
+### Deploy-freshness guard (merge-train ordering)
+
+Rapid merge trains can overlap Cloud Build executions, and Cloud Run deploys
+are last-writer-wins: without protection, an older commit's build finishing
+after a newer commit's build would silently regress production while every
+individual build reports green. The `assert-deploy-freshness` step runs after
+the quality gate and before the first production mutation: it inspects builds
+of the same trigger (plus trigger-less manual `gcloud builds submit` runs, which
+deploy the same services) and aborts when a newer build carrying a different
+commit exists, so only the newest commit's build may deploy. Same-commit rebuilds
+never block each other. The guard fails closed when build metadata is
+unreadable, matching the pipeline's supply-chain posture. The scheduled
+deploy-watchdog workflow remains the detection layer for staleness that
+escapes the pipeline (e.g. rollbacks); this guard is the prevention layer.
+
+**Intentional rollback escape hatch:** manual or rollback trigger runs that
+deliberately deploy an older commit set the `_ALLOW_STALE_DEPLOY`
+substitution to `"true"`; the step then logs the operator bypass and
+proceeds. Merge-train builds must never set it.
+
 ## 7A. Troubleshooting: Deployment Pipeline Blocked at `validate-prerequisites`
 
 **Symptom**: every merge to `main` is green on all PR checks, yet the
