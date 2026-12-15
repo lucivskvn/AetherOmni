@@ -233,12 +233,19 @@ def create_anchors_with_provenance(batch: AnchorBatchWrite) -> int:
     return len(payload_anchors) if accepted else 0
 
 
-def _offline_search_anchors(query_text: str, owner_id: str, limit: int) -> list[AnchorRecord]:
+def _offline_search_anchors(
+    query_text: str, owner_id: str, limit: int, doc_slug: str | None = None
+) -> list[AnchorRecord]:
 
     terms = [t for t in query_text.lower().split() if t]
     matches: list[AnchorRecord] = []
     for anc in surreal_offline_store.offline_korda_anchors.values():
         if anc.get("owner_id") != str(owner_id) or anc.get("status") != ANCHOR_STATUS_ACTIVE:
+            continue
+        # Mirror the Surreal leg's WHERE clause: the doc_slug scope must apply
+        # before ranking and limiting, or a global top-N can crowd out every
+        # anchor of the requested document.
+        if doc_slug and anc.get("doc_slug") != doc_slug:
             continue
         quote_lower = str(anc.get("quote") or "").lower()
         score = sum(1 for t in terms if t in quote_lower) if terms else 1
@@ -261,10 +268,7 @@ def search_anchors_hybrid(
 
     k_limit = max(1, min(int(limit), 50))
     if is_offline():
-        matches = _offline_search_anchors(query_text, owner_id, k_limit)
-        if doc_slug:
-            matches = [m for m in matches if m.get("doc_slug") == doc_slug]
-        return matches[:k_limit]
+        return _offline_search_anchors(query_text, owner_id, k_limit, doc_slug)
 
     doc_filter = " AND doc_slug = $doc_slug" if doc_slug else ""
     params: dict[str, Any] = {"owner_id": str(owner_id), "limit": k_limit}
