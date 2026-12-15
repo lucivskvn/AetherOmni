@@ -79,6 +79,39 @@ class OfflineAtomicWriteTests(TransactionTestCase):
         self.assertEqual(doc.uploaded_by_id, owner.id)
         self.assertTrue(doc.cancel_requested)
 
+    def test_processing_claim_clears_reembed_marker(self):
+        # Mirrors the Surreal leg: claiming for full extraction atomically
+        # clears pending_operation, so a crashed-then-completed document cannot
+        # later satisfy list_stale_documents' reembed leg and re-spend work.
+        doc = SourceDocument.objects.create(
+            original_filename="reembed-then-full.txt", status="PENDING", pending_operation="reembed"
+        )
+
+        claimed = surreal_db.claim_document_for_processing(str(doc.uuid))
+
+        self.assertIsNotNone(claimed)
+        doc.refresh_from_db()
+        self.assertEqual(doc.status, "EXTRACTING")
+        self.assertEqual(doc.pending_operation, "")
+
+    def test_update_document_rejects_malformed_expires_at(self):
+        # Mirrors the Surreal leg's <datetime> cast: malformed input must fail
+        # the write — silently coercing to NULL would strip the GDPR expiry
+        # while the caller believes it was applied.
+        from datetime import UTC, datetime
+
+        doc = SourceDocument.objects.create(original_filename="expiry.txt", status="READY")
+        valid = datetime(2030, 1, 1, tzinfo=UTC)
+        result = surreal_db.update_document(str(doc.uuid), {"expires_at": valid})
+        self.assertIsNotNone(result)
+        doc.refresh_from_db()
+        self.assertEqual(doc.expires_at, valid)
+
+        with self.assertRaises(ValueError):
+            surreal_db.update_document(str(doc.uuid), {"expires_at": "not-a-date-at-all"})
+        doc.refresh_from_db()
+        self.assertEqual(doc.expires_at, valid)
+
     def test_stage1_update_skips_cancelled_row_from_separate_connection(self):
         from extractor import tasks
 

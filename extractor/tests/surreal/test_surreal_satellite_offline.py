@@ -497,3 +497,43 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
         self.assertEqual(anchors["u1:doc:anc-1"]["gcs_uri"], "gs://b/x.pdf")
         # Owner fencing: another tenant sees nothing.
         self.assertEqual(surreal_exam.get_anchors_by_ids("u2", ["u1:doc:anc-1"]), {})
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_offline_anchor_search_scopes_doc_slug_before_limiting(self):
+        """The doc_slug scope must apply before ranking/limiting, mirroring the
+        Surreal leg's WHERE clause — otherwise a global top-N crowds out every
+        anchor of the requested document."""
+        for slug, quotes in (
+            ("doc-a", ["epigraphy epigraphy epigraphy epigraphy"] + ["epigraphy study"] * 11),
+            ("doc-b", ["epigraphy inscriptions", "epigraphy analysis"]),
+        ):
+            surreal_db.upsert_source(
+                surreal_db.SourceUpsert(
+                    source_id=f"u1:{slug}",
+                    doc_slug=slug,
+                    owner_id="u1",
+                    title=slug,
+                    mime_type="application/pdf",
+                    gcs_uri=f"gs://b/raw/latest/u1/{slug}/a.pdf",
+                    sha256=f"sha-{slug}",
+                    version=1,
+                )
+            )
+            surreal_db.create_anchors_with_provenance(
+                surreal_db.AnchorBatchWrite(
+                    source_id=f"u1:{slug}",
+                    doc_slug=slug,
+                    owner_id="u1",
+                    version=1,
+                    anchors=[{"quote": q} for q in quotes],
+                )
+            )
+
+        # doc-a saturates the global top-12 with higher-scoring matches; the
+        # scoped query must still return doc-b's anchors, not an empty list.
+        scoped = surreal_db.search_anchors_hybrid("epigraphy", owner_id="u1", limit=12, doc_slug="doc-b")
+        self.assertEqual(len(scoped), 2)
+        self.assertTrue(all(a["doc_slug"] == "doc-b" for a in scoped))
+
+        unscoped = surreal_db.search_anchors_hybrid("epigraphy", owner_id="u1", limit=12)
+        self.assertEqual(len(unscoped), 12)

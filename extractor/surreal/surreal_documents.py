@@ -317,7 +317,14 @@ def _offline_update_values(data: DocumentWritePayload, user_model):
         elif key == "expires_at":
             from extractor.utils import parse_datetime
 
-            values[key] = parse_datetime(value)
+            parsed_expiry = parse_datetime(value)
+            if parsed_expiry is None:
+                # The Surreal leg's <datetime> cast rejects malformed input and
+                # the whole update fails; the offline leg must mirror that
+                # rejection — writing None here would silently strip the GDPR
+                # expiry while the caller believes it was applied.
+                raise ValueError(f"expires_at is not a parseable datetime: {value!r}")
+            values[key] = parsed_expiry
         else:
             values[key] = value
     return {key: val for key, val in values.items() if val is not _KEEP_STORED_OWNER}
@@ -717,7 +724,11 @@ def claim_document_for_processing(doc_uuid: str) -> DocumentRecord | None:
         claim = SourceDocument.objects.filter(id=document_id, status=DocumentStatus.PENDING, cancel_requested=False)
         if task_name := surreal_db.document_task_name.get():
             claim = claim.filter(cloud_task_name=task_name)
-        if claim.update(status=DocumentStatus.EXTRACTING) != 1:
+        # Mirror the Surreal leg's claim: claiming for full extraction
+        # atomically clears any durable reembed marker so downstream readers
+        # never observe a stale pending_operation the online backend would
+        # have removed.
+        if claim.update(status=DocumentStatus.EXTRACTING, pending_operation="") != 1:
             return None
         # BUG-11: Wrap in try/except — a concurrent delete between the atomic
         # .update() and this .get() would otherwise crash the worker thread.
