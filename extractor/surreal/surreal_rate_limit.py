@@ -87,7 +87,7 @@ def consume_rate_limit_slot_atomic(key: str, max_requests: int, *, window_second
         expires_at = tz.now() + timedelta(seconds=window_sec)
         sql = (
             "BEGIN TRANSACTION;"
-            "DELETE FROM rate_limits WHERE key = $key AND expires_at <= time::now();"
+            "DELETE FROM rate_limits WHERE key = $key AND expires_at IS NOT NONE AND expires_at <= time::now();"
             "LET $existing = (SELECT * FROM rate_limits WHERE key = $key AND expires_at > time::now() LIMIT 1);"
             "IF array::len($existing) = 0 {"
             "  INSERT INTO rate_limits { key: $key, request_count: 1, window_start: time::now(), expires_at: $expires_at };"
@@ -144,8 +144,8 @@ def consume_rate_limit_slot_pair_atomic(
         expires_at = tz.now() + timedelta(seconds=window_sec)
         sql = (
             "BEGIN TRANSACTION;"
-            "DELETE FROM rate_limits WHERE key = $key1 AND expires_at <= time::now();"
-            "DELETE FROM rate_limits WHERE key = $key2 AND expires_at <= time::now();"
+            "DELETE FROM rate_limits WHERE key = $key1 AND expires_at IS NOT NONE AND expires_at <= time::now();"
+            "DELETE FROM rate_limits WHERE key = $key2 AND expires_at IS NOT NONE AND expires_at <= time::now();"
             "LET $c1 = (SELECT VALUE request_count FROM rate_limits WHERE key = $key1 AND expires_at > time::now() LIMIT 1)[0];"
             "LET $c2 = (SELECT VALUE request_count FROM rate_limits WHERE key = $key2 AND expires_at > time::now() LIMIT 1)[0];"
             "LET $ok1 = $c1 == NONE OR $c1 < $max1;"
