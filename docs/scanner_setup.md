@@ -9,6 +9,7 @@ This is the canonical scanner reference for AetherOmni. `AGENTS.md` defines cros
 - Run `sonar analyze secrets <file>` before reading local configuration or hook files. If a scanner reports a credential, do not read or echo that file; rotate the credential and remove the secret before continuing.
 - Test fixtures must not contain password-shaped literals. Generate per-test credentials instead; when a scanner flags an existing fixture, remove the literal and disposition the dashboard incident rather than relying on a false-positive label alone.
 - Resolve scanner or review conversations only after verifying that the finding is fixed or is an evidence-backed false positive. Record the technical reason in the thread; never suppress a rule merely to make a gate green.
+- `scripts/checks/check_infra_runtime_grammar.py` blocks infra components whose syntax exceeds their deployment target's feature grammar: repo-wide tooling targets the newest interpreter, so modern-only syntax otherwise reaches older runtimes undetected. The `RUNTIME_TARGETS` registry inside the script maps component directories to their `(major, minor)` runtime grammars; when a component's deployment runtime changes or a component is added/renamed, update the registry in the same change — the check fails closed on missing directories and stale registrations.
 
 ## SonarCloud connection and analysis scope
 
