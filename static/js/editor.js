@@ -17,26 +17,6 @@ function _decodeHtmlEntities(text) {
         .replace(/&amp;/g, '&');
 }
 
-/**
- * Decode a pre-escaped fragment once, then attribute-encode it. Composing the
- * two steps in one helper keeps every image/link call site free of the
- * double-encoding hazard this ordering prevents.
- * @param {string} text - Entity-encoded input fragment.
- * @returns {string} Attribute-safe encoded text.
- */
-function _attrEncodePreEscaped(text) {
-    return escapeHtmlAttribute(_decodeHtmlEntities(text));
-}
-
-/**
- * Decode a pre-escaped fragment once, then content-encode it.
- * @param {string} text - Entity-encoded input fragment.
- * @returns {string} Element-content-safe encoded text.
- */
-function _contentEncodePreEscaped(text) {
-    return escapeHtml(_decodeHtmlEntities(text));
-}
-
 function _transformNonCodeSegment(seg) {
     let t = seg;
 
@@ -64,7 +44,7 @@ function _transformNonCodeSegment(seg) {
         if (!cleanSrc || !isSafePreviewUrl(cleanSrc)) {
             return '';
         }
-        return `<img src="${escapeHtmlAttribute(cleanSrc)}" alt="${_attrEncodePreEscaped(alt)}" style="max-width:100%;border-radius:6px;margin:8px 0;">`;
+        return `<img src="${escapeHtmlAttribute(cleanSrc)}" alt="${escapeHtmlAttribute(_decodeHtmlEntities(alt))}" style="max-width:100%;border-radius:6px;margin:8px 0;">`;
     });
 
     // Link: [text](href)
@@ -140,8 +120,8 @@ function replaceMarkdownLinks(text) {
         // Input is pre-escaped by compileMarkdown: decode exactly once before
         // re-encoding for the output context, or '&' double-encodes and both
         // query strings and label text are mangled.
-        const safeLabel = _contentEncodePreEscaped(label);
-        output += `${remaining.slice(0, start)}<a href="${_attrEncodePreEscaped(url)}" target="_blank" rel="noopener" class="preview-link">${safeLabel}</a>`;
+        const safeLabel = escapeHtml(_decodeHtmlEntities(label));
+        output += `${remaining.slice(0, start)}<a href="${escapeHtmlAttribute(_decodeHtmlEntities(url))}" target="_blank" rel="noopener" class="preview-link">${safeLabel}</a>`;
         remaining = remaining.slice(urlEnd + 1);
     }
 
