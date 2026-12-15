@@ -161,6 +161,10 @@ def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:
     logger.info("[Cron] Starting reference-counted expired document cleanup...")
     now = timezone.now()
 
+    # The RLS probe is PostgreSQL-only and independent of SurrealDB: run it
+    # before the Surreal-backed sweep so an engine outage cannot skip it.
+    _assert_rls_posture()
+
     expired_docs = surreal_db.list_expired_documents(now)
     expired_paths = {str(doc.get("file") or "").strip() for doc in expired_docs}
     expired_paths.discard("")
@@ -205,7 +209,6 @@ def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:
             logger.warning("[Cron] Failed to purge expired %s rows: %s", label, exc)
 
     _reconcile_source_assets()
-    _assert_rls_posture()
 
     logger.info("[Cron] Cleanup finished. Deleted %s expired records.", purged_count)
 
@@ -230,7 +233,7 @@ def _assert_rls_posture() -> None:
             cursor.execute(
                 "SELECT c.relname FROM pg_class c"
                 " JOIN pg_namespace n ON n.oid = c.relnamespace"
-                " WHERE n.nspname = 'public' AND c.relkind = 'r' AND NOT c.relrowsecurity"
+                " WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND NOT c.relrowsecurity"
             )
             unprotected = sorted(row[0] for row in cursor.fetchall())
     except Exception as exc:

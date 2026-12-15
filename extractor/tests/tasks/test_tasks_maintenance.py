@@ -403,3 +403,43 @@ class AssertRlsPostureTestCase(TestCase):
                 _assert_rls_posture()
         mock_logger.error.assert_called_once()
         self.assertIn("could not complete", mock_logger.error.call_args.args[0])
+
+    def test_probe_includes_partitioned_table_parents(self):
+        from extractor.tasks.tasks_maintenance import _assert_rls_posture
+
+        cursor = MagicMock()
+        cursor.fetchall.return_value = []
+        cm = MagicMock()
+        cm.__enter__.return_value = cursor
+        with patch("extractor.tasks.tasks_maintenance.connection") as mock_conn:
+            mock_conn.vendor = "postgresql"
+            mock_conn.cursor.return_value = cm
+            _assert_rls_posture()
+        # Partitioned parents are relkind 'p', not 'r': excluding them would
+        # leave a partitioned public table outside the safety net.
+        sql = cursor.execute.call_args.args[0]
+        assert "IN ('r', 'p')" in sql
+
+    @patch("extractor.tasks.tasks_maintenance._reconcile_source_assets")
+    @patch("extractor.surreal_db.purge_expired_user_memories")
+    @patch("extractor.surreal_db.purge_expired_rate_limits")
+    @patch("extractor.surreal_db.purge_expired_kv_cache")
+    @patch("extractor.surreal_db.purge_expired_rag_cache")
+    @patch("extractor.surreal_db.list_expired_documents", side_effect=RuntimeError("surreal down"))
+    def test_probe_runs_despite_surreal_outage(self, _list, _rag, _kv, _rl, _um, _reconcile):
+        from extractor.tasks.tasks_maintenance import cleanup_expired_documents_task
+
+        cursor = MagicMock()
+        cursor.fetchall.return_value = []
+        cm = MagicMock()
+        cm.__enter__.return_value = cursor
+        with patch("extractor.tasks.tasks_maintenance.connection") as mock_conn:
+            mock_conn.vendor = "postgresql"
+            mock_conn.cursor.return_value = cm
+            try:
+                cleanup_expired_documents_task()
+            except RuntimeError:
+                pass
+        # The probe is PostgreSQL-only and independent of the engine outage:
+        # it must have executed before the Surreal-backed sweep raised.
+        cursor.execute.assert_called_once()
