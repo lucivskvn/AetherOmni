@@ -462,6 +462,56 @@ class LLMGatewayTestCase(TestCase):
         self.assertFalse(is_quota_cap_error(Exception("429 RESOURCE_EXHAUSTED: rate limit")))
         self.assertFalse(is_quota_cap_error(Exception("quota")))
 
+    def test_is_quota_cap_error_classifies_real_google_specimens(self):
+        # Live-shape specimens: the canonical 429 boilerplate is identical for
+        # per-minute and per-day exhaustion — only the structured QuotaFailure
+        # dimension markers distinguish them.
+        per_minute = (
+            "429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, "
+            "please check your plan and billing details.', 'status': 'RESOURCE_EXHAUSTED', 'details': "
+            "[{'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'quotaMetric': "
+            "'generativelanguage.googleapis.com/generate_requests_per_model_per_minute', 'quotaId': "
+            "'GenerateRequestsPerMinutePerProjectPerModel'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', "
+            "'retryDelay': '14s'}]}}"
+        )
+        per_day = (
+            "429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, "
+            "please check your plan and billing details.', 'status': 'RESOURCE_EXHAUSTED', 'details': "
+            "[{'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'quotaMetric': "
+            "'generativelanguage.googleapis.com/generate_requests_per_model_per_day', 'quotaId': "
+            "'GenerateRequestsPerDayPerProjectPerModel'}]}]}}"
+        )
+        per_day_free_tier = (
+            "429 RESOURCE_EXHAUSTED. Quota exceeded for metric: generativelanguage.googleapis.com/"
+            "generate_content_free_tier_requests, quotaId: GenerateRequestsPerDayPerProjectPerModel-FreeTier"
+        )
+        # Transient per-minute exhaustion must NOT be a cap — this is the case
+        # the backoff machinery exists for, and boilerplate substrings
+        # ("billing", "exceeded your current quota") must not misclassify it.
+        self.assertFalse(is_quota_cap_error(Exception(per_minute)))
+        # Terminal per-day exhaustion must fail fast, including the free-tier
+        # variant whose metric lacks "per_day" but whose quotaId carries PerDay.
+        self.assertTrue(is_quota_cap_error(Exception(per_day)))
+        self.assertTrue(is_quota_cap_error(Exception(per_day_free_tier)))
+
+    @patch("extractor.llm.llm_gateway.time.sleep")
+    def test_execute_with_backoff_retries_transient_per_minute_429(self, mock_sleep):
+        specimen = (
+            "429 RESOURCE_EXHAUSTED. You exceeded your current quota, please check your plan and billing "
+            "details. {'details': [{'violations': [{'quotaMetric': 'generate_requests_per_model_per_minute'}]}]}"
+        )
+        calls = []
+
+        def flaky():
+            calls.append(1)
+            if len(calls) < 3:
+                raise RuntimeError(specimen)
+            return "ok"
+
+        result = execute_with_backoff(flaky, max_retries=5, initial_delay=1)
+        self.assertEqual(result, "ok")
+        self.assertEqual(len(calls), 3)
+
     @patch("extractor.llm.llm_gateway.time.sleep")
     def test_execute_with_backoff_fails_fast_on_quota_cap(self, mock_sleep):
         calls = []
