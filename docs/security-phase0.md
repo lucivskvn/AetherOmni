@@ -25,11 +25,11 @@ Cloud Tasks/Scheduler OIDC dispatch identity (both created in
 | Project | runtime SA | `roles/run.viewer` (deployment controller reads worker only) |
 | Project | runtime SA | `roles/eventarc.eventReceiver` |
 | Media bucket only | runtime SA | `roles/storage.objectAdmin` |
-| Backup bucket only | runtime SA | `roles/storage.objectCreator` (write-only, no read/delete) |
+| Backup bucket only | runtime SA | `roles/storage.objectCreator` (create-only, no read/delete) plus custom `kordaBackupStagingManager` granting get/update/delete confined to the `staging/` prefix by IAM condition — net effect: `backups/` history stays write-only |
 | Each secret individually | runtime SA | `roles/secretmanager.secretAccessor` — **no project-wide grant** |
 | `korda-worker` service | task-invoker SA | `roles/run.invoker` (Cloud Tasks/Scheduler OIDC) |
 | `korda-worker` service | runtime SA | `roles/run.invoker` (Eventarc trigger identity) |
-| `korda-backup` job | runtime SA | `roles/run.invoker` |
+| `korda-backup-job` job | runtime SA | `roles/run.invoker` |
 | Application queue | runtime SA | `roles/cloudtasks.taskDeleter` (cancellation path) |
 | Application queue | runtime SA | custom `kordaTasksReader` role (`cloudtasks.tasks.get` only — stale-task reaper) |
 

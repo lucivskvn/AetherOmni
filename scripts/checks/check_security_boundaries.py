@@ -83,6 +83,14 @@ def main() -> int:
     check("roles/secretmanager.secretAccessor" in pulumi_main, "per-secret secretAccessor binding")
     check("roles/storage.objectAdmin" in pulumi_main, "objectAdmin scoped to media bucket")
     check("roles/storage.objectCreator" in pulumi_main, "backup bucket is write-only (objectCreator)")
+    check(
+        "kordaBackupStagingManager" in pulumi_main,
+        "custom backup-staging role exists for in-flight export promotion",
+    )
+    check(
+        "expression=f\"resource.name.startsWith('projects/_/buckets/{b}/objects/staging/')\"" in pulumi_main,
+        "staging-manager role is confined exactly to the staging/ prefix by IAM condition",
+    )
     check("project-wide secretAccessor" not in pulumi_main.lower(), "no project-wide secretAccessor grant")
     check("allUsers" in components, "public invoker only via ScaleToZeroWorker(is_public=True)")
 
