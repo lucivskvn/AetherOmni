@@ -49,6 +49,8 @@ from extractor.views.view_authz import AuthorizedDocument
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
+_DEDUP_DELETE_LOG_PREFIX = "[De-duplication Delete]"
+
 DOCUMENT_DELETE_FAILURE_MSG = "Document deletion could not be completed. Please try again later."
 
 
@@ -271,7 +273,7 @@ class DocumentDeleteView(LoginRequiredMixin, View):
             getattr(doc, "status", None),
             owner_id=view_common.doc_owner_id(doc),
             swallow_errors=False,
-            log_prefix="[De-duplication Delete]",
+            log_prefix=_DEDUP_DELETE_LOG_PREFIX,
         )
 
     def post(self, request: HttpRequest, doc_uuid: str) -> HttpResponse:
@@ -301,7 +303,7 @@ class DocumentDeleteView(LoginRequiredMixin, View):
                 file_path,
                 file_hash=file_hash,
                 shared_references=shared_references,
-                log_prefix="[De-duplication Delete]",
+                log_prefix=_DEDUP_DELETE_LOG_PREFIX,
             ):
                 raise RuntimeError("Stored file could not be deleted. The document was retained; retry deletion.")
         except Exception:
@@ -346,7 +348,7 @@ class DocumentDeleteView(LoginRequiredMixin, View):
 
         if context.shared_references != 0:
             document_teardown.sweep_orphaned_blob(
-                context.file_path, file_hash=context.file_hash, log_prefix="[De-duplication Delete]"
+                context.file_path, file_hash=context.file_hash, log_prefix=_DEDUP_DELETE_LOG_PREFIX
             )
 
         document_teardown.broadcast_document_deleted(doc_uuid, owner_id=raw_doc.get("uploaded_by_id"))

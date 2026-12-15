@@ -82,7 +82,6 @@ class RestoreSurrealCommandTestCase(TestCase):
             call_command("restore_surreal", "--backup", "backups/korda/extractor/x.surql.gz", "--dry-run")
 
     def test_rejects_non_backup_object_name(self):
-        blob = _make_blob(PAYLOAD, _sha256(PAYLOAD))
         with self._env(), self.assertRaises(CommandError):
             call_command("restore_surreal", "--backup", "../etc/passwd.surql.gz", "--dry-run")
 

@@ -39,6 +39,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_LOG_PREFIX = "[Delete]"
+
 
 def count_path_references(file_path: str, *, exclude_doc_uuid: str | None = None) -> int:
     """Count documents referencing a storage path, optionally excluding one.
@@ -66,7 +68,7 @@ def purge_document_blob(
     shared_references: int = 0,
     storage: Any = None,
     file_obj: Any = None,
-    log_prefix: str = "[Delete]",
+    log_prefix: str = DEFAULT_LOG_PREFIX,
 ) -> bool:
     """Physically delete a document blob when no sibling references remain.
 
@@ -104,7 +106,7 @@ def sweep_orphaned_blob(
     *,
     file_hash: str = "",
     storage: Any = None,
-    log_prefix: str = "[Delete]",
+    log_prefix: str = DEFAULT_LOG_PREFIX,
 ) -> None:
     """Re-count references for ``file_path`` and purge the blob if orphaned.
 
@@ -132,7 +134,7 @@ def abort_inflight_for_delete(
     document: DocumentRecord | None = None,
     swallow_errors: bool = True,
     log_level: int = logging.WARNING,
-    log_prefix: str = "[Delete]",
+    log_prefix: str = DEFAULT_LOG_PREFIX,
 ) -> None:
     """Cancel queued work for an in-flight document before its record is deleted.
 

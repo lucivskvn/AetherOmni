@@ -48,7 +48,7 @@ GRACE_MINUTES = 120
 SCAN_DEPTH = 15
 
 
-def evaluate_commits(samples: list[dict[str, Any]], now: datetime) -> tuple[bool, str]:
+def evaluate_commits(samples: list[dict[str, Any]]) -> tuple[bool, str]:
     """Decide deployment health across recent main commit samples.
 
     Each sample is ``{"sha": str, "age_minutes": float, "run": dict | None}``
@@ -167,7 +167,7 @@ def check(repository: str, branch: str, token: str, now: datetime | None = None)
     """Evaluate deployment freshness across recent commits on ``branch``."""
     now = now or datetime.now(UTC)
     samples = collect_samples(repository, branch, token, now)
-    return evaluate_commits(samples, now)
+    return evaluate_commits(samples)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -47,6 +47,8 @@ from extractor.utils import broadcast_status_change
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
+_BULK_DELETE_LOG_PREFIX = "[Bulk Delete]"
+
 if TYPE_CHECKING:
     from extractor.models import SourceDocument
 
@@ -244,7 +246,7 @@ def _abort_inflight_processing(
         view_common.doc_field(doc, "status"),
         owner_id=view_common.doc_owner_id(doc),
         document=document,
-        log_prefix="[Bulk Delete]",
+        log_prefix=_BULK_DELETE_LOG_PREFIX,
     )
 
 
@@ -273,7 +275,7 @@ def _delete_single_document(
         file_path or "",
         shared_references=shared_references,
         storage=default_storage,
-        log_prefix="[Bulk Delete]",
+        log_prefix=_BULK_DELETE_LOG_PREFIX,
     ):
         raise RuntimeError("Stored file could not be deleted. The document was retained; retry deletion.")
 
@@ -372,7 +374,7 @@ def _handle_bulk_delete(request: HttpRequest, document_ids: list[str]) -> None:
             )
 
     for file_path in skipped_paths:
-        document_teardown.sweep_orphaned_blob(file_path, storage=default_storage, log_prefix="[Bulk Delete]")
+        document_teardown.sweep_orphaned_blob(file_path, storage=default_storage, log_prefix=_BULK_DELETE_LOG_PREFIX)
 
     if failed_count:
         messages.warning(request, f"Deleted {deleted_count} documents; {failed_count} could not be removed.")

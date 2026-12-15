@@ -123,6 +123,7 @@ _DATETIME_FIELDS = frozenset({"created_at", "updated_at", "expires_at"})
 _CONDITIONAL_UPDATE_FIELDS = frozenset({"status", "retry_count", "error_message", CANCEL_REQUESTED})
 
 _DOC_UUID_CONDITION = "doc_uuid = $doc_uuid"
+_CANCEL_GUARD_SQL = "cancel_requested != true"
 
 
 _IDENTIFIER_REGEX = re.compile(r"^[a-zA-Z_]\w*$")
@@ -552,7 +553,7 @@ def _conditional_update_document_surreal(
     set_parts = _surreal_set_parts(payload, params)
     set_parts.append(_UPDATED_AT_NOW_SQL)
 
-    conditions = [_DOC_UUID_CONDITION, "status IN $allowed_statuses", "cancel_requested != true"]
+    conditions = [_DOC_UUID_CONDITION, "status IN $allowed_statuses", _CANCEL_GUARD_SQL]
     if pending := _surreal_pending_ops_condition(allowed_pending_operations, params):
         conditions.append(pending)
     if fence := _surreal_task_fence(params, include_cancel=False):
@@ -726,7 +727,7 @@ def claim_document_for_processing(doc_uuid: str) -> DocumentRecord | None:
             return None
 
     params: dict[str, Any] = {"doc_uuid": doc_uuid}
-    conditions = [_DOC_UUID_CONDITION, f"status = '{STATUS_PENDING}'", "cancel_requested != true"]
+    conditions = [_DOC_UUID_CONDITION, f"status = '{STATUS_PENDING}'", _CANCEL_GUARD_SQL]
     if fence := _surreal_task_fence(params, include_cancel=False):
         conditions.append(fence)
     sql = f"UPDATE documents SET status = '{STATUS_EXTRACTING}', updated_at = time::now(), pending_operation = '' WHERE {' AND '.join(conditions)} RETURN AFTER;"  # nosec B608 # noqa: S608
@@ -768,7 +769,7 @@ def claim_document_for_reembedding(doc_uuid: str) -> DocumentRecord | None:
         _DOC_UUID_CONDITION,
         "status IN $statuses",
         f"pending_operation = '{PENDING_OP_REEMBED}'",
-        "cancel_requested != true",
+        _CANCEL_GUARD_SQL,
     ]
     if fence := _surreal_task_fence(params, include_cancel=False):
         conditions.append(fence)

@@ -152,8 +152,6 @@ class ScaleToZeroWorker(pulumi.ComponentResource):
         super().__init__("korda:compute:ScaleToZeroWorker", name, None, opts)
         cfg = sizing or WorkerSizing()
         aliases = [pulumi.Alias(name=legacy_name, parent=pulumi.ROOT_STACK_RESOURCE)] if legacy_name else None
-        child_opts = pulumi.ResourceOptions(parent=self, aliases=aliases)
-
         scaling = gcp.cloudrunv2.ServiceTemplateScalingArgs(
             min_instance_count=cfg.min_instances,
             max_instance_count=cfg.max_instances,
