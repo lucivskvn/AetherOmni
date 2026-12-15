@@ -680,7 +680,7 @@ After deploying the worker and web service, Cloud Build calls the web service’
 `/release/` endpoint and fails unless its release version and commit SHA match the
 computed build identity. This runtime response—not static README text—is the source
 of truth for a deployed release.
- `/healthz` is a separate public liveness endpoint that intentionally avoids the settings/database backend so a data-plane outage does not make Cloud Run replace an otherwise serving process.
+ `/livez` is a separate public liveness endpoint that intentionally avoids the settings/database backend, so a data-plane outage cannot take down the liveness signal for external monitors. It must not be named `/healthz`: Google's serving edge intercepts exactly `/healthz` before requests reach the container (probe-verified), so any endpoint on that path is silently unreachable in production. Cloud Run's own instance health is TCP-probed independently of this endpoint.
 
 ```bash
 # Run the pipeline to build and deploy web + worker services
