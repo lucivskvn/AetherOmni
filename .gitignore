@@ -259,7 +259,9 @@ supabase/
 .supabase/
 
 # JS test infrastructure
-node_modules/
+# Trailing-slash-free: the pattern must also match worktree symlinks to the
+# dependency directory, not only real directories.
+node_modules
 coverage/js/lcov-report/
 coverage/js/*.html
 coverage/js/*.css

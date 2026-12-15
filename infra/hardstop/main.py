@@ -23,6 +23,38 @@ import json
 import math
 import os
 
+# Vendored from extractor/json_security.py (the hardstop deploys standalone, so the
+# shared helper cannot be imported): the AGENTS.md contract forbids relying on
+# RecursionError because CPython's JSON failure depth depends on the C-stack size.
+# A lexical scan ignores brackets inside strings and stops at the budget.
+_MAX_JSON_NESTING_DEPTH = 64
+
+
+def _json_nesting_within_budget(raw: str, max_depth: int = _MAX_JSON_NESTING_DEPTH) -> bool:
+    depth = 0
+    in_string = False
+    escaped = False
+    for char in raw:
+        if escaped:
+            escaped = False
+            continue
+        if in_string:
+            if char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char in "[{":
+            depth += 1
+            if depth > max_depth:
+                return False
+        elif char in "]}":
+            depth -= 1
+    return True
+
+
 import functions_framework
 from google.cloud import billing_v1
 
@@ -40,6 +72,9 @@ def _parse_budget_message(cloud_event) -> dict | None:
     try:
         raw = cloud_event.data["message"]["data"]
         decoded = base64.b64decode(raw).decode("utf-8")
+        if not _json_nesting_within_budget(decoded):
+            print("Budget notification exceeds the container-depth budget (acknowledging, not retrying).")
+            return None
         payload = json.loads(decoded)
     except (KeyError, TypeError, ValueError, binascii.Error) as exc:
         print(f"Unparseable budget notification (acknowledging, not retrying): {type(exc).__name__}")
@@ -55,7 +90,7 @@ def _as_finite_amount(value, field: str) -> float | None:
     # the parenthesized tuple is mandatory even though repo-wide ruff targets 3.14.
     try:
         amount = float(value)
-    except (TypeError, ValueError):  # fmt: skip
+    except (TypeError, ValueError, OverflowError):  # fmt: skip
         print(f"Budget notification field {field} is not numeric (acknowledging).")
         return None
     if not math.isfinite(amount):

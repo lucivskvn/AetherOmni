@@ -54,6 +54,8 @@ small surface area (one file) and the audit runbook below.
 
 3. **Deploy this hardened copy** (optional but recommended):
 
+   Run from the repository root — `--source` is a relative path:
+
    ```bash
    gcloud functions deploy hardstop-billing \
      --gen2 --runtime=python311 --region=asia-southeast1 \
