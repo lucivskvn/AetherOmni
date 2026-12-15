@@ -106,7 +106,7 @@ class QuizApiClientTests(TestCase):
         response = _json_post(
             self.client,
             "quiz_submit",
-            {"answers": {"i1": "A"}},
+            {"session_id": "s1", "answers": {"i1": "A"}},
             patches=[
                 patch(
                     "extractor.surreal_db.get_exam_items_with_anchor_map",
@@ -125,11 +125,23 @@ class QuizApiClientTests(TestCase):
         response = _json_post(self.client, "quiz_submit", {"answers": "not-a-dict"})
         self.assertEqual(response.status_code, 400)
 
+    def test_quiz_submit_missing_session_id_returns_400(self):
+        # The shipped client always sends session_id; a missing one must be
+        # rejected rather than silently randomized — a random fallback makes
+        # every session-less submission a brand-new attempt key, defeating
+        # dedupe and letting retries double-count FSRS scheduling.
+        response = _json_post(self.client, "quiz_submit", {"answers": {"i1": "A"}})
+        self.assertEqual(response.status_code, 400)
+
+    def test_quiz_submit_blank_session_id_returns_400(self):
+        response = _json_post(self.client, "quiz_submit", {"session_id": "   ", "answers": {"i1": "A"}})
+        self.assertEqual(response.status_code, 400)
+
     def test_quiz_submit_no_matching_items_returns_404(self):
         response = _json_post(
             self.client,
             "quiz_submit",
-            {"answers": {"i1": "A"}},
+            {"session_id": "s1", "answers": {"i1": "A"}},
             patches=[
                 patch(
                     "extractor.surreal_db.get_exam_items_with_anchor_map",

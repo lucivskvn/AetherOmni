@@ -687,3 +687,36 @@ class QuizStudioTests(SimpleTestCase):
                 self.assertAlmostEqual(
                     surreal_offline_store.offline_korda_exam_items["item-8"]["fsrs_stability"], 2.6, places=2
                 )
+
+
+class GradeAttemptPersistenceTests(SimpleTestCase):
+    """The grade row must honestly signal whether the attempt was persisted —
+    a delete race must not present a grade whose later review references 404."""
+
+    def _grade(self, recorded, surviving):
+        item = {"item_id": "i1", "stem": "Q", "correct_answer": "A", "item_format": "MCQ"}
+        with (
+            patch("extractor.surreal_db.record_attempt", return_value=recorded),
+            patch("extractor.surreal_db.get_exam_items_by_ids", return_value=surviving),
+        ):
+            return quiz_studio._grade_single_item(
+                owner_id="o1",
+                session_id="s1",
+                item=item,
+                answers={"i1": "A"},
+                rating_map={},
+                anchor_map={},
+            )
+
+    def test_created_attempt_marks_recorded(self):
+        _correct, row = self._grade(recorded=True, surviving=None)
+        self.assertTrue(row["attempt_recorded"])
+
+    def test_deduped_attempt_still_counts_as_recorded(self):
+        # Dedupe means the attempt exists — the grade remains fully valid.
+        _correct, row = self._grade(recorded=False, surviving=[{"item_id": "i1"}])
+        self.assertTrue(row["attempt_recorded"])
+
+    def test_deleted_item_marks_unpersisted(self):
+        _correct, row = self._grade(recorded=False, surviving=[])
+        self.assertFalse(row["attempt_recorded"])

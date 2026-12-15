@@ -92,6 +92,7 @@ class ExamGradeRow(TypedDict):
     submitted: Any
     correct_answer: str | list[str] | None
     is_correct: bool
+    attempt_recorded: bool
     distractor_rationales: dict[str, str]
     evidence: list[ExamEvidenceCard]
 
@@ -502,7 +503,7 @@ def _grade_single_item(
     else:
         item_rating = 3 if is_correct else 1
     attempt_id = f"{owner_id}:{session_id}:{item_id}" if session_id else uuid.uuid4().hex[:16]
-    surreal_db.record_attempt(
+    recorded = surreal_db.record_attempt(
         surreal_db.ExamAttempt(
             attempt_id=attempt_id,
             session_id=session_id,
@@ -512,6 +513,18 @@ def _grade_single_item(
             rating=item_rating,
         )
     )
+    if not recorded and item_id:
+        # False is ambiguous: dedupe (the attempt exists — the grade is fully
+        # valid) versus the exam item being deleted mid-flight, where the
+        # attempt never persisted and later review/tombstone references would
+        # 404. Probe once — this path is rare — and mark the row honestly.
+        try:
+            surviving = surreal_db.get_exam_items_by_ids(owner_id, [item_id])
+        except Exception:
+            surviving = [item]  # fail open toward the historical behavior
+        attempt_recorded = bool(surviving)
+    else:
+        attempt_recorded = True
     evidence = [_build_evidence_card(anchor_map[aid]) for aid in (item.get("anchor_ids") or []) if aid in anchor_map]
     return is_correct, {
         "item_id": item_id,
@@ -519,6 +532,7 @@ def _grade_single_item(
         "submitted": submitted,
         "correct_answer": expected,
         "is_correct": is_correct,
+        "attempt_recorded": attempt_recorded,
         surreal_db.FIELD_DISTRACTOR_RATIONALES: item.get(surreal_db.FIELD_DISTRACTOR_RATIONALES) or {},
         "evidence": evidence,
     }

@@ -49,6 +49,37 @@ class ExportViewsTestCase(TestCase):
         response = self.client.post(reverse("export_sft_jsonl"))
         self.assertEqual(response.status_code, 302)
 
+    @patch("extractor.views.view_exports.generate_curated_zip_bundle")
+    def test_curated_value_error_is_shown_verbatim(self, mock_zip):
+        from django.contrib.messages import get_messages
+        from django.core.cache import cache
+
+        from extractor.documents.export_generators import NO_COMPLETED_DOCS_MSG
+
+        cache.clear()
+        mock_zip.side_effect = ValueError(NO_COMPLETED_DOCS_MSG)
+        response = self.client.post(reverse("export_zip"), {"selected_documents": [self.doc.pk]})
+        self.assertEqual(response.status_code, 302)
+        msgs = [str(m) for m in get_messages(response.wsgi_request)]
+        self.assertIn(NO_COMPLETED_DOCS_MSG, msgs)
+
+    @patch("extractor.views.view_exports.generate_curated_zip_bundle")
+    def test_internal_value_error_is_mapped_to_generic_copy(self, mock_zip):
+        # ValueErrors raised deep in the generation path carry internal
+        # detail (schema fields, row identifiers) that must not reach the page.
+        from django.contrib.messages import get_messages
+        from django.core.cache import cache
+
+        from extractor.views import view_exports
+
+        cache.clear()
+        mock_zip.side_effect = ValueError("table exam_item row 42 corrupt at field fsrs_stability")
+        response = self.client.post(reverse("export_zip"), {"selected_documents": [self.doc.pk]})
+        self.assertEqual(response.status_code, 302)
+        msgs = [str(m) for m in get_messages(response.wsgi_request)]
+        self.assertIn(view_exports.EXPORT_FAILURE_MSG, msgs)
+        self.assertNotIn("fsrs_stability", " ".join(msgs))
+
     @patch("extractor.views.view_exports.generate_sft_jsonl_bundle")
     def test_export_sft_jsonl_success(self, mock_jsonl):
         from django.core.cache import cache
