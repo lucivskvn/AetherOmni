@@ -394,6 +394,14 @@ analyzes the same commit, but the web and worker deployment steps wait for that
 exact SHA's successful SonarCloud quality gate check. Failed, cancelled, missing, or
 timed-out checks stop deployment. The Actions log and summary both contain the
 condition table, and failing metrics are emitted as annotations for automated triage.
+After the web and worker deployments complete, the pipeline also advances the
+`korda-backup-job` Cloud Run job to the same resolved release image. Pulumi owns
+the job's schedule-facing spec (args, environment, secrets) but is reconciled
+manually, so without this step the backup/restore logic would silently age while
+the services ride every release — schema evolution in backup-relevant code must
+reach the job exactly when it reaches the application. The release-identity
+verification covers all three fleet members and fails the deployment when the
+job's image diverges from the resolved digest.
 After the runtime release-identity verification proves the exact image and commit
 are serving, the pipeline records a Sentry deploy marker for the release. That
 step is observability-only: it skips unless an enabled `SENTRY_AUTH_TOKEN` secret

@@ -215,11 +215,14 @@ def _check_deployment_identity(errors: list[str], manifests: tuple[str, ...], cl
             'test "$${REMOTE_DIGEST}" = "$${DIGEST}"',
             "for service in korda-web korda-worker; do",
             'if [ "$${ACTUAL_IMAGE}" != "$${EXPECTED_IMAGE}" ]; then',
+            "id: 'update-backup-job'",
+            "gcloud run jobs update korda-backup-job",
+            "ACTUAL_JOB_IMAGE",
         ),
-        "Cloud Build must bind source identity, require full version history, and verify both deployed images.",
+        "Cloud Build must bind source identity, require full version history, and verify all deployed images.",
     )
-    if cloudbuild.count('--image="$${IMAGE_REFERENCE}"') != 2:
-        errors.append("Both Cloud Run deploys must use the resolved SBOM image digest.")
+    if cloudbuild.count('--image="$${IMAGE_REFERENCE}"') != 3:
+        errors.append("Web, worker, and the backup job must all deploy the resolved SBOM image digest.")
 
 
 def _check_task_authentication(errors: list[str], cloudbuild: str) -> None:
