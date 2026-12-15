@@ -561,8 +561,17 @@ def _stream_query_rag_events(
         ):
             accumulated_tokens.append(token)
             yield f"data: {json.dumps({'token': token})}\n\n"
-        full_answer = "".join(accumulated_tokens)
-        if full_answer:
+    except Exception as stream_err:
+        logger.warning("[Stream RAG] Error during response generation: %s", stream_err)
+        yield f"data: {json.dumps({'error': 'Failed to generate response.'})}\n\n"
+        return
+
+    # Cache persistence is an internal optimization: once tokens are delivered
+    # a cache-write failure must not surface as a user-facing generation error,
+    # because the client treats error events as fatal even for completed answers.
+    full_answer = "".join(accumulated_tokens)
+    if full_answer:
+        try:
             _save_caches(
                 plan.scope_part,
                 plan.cache_key,
@@ -570,10 +579,8 @@ def _stream_query_rag_events(
                 plan.query_embedding,
                 {"answer": full_answer, "sources": plan.sources},
             )
-    except Exception as stream_err:
-        logger.warning("[Stream RAG] Error during response generation: %s", stream_err)
-        yield f"data: {json.dumps({'error': 'Failed to generate response.'})}\n\n"
-        return
+        except Exception as cache_err:
+            logger.warning("[Stream RAG] Cache persistence failed after answer delivery: %s", cache_err)
 
     # Final completion event
     yield f"data: {json.dumps({'done': True})}\n\n"
