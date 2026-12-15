@@ -316,6 +316,29 @@ done
 >
 > **Sentry SDK privacy compatibility**: sentry-python 3.x removed `send_default_pii` and made request/user/AI data collection more permissive by default. The application must feature-detect the installed SDK and use `data_collection` on 3.x so personal data remains disabled unless `SENTRY_SEND_DEFAULT_PII` is explicitly enabled. Do not fix startup `Unknown option 'send_default_pii'` errors by merely deleting the privacy control.
 >
+> **Optional Sentry deploy markers**: the pipeline's `record-sentry-deploy` step
+> records a production deploy on each release so regression timestamps correlate
+> with deployments. It is inert until operators create the secret — the step
+> skips cleanly when it is missing or disabled, and marker failures never fail
+> the deployment. To enable it, create a Sentry internal-integration token with
+> release write permission for the organization, then:
+>
+> ```bash
+> gcloud secrets create SENTRY_AUTH_TOKEN --replication-policy="automatic" --project="${PROJECT_ID}"
+> printf "%s" "YOUR_SENTRY_INTERNAL_INTEGRATION_TOKEN" | gcloud secrets versions add SENTRY_AUTH_TOKEN --data-file=- --project="${PROJECT_ID}"
+> # The Cloud Build service account reads the token at build time (not the runtime
+> # SA). PROJECT_NUMBER is not part of the base setup — resolve it explicitly:
+> PROJECT_NUMBER="$(gcloud projects describe "${PROJECT_ID}" --format='value(projectNumber)')"
+> gcloud secrets add-iam-policy-binding SENTRY_AUTH_TOKEN \
+>   --project="${PROJECT_ID}" \
+>   --member="serviceAccount:${PROJECT_NUMBER}@cloudbuild.gserviceaccount.com" \
+>   --role="roles/secretmanager.secretAccessor"
+> ```
+>
+> The target organization, project, and region host are the `_SENTRY_ORG`,
+> `_SENTRY_PROJECT`, and `_SENTRY_BASE_URL` substitutions in `cloudbuild.yaml`;
+> region-hosted organizations must use their regional API host.
+>
 > **Supabase transport**: production `SUPABASE_URL` must use `https://`; startup fails closed for plaintext or malformed origins. Self-hosted HTTP is only a DEBUG/local exception. Cloud Run startup also fails closed if `DJANGO_DEBUG=True`, so DEBUG-only authentication, OIDC, tunnel-origin, and plaintext exceptions cannot be enabled in the managed runtime.
 
 ---
@@ -358,6 +381,10 @@ analyzes the same commit, but the web and worker deployment steps wait for that
 exact SHA's successful SonarCloud quality gate check. Failed, cancelled, missing, or
 timed-out checks stop deployment. The Actions log and summary both contain the
 condition table, and failing metrics are emitted as annotations for automated triage.
+After the runtime release-identity verification proves the exact image and commit
+are serving, the pipeline records a Sentry deploy marker for the release. That
+step is observability-only: it skips unless an enabled `SENTRY_AUTH_TOKEN` secret
+exists, and it never fails an otherwise successful deployment.
 
 Before worker deployment, Cloud Build also verifies the Pulumi-managed media bucket,
 the dedicated runtime service account, and that account's object-storage IAM binding.
