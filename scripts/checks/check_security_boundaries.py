@@ -88,8 +88,8 @@ def main() -> int:
         "custom backup-staging role exists for in-flight export promotion",
     )
     check(
-        "objects/staging/" in pulumi_main,
-        "staging-manager role is confined to the staging/ prefix by IAM condition",
+        "expression=f\"resource.name.startsWith('projects/_/buckets/{b}/objects/staging/')\"" in pulumi_main,
+        "staging-manager role is confined exactly to the staging/ prefix by IAM condition",
     )
     check("project-wide secretAccessor" not in pulumi_main.lower(), "no project-wide secretAccessor grant")
     check("allUsers" in components, "public invoker only via ScaleToZeroWorker(is_public=True)")

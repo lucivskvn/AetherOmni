@@ -214,7 +214,7 @@ Scanner setup and analyzer boundaries are maintained in `docs/scanner_setup.md`.
    - Use `concurrent.futures.ThreadPoolExecutor` worker dispatch in sync/async boundaries instead of monkeypatching event loops with `nest_asyncio`.
    - Set `SURREAL_EXECUTOR_WORKERS` per deployment when tuning bounded SurrealDB RPC concurrency; it must be a positive integer.
    - Keep `scripts/checks/check_reliability_contracts.py` blocking in local and CI gates. It protects task ownership/cancellation, recovery-token lifetime, YAML export escaping, and dashboard polling lifecycle against regressions found by review tools.
-   - Keep `scripts/checks/check_security_boundaries.py` blocking in local gates. It asserts the Phase-0 trust boundaries documented in `docs/security-phase0.md` (least-privilege IAM including the backup staging prefix condition, UBLA buckets, private worker, wss-only SurrealDB transport).
+   - Keep `scripts/checks/check_security_boundaries.py` blocking in local gates. It asserts the Phase-0 trust boundaries documented in `docs/security-phase0.md` (least-privilege IAM including the backup staging prefix condition, UBLA buckets, private worker, wss-only SurrealDB transport). The staging prefix condition is matched as an exact expression literal rather than a substring so adversarial broadening such as an appended `|| true` fails closed.
 
 6. **Application Security Baseline**:
    - Apply current OWASP web-application and GenAI guidance, the NIST Secure Software Development Framework, and secure-by-design principles; when they conflict with convenience or insecure legacy behavior, use the stricter control.
