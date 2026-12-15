@@ -400,9 +400,13 @@ step, which is the intended behavior.
 **Diagnosis** (metadata only, no secret values):
 
 ```bash
-# Confirm the failure pattern on recent main commits
-gh api repos/<owner>/<repo>/commits/$(git rev-parse origin/main)/check-runs \
-  --jq '.check_runs[] | select(.name | startswith("AetherOmni-main")) | .conclusion'
+# Confirm the failure pattern across several recent main commits (the API
+# reads the live ref, so a stale local origin/main cannot mislead you):
+for sha in $(gh api "repos/<owner>/<repo>/commits?sha=main&per_page=5" \
+    --jq '.[].sha' | head -5); do
+  echo "$sha: $(gh api "repos/<owner>/<repo>/commits/${sha}/check-runs" \
+    --jq '[.check_runs[] | select(.name | startswith("AetherOmni-main"))] | .[0].conclusion // "no-build"')"
+done
 
 # Identify the missing binding from the build log, then confirm against live IAM
 gcloud iam service-accounts get-iam-policy \
@@ -421,9 +425,12 @@ gcloud iam service-accounts add-iam-policy-binding \
 ```
 
 The preferred path is the reviewed Pulumi reconcile, which converges every
-binding rather than one:
+binding rather than one. Complete the setup in section 3 first — the program
+requires its release and image configuration — and run both commands from
+`infra/pulumi`, where the project and the `policy/` pack resolve:
 
 ```bash
+cd infra/pulumi
 pulumi preview --stack prod --policy-pack ./policy   # review first
 pulumi up --stack prod --yes --policy-pack ./policy
 ```
@@ -434,10 +441,14 @@ before the next deployment can pass; merges that add prerequisites without a
 completed reconcile are expected to stall deployments by design.
 
 **Detection**: the scheduled `Deployment Watchdog` workflow
-(`scripts/ops/check_deployment_freshness.py`) reads the deployment check-run
-conclusion on the newest `main` commit every few hours and fails loudly when
-the build is missing, stuck, or failed, so a stalled pipeline cannot go
-unnoticed again.
+(`scripts/checks/check_deployment_freshness.py`) scans recent `main` commits
+every few hours and fails loudly when any commit stays undeployed beyond the
+grace window — even while fresh merges keep landing, so a dead trigger cannot
+hide inside per-sample grace periods. Note the boundary: the watchdog only
+turns the Actions run red; it sends no notification itself. Operators must
+either watch the Actions tab or enable GitHub's workflow-failure email/web
+notifications (Settings → Notifications → Actions) for the alert to actually
+reach someone.
 
 ---
 

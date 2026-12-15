@@ -17,44 +17,95 @@
 
 """Tests for the deployment freshness watchdog verdict logic."""
 
+from datetime import UTC, datetime
+
 from django.test import TestCase
 
-from scripts.ops.check_deployment_freshness import evaluate
+from scripts.checks.check_deployment_freshness import evaluate_commits
+
+NOW = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
+
+
+def _no_build(sha: str, age_minutes: float) -> dict:
+    return {"sha": sha, "age_minutes": age_minutes, "run": None}
+
+
+def _success(sha: str, age_minutes: float) -> dict:
+    return {
+        "sha": sha,
+        "age_minutes": age_minutes,
+        "run": {"conclusion": "success", "status": "completed", "name": "AetherOmni-main (x)"},
+    }
+
+
+def _failure(sha: str, age_minutes: float) -> dict:
+    return {
+        "sha": sha,
+        "age_minutes": age_minutes,
+        "run": {"conclusion": "failure", "status": "completed", "name": "AetherOmni-main (x)"},
+    }
+
+
+def _building(sha: str, age_minutes: float) -> dict:
+    return {
+        "sha": sha,
+        "age_minutes": age_minutes,
+        "run": {"conclusion": None, "status": "in_progress", "name": "AetherOmni-main (x)"},
+    }
 
 
 class DeploymentFreshnessTests(TestCase):
-    def test_successful_build_is_healthy(self):
-        healthy, _ = evaluate({"conclusion": "success", "status": "completed", "name": "AetherOmni-main (x)"}, 30)
+    def test_head_success_is_healthy(self):
+        healthy, _ = evaluate_commits([_success("aaaaaaa", 30), _success("bbbbbbb", 200)], NOW)
         self.assertTrue(healthy)
 
-    def test_failed_build_is_unhealthy_regardless_of_age(self):
-        healthy, reason = evaluate({"conclusion": "failure", "status": "completed", "name": "AetherOmni-main (x)"}, 10)
+    def test_outage_no_success_anywhere_fails(self):
+        samples = [_failure("aaaaaaa", 60)] + [_failure(f"c{i:06x}", 200 + i * 60) for i in range(5)]
+        healthy, reason = evaluate_commits(samples, NOW)
         self.assertFalse(healthy)
-        self.assertIn("failure", reason)
+        self.assertIn("no successful deployment", reason)
 
-    def test_missing_build_inside_grace_is_tolerated(self):
-        healthy, _ = evaluate(None, 30)
+    def test_dead_trigger_detected_despite_continuous_merges(self):
+        # CodeRabbit scenario: trigger dead while merges keep landing. The head is
+        # young, but the oldest uncovered commit crossing grace must still fail.
+        samples = [_no_build("aaaaaaa", 30), _no_build("bbbbbbb", 90), _no_build("ccccccc", 180)]
+        healthy, reason = evaluate_commits(samples, NOW)
+        self.assertFalse(healthy)
+        self.assertIn("undeployed", reason)
+
+    def test_dead_trigger_inside_grace_is_tolerated(self):
+        samples = [_no_build("aaaaaaa", 30), _no_build("bbbbbbb", 90)]
+        healthy, _ = evaluate_commits(samples, NOW)
         self.assertTrue(healthy)
 
-    def test_missing_build_beyond_grace_fails(self):
-        healthy, reason = evaluate(None, 300)
-        self.assertFalse(healthy)
-        self.assertIn("trigger is not firing", reason)
+    def test_fresh_head_with_prior_success_is_healthy(self):
+        samples = [_building("aaaaaaa", 30), _success("bbbbbbb", 200)]
+        healthy, reason = evaluate_commits(samples, NOW)
+        self.assertTrue(healthy)
+        self.assertIn("grace", reason)
 
-    def test_in_progress_build_inside_grace_is_tolerated(self):
-        healthy, _ = evaluate({"conclusion": None, "status": "in_progress", "name": "AetherOmni-main (x)"}, 60)
+    def test_overdue_head_after_last_success_fails(self):
+        samples = [_building("aaaaaaa", 300), _success("bbbbbbb", 500)]
+        healthy, reason = evaluate_commits(samples, NOW)
+        self.assertFalse(healthy)
+        self.assertIn("overdue", reason)
+
+    def test_superseded_commit_covered_by_newer_success(self):
+        # Commit A's build was cancelled when B landed; B's success covers both.
+        cancelled = {
+            "sha": "bbbbbbb",
+            "age_minutes": 200,
+            "run": {"conclusion": "cancelled", "status": "completed", "name": "AetherOmni-main (x)"},
+        }
+        healthy, _ = evaluate_commits([_success("aaaaaaa", 100), cancelled], NOW)
         self.assertTrue(healthy)
 
-    def test_stuck_build_beyond_grace_fails(self):
-        healthy, reason = evaluate({"conclusion": None, "status": "queued", "name": "AetherOmni-main (x)"}, 400)
+    def test_head_failure_fails_fast_even_when_young(self):
+        samples = [_failure("aaaaaaa", 10), _success("bbbbbbb", 300)]
+        healthy, reason = evaluate_commits(samples, NOW)
         self.assertFalse(healthy)
-        self.assertIn("stuck", reason)
+        self.assertIn("broken", reason)
 
-    def test_timed_out_build_is_unhealthy(self):
-        healthy, _ = evaluate({"conclusion": "timed_out", "status": "completed", "name": "AetherOmni-main (x)"}, 20)
-        self.assertFalse(healthy)
-
-    def test_neutral_is_unexpected_and_fails_closed(self):
-        # Neutral has no meaning for deployment builds; fail closed rather than drift.
-        healthy, _ = evaluate({"conclusion": "neutral", "status": "completed", "name": "AetherOmni-main (x)"}, 20)
+    def test_empty_samples_fail_closed(self):
+        healthy, _ = evaluate_commits([], NOW)
         self.assertFalse(healthy)
