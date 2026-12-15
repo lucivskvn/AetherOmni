@@ -60,33 +60,68 @@ class SurrealLiveContractTests(SimpleTestCase):
     @classmethod
     def setUpClass(cls) -> None:
         super().setUpClass()
-        cls._port = _free_port()
-        cls._http_url = f"http://127.0.0.1:{cls._port}"
-        cls._proc = subprocess.Popen(  # nosec B603
-            [
-                "surreal",
-                "start",
-                "--log",
-                "error",
-                "--bind",
-                f"127.0.0.1:{cls._port}",
-                "--user",
-                "root",
-                "--pass",
-                "root",
-                "memory",
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        _wait_for_health(cls._http_url, cls._proc)
+        # Parallel `run_checks.sh` invocations across worktrees each start an
+        # ephemeral server. `_free_port` is inherently TOCTOU — the probe
+        # releases the port before surreal rebinds it — and Linux ephemeral
+        # allocation readily rehands a just-freed port, so two suites can
+        # collide on one port. When that happens the loser's health probe is
+        # answered by the winner's server, and fixed namespace/database names
+        # would make both suites share one memory instance: concurrent writes
+        # from the foreign suite then surface here as "query was not executed
+        # due to a failed transaction". Two defenses: a unique namespace per
+        # run keeps data isolated even under port confusion, and an
+        # early-exit retry picks a fresh port when the bind was lost.
+        cls._ns = f"korda_{uuid.uuid4().hex[:12]}"
+        cls._db = f"extractor_{uuid.uuid4().hex[:12]}"
+        cls._proc = None
+        cls._port = 0
+        cls._http_url = ""
+        start_error: Exception | None = None
+        for _attempt in range(5):
+            candidate_port = _free_port()
+            candidate_url = f"http://127.0.0.1:{candidate_port}"
+            proc = subprocess.Popen(  # nosec B603
+                [
+                    "surreal",
+                    "start",
+                    "--log",
+                    "error",
+                    "--bind",
+                    f"127.0.0.1:{candidate_port}",
+                    "--user",
+                    "root",
+                    "--pass",
+                    "root",
+                    "memory",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                _wait_for_health(candidate_url, proc)
+            except RuntimeError as exc:
+                start_error = exc
+                proc.kill()
+                continue
+            if proc.poll() is not None:
+                # Health was answered by a foreign suite's server while our
+                # own process lost the bind race — retry on a fresh port
+                # rather than borrowing a server we do not control.
+                start_error = RuntimeError("ephemeral server lost the port bind race")
+                continue
+            cls._proc = proc
+            cls._port = candidate_port
+            cls._http_url = candidate_url
+            break
+        if cls._proc is None:
+            raise RuntimeError(f"could not start ephemeral SurrealDB after 5 attempts: {start_error}")
         # surreal import requires `OPTION IMPORT;` (v3); apply the schema via
         # the /sql endpoint instead so DEFINE EVENT/FIELD side effects run.
         schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
         response = httpx.post(
             f"{cls._http_url}/sql",
             content=schema_sql,
-            headers={"surreal-ns": "korda", "surreal-db": "extractor"},
+            headers={"surreal-ns": cls._ns, "surreal-db": cls._db},
             auth=("root", "root"),
             timeout=60.0,
         )
@@ -96,8 +131,8 @@ class SurrealLiveContractTests(SimpleTestCase):
             SURREAL_URL=f"ws://127.0.0.1:{cls._port}",
             SURREAL_USER="root",
             SURREAL_PASS="root",
-            SURREAL_NS="korda",
-            SURREAL_DB="extractor",
+            SURREAL_NS=cls._ns,
+            SURREAL_DB=cls._db,
             DEBUG=True,
         )
         cls._settings_override.enable()
