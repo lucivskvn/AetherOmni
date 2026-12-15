@@ -20,10 +20,16 @@ class AsgiWsgiAppConfigTest(TestCase):
     @override_settings(ENABLE_PERIODIC_MAINTENANCE=True)
     @patch("threading.Thread")
     def test_extractor_config_ready_scheduling(self, mock_thread):
+        import tempfile
+
         app_config = apps.get_app_config("extractor")
 
-        # Simulate ready call when not in test or main bypass
-        with patch("sys.argv", ["manage.py", "runserver"]):
+        # Simulate ready call when not in test or main bypass. The maintenance
+        # lock is a real flock held for the process lifetime, so its fixed
+        # shared tempdir path makes concurrently running local gate suites
+        # fail each other; isolate it per test process instead.
+        unique_tmp = tempfile.mkdtemp(prefix="korda-test-lock-")
+        with patch("sys.argv", ["manage.py", "runserver"]), patch("tempfile.gettempdir", return_value=unique_tmp):
             app_config.ready()
 
         self.assertTrue(mock_thread.called)
