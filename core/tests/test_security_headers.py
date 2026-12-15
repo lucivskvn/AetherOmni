@@ -63,7 +63,7 @@ class ContentSecurityPolicyTests(SimpleTestCase):
 
     @override_settings(SUPABASE_URL="https://tenant.supabase.co")
     def test_response_includes_content_security_policy(self):
-        response = self.client.get("/healthz")
+        response = self.client.get("/livez")
 
         self.assertEqual(response.status_code, 200)
         self.assertIn("Content-Security-Policy", response)

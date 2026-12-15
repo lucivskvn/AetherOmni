@@ -101,7 +101,7 @@ _EXPORTS: dict[str, str] = {
         ),
         "view_meta": (
             "favicon_view",
-            "healthz_view",
+            "livez_view",
             "release_metadata_view",
             SENTRY_DEBUG_VIEW_NAME,
         ),

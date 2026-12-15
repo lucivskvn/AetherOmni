@@ -20,14 +20,14 @@ class FaviconViewTests(TestCase):
 
 
 class HealthzContractTests(TestCase):
-    def test_healthz_stays_public_and_dependency_free(self):
-        response = self.client.get(reverse("healthz"))
+    def test_livez_stays_public_and_dependency_free(self):
+        response = self.client.get(reverse("livez"))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"status": "ok"})
         self.assertEqual(response["Cache-Control"], "no-store")
 
-    def test_healthz_rejects_post(self):
-        response = self.client.post(reverse("healthz"))
+    def test_livez_rejects_post(self):
+        response = self.client.post(reverse("livez"))
         self.assertEqual(response.status_code, 405)
 
 

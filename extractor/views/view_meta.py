@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with KORDA.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Small public endpoints: favicon, healthz, release metadata, and sentry debug."""
+"""Small public endpoints: favicon, livez, release metadata, and sentry debug."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def favicon_view(_request: HttpRequest) -> HttpResponse:
 
 
 @require_http_methods(["GET", "HEAD"])
-def healthz_view(_request: HttpRequest) -> JsonResponse:
+def livez_view(_request: HttpRequest) -> JsonResponse:
     """Return a cheap liveness response without touching external dependencies."""
     return JsonResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
 
