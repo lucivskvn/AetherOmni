@@ -131,6 +131,10 @@ export ARTIFACT_REGISTRY="cloud-run-source-deploy"
 export BUCKET_NAME="${PROJECT_ID}-media-korda"
 export SERVICE_ACCOUNT="korda-runtime@${PROJECT_ID}.iam.gserviceaccount.com"
 export QUEUE_NAME="extractor-tasks-v2"
+# Cloud Tasks uses its own independently configured location, which differs
+# from the resource region in this deployment — set it to the actual queue's
+# location rather than copying ${REGION}.
+export QUEUE_LOCATION="asia-southeast2" # Queue region (Jakarta)
 ```
 
 ### B. Enable GCP Services
@@ -168,9 +172,13 @@ Create the Cloud Tasks queue to handle task rates:
 
 ```bash
 gcloud tasks queues create ${QUEUE_NAME} \
-  --location=${REGION} \
-  --max-concurrent-tasks=10 \
-  --max-attempts=5
+  --location=${QUEUE_LOCATION} \
+  --max-concurrent-dispatches=10 \
+  --max-dispatches-per-second=50 \
+  --max-attempts=5 \
+  --min-backoff=1s \
+  --max-backoff=300s \
+  --max-doublings=4
 ```
 
 ---
