@@ -1,0 +1,103 @@
+"""Billing hardstop Cloud Function — hardened reference implementation.
+
+Audited against the live production function (hardstop-billing, python311,
+deployed 2026-09-13 from the console). This copy exists so the shield's logic
+is version-controlled, reviewable, and diff-able; deployment remains a manual
+operator action — see README.md for the design tension and the runbook.
+
+Hardening delta vs. the deployed original:
+  1. Defensive envelope parsing: a malformed/oversized or schema-drifted
+     notification is acknowledged (return) rather than crashing — a poison
+     message must not consume retries forever, and a crash is indistinguishable
+     from a transient failure for monitoring purposes.
+  2. Numeric coercion of cost/budget amounts: budget notifications carry
+     JSON numbers, but schema drift is handled explicitly instead of TypeError.
+  3. Transient billing-API failures re-raise so the trigger retry policy can
+     redeliver — disable-billing is idempotent and safe to retry.
+  4. Exact dependency pins (requirements.txt) replacing the floating `1.*`.
+"""
+
+import base64
+import binascii
+import json
+import math
+import os
+
+import functions_framework
+from google.cloud import billing_v1
+
+PROJECT_ID = os.environ.get("GCP_PROJECT", "esbpcs-lab-un")
+PROJECT_NAME = f"projects/{PROJECT_ID}"
+
+
+def _parse_budget_message(cloud_event) -> dict | None:
+    """Decode the Pub/Sub budget payload, or None when unparseable.
+
+    Returning None means the message is permanently malformed — the caller
+    acknowledges it so a poison notification does not loop retries. Only a
+    schema-valid budget notification proceeds to the threshold decision.
+    """
+    try:
+        raw = cloud_event.data["message"]["data"]
+        decoded = base64.b64decode(raw).decode("utf-8")
+        payload = json.loads(decoded)
+    except (KeyError, TypeError, ValueError, binascii.Error) as exc:
+        print(f"Unparseable budget notification (acknowledging, not retrying): {type(exc).__name__}")
+        return None
+    if not isinstance(payload, dict):
+        print("Budget notification is not a JSON object (acknowledging, not retrying).")
+        return None
+    return payload
+
+
+def _as_finite_amount(value, field: str) -> float | None:
+    try:
+        amount = float(value)
+    except TypeError, ValueError:
+        print(f"Budget notification field {field} is not numeric (acknowledging).")
+        return None
+    if not math.isfinite(amount):
+        print(f"Budget notification field {field} is not finite (acknowledging).")
+        return None
+    return amount
+
+
+@functions_framework.cloud_event
+def stop_billing(cloud_event):
+    """Disable project billing when observed cost reaches the budget amount."""
+    payload = _parse_budget_message(cloud_event)
+    if payload is None:
+        return
+
+    cost_amount = _as_finite_amount(payload.get("costAmount"), "costAmount")
+    budget_amount = _as_finite_amount(payload.get("budgetAmount"), "budgetAmount")
+    if cost_amount is None or budget_amount is None:
+        return
+    currency_code = str(payload.get("currencyCode") or "IDR")
+    print(f"Received budget alert: Cost={cost_amount} {currency_code}, Budget={budget_amount} {currency_code}")
+
+    if budget_amount <= 0:
+        print("Budget amount is invalid or 0. Exiting.")
+        return
+
+    if cost_amount < budget_amount:
+        percentage = (cost_amount / budget_amount) * 100
+        print(f"Cost is at {percentage:.1f}% of budget. No hardstop action required.")
+        return
+
+    print(f"Cost ({cost_amount}) reached budget ({budget_amount}). DISABLING BILLING on project {PROJECT_ID}...")
+    # Transient failures below (API errors, permission drift) deliberately
+    # re-raise: the trigger retry policy must redeliver — this function is the
+    # shield of last resort and a missed invocation has no second chance.
+    client = billing_v1.CloudBillingClient()
+    project_billing_info = client.get_project_billing_info(name=PROJECT_NAME)
+    if not project_billing_info.billing_enabled:
+        print("Billing is already disabled.")
+        return
+
+    project_billing_info.billing_account_name = ""
+    updated_info = client.update_project_billing_info(
+        name=PROJECT_NAME,
+        project_billing_info=project_billing_info,
+    )
+    print(f"Hardstop executed. Billing enabled status is now: {updated_info.billing_enabled}")

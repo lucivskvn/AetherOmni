@@ -113,7 +113,7 @@ class OfflineChunkStoreTests(SimpleTestCase):
                 {"doc_uuid": "d1", "chunk_index": 1, "content": "gamma delta"},
             ],
         )
-        results = surreal_chunks.search_chunks_bm25("alpha beta", limit=5)
+        results = surreal_chunks.search_chunks_bm25("alpha beta", limit=5, allowed_doc_uuids=None)
         self.assertTrue(results)
         self.assertEqual(results[0]["content"], "alpha beta content")
 
@@ -122,4 +122,4 @@ class OfflineChunkStoreTests(SimpleTestCase):
         # A chunk row with content=None must not crash the punctuation-only
         # query path (empty term list takes the whole-query CONTAINS branch).
         surreal_offline_store.offline_chunks["d1"] = [{"doc_uuid": "d1", "content": None}]
-        self.assertEqual(surreal_chunks.search_chunks_bm25("!!!", limit=5), [])
+        self.assertEqual(surreal_chunks.search_chunks_bm25("!!!", limit=5, allowed_doc_uuids=None), [])

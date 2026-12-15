@@ -386,13 +386,18 @@ def clone_chunks(source_uuid: str, target_uuid: str) -> None:
 
 
 def search_chunks_hnsw(
-    query_embedding: list[float], *, limit: int = 10, allowed_doc_uuids: list[str] | None = None
+    query_embedding: list[float], *, limit: int = 10, allowed_doc_uuids: list[str] | None
 ) -> list[ChunkSearchRecord]:
     """
     Approximate nearest-neighbour chunk search using the HNSW index.
-    Optionally restricts results to an allowlist of doc UUIDs (tenant isolation).
+    Restricts results to an allowlist of doc UUIDs (tenant isolation).
     Uses the KNN operator so idx_chunks_hnsw is actually consulted, and excludes
     chunks whose embedding failed to generate (stored as NONE).
+
+    ``allowed_doc_uuids`` is deliberately required-without-default: None is the
+    legitimate unrestricted staff scope, but every caller must write that
+    choice explicitly — an omitted parameter must never silently mean
+    cross-tenant unrestricted search.
     """
     from extractor import surreal_db
 
@@ -498,9 +503,13 @@ def _bm25_surreal_params(
 
 
 def search_chunks_bm25(
-    query_text: str, *, limit: int = 10, allowed_doc_uuids: list[str] | None = None
+    query_text: str, *, limit: int = 10, allowed_doc_uuids: list[str] | None
 ) -> list[ChunkSearchRecord]:
-    """Execute keyword search over SurrealDB document chunks for sparse retrieval."""
+    """Execute keyword search over SurrealDB document chunks for sparse retrieval.
+
+    ``allowed_doc_uuids`` is deliberately required-without-default — see
+    ``search_chunks_hnsw`` for the tenant-isolation rationale.
+    """
     from extractor import surreal_db
 
     terms = _bm25_query_terms(query_text)

@@ -39,7 +39,7 @@ class HybridRAGTestCase(TestCase):
         self.assertEqual(fused[0]["id"], "doc1_chunk1")
 
     def test_search_chunks_bm25_offline(self):
-        results = search_chunks_bm25("test", limit=5)
+        results = search_chunks_bm25("test", limit=5, allowed_doc_uuids=None)
         self.assertIsInstance(results, list)
 
     @patch("extractor.models.SystemSettings.get_or_create_settings", side_effect=RuntimeError("database unavailable"))
