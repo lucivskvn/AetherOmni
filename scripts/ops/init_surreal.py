@@ -143,7 +143,11 @@ def apply_schema(client: httpx.Client, config: SurrealInitConfig) -> None:
     }
 
     logger.info("Applying schema to SurrealDB...")
-    resp = client.post("/sql", content=schema_sql.encode(), headers=headers)
+    # The client default (10s) is sized for health probes; applying the full DDL
+    # set on a cold engine legitimately takes longer, and a read timeout here is
+    # the dominant cold-start failure mode. Schema application is idempotent, so
+    # a generous bound costs nothing.
+    resp = client.post("/sql", content=schema_sql.encode(), headers=headers, timeout=60.0)
     if resp.status_code != 200:
         logger.error("Failed response body: %s", resp.text)
     resp.raise_for_status()
@@ -348,10 +352,17 @@ def main() -> None:
                     continue
                 apply_schema(client, config)
                 return
-            except Exception:
-                logger.exception("SurrealDB initialization round %d/%d failed", round_num, max_rounds)
+            except Exception as exc:
                 if round_num < max_rounds:
+                    logger.warning(
+                        "SurrealDB initialization round %d/%d failed transiently (%s); retrying.",
+                        round_num,
+                        max_rounds,
+                        exc,
+                    )
                     time.sleep(5)
+                else:
+                    logger.exception("SurrealDB initialization round %d/%d failed", round_num, max_rounds)
         logger.error("Failed to connect to SurrealDB. Initialization aborted.")
 
 

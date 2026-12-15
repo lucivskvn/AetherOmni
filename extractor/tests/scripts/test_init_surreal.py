@@ -54,6 +54,52 @@ class InitSurrealTestCase(TestCase):
 
     @patch("pathlib.Path.read_text")
     @patch("pathlib.Path.exists", return_value=True)
+    def test_apply_schema_uses_generous_timeout(self, mock_exists, mock_read_text):
+        """Bulk schema application must not inherit the probe-sized client timeout."""
+        mock_read_text.return_value = "DEFINE TABLE test;"
+        mock_client = MagicMock(spec=httpx.Client)
+        mock_resp = MagicMock(spec=httpx.Response)
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = [{"status": "OK"}]
+        mock_client.post.return_value = mock_resp
+
+        init_surreal.apply_schema(mock_client, _TEST_CONFIG)
+
+        schema_calls = [c for c in mock_client.post.call_args_list if c.kwargs.get("content") == b"DEFINE TABLE test;"]
+        self.assertEqual(len(schema_calls), 1)
+        self.assertGreaterEqual(schema_calls[0].kwargs.get("timeout", 0), 30.0)
+
+    @patch("scripts.ops.init_surreal.time.sleep")
+    @patch("scripts.ops.init_surreal.apply_schema")
+    @patch("scripts.ops.init_surreal.wait_for_surreal", return_value=True)
+    @patch("scripts.ops.init_surreal.httpx.Client")
+    @patch("scripts.ops.init_surreal._load_config")
+    @patch("scripts.ops.init_surreal.init_django_admin")
+    def test_transient_round_failure_logs_warning_not_exception(
+        self, mock_admin, mock_config, mock_client_cls, mock_wait, mock_apply, mock_sleep
+    ):
+        """A round-1 failure absorbed by round-2 retry must not emit ERROR+traceback noise."""
+        mock_config.return_value = init_surreal.SurrealInitConfig(
+            url="ws://localhost:18000",
+            user="root",
+            password="test-only",
+            namespace="korda",
+            database="extractor",
+            debug=True,
+        )
+        mock_apply.side_effect = [httpx.ReadTimeout("cold engine"), None]
+        # The suite runs with SURREALDB_OFFLINE=True for Django isolation, but
+        # main() honors it as a skip signal — the round loop only runs online.
+        env = {"SURREAL_INIT_MAX_ROUNDS": "3", "SURREALDB_OFFLINE": "false"}
+        with patch.dict(os.environ, env):
+            with patch("scripts.ops.init_surreal.logger") as mock_logger:
+                init_surreal.main()
+            mock_logger.exception.assert_not_called()
+            warning_texts = " ".join(str(c.args[0]) for c in mock_logger.warning.call_args_list if c.args)
+            self.assertIn("transiently", warning_texts)
+
+    @patch("pathlib.Path.read_text")
+    @patch("pathlib.Path.exists", return_value=True)
     def test_apply_schema_success(self, mock_exists, mock_read_text):
         mock_read_text.return_value = "DEFINE TABLE test;"
 
