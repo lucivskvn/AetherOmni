@@ -118,6 +118,45 @@ class BackupSurrealCommandTestCase(TestCase):
         self.assertIn("Uploaded SurrealDB backup", out.getvalue())
 
     @patch("extractor.management.commands.backup_surreal.storage.Client")
+    def test_copy_failure_preserves_staging_for_recovery(self, mock_client):
+        bucket = MagicMock()
+        staging_blob = bucket.blob.return_value
+        mock_client.return_value.bucket.return_value = bucket
+        bucket.copy_blob.side_effect = RuntimeError("precondition failed")
+
+        with (
+            self._env(),
+            patch(
+                "extractor.management.commands.backup_surreal.Command._stream_export",
+                return_value=(100, "b" * 64),
+            ),
+            self.assertRaises(RuntimeError),
+        ):
+            call_command("backup_surreal")
+        # The only complete copy of a finished export must survive a failed
+        # promotion — deleting it would destroy the recovery artifact.
+        staging_blob.delete.assert_not_called()
+
+    @patch("extractor.management.commands.backup_surreal.Command._stream_export")
+    @patch("extractor.management.commands.backup_surreal.storage.Client")
+    def test_promotion_uses_generation_precondition_and_unique_staging(self, mock_client, mock_stream):
+        mock_stream.return_value = (100, "b" * 64)
+        bucket = MagicMock()
+        mock_client.return_value.bucket.return_value = bucket
+
+        with self._env():
+            call_command("backup_surreal")
+            call_command("backup_surreal")
+
+        # Destination precondition blocks overwriting an existing final backup.
+        for call in bucket.copy_blob.call_args_list:
+            self.assertEqual(call.kwargs.get("if_generation_match"), 0)
+        # Same-second overlapping runs must not share one staging object.
+        staging_names = [c.args[0] for c in bucket.blob.call_args_list]
+        self.assertEqual(len(staging_names), len(set(staging_names)))
+        self.assertTrue(all(n.startswith("staging/") for n in staging_names))
+
+    @patch("extractor.management.commands.backup_surreal.storage.Client")
     def test_stream_export_failure_deletes_staging(self, mock_client):
         bucket = MagicMock()
         staging_blob = bucket.blob.return_value
