@@ -69,7 +69,19 @@ Provision or update the entire platform topology across Cloud Run, Cloud Tasks, 
 # Navigate to the Pulumi IaC stack
 cd infra/pulumi
 
-# Set your target project ID (if not already set in environment)
+# Provision the Python environment once per machine. The uv-created venv
+# needs `packaging` for dependency discovery, and the CrossGuard policy pack
+# executes under the same interpreter resolution as the main program.
+uv pip install --python venv/bin/python -r requirements.txt packaging
+
+# Required inputs may come from stack config OR environment variables;
+# the ESC environments under infra/pulumi/esc/ are templates pending
+# instantiation, so environment variables are the supported path today:
+export GCP_PROJECT_ID=<YOUR_GCP_PROJECT_ID>
+export RELEASE_VERSION=<computed semver>   # e.g. 1.5.747
+export IMAGE_TAG="$RELEASE_VERSION"        # must match release_version
+
+# Alternatively pin them into stack config:
 pulumi config set gcp:project <YOUR_GCP_PROJECT_ID>
 # Keep existing provider settings and per-resource provider assignments during state reconciliation.
 pulumi config set gcp:region "$GCP_PROVIDER_REGION"

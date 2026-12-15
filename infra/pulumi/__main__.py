@@ -138,9 +138,18 @@ task_invoker_account = gcp.serviceaccount.Account(
 
 # Least-privilege IAM bindings
 RUN_INVOKER_ROLE = "roles/run.invoker"
+# Index alignment contract: resource names korda-iam-N are positional in
+# existing stack state. Indices 0-4 mirror the roles recorded in the prod
+# state so reconciliation produces no spurious replacements; genuinely new
+# roles append at fresh indices. Retired roles (secretAccessor pending
+# per-secret migration verification, run.invoker superseded by the dedicated
+# task-invoker identity) are dropped in a separate contract-phase apply only
+# after the replacement bindings are verified live.
 iam_roles = [
     "roles/aiplatform.user",
+    "roles/secretmanager.secretAccessor",
     "roles/cloudtasks.enqueuer",
+    "roles/run.invoker",
     "roles/run.viewer",
     "roles/eventarc.eventReceiver",
 ]
@@ -202,7 +211,10 @@ gcp.cloudtasks.QueueIamMember(
     project=project,
     role="roles/cloudtasks.taskDeleter",
     member=service_account.email.apply(lambda email: f"serviceAccount:{email}"),
-    opts=pulumi.ResourceOptions(provider=gcp_provider),
+    opts=pulumi.ResourceOptions(
+        provider=gcp_provider,
+        aliases=[pulumi.Alias(name="korda-task-deleter")],
+    ),
 )
 
 # document_task_still_queued() calls tasks.get on recorded task names; grant a
@@ -234,7 +246,10 @@ media_bucket_object_admin = gcp.storage.BucketIAMMember(
     bucket=media_bucket.name,
     role="roles/storage.objectAdmin",
     member=service_account.email.apply(lambda email: f"serviceAccount:{email}"),
-    opts=pulumi.ResourceOptions(provider=gcp_provider),
+    opts=pulumi.ResourceOptions(
+        provider=gcp_provider,
+        aliases=[pulumi.Alias(name="korda-bucket-iam")],
+    ),
 )
 
 # backups/ objects stay write-only (objectCreator) so the runtime identity

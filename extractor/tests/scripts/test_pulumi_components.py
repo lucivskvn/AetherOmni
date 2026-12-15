@@ -101,7 +101,7 @@ class ComplianceBucketTests(TestCase):
         self.assertIs(child_opts.parent, bucket)
         self.assertEqual(len(child_opts.aliases), 1)
         self.assertEqual(child_opts.aliases[0].name, "korda-media-bucket")
-        self.assertIs(child_opts.aliases[0].parent, self.registry.pulumi.ROOT_STACK_OBJECT)
+        self.assertIs(child_opts.aliases[0].parent, self.registry.pulumi.ROOT_STACK_RESOURCE)
 
 
 class ScaleToZeroWorkerTests(TestCase):
@@ -147,7 +147,7 @@ class ScaleToZeroWorkerTests(TestCase):
         container = template.containers[0]
         self.assertEqual(container.image, "img:tag")
         self.assertEqual(container.resources.limits, {"cpu": "2000m", "memory": "2Gi"})
-        self.assertEqual(container.ports[0].container_port, 8080)
+        self.assertEqual(container.ports.container_port, 8080)
 
     def test_custom_sizing_and_execution_environment(self):
         sizing = self.components.WorkerSizing(
@@ -184,7 +184,12 @@ class EventarcRawTriggerTests(TestCase):
         params.update(overrides)
         return self.components.EventarcRawTrigger("raw", **params)
 
-    def test_trigger_scoped_to_raw_prefix_and_worker(self):
+    def test_trigger_filters_type_and_bucket_and_targets_worker(self):
+        # Direct Cloud Storage events only support type+bucket filtering: the
+        # provider metadata (gcloud eventarc providers describe storage.googleapis.com)
+        # lists no subject attribute and no pathPattern support, so a
+        # match-path-pattern criteria is silently dropped server-side. Prefix
+        # scoping is enforced by the receiver's raw/{scope}/{owner}/{slug}/ validation.
         self._make_trigger()
         kwargs = _find(self.registry, "gcp:eventarc/Trigger", "raw-trigger")
         self.assertEqual(kwargs["name"], "korda-raw-upload-trigger")
@@ -194,7 +199,8 @@ class EventarcRawTriggerTests(TestCase):
         criteria = {(c.attribute, getattr(c, "operator", None)): c.value for c in kwargs["matching_criterias"]}
         self.assertEqual(criteria[("type", None)], "google.cloud.storage.object.v1.finalized")
         self.assertEqual(criteria[("bucket", None)], "proj-media-korda")
-        self.assertEqual(criteria[("subject", "match-path-pattern")], "objects/raw/**")
+        self.assertNotIn(("subject", "match-path-pattern"), criteria)
+        self.assertEqual(len(criteria), 2)
 
         destination = kwargs["destination"].cloud_run_service
         self.assertEqual(destination.service, "korda-worker")

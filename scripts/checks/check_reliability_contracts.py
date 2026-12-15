@@ -113,11 +113,20 @@ def _check_infra_contracts(
             "korda-worker-cloud-tasks-invoker",
             "role=RUN_INVOKER_ROLE",
             "roles/run.viewer",
-            "objects/raw/**",
+            'attribute="bucket"',
             "korda-backup-schedule",
             "gcp.cloudscheduler.Job",
         ),
-        "Pulumi must retain memory floors, private worker invoker role, Eventarc raw/ scope, and backup schedule.",
+        "Pulumi must retain memory floors, private worker invoker role, Eventarc bucket scoping, and backup schedule.",
+    )
+    # Direct GCS finalization events support only type+bucket filters, so the
+    # raw/ object-prefix contract is enforced server-side by the receiver.
+    eventarc_receiver = _read("extractor/gcp/eventarc_gcs.py")
+    _require(
+        errors,
+        eventarc_receiver,
+        ('object_name.startswith("raw/")', "_raw_upload_ignore_reason"),
+        "The Eventarc receiver must enforce the raw/ object-prefix contract server-side.",
     )
     restore_command = _read("extractor/management/commands/restore_surreal.py")
     backup_command = _read("extractor/management/commands/backup_surreal.py")

@@ -67,7 +67,7 @@ _ARGS_NAMES = {
     "cloudrunv2": [
         "ServiceTemplateScalingArgs",
         "ServiceTemplateContainerArgs",
-        "ServiceTemplateContainerPortArgs",
+        "ServiceTemplateContainerPortsArgs",
         "ServiceTemplateContainerResourcesArgs",
         "ServiceTemplateArgs",
         "ServiceTemplateContainerEnvArgs",
@@ -192,7 +192,7 @@ def _pulumi_stub(registry):
     pulumi.ComponentResource = ComponentResource
     pulumi.Config = Config
     pulumi.InvokeOptions = InvokeOptions
-    pulumi.ROOT_STACK_OBJECT = object()
+    pulumi.ROOT_STACK_RESOURCE = object()
     pulumi.export = export
     return pulumi
 

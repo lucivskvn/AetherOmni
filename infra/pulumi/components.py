@@ -42,7 +42,7 @@ class ComplianceBucket(pulumi.ComponentResource):
         opts: pulumi.ResourceOptions | None = None,
     ) -> None:
         super().__init__("korda:storage:ComplianceBucket", name, None, opts)
-        aliases = [pulumi.Alias(name=legacy_name, parent=pulumi.ROOT_STACK_OBJECT)] if legacy_name else None
+        aliases = [pulumi.Alias(name=legacy_name, parent=pulumi.ROOT_STACK_RESOURCE)] if legacy_name else None
         child_opts = pulumi.ResourceOptions(parent=self, aliases=aliases)
 
         if ephemeral:
@@ -151,7 +151,7 @@ class ScaleToZeroWorker(pulumi.ComponentResource):
     ) -> None:
         super().__init__("korda:compute:ScaleToZeroWorker", name, None, opts)
         cfg = sizing or WorkerSizing()
-        aliases = [pulumi.Alias(name=legacy_name, parent=pulumi.ROOT_STACK_OBJECT)] if legacy_name else None
+        aliases = [pulumi.Alias(name=legacy_name, parent=pulumi.ROOT_STACK_RESOURCE)] if legacy_name else None
         child_opts = pulumi.ResourceOptions(parent=self, aliases=aliases)
 
         scaling = gcp.cloudrunv2.ServiceTemplateScalingArgs(
@@ -165,7 +165,7 @@ class ScaleToZeroWorker(pulumi.ComponentResource):
             "containers": [
                 gcp.cloudrunv2.ServiceTemplateContainerArgs(
                     image=image,
-                    ports=[gcp.cloudrunv2.ServiceTemplateContainerPortArgs(container_port=8080)],
+                    ports=gcp.cloudrunv2.ServiceTemplateContainerPortsArgs(container_port=8080),
                     envs=envs,
                     resources=gcp.cloudrunv2.ServiceTemplateContainerResourcesArgs(
                         limits={"cpu": cfg.cpu, "memory": cfg.memory},
@@ -176,6 +176,14 @@ class ScaleToZeroWorker(pulumi.ComponentResource):
         if cfg.execution_environment:
             template_kwargs["execution_environment"] = cfg.execution_environment
 
+        # Cloud Build owns revision internals (image, env, annotations) after
+        # provisioning; pulumi must not fight the pipeline over template drift.
+        # The template above seeds creation for fresh environments only.
+        service_opts = pulumi.ResourceOptions(
+            parent=self,
+            aliases=aliases,
+            ignore_changes=["template", "labels"],
+        )
         self.service = gcp.cloudrunv2.Service(
             f"{name}-service",
             name=service_name,
@@ -184,10 +192,15 @@ class ScaleToZeroWorker(pulumi.ComponentResource):
             ingress="INGRESS_TRAFFIC_ALL",
             labels={"korda-role": "web" if is_public else "worker"},
             template=gcp.cloudrunv2.ServiceTemplateArgs(**template_kwargs),
-            opts=child_opts,
+            opts=service_opts,
         )
 
         if is_public:
+            invoker_aliases = (
+                [pulumi.Alias(name=f"{legacy_name}-public-access", parent=pulumi.ROOT_STACK_RESOURCE)]
+                if legacy_name
+                else None
+            )
             gcp.cloudrunv2.ServiceIamMember(
                 f"{name}-public-invoker",
                 name=self.service.name,
@@ -195,7 +208,7 @@ class ScaleToZeroWorker(pulumi.ComponentResource):
                 project=project,
                 role="roles/run.invoker",
                 member="allUsers",
-                opts=pulumi.ResourceOptions(parent=self),
+                opts=pulumi.ResourceOptions(parent=self, aliases=invoker_aliases),
             )
 
         self.uri = self.service.uri
@@ -236,11 +249,9 @@ class EventarcRawTrigger(pulumi.ComponentResource):
                     attribute="bucket",
                     value=bucket_name,
                 ),
-                gcp.eventarc.TriggerMatchingCriteriaArgs(
-                    attribute="subject",
-                    operator="match-path-pattern",
-                    value="objects/raw/**",
-                ),
+                # NOTE: direct GCS finalization events support only type+bucket
+                # filters; object-prefix scoping is enforced server-side by the
+                # receiver's raw/{scope}/{owner}/{slug}/ validation contract.
             ],
             destination=gcp.eventarc.TriggerDestinationArgs(
                 cloud_run_service=gcp.eventarc.TriggerDestinationCloudRunServiceArgs(
