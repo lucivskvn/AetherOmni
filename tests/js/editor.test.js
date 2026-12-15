@@ -549,3 +549,24 @@ describe('compileMarkdown parser hardening', () => {
     expect(html).toContain('class="ok"');
   });
 });
+
+describe('compileMarkdown pre-escaped pipeline regressions', () => {
+  it.each([
+    ['link href', '[x](https://example.com/?a=1&b=2)', 'href="https://example.com/?a=1&amp;b=2"'],
+    ['link label', '[A & B](https://example.com)', '>A &amp; B</a>'],
+    ['image src', '![alt](https://example.com/i.png?x=1&y=2)', 'src="https://example.com/i.png?x=1&amp;y=2"'],
+  ])('%s with ampersand survives exactly one encoding round-trip', (_label, input, expected) => {
+    expect(compileMarkdown(input)).toContain(expected);
+    expect(compileMarkdown(input)).not.toContain('&amp;amp;');
+  });
+
+  it('code spans stay literal: no emphasis pairing across spans, no linkification inside', () => {
+    const paired = compileMarkdown('Use `**kwargs` and `**args` here');
+    expect(paired).not.toContain('<strong>');
+    expect(paired.match(/inline-code/g)).toHaveLength(2);
+    expect(paired).toContain('**kwargs');
+    const linkified = compileMarkdown('`[x](https://example.com)`');
+    expect(linkified).not.toContain('<a href');
+    expect(linkified).toContain('inline-code');
+  });
+});
