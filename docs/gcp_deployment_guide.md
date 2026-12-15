@@ -58,6 +58,7 @@ Key operational policies:
 - **Zero Committed Secrets & Dynamic Project Resolution**: Cloud Run service manifests and Pulumi configurations resolve project IDs and Secret Manager references dynamically at runtime (`GCP_PROJECT_ID`, `GOOGLE_CLOUD_PROJECT`).
 - **Independent Resource Placement**: Cloud Run and the media bucket use the resource region. Cloud Tasks uses its independently configured queue region; preserve the existing queue location when reconciling infrastructure and pass it to both services.
 - **Continuous Deployment**: Automated builds trigger via `infra/gcp/cloudbuild.yaml` with Kaniko layer caching, an SPDX SBOM attached to the immutable Artifact Registry image, and SonarCloud Quality Gate verification. Required secrets, including `SUPABASE_DATABASE_URL`, are verified before the image build and infrastructure contracts before deployment; production must not silently use SQLite.
+- **Billing hardstop boundary**: the `hardstop-billing` Cloud Function is intentionally outside Pulumi and the Cloud Build pipeline it guards. `infra/hardstop/` holds the audited reference copy and manual runbook; deployment and trigger retry policy are deliberate operator actions documented there.
 
 ---
 

@@ -186,7 +186,7 @@ class SurrealDBClientTestCase(TestCase):
         mock_db = self._create_mock_db(query_res)
         mock_surreal.return_value = mock_db
 
-        results = surreal_db.search_chunks_hnsw([0.1] * 768, limit=1)
+        results = surreal_db.search_chunks_hnsw([0.1] * 768, limit=1, allowed_doc_uuids=None)
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["content"], "Found text content")
         self.assertEqual(results[0]["chunk_index"], 0)
