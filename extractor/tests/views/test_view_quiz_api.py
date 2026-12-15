@@ -224,6 +224,35 @@ class QuizApiClientTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTemplateUsed(response, "extractor/quiz_runner.html")
 
+    def test_quiz_studio_hides_export_links_when_bank_empty(self):
+        response = _get(
+            self.client,
+            "quiz_studio",
+            patches=[
+                patch("extractor.surreal_db.list_exam_items", return_value=[]),
+                patch("extractor.surreal_db.list_crystals_for_user", return_value=[]),
+            ],
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, "Export w/ Key (.md)")
+
+    def test_quiz_studio_shows_export_links_when_bank_nonempty_even_if_none_due(self):
+        # The export draws from the full bank (due_only=False); a user whose
+        # items are all future-due must still see the working export.
+        def fake_list_items(actor_id, *, due_only=True, limit=50, difficulty=None):
+            return [{"item_id": "i1"}] if not due_only else []
+
+        response = _get(
+            self.client,
+            "quiz_studio",
+            patches=[
+                patch("extractor.surreal_db.list_exam_items", side_effect=fake_list_items),
+                patch("extractor.surreal_db.list_crystals_for_user", return_value=[]),
+            ],
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Export w/ Key (.md)")
+
     # strict_librarian_search
 
     def test_strict_librarian_happy_path(self):
