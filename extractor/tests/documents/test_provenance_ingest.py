@@ -234,6 +234,32 @@ class ProvenanceIngestTests(TestCase):
         self.assertEqual(mock_extract.call_args.kwargs["access_uri"], "https://storage.googleapis.com/signed")
         mock_create.assert_called_once()
 
+    def test_eventarc_permanent_validation_failure_ack_drops_without_retry(self):
+        # ValueError outcomes derive from immutable object properties, so no
+        # redelivery can succeed — the webhook must ack-drop (200) or Pub/Sub
+        # loops the poison message for the full 24h subscription retention
+        # window (production-verified retry storm, PIPE finding).
+        payload = json.dumps(
+            {
+                "bucket": "korda-media",
+                "name": "raw/ephemeral/user-1/bad slug with spaces/doc.pdf",
+                "contentType": "application/pdf",
+                "generation": "101",
+            }
+        ).encode("utf-8")
+        request = self.factory.post("/internal/events/gcs-raw/", data=payload, content_type="application/json")
+        view = eventarc_gcs.EventarcGCSRawView()
+        with (
+            patch.object(eventarc_gcs, "verify_oidc_token", return_value=True),
+            patch("extractor.surreal_db.upsert_source") as mock_upsert,
+        ):
+            resp = view.post(request)
+        self.assertEqual(resp.status_code, 200)
+        data = json.loads(resp.content)
+        self.assertEqual(data["status"], "dropped")
+        self.assertEqual(data["reason"], "permanent-validation-failure")
+        mock_upsert.assert_not_called()
+
     def test_eventarc_generation_parser_rejects_missing_invalid_and_out_of_range_values(self):
         self.assertEqual(eventarc_gcs._parse_object_generation({"generation": "101"}), 101)
         for payload in (
@@ -256,8 +282,8 @@ class ProvenanceIngestTests(TestCase):
         payload, _event_type, error_response = eventarc_gcs._parse_eventarc_payload(request)
 
         self.assertIsNone(payload)
-        self.assertEqual(error_response.status_code, 400)
-        self.assertEqual(json.loads(error_response.content).get("error"), "Invalid Eventarc JSON payload")
+        self.assertEqual(error_response.status_code, 200)
+        self.assertEqual(json.loads(error_response.content).get("reason"), "invalid-json-payload")
 
     def test_eventarc_deeply_nested_pubsub_payload_rejected_as_invalid_envelope(self):
         import base64
@@ -272,8 +298,8 @@ class ProvenanceIngestTests(TestCase):
         payload, _event_type, error_response = eventarc_gcs._parse_eventarc_payload(request)
 
         self.assertIsNone(payload)
-        self.assertEqual(error_response.status_code, 400)
-        self.assertEqual(json.loads(error_response.content).get("error"), "Invalid Eventarc envelope")
+        self.assertEqual(error_response.status_code, 200)
+        self.assertEqual(json.loads(error_response.content).get("reason"), "invalid-envelope")
 
     def test_eventarc_gcs_raw_view_unwraps_cloudevent_and_pubsub_envelopes(self):
         import base64
@@ -522,6 +548,7 @@ class ProvenanceIngestTests(TestCase):
             },
         }
         with (
+            patch.object(eventarc_gcs, "_deferred_object_still_exists", return_value=True),
             patch.object(eventarc_gcs, "_digitalize_gcs_object", side_effect=BudgetExceededException("cap")),
             patch("extractor.tasks.cloud_tasks.enqueue") as mock_enqueue,
         ):
@@ -540,7 +567,10 @@ class ProvenanceIngestTests(TestCase):
             "name": "raw/ephemeral/u1/spec/doc.pdf",
             "event": {"bucket": "korda-media", "name": "raw/ephemeral/u1/spec/doc.pdf"},
         }
-        with patch.object(eventarc_gcs, "_digitalize_gcs_object", side_effect=ValueError("invalid metadata")):
+        with (
+            patch.object(eventarc_gcs, "_deferred_object_still_exists", return_value=True),
+            patch.object(eventarc_gcs, "_digitalize_gcs_object", side_effect=ValueError("invalid metadata")),
+        ):
             eventarc_gcs.digitalize_gcs_object_task(task_payload)
 
     @override_settings(DEBUG=False)
@@ -549,6 +579,60 @@ class ProvenanceIngestTests(TestCase):
         with patch.object(eventarc_gcs, "_digitalize_gcs_object") as mock_digitalize:
             eventarc_gcs.digitalize_gcs_object_task({"bucket": "", "name": "", "event": None})
         mock_digitalize.assert_not_called()
+
+    @override_settings(DEBUG=False)
+    def test_deferred_digitalization_ends_chain_when_object_deleted(self):
+        """Once the pinned generation is lifecycle-deleted the defer chain must end:
+        no digitalization attempt and no re-enqueue, even while budget stays exhausted."""
+        from extractor.gcp import eventarc_gcs
+        from extractor.llm.llm_gateway import BudgetExceededException
+
+        task_payload = {
+            "bucket": "korda-media",
+            "name": "raw/ephemeral/u1/spec/doc.pdf",
+            "event": {"bucket": "korda-media", "name": "raw/ephemeral/u1/spec/doc.pdf", "generation": "42"},
+        }
+        with (
+            patch.object(eventarc_gcs, "_deferred_object_still_exists", return_value=False),
+            patch.object(
+                eventarc_gcs, "_digitalize_gcs_object", side_effect=BudgetExceededException("cap")
+            ) as mock_digitalize,
+            patch("extractor.tasks.cloud_tasks.enqueue") as mock_enqueue,
+        ):
+            eventarc_gcs.digitalize_gcs_object_task(task_payload)
+        mock_digitalize.assert_not_called()
+        mock_enqueue.assert_not_called()
+
+    def test_existence_probe_pins_generation(self):
+        """The probe must check the generation the deferred task pinned, not the live object."""
+        from extractor.gcp import eventarc_gcs
+
+        with patch("extractor.gcp.gcs.get_storage_client") as mock_client_factory:
+            mock_blob = mock_client_factory.return_value.bucket.return_value.blob.return_value
+            mock_blob.exists.return_value = True
+            result = eventarc_gcs._deferred_object_still_exists("b", "o", {"generation": "12345"})
+        self.assertTrue(result)
+        _, kwargs = mock_client_factory.return_value.bucket.return_value.blob.call_args
+        self.assertEqual(kwargs.get("generation"), 12345)
+
+    def test_existence_probe_error_proceeds_with_normal_flow(self):
+        """An inconclusive probe must not silently drop legitimate deferred work."""
+        from extractor.gcp import eventarc_gcs
+
+        with patch("extractor.gcp.gcs.get_storage_client", side_effect=RuntimeError("gcs outage")):
+            self.assertTrue(eventarc_gcs._deferred_object_still_exists("b", "o", {"generation": "1"}))
+
+    def test_existence_probe_handles_missing_generation(self):
+        """Payloads without a valid generation fall back to a plain existence check."""
+        from extractor.gcp import eventarc_gcs
+
+        with patch("extractor.gcp.gcs.get_storage_client") as mock_client_factory:
+            mock_blob = mock_client_factory.return_value.bucket.return_value.blob.return_value
+            mock_blob.exists.return_value = False
+            result = eventarc_gcs._deferred_object_still_exists("b", "o", {})
+        self.assertFalse(result)
+        _, kwargs = mock_client_factory.return_value.bucket.return_value.blob.call_args
+        self.assertNotIn("generation", kwargs)
 
 
 class SourceIdNamespacingTests(TestCase):
