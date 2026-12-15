@@ -1,0 +1,42 @@
+name: Deployment Watchdog
+
+# Continuous deployment can break silently: PR checks stay green on every merge
+# while the Cloud Build deployment pipeline fails out of sight. The December
+# 2026 outage ran 29 consecutive failed builds over six days undetected. This
+# scheduled watchdog reads the deployment build's check-run conclusion on the
+# newest main commit and fails loudly when it is broken, stuck, or missing.
+
+concurrency:
+  group: deploy-watchdog
+  cancel-in-progress: false
+
+on:
+  schedule:
+    - cron: "23 */3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: none  # default: no repository access; job grants below are the only escalation
+
+jobs:
+  freshness:
+    name: Verify newest main commit deployed
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read  # resolve the newest main commit metadata
+      checks: read  # read deployment build check-run conclusions
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.14"
+
+      - name: Check deployment freshness
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/checks/check_deployment_freshness.py
