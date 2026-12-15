@@ -51,9 +51,11 @@ def _parse_budget_message(cloud_event) -> dict | None:
 
 
 def _as_finite_amount(value, field: str) -> float | None:
+    # python311 runtime target: PEP 758 parenthesis-less except is a syntax error there;
+    # the parenthesized tuple is mandatory even though repo-wide ruff targets 3.14.
     try:
         amount = float(value)
-    except TypeError, ValueError:
+    except (TypeError, ValueError):  # fmt: skip
         print(f"Budget notification field {field} is not numeric (acknowledging).")
         return None
     if not math.isfinite(amount):
