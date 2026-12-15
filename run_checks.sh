@@ -595,6 +595,11 @@ echo -e "\n${YELLOW}[Automated Testing] Executing Django Unit Test Suite & Cover
 echo -e "${YELLOW}Running dynamic discovered tests in memory-bounded offline verification mode...${NC}"
 
 rm -f .coverage .coverage.* coverage.xml "$TMPDIR_AET"/test_output*.txt 2>/dev/null || true
+# Coverage data files live in this run's private TMPDIR: parallel-mode files of a
+# concurrent run_checks.sh invocation in the same worktree must never be swept into
+# this run's combine step (the phantom coverage-collapse class that cost full-suite
+# reruns). COVERAGE_FILE controls both the parallel-file prefix and the combined path.
+export COVERAGE_FILE="$TMPDIR_AET/coverage-data"
 
 # Dynamic test module discovery & balanced partitioning (zero hardcoded lists)
 BATCH_DISPATCHER=$("$PYTHON_BIN" -c "
@@ -647,7 +652,7 @@ if [[ "$TESTS_FAILED" = true ]]; then
     exit 1
 fi
 
-"$PYTHON_BIN" -m coverage combine 2>/dev/null
+"$PYTHON_BIN" -m coverage combine "$TMPDIR_AET"
 # Enforce the repo-wide coverage floor ([tool.coverage.report] fail_under);
 # coverage report exits non-zero below the threshold.
 "$PYTHON_BIN" -m coverage report --format=total
