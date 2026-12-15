@@ -37,6 +37,11 @@ import httpx
 from django.core.management.base import BaseCommand, CommandError
 from google.cloud import storage
 
+from extractor.management.commands._surreal_backup_common import (
+    normalize_offhost_http_url,
+    sanitize_export_stream,
+)
+
 logger = logging.getLogger(__name__)
 
 CHUNK_SIZE = 65536
@@ -79,13 +84,10 @@ class Command(BaseCommand):
                 "Restoring overwrites live data; pass --confirm-restore or use --dry-run to inspect first."
             )
 
-        normalized_url = surreal_url.rstrip("/").removesuffix("/rpc")
-        if normalized_url.startswith("wss://"):
-            http_url = "https://" + normalized_url.removeprefix("wss://")
-        elif normalized_url.startswith("https://"):
-            http_url = normalized_url
-        else:
-            raise CommandError("SURREAL_URL must use wss:// or https:// for off-host backup restores.")
+        try:
+            http_url = normalize_offhost_http_url(surreal_url)
+        except ValueError as exc:
+            raise CommandError(str(exc)) from exc
 
         client = storage.Client()
         blob = client.bucket(backup_bucket).blob(blob_name)
@@ -147,7 +149,7 @@ class Command(BaseCommand):
             )
             resp = client.post(
                 "/import",
-                content=self._decompressed_chunks(blob),
+                content=sanitize_export_stream(self._decompressed_chunks(blob)),
                 headers={**headers, "Content-Type": "text/plain"},
             )
         if resp.status_code != 200:

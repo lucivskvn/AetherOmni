@@ -119,6 +119,20 @@ def _check_infra_contracts(
         ),
         "Pulumi must retain memory floors, private worker invoker role, Eventarc raw/ scope, and backup schedule.",
     )
+    restore_command = _read("extractor/management/commands/restore_surreal.py")
+    backup_command = _read("extractor/management/commands/backup_surreal.py")
+    _require(
+        errors,
+        restore_command,
+        ("sanitize_export_stream", "normalize_offhost_http_url"),
+        "Restore must sanitize engine-export wildcard definitions at the import boundary and use loopback-aware transport checks.",
+    )
+    _require(
+        errors,
+        backup_command,
+        ("normalize_offhost_http_url",),
+        "Backup must share the loopback-aware off-host transport normalization.",
+    )
     deployment_text = "\n".join((service_manifest, worker_manifest, cloudbuild, pulumi))
     if ":latest" in service_manifest or ":latest" in worker_manifest:
         errors.append("Cloud Run service manifests must not deploy :latest container images.")
