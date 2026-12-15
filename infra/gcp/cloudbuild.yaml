@@ -490,10 +490,28 @@ steps:
           --set-env-vars="^;^$${ENV_VARS}" \
           --set-secrets="$${SECRETS}"
 
-  # 11. Verify the public runtime reports the exact Cloud Build release identity.
+  # 11. Advance the backup job to the same release image so backup/restore
+  # logic never drifts behind the application schema. Pulumi declares the job
+  # with the computed release image but is reconciled manually; without this
+  # step the job's backup code silently ages while the services ride every
+  # release. The job spec (args, envs, secrets) stays Pulumi-managed: only the
+  # image is advanced here.
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk:slim@sha256:11901dc1a8e6da464f2a7259d503166ab7c55092dbc41373b65c7c676ff6f8f4'
+    id: 'update-backup-job'
+    waitFor: ['deploy-web']
+    entrypoint: bash
+    args:
+      - '-euc'
+      - |
+        IMAGE_REFERENCE="$$(sed 's/^registry://' /workspace/korda.image.reference)"
+        gcloud run jobs update korda-backup-job \
+          --image="$${IMAGE_REFERENCE}" \
+          --region=${_REGION}
+
+  # 12. Verify the public runtime reports the exact Cloud Build release identity.
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk:slim@sha256:11901dc1a8e6da464f2a7259d503166ab7c55092dbc41373b65c7c676ff6f8f4'
     id: 'verify-release-identity'
-    waitFor: ['deploy-web']
+    waitFor: ['update-backup-job']
     entrypoint: bash
     args:
       - '-euc'
@@ -507,6 +525,11 @@ steps:
             exit 1
           fi
         done
+        ACTUAL_JOB_IMAGE="$$(gcloud run jobs describe korda-backup-job --region=${_REGION} --format='value(spec.template.spec.template.spec.containers[0].image)')"
+        if [ "$${ACTUAL_JOB_IMAGE}" != "$${EXPECTED_IMAGE}" ]; then
+          echo "Deployed image identity mismatch for korda-backup-job" >&2
+          exit 1
+        fi
         WEB_URL="$$(gcloud run services describe korda-web --region=${_REGION} --format='value(status.url)')"
         export WEB_URL RELEASE_VERSION BUILD_SHA
         python3 - <<'PY'
@@ -532,7 +555,7 @@ steps:
         raise SystemExit(f"Runtime release identity verification failed for {url}: {last_error}")
         PY
 
-  # 12. Automated Google-Managed Custom Domain Mapping
+  # 13. Automated Google-Managed Custom Domain Mapping
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk:slim@sha256:11901dc1a8e6da464f2a7259d503166ab7c55092dbc41373b65c7c676ff6f8f4'
     id: 'bind-custom-domain'
     waitFor: ['verify-release-identity']
@@ -580,7 +603,7 @@ steps:
           fi
         fi
 
-  # 13. Record the deployment in Sentry so each release gains a production
+  # 14. Record the deployment in Sentry so each release gains a production
   # deploy marker. Optional by design: when the SENTRY_AUTH_TOKEN secret is
   # absent or disabled the step skips cleanly, and marker failures warn without
   # failing an otherwise successful deployment.

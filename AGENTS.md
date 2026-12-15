@@ -13,7 +13,12 @@ Deployment manifests must use the computed release image, the independently
 configured queue location, the active queue name, and the Supabase database
 secret. Cloud Build must bind submitted source to the approved commit, fail if
 history cannot be unshallowed, and deploy and verify both services against the
-same resolved image digest used for the SBOM. Before the first production mutation,
+same resolved image digest used for the SBOM. Cloud Build must also advance the
+`korda-backup-job` image to that digest on every deployment — Pulumi owns the
+job's schedule-facing spec but reconciles manually, so the release train is the
+only mechanism keeping backup/restore logic aligned with schema evolution — and
+the release-identity verification must cover the job alongside both services.
+Before the first production mutation,
 the freshness guard aborts overlapping merge-train builds whose commit is no
 longer the newest for the trigger; intentional rollbacks bypass it explicitly.
 
