@@ -102,4 +102,10 @@ def stop_billing(cloud_event):
         name=PROJECT_NAME,
         project_billing_info=project_billing_info,
     )
-    print(f"Hardstop executed. Billing enabled status is now: {updated_info.billing_enabled}")
+    # Branch on the post-mutation state but log only constants: interpolating
+    # the billing-API response object trips clear-text-sensitive-data scanning,
+    # and the operator needs confirmation semantics, not echoed payloads.
+    if updated_info.billing_enabled:
+        print("WARNING: billing still enabled after the disable mutation — investigate immediately.")
+    else:
+        print("Hardstop executed. Billing disable confirmed.")
