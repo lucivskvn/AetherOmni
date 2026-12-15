@@ -775,6 +775,101 @@ class SurrealLiveContractTests(SimpleTestCase):
         self.assertEqual(sdb.count_documents_with_path_excluding(shared_path, clone_a), 1)
         self.assertEqual(sdb.count_documents_with_path_excluding(other_path, other_tenant), 0)
 
+    # ── NONE-ordering expiry semantics ───────────────────────────────────
+    # SurrealDB sorts NONE below every datetime, so a bare `expires_at <=`
+    # comparison matches rows that carry no expiry at all. These tests pin
+    # the engine behavior the purge paths depend on; the Django offline leg
+    # excludes NULLs natively and cannot catch a regression here.
+
+    def _create_doc(self, doc_uuid: str, *, expires_at: str | None, status: str = "COMPLETED") -> None:
+        from extractor.document_record import DocumentWritePayload
+
+        payload: DocumentWritePayload = {
+            "doc_uuid": doc_uuid,
+            "file": f"uploads/{doc_uuid}.pdf",
+            "file_hash": f"hash-{doc_uuid}",
+            "original_filename": f"{doc_uuid}.pdf",
+            "status": status,
+            "uploaded_by_id": self.owner_a,
+        }
+        if expires_at is not None:
+            payload["expires_at"] = expires_at
+        sdb.create_document(payload)
+
+    def test_list_expired_documents_never_matches_none_expiry_rows(self) -> None:
+        """In-flight/FAILED documents carry no expires_at until stage-3
+        completion; the hourly retention sweep must never select them."""
+        from datetime import UTC, datetime, timedelta
+
+        from extractor.utils import format_datetime
+
+        no_expiry = str(uuid.uuid4())
+        expired = str(uuid.uuid4())
+        future = str(uuid.uuid4())
+        past = format_datetime(datetime.now(UTC) - timedelta(hours=1))
+        ahead = format_datetime(datetime.now(UTC) + timedelta(days=30))
+        self._create_doc(no_expiry, expires_at=None, status="PENDING")
+        self._create_doc(expired, expires_at=past)
+        self._create_doc(future, expires_at=ahead)
+
+        rows = sdb.list_expired_documents(datetime.now(UTC))
+        matched = {str(row.get("doc_uuid")) for row in rows}
+        self.assertIn(expired, matched)
+        self.assertNotIn(no_expiry, matched)
+        self.assertNotIn(future, matched)
+
+    def test_purge_expired_table_retains_permanent_kv_entries(self) -> None:
+        """kv_cache rows with no expires_at are permanent by design (the OCR
+        and refinement caches rely on it); the hourly purge must keep them."""
+        from extractor.surreal import surreal_cache
+
+        suffix = uuid.uuid4().hex[:8]
+        permanent_key = f"perm-{suffix}"
+        expired_key = f"exp-{suffix}"
+        sdb.kv_cache_set(permanent_key, {"v": 1})
+        sdb.kv_cache_set(expired_key, {"v": 2}, ttl_seconds=1)
+        expired_ago = "UPDATE kv_cache SET expires_at = time::now() - 1h WHERE cache_key = $cache_key;"
+        sdb.check_surreal_error(sdb.run(expired_ago, {"cache_key": expired_key}))
+
+        purged = surreal_cache.purge_expired_table("kv_cache")
+        self.assertGreaterEqual(purged, 1)
+        self.assertEqual(sdb.kv_cache_get(permanent_key), {"v": 1})
+        self.assertIsNone(sdb.kv_cache_get(expired_key))
+
+    def test_purge_expired_rag_cache_reaps_expired_rows(self) -> None:
+        """The reap path must still delete genuinely expired rows — the NONE
+        guard retains permanent entries without over-retaining expired ones.
+        (Null-expiry rag rows are schema-impossible under `TYPE datetime`, so
+        only the expired-row arm is constructible against the live engine.)"""
+        from extractor.surreal import surreal_cache
+
+        suffix = uuid.uuid4().hex[:8]
+        stale_q = f"rag-stale-{suffix}"
+        live_q = f"rag-live-{suffix}"
+        embedding = [0.0] * 768
+        for query in (stale_q, live_q):
+            sdb.upsert_rag_cache(
+                user_id=self.owner_a,
+                query_text=query,
+                query_embedding=embedding,
+                answer_text="x",
+                sources=[],
+            )
+        sdb.check_surreal_error(
+            sdb.run("UPDATE rag_cache SET expires_at = time::now() - 1h WHERE query_text = $q;", {"q": stale_q})
+        )
+
+        surreal_cache.purge_expired_rag_cache()
+        remaining = {
+            row.get("query_text")
+            for row in (
+                sdb.first_result(sdb.run("SELECT query_text FROM rag_cache WHERE user_id = $u;", {"u": self.owner_a}))
+                or []
+            )
+        }
+        self.assertNotIn(stale_q, remaining)
+        self.assertIn(live_q, remaining)
+
 
 if __name__ == "__main__":
     unittest.main()

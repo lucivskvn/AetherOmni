@@ -147,9 +147,13 @@ def purge_expired_table(table: str, *, reap_null_expires_at: bool = False) -> in
     """
     from extractor import surreal_db
 
-    predicate = "expires_at < time::now()"
+    # SurrealDB ordering sorts NONE below every datetime, so a bare
+    # `expires_at < time::now()` matches NONE rows too — the guard is what
+    # actually retains permanent entries, and the reap variant must opt in
+    # explicitly or it is a no-op.
+    predicate = "(expires_at IS NOT NONE AND expires_at < time::now())"
     if reap_null_expires_at:
-        predicate += " OR expires_at IS NONE"
+        predicate = "(expires_at IS NONE OR expires_at < time::now())"
     sql = (
         "BEGIN TRANSACTION;"  # noqa: S608 -- table is a static literal
         f"LET $c = (SELECT count() AS n FROM {table} WHERE {predicate} GROUP ALL);"  # nosec B608

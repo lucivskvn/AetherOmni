@@ -347,6 +347,42 @@ def _check_task_lifecycle_contracts(errors: list[str], sources: dict[str, str]) 
     )
 
 
+def _check_expiry_semantics_contracts(errors: list[str], sources: dict[str, str]) -> None:
+    """SurrealDB NONE-ordering guards on expiry comparisons.
+
+    SurrealDB sorts NONE below every datetime, so a bare `expires_at <=`
+    or `< time::now()` comparison matches rows with no expiry at all. Every
+    expiry-ordering comparison in the purge/retention paths must be guarded
+    explicitly; the Django offline legs exclude NULL rows natively, so only
+    these assertions pin the production behavior short of the live-engine
+    contract tests.
+    """
+    surreal = sources["surreal"]
+    _require(
+        errors,
+        surreal,
+        ("expires_at IS NOT NONE AND expires_at <= <datetime> $now",),
+        "list_expired_documents must exclude NONE-expiry rows or the hourly "
+        "retention sweep purges every in-flight/FAILED document (they carry "
+        "no expires_at until stage-3 completion).",
+    )
+    _require(
+        errors,
+        surreal,
+        ("(expires_at IS NOT NONE AND expires_at < time::now())", "(expires_at IS NONE OR expires_at < time::now())"),
+        "purge_expired_table must guard NONE rows explicitly: unguarded, the "
+        "purge deletes permanent kv_cache entries (OCR/refinement caches) and "
+        "the reap_null_expires_at opt-in is a no-op.",
+    )
+    _require(
+        errors,
+        surreal,
+        ("DELETE FROM kv_cache WHERE cache_key = $cache_key AND expires_at IS NOT NONE AND expires_at <= time::now()",),
+        "kv_cache_add reclaim must not delete permanent (NONE-expiry) lock "
+        "rows or the mutual-exclusion primitive silently voids.",
+    )
+
+
 def _check_export_contracts(errors: list[str], sources: dict[str, str]) -> None:
     """Export escaping and XLSX parser budget contracts."""
     exports = sources["exports"]
@@ -419,6 +455,22 @@ def _check_provenance_contracts(errors: list[str], sources: dict[str, str]) -> N
             '$sha256 != ""',
         ),
         "Eventarc provenance must persist object generations, skip stale generations, and extract through pinned access URIs.",
+    )
+    _require(
+        errors,
+        sources["eventarc"],
+        (
+            '"status": "dropped", "reason": "permanent-validation-failure"',
+            '"status": "dropped", "reason": "invalid-envelope"',
+        ),
+        "Eventarc terminal validation failures must ack-drop (200): a 4xx is a NACK to Pub/Sub and loops "
+        "the immutable poison message for the full subscription retention window with no dead-letter parking.",
+    )
+    _require(
+        errors,
+        sources["eventarc"],
+        ("_deferred_object_still_exists", "ending the defer chain"),
+        "Deferred digitalization must probe the pinned generation and end the chain when lifecycle rules delete the object.",
     )
     _require(
         errors,
@@ -752,6 +804,7 @@ def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> 
     _check_deferred_import_boundaries(errors)
     _check_runtime_config_contracts(errors, sources)
     _check_task_lifecycle_contracts(errors, sources)
+    _check_expiry_semantics_contracts(errors, sources)
     _check_export_contracts(errors, sources)
     _check_dashboard_contracts(errors, sources)
     _check_dedup_contracts(errors, sources)
