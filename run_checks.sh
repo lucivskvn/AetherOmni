@@ -61,6 +61,12 @@ echo -e "${YELLOW}[Security Boundaries] Verifying Phase-0 IAM, bucket, and trans
 echo -e "${YELLOW}[Runtime Grammar] Verifying infra components parse under their deployment-target grammars...${NC}"
 "$PYTHON_BIN" scripts/checks/check_infra_runtime_grammar.py
 
+echo -e "${YELLOW}[JSON Parse Hygiene] Verifying depth-budget enforcement on direct JSON parsing...${NC}"
+"$PYTHON_BIN" scripts/checks/check_json_parse_hygiene.py
+
+echo -e "${YELLOW}[Index Hygiene] Verifying no symlinks, dependency content, or secret-shaped files are tracked...${NC}"
+"$PYTHON_BIN" scripts/checks/check_index_hygiene.py
+
 APP_VERSION=$("$PYTHON_BIN" scripts/update_docs.py --print-version 2>/dev/null || echo "0.0.0")
 
 echo -e "${CYAN}======================================================================${NC}"

@@ -35,6 +35,7 @@ from typing import Any
 from django.conf import settings
 from google.genai import types
 
+from extractor.json_security import loads_json_within_budget
 from extractor.llm import llm_gateway as _llm
 from extractor.llm.llm_pricing import usage_token_counts
 from extractor.llm.llm_results import AnchorResult
@@ -79,7 +80,7 @@ def _parse_anchor_extraction_response(
     gcs_uri: str,
 ) -> AnchorResult:
     try:
-        parsed = json.loads(response.text or "{}")
+        parsed = loads_json_within_budget(response.text or "{}")
     except json.JSONDecodeError as exc:
         logger.warning("[VertexURI] Invalid JSON from %s for %s: %s", model_name, doc_slug or gcs_uri, exc)
         parsed = {}
