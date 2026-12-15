@@ -168,7 +168,10 @@ def verify_output_elements() -> list[str]:
     return errors
 
 
-SCRIPT_BLOCK_PATTERN = re.compile(r"<script\b[^>]*>.*?</script>", re.IGNORECASE | re.DOTALL)
+# HTML5 end tags may carry trailing whitespace (and browsers close the element even
+# when a parse-error attribute precedes `>`), so the strip must tolerate both or the
+# inline-handler scan below silently covers unstripped script source.
+SCRIPT_BLOCK_PATTERN = re.compile(r"<script\b[^>]*>.*?</script(?:\s[^>]*)?>", re.IGNORECASE | re.DOTALL)
 INLINE_HANDLER_PATTERN = re.compile(r"<[a-zA-Z][^>]*?\son[a-z]+\s*=\s*[\"']", re.DOTALL)
 
 

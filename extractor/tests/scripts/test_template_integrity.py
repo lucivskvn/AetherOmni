@@ -79,6 +79,22 @@ class TemplateIntegrityTestCase(TestCase):
         match = SRC_ATTR_PATTERN.search(attrs)
         self.assertIsNone(match, "data-src attribute should not match external script src pattern")
 
+    def test_script_block_strip_tolerates_whitespace_end_tags(self):
+        """HTML5 end tags with trailing whitespace must still strip the script block."""
+        from scripts.checks.verify_templates_and_assets import INLINE_HANDLER_PATTERN, SCRIPT_BLOCK_PATTERN
+
+        for end_tag in ("</script>", "</script >", "</script\t>", "</SCRIPT >"):
+            content = f"<script>var x = 1;{end_tag}<div>clean</div>"
+            stripped = SCRIPT_BLOCK_PATTERN.sub("", content)
+            self.assertNotIn("var x", stripped, f"script block not stripped for end tag {end_tag!r}")
+            self.assertIn("<div>clean</div>", stripped)
+
+        unstripped = '<script src="x"></scriptx><div onclick="evil()">x</div>'
+        self.assertIsNotNone(
+            INLINE_HANDLER_PATTERN.search(SCRIPT_BLOCK_PATTERN.sub("", unstripped)),
+            "inline handler after a non-script end tag must remain visible to the scan",
+        )
+
     def test_service_unavailable_icon_uses_high_contrast_dark_surface(self):
         content = (self.templates_dir / "extractor" / "service_unavailable.html").read_text(encoding="utf-8")
         icon_block = re.search(r"\.error-icon-wrapper\s*\{(?P<body>.*?)\}", content, re.DOTALL)
