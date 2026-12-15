@@ -555,14 +555,27 @@ def extract_retry_delay(exception: Exception) -> float | None:
 # regions cannot help because they share the same project quota. Matched
 # separately from is_rate_limit_error so execute_with_backoff fails fast
 # instead of burning the task deadline on pointless sleeps.
+#
+# Google's canonical 429 boilerplate — "You exceeded your current quota, please
+# check your plan and billing details" — is dimension-independent: live API
+# specimens show it verbatim for transient per-minute exhaustion, terminal
+# per-day exhaustion, and rolling spend-window limits alike, so the boilerplate
+# itself cannot classify anything (and "billing"/"exceeded your current quota"
+# substrings would misclassify every real 429 as terminal, disabling the entire
+# backoff path). Only the structured QuotaFailure dimension markers
+# (quotaMetric / quotaId, serialized into the exception text) or explicit
+# billing-account state language are reliable terminal evidence; note that
+# retryDelay is present in per-day specimens too, so it is NOT a transience
+# signal. Anything unrecognized stays transient: bounded retries cost a few
+# sleeps, while a false terminal classification silently skips them.
 _QUOTA_CAP_TERMS = (
     "per_day",
+    "perday",
     "daily quota",
     "daily limit",
-    "billing",
-    "budget",
-    "spend cap",
-    "exceeded your current quota",
+    "billing account",
+    "billing disabled",
+    "budget limit",
 )
 
 
