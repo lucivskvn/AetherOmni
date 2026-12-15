@@ -28,7 +28,7 @@ contract checker can load it directly; keep it free of project imports.
 
 from __future__ import annotations
 
-HEALTHCHECK_PATH = "/healthz"
+HEALTHCHECK_PATH = "/livez"
 
 # Canonical callable name of the Sentry debug view; shared by the public-view
 # registry below, the extractor.views export map, and the view's Sentry tag.
