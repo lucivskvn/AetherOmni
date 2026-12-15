@@ -30,6 +30,8 @@ import logging
 import re
 from typing import Any
 
+from extractor.json_security import loads_json_within_budget
+
 logger = logging.getLogger(__name__)
 
 
@@ -86,7 +88,7 @@ def _extract_balanced_qa_objects(raw: str) -> list[Any]:
         if candidate is None:
             continue
         try:
-            item = json.loads(candidate)
+            item = loads_json_within_budget(candidate)
             if isinstance(item, dict) and "question" in item and "answer" in item:
                 items.append(item)
         except json.JSONDecodeError:
@@ -133,14 +135,14 @@ def _repair_and_parse_qa_json(raw_json_str: str) -> list[Any]:
     if not raw:
         return []
     try:
-        parsed = json.loads(raw)
+        parsed = loads_json_within_budget(raw)
         return parsed if isinstance(parsed, list) else []
     except json.JSONDecodeError:
         logger.debug("[Refinement Pass 2] Direct Q&A JSON parse failed; attempting repair.")
 
     if raw.startswith("[") and not raw.endswith("]"):
         try:
-            parsed = json.loads(raw + "]")
+            parsed = loads_json_within_budget(raw + "]")
             if isinstance(parsed, list):
                 return parsed
         except json.JSONDecodeError:

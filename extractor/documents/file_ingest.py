@@ -28,6 +28,8 @@ import zipfile
 from collections.abc import Iterable
 from typing import IO, Any, NamedTuple, cast
 
+from extractor.json_security import loads_json_within_budget
+
 logger = logging.getLogger(__name__)
 
 # ── ZIP Security Constants (SEC-03 Zip Slip + EDGE-05 Zip Bomb guards) ────────
@@ -338,15 +340,25 @@ def _decode_json_document(file_path: str) -> Any:
     Returns ``_EMPTY_JSON_DOCUMENT`` for empty files and raises ValueError
     when the payload is genuinely undecodable.
     """
+    # Empty input must raise here so the rb fallback can apply its
+    # _EMPTY_JSON_DOCUMENT sentinel: loads_json_within_budget yields {} for
+    # empty input by design, which would silently change the empty-file
+    # contract the sentinel exists to distinguish.
     last_error: Exception | None = None
     try:
         with open(file_path, encoding="utf-8") as f:
-            return json.load(f)
+            text = f.read()
+            if not text:
+                raise ValueError("JSON document is empty")
+            return loads_json_within_budget(text)
     except (ValueError, RecursionError) as e:
         last_error = e
     try:
         with open(file_path, encoding="latin-1") as f:
-            return json.load(f)
+            text = f.read()
+            if not text:
+                raise ValueError("JSON document is empty")
+            return loads_json_within_budget(text)
     except (ValueError, RecursionError) as e:
         last_error = e
     try:

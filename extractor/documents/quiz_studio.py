@@ -31,6 +31,8 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 
 from django.conf import settings
 
+from extractor.json_security import loads_json_within_budget
+
 if TYPE_CHECKING:
     from extractor import surreal_db
 
@@ -364,7 +366,7 @@ def generate_and_persist_quiz(request: QuizGenerationRequest) -> list[ExamItemRe
     )
     _record_quiz_generation_spend(model_name, response)
     try:
-        parsed = json.loads(response.text or "{}")
+        parsed = loads_json_within_budget(response.text or "{}")
     except json.JSONDecodeError as exc:
         logger.warning("[QuizStudio] Invalid JSON from %s: %s", model_name, exc)
         raise RuntimeError("Quiz generation returned invalid JSON.") from exc
