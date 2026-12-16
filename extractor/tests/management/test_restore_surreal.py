@@ -315,6 +315,26 @@ class RestoreSurrealCommandTestCase(TestCase):
         self.assertIn("partial state", str(exc_ctx.exception))
         self.assertIn("--wipe", str(exc_ctx.exception))
 
+    def test_setup_transport_error_is_not_reported_as_partial_import(self):
+        import httpx as real_httpx
+
+        blob = _make_blob(PAYLOAD, _sha256(PAYLOAD))
+        ctx, mock_client = self._mock_import_client()
+        base = mock_client.post.side_effect
+        mock_client.post.side_effect = lambda url, **kw: (
+            (_ for _ in ()).throw(real_httpx.ReadTimeout("setup read timed out")) if url == "/sql" else base(url, **kw)
+        )
+        with patch("extractor.management.commands.restore_surreal.httpx") as mock_httpx:
+            mock_httpx.Client.return_value = ctx
+            mock_httpx.HTTPError = real_httpx.HTTPError
+            with self.assertRaises(CommandError) as exc_ctx:
+                self._run(blob, "--confirm-restore")
+        # A timeout during namespace/database preparation means the import was
+        # never sent — reporting partial-import state would misdirect the
+        # operator towards --wipe remediation for corruption that cannot exist.
+        self.assertIn("no import began", str(exc_ctx.exception).lower())
+        self.assertNotIn("partial state", str(exc_ctx.exception))
+
     def test_import_failure_status_carries_retry_guidance(self):
         blob = _make_blob(PAYLOAD, _sha256(PAYLOAD))
         ctx, _mock_client = self._mock_import_client(import_status=422)

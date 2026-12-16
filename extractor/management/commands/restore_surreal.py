@@ -202,6 +202,10 @@ class Command(BaseCommand):
         # IF NOT EXISTS keeps the pre-definitions idempotent across retries.
         auth = (user, password) if user else None
         headers = {"surreal-ns": ns, "surreal-db": db, "Accept": _JSON_MIME}
+        # Phase tracking: a transport failure before the import request means
+        # no import ever began, so reporting partial-import state would send the
+        # operator towards --wipe remediation for corruption that cannot exist.
+        phase = "setup"
         try:
             with httpx.Client(base_url=http_url, auth=auth, timeout=timeout) as client:
                 ns_resp = client.post(
@@ -244,24 +248,42 @@ class Command(BaseCommand):
                     self._raise_if_wipe_failed(wipe_resp, db)
                 else:
                     self._preflight_empty_target(client, ns, db)
+                phase = "import"
                 resp = client.post(
                     "/import",
                     content=sanitize_export_stream(self._decompressed_chunks(blob)),
                     headers={**headers, "Content-Type": "text/plain"},
                 )
         except _HTTPError as exc:
-            raise CommandError(
-                f"Import transport failed partway ({exc!r}). The engine applies statements sequentially and "
-                "commits everything before the failure point, so the target may hold partial state; export "
-                "INSERT statements collide with already-imported rows, making a plain retry impossible. "
-                "Retry with --wipe (and --wipe-confirm) or restore into a fresh database."
-            ) from exc
+            raise self._transport_error_command_error(phase, exc) from exc
         if resp.status_code != 200:
             raise CommandError(
                 f"Import failed with status {resp.status_code}: {resp.text[:500]}. Statements before the failure "
                 "point are committed; a plain retry will collide on already-imported rows — use --wipe or a "
                 "fresh target."
             )
+
+    @staticmethod
+    def _transport_error_command_error(phase: str, exc: Exception) -> CommandError:
+        """Classify a transport failure by the phase in which it occurred.
+
+        A timeout during namespace/database preparation or the wipe leg means
+        the import request was never sent — reporting partial-import state
+        would misdirect the operator towards --wipe remediation for corruption
+        that cannot exist.
+        """
+        if phase != "import":
+            return CommandError(
+                f"{phase.capitalize()} transport failed ({exc!r}) before the import request was ever sent; "
+                "no import began, so the target holds no partial import state. Investigate connectivity "
+                "and credentials, then retry."
+            )
+        return CommandError(
+            f"Import transport failed partway ({exc!r}). The engine applies statements sequentially and "
+            "commits everything before the failure point, so the target may hold partial state; export "
+            "INSERT statements collide with already-imported rows, making a plain retry impossible. "
+            "Retry with --wipe (and --wipe-confirm) or restore into a fresh database."
+        )
 
     @staticmethod
     def _raise_if_wipe_failed(wipe_resp, db: str) -> None:
