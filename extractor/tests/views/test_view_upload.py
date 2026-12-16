@@ -1,6 +1,6 @@
 """Direct tests for extractor.views.view_upload validation and processing paths."""
 
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.contrib.auth.models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -18,6 +18,56 @@ class UploadViewTestCase(TestCase):
             username="uploadadmin", email="uploadadmin@example.com", password="password123"
         )
         self.client.force_login(self.user)
+
+    def test_provenance_raw_write_uses_content_addressed_path(self):
+        from extractor.views import view_upload
+
+        blob = MagicMock()
+        client = MagicMock()
+        client.bucket.return_value.blob.return_value = blob
+        written = {}
+
+        def _capture(src, rewind=False, metadata=None):
+            written["metadata"] = metadata
+            written["body"] = src.read()
+
+        blob.upload_from_file.side_effect = _capture
+        storage_file = MagicMock()
+        storage_file.__enter__ = MagicMock(return_value=type("F", (), {"read": lambda self: b"file-bytes"})())
+        storage_file.__exit__ = MagicMock(return_value=False)
+        with (
+            patch("django.conf.settings.GS_BUCKET_NAME", "korda-media", create=True),
+            patch("extractor.gcp.gcs.get_storage_client", return_value=client),
+            patch("django.core.files.storage.default_storage.open", return_value=storage_file),
+        ):
+            view_upload._write_provenance_raw_object(
+                "uploads/2026/12/16/x.pdf", "My Paper.pdf", "My Paper", "abcdef1234567890", "user-1"
+            )
+        object_name = client.bucket.return_value.blob.call_args[0][0]
+        self.assertTrue(object_name.startswith("raw/ephemeral/user-1/"), object_name)
+        self.assertIn("my-paper-abcdef12", object_name)
+        self.assertTrue(object_name.endswith("/My Paper.pdf"), object_name)
+        self.assertEqual(written["metadata"], {"title": "My Paper"})
+
+    def test_provenance_raw_write_failure_is_swallowed(self):
+        from extractor.views import view_upload
+
+        with (
+            patch("django.conf.settings.GS_BUCKET_NAME", "korda-media", create=True),
+            patch("extractor.gcp.gcs.get_storage_client", side_effect=RuntimeError("gcs unavailable")),
+        ):
+            # Must not raise — the upload outcome is independent of the provenance leg.
+            view_upload._write_provenance_raw_object("uploads/x/y.pdf", "y.pdf", "Y", "deadbeef", "user-1")
+
+    def test_provenance_raw_write_skipped_without_bucket(self):
+        from extractor.views import view_upload
+
+        with (
+            patch("django.conf.settings.GS_BUCKET_NAME", "", create=True),
+            patch("extractor.gcp.gcs.get_storage_client") as mock_client,
+        ):
+            view_upload._write_provenance_raw_object("uploads/x/y.pdf", "y.pdf", "Y", "deadbeef", "user-1")
+        mock_client.assert_not_called()
 
     def test_upload_validation_rejects_filename_without_a_title(self):
         from extractor.views.view_upload import _validate_upload_file
