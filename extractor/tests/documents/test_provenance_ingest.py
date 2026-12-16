@@ -522,6 +522,39 @@ class ProvenanceIngestTests(TestCase):
         self.assertEqual(r3["version"], 2)
         self.assertEqual(mock_spend.call_count, 3)
 
+    def test_eventarc_rejected_anchor_batch_logs_warning(self):
+        from django.test import override_settings
+
+        surreal_offline_store.clear_all()
+        payload = {
+            "bucket": "test-bucket",
+            "name": "raw/latest/u99/spec/doc.pdf",
+            "contentType": "application/pdf",
+            "generation": "101",
+            "metadata": {"sha256": "sha-v1"},
+        }
+        with (
+            override_settings(SURREALDB_OFFLINE=True),
+            patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
+            patch("extractor.gcp.eventarc_gcs._record_eventarc_spend"),
+            patch("extractor.gcp.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"),
+            patch(
+                "extractor.llm.llm_stages.extract_anchors_from_gcs_uri",
+                return_value={
+                    "anchors": [{"quote": "v1", "page_num": 1}],
+                    "usage": {"input_tokens": 100, "output_tokens": 20, "cost_usd": 0.001},
+                },
+            ),
+            # The transactional write rejects the batch (stale version counter,
+            # superseded source, lock contention) — extraction produced anchors
+            # but none persisted. That must surface as a warning, not silently
+            # read as a zero-anchor object.
+            patch("extractor.surreal_db.create_anchors_with_provenance", return_value=0),
+            self.assertLogs("extractor.gcp.eventarc_gcs", level="WARNING") as captured,
+        ):
+            eventarc_gcs._digitalize_gcs_object(payload, "test-bucket", "raw/latest/u99/spec/doc.pdf")
+        self.assertTrue(any("Anchor batch rejected" in line for line in captured.output), captured.output)
+
     def test_eventarc_stale_generation_is_acknowledged_without_anchor_writes(self):
         from django.test import override_settings
 
