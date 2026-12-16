@@ -842,3 +842,73 @@ class SourceIdNamespacingTests(TestCase):
             eventarc_gcs._namespaced_source_id(None, "ownerA", "mydoc"),
             "ownerA:mydoc",
         )
+
+
+class AnchorEnvelopeUnwrapTests(TestCase):
+    """The model wraps the extraction object in a single-element array for
+    some content classes — the parser must unwrap rather than discard."""
+
+    def test_single_element_array_envelope_is_unwrapped(self):
+        from extractor.llm.llm_stages_anchors import _parse_anchor_extraction_response
+
+        mock_response = MagicMock()
+        mock_response.text = json.dumps(
+            [
+                {
+                    "title": "KORDA Pipeline",
+                    "anchors": [{"quote": "Water boils at 100 degrees Celsius.", "page_num": None}],
+                }
+            ]
+        )
+        mock_response.usage_metadata = None
+        result = _parse_anchor_extraction_response(mock_response, "m", "slug", "gs://x")
+        self.assertEqual(len(result["anchors"]), 1)
+        self.assertIn("Water boils", result["anchors"][0]["quote"])
+
+    def test_multi_element_array_is_not_unwrapped(self):
+        from extractor.llm.llm_stages_anchors import _parse_anchor_extraction_response
+
+        mock_response = MagicMock()
+        mock_response.text = json.dumps([{"title": "a"}, {"title": "b"}])
+        mock_response.usage_metadata = None
+        result = _parse_anchor_extraction_response(mock_response, "m", "slug", "gs://x")
+        self.assertEqual(result["anchors"], [])
+
+
+class SourceVersionAllocationTests(TestCase):
+    """Regression pins for the empty-aggregation infinity defect: production
+    yielded +/-inf from math::max over a versionless table, exploding int()
+    and making first-ever digitalization impossible for any owner/slug."""
+
+    def test_infinite_max_ver_collapses_to_initial_version(self):
+        from extractor.surreal import surreal_provenance_sources
+
+        with (
+            patch.object(surreal_provenance_sources, "is_offline", return_value=False),
+            patch("extractor.surreal_db.run", return_value=[[{"max_ver": float("inf")}]]),
+            patch("extractor.surreal_db.first_result", side_effect=lambda rows: rows[0] if rows else []),
+        ):
+            result = surreal_provenance_sources.get_next_source_version("owner", "slug")
+        self.assertEqual(result, 1)
+
+    def test_negative_infinite_max_ver_collapses_to_initial_version(self):
+        from extractor.surreal import surreal_provenance_sources
+
+        with (
+            patch.object(surreal_provenance_sources, "is_offline", return_value=False),
+            patch("extractor.surreal_db.run", return_value=[[{"max_ver": float("-inf")}]]),
+            patch("extractor.surreal_db.first_result", side_effect=lambda rows: rows[0] if rows else []),
+        ):
+            result = surreal_provenance_sources.get_next_source_version("owner", "slug")
+        self.assertEqual(result, 1)
+
+    def test_finite_max_ver_increments(self):
+        from extractor.surreal import surreal_provenance_sources
+
+        with (
+            patch.object(surreal_provenance_sources, "is_offline", return_value=False),
+            patch("extractor.surreal_db.run", return_value=[[{"max_ver": 4}]]),
+            patch("extractor.surreal_db.first_result", side_effect=lambda rows: rows[0] if rows else []),
+        ):
+            result = surreal_provenance_sources.get_next_source_version("owner", "slug")
+        self.assertEqual(result, 5)
