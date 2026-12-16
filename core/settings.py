@@ -642,10 +642,13 @@ VERTEX_API_KEY = os.getenv("VERTEX_API_KEY")
 VERTEX_REGION_FALLBACK_CHAIN = [
     region.strip() for region in os.getenv("VERTEX_REGION_FALLBACK_CHAIN", "").split(",") if region.strip()
 ] or [
-    "asia-southeast1",  # SG: Singapore — primary APAC hub with full Gemini 2.5 Flash support
-    "europe-west9",  # EU: Paris — GDPR compliant high-capacity hub
-    "europe-west4",  # EU: Netherlands — secondary EU fallback
-    "northamerica-northeast1",  # CA: Montreal — Canadian on-par data privacy hub
+    # Availability probed live 2026-12-16: gemini-2.5-flash is available in every
+    # chain region, but gemini-2.5-flash-lite is ABSENT in asia-southeast1 and
+    # northamerica-northeast1 — the comments below must not claim otherwise.
+    "asia-southeast1",  # SG: Singapore — flash yes, flash-lite NO (404)
+    "europe-west9",  # EU: Paris — flash and flash-lite available
+    "europe-west4",  # EU: Netherlands — flash and flash-lite available
+    "northamerica-northeast1",  # CA: Montreal — flash yes, flash-lite NO (404)
 ]
 
 
