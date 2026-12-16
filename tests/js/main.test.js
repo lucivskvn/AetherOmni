@@ -43,6 +43,8 @@ import {
   _checkNeedsPolling,
   initializeSupabaseRealtime,
   trapFocus,
+  initializeDeleteDocumentConfirm,
+  isDocCheckboxVisible,
 } from '../../static/js/main.js';
 
 describe('Dashboard refresh recovery', () => {
@@ -558,7 +560,7 @@ describe('applyLibraryFilter', () => {
     const cb1 = rows[0].querySelector('.doc-selector');
     const cb2 = rows[1].querySelector('.doc-selector');
     expect(cb1.checked).toBe(true);
-    expect(cb2.checked).toBe(false); // Desync guard unchecks hidden row
+    expect(cb2.checked).toBe(true); // Selection preserved — hidden rows are excluded from counting, never unchecked
 
     const countLabel = document.getElementById('selected-count');
     expect(countLabel.textContent).toBe('1');
@@ -1547,21 +1549,109 @@ describe('Live Realtime & Status DOM Updaters', () => {
 // ---------------------------------------------------------------------------
 // initializeAlerts & initializeSupabaseRealtime
 // ---------------------------------------------------------------------------
-describe('initializeAlerts & initializeSupabaseRealtime', () => {
-  it('dismisses alert card on close button click', () => {
+describe('UI a11y/ergonomics regression pins', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('delete-document-form requires confirmation and blocks when declined', () => {
     document.body.innerHTML = `
-      <div class="alert-card" id="alert-1" role="alert">
-        <button class="alert-close-btn" data-dismiss="alert-1"></button>
+      <form id="delete-document-form" action="/x" method="post">
+        <button type="submit" aria-label="Delete Document My Paper">Delete</button>
+      </form>
+    `;
+    initializeDeleteDocumentConfirm();
+    vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const form = document.getElementById('delete-document-form');
+    const blocked = !form.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+    expect(blocked).toBe(true);
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('My Paper'));
+  });
+
+  it('delete-document-form submits when confirmed', () => {
+    document.body.innerHTML = `
+      <form id="delete-document-form" action="/x" method="post">
+        <button type="submit" aria-label="Delete Document My Paper">Delete</button>
+      </form>
+    `;
+    initializeDeleteDocumentConfirm();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const form = document.getElementById('delete-document-form');
+    const allowed = form.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+    expect(allowed).toBe(true);
+  });
+
+  it('error alert cards never auto-dismiss', () => {
+    document.body.innerHTML = `
+      <div class="alert-card alert-error" id="alert-err" role="alert">
+        <span>failure detail</span>
       </div>
     `;
-
     initializeAlerts();
+    vi.advanceTimersByTime(30000);
+    const card = document.getElementById('alert-err');
+    expect(card.classList.contains('fade-out')).toBe(false);
+  });
 
-    const btn = document.querySelector('.alert-close-btn');
-    btn.click();
+  it('success alert auto-dismiss pauses while focused', () => {
+    document.body.innerHTML = `
+      <div class="alert-card alert-success" id="alert-ok" role="alert" tabindex="-1">
+        <span>saved</span>
+        <button class="alert-close-btn" data-dismiss="alert-ok"></button>
+      </div>
+    `;
+    initializeAlerts();
+    const card = document.getElementById('alert-ok');
+    card.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    vi.advanceTimersByTime(30000);
+    expect(card.classList.contains('fade-out')).toBe(false);
+  });
 
-    const card = document.getElementById('alert-1');
-    expect(card.classList.contains('fade-out')).toBe(true);
+  it('filter does not uncheck hidden rows; collection scopes to visible', () => {
+    document.body.innerHTML = `
+      <div class="files-panel"><table><tbody>
+        <tr data-doc-id="1"><td><input type="checkbox" class="doc-selector" value="a" checked></td><td>alpha</td><td>x</td></tr>
+        <tr data-doc-id="2"><td><input type="checkbox" class="doc-selector" value="b" checked></td><td>beta</td><td>y</td></tr>
+      </tbody></table></div>
+    `;
+    applyLibraryFilter('alpha');
+    const betaBox = document.querySelectorAll('.doc-selector')[1];
+    expect(betaBox.checked).toBe(true); // preserved, not silently discarded
+    const betaRow = betaBox.closest('tr');
+    expect(betaRow.style.display).toBe('none');
+    expect(isDocCheckboxVisible(betaBox)).toBe(false);
+    expect(isDocCheckboxVisible(document.querySelectorAll('.doc-selector')[0])).toBe(true);
+  });
+});
+
+describe('initializeAlerts & initializeSupabaseRealtime', () => {
+  it('dismisses alert card on close button click', () => {
+    vi.useFakeTimers();
+    try {
+      document.body.innerHTML = `
+        <div class="alert-card" id="alert-1" role="alert">
+          <button class="alert-close-btn" data-dismiss="alert-1"></button>
+        </div>
+      `;
+
+      initializeAlerts();
+
+      const btn = document.querySelector('.alert-close-btn');
+      btn.click();
+
+      const card = document.getElementById('alert-1');
+      expect(card.classList.contains('fade-out')).toBe(true);
+      // Flush the fade-out fallback cleanup inside the fake-timer domain so no
+      // real timer can outlive the jsdom environment and fire post-teardown.
+      vi.runAllTimers();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('gracefully handles initializeSupabaseRealtime with missing credentials', () => {
