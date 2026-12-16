@@ -91,7 +91,8 @@ function filterUploadFiles(files) {
 
 async function executeRagFetch(url) {
     // Bound the JSON fallback path: a stalled connection must not hang the
-    // search UI indefinitely (AUD-274). SSE streaming is exempt by design.
+    // search UI indefinitely (AUD-274). The SSE path carries its own
+    // idle-reset timeout in executeRagStream.
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 30000);
     let response;
@@ -150,9 +151,28 @@ async function executeRagStream(url, onEvent) {
         onEvent(event);
     };
 
+    // Idle-stall bound: a server or proxy that stops emitting bytes while
+    // holding the connection open would otherwise leave reader.read() pending
+    // forever and hang the search UI. Unlike the fixed JSON timeout this is an
+    // IDLE window — every received chunk resets it — so slow-but-alive streams
+    // are never cut off. 60s far exceeds normal token inter-arrival times.
+    const SSE_IDLE_TIMEOUT_MS = 60000;
+    const readWithIdleTimeout = () => {
+        let idleTimer;
+        return Promise.race([
+            reader.read(),
+            new Promise((_, reject) => {
+                idleTimer = setTimeout(
+                    () => reject(new Error('The response stream stalled. Please try again.')),
+                    SSE_IDLE_TIMEOUT_MS
+                );
+            }),
+        ]).finally(() => clearTimeout(idleTimer));
+    };
+
     try {
         while (true) {
-            const { done, value } = await reader.read();
+            const { done, value } = await readWithIdleTimeout();
             buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
             buffer = buffer.replaceAll('\r\n', '\n');
             const events = buffer.split('\n\n');

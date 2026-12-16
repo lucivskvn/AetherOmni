@@ -1000,6 +1000,32 @@ describe('initializeRAGSearch Flow', () => {
     expect(document.getElementById('rag-sources-list').textContent).toContain('Streaming Source');
   });
 
+  it('aborts an idle SSE stream instead of hanging the search UI forever', async () => {
+    vi.useFakeTimers();
+    try {
+      initializeRAGSearch();
+      document.getElementById('rag-query').value = 'stalled stream';
+      const encoder = new TextEncoder();
+      const stream = new globalThis.ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode('data: {"token":"partial"}\n\n'));
+          // The stall shape: bytes stop arriving but the connection never
+          // closes — a hung server or idle proxy. Without the idle timeout
+          // reader.read() pends forever and the loader never clears.
+        },
+      });
+      globalThis.fetch.mockResolvedValueOnce({ ok: true, body: stream });
+
+      document.getElementById('rag-search-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await vi.advanceTimersByTimeAsync(61000);
+
+      expect(document.querySelector('.alert-container')?.textContent).toContain('stalled');
+      expect(document.getElementById('rag-loader').style.display).not.toBe('block');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('surfaces server-sent SSE error events instead of swallowing them', async () => {
     initializeRAGSearch();
     document.getElementById('rag-query').value = 'Stream the failure';

@@ -396,6 +396,61 @@ describe('initDeepLinkScroll & Anchor Deep Linking', () => {
     globalThis.location.hash = '';
     expect(() => initDeepLinkScroll(container)).not.toThrow();
   });
+
+  it('fires only once per hash — keystroke re-renders must not yank scroll back', () => {
+    const container = document.createElement('div');
+    const target = document.createElement('div');
+    target.id = 'once-target';
+    container.appendChild(target);
+
+    let scrollCount = 0;
+    target.scrollIntoView = () => {
+      scrollCount += 1;
+    };
+    // jsdom lacks layout; getBoundingClientRect exists but returns zeros — fine.
+
+    globalThis.location.hash = '#once-target';
+    initDeepLinkScroll(container);
+    initDeepLinkScroll(container);
+    initDeepLinkScroll(container);
+
+    // The latch is set synchronously when the target exists; only one scroll
+    // may be scheduled regardless of how many preview re-renders occur.
+    return new Promise(resolve => {
+      setTimeout(() => {
+        expect(scrollCount).toBe(1);
+        globalThis.location.hash = '';
+        resolve();
+      }, 200);
+    });
+  });
+
+  it('re-arms after the hash is cleared', () => {
+    const container = document.createElement('div');
+    const target = document.createElement('div');
+    target.id = 'rearm-target';
+    container.appendChild(target);
+
+    let scrollCount = 0;
+    target.scrollIntoView = () => {
+      scrollCount += 1;
+    };
+
+    globalThis.location.hash = '#rearm-target';
+    initDeepLinkScroll(container);
+    globalThis.location.hash = '';
+    initDeepLinkScroll(container);
+    globalThis.location.hash = '#rearm-target';
+    initDeepLinkScroll(container);
+
+    return new Promise(resolve => {
+      setTimeout(() => {
+        expect(scrollCount).toBe(2);
+        globalThis.location.hash = '';
+        resolve();
+      }, 250);
+    });
+  });
 });
 
 describe('setupScrollSync', () => {
