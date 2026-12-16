@@ -345,6 +345,19 @@ def _digitalize_gcs_object(payload: dict[str, Any], bucket_name: str, object_nam
             )
         )
 
+    if anchors and anchors_created == 0:
+        # Extraction produced anchors but the transactional write accepted
+        # none — the batch was rejected (stale version counter, superseded
+        # source state, or lock contention). Without this signal a rejection
+        # is indistinguishable from an object that legitimately extracted zero
+        # anchors, and provenance silently never materializes.
+        logger.warning(
+            "[EventarcGCSRaw] Anchor batch rejected for %s v%d: %d extracted anchors persisted none for owner=%s",
+            meta["gcs_uri"],
+            persisted_version,
+            len(anchors),
+            meta["owner_id"],
+        )
     logger.info(
         "[EventarcGCSRaw] Digitalized %s v%d (%d anchors) for owner=%s",
         meta["gcs_uri"],
