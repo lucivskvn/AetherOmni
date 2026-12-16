@@ -59,3 +59,25 @@ class DistributedRateLimitAndSpendTestCase(SimpleTestCase):
         sql_sent = mock_run.call_args[0][0]
         self.assertIn("math::sum(cost_usd)", sql_sent)
         self.assertNotIn("SELECT *", sql_sent)
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_get_user_total_spend_serializes_since_with_z_suffix(self):
+        # SurrealDB datetime casts require RFC 3339; the param must carry the
+        # Z suffix format_datetime emits, not a bare isoformat offset shape.
+        since = datetime(2026, 11, 1, tzinfo=UTC)
+        with patch("extractor.surreal_db.run", return_value=[{"total": 0}]) as mock_run:
+            surreal_documents.get_user_total_spend(user_id="u", since=since)
+        sent = mock_run.call_args[0][1]["since"]
+        self.assertTrue(sent.endswith("Z"), sent)
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_get_user_total_spend_naive_since_does_not_emit_offsetless_string(self):
+        # A naive datetime previously serialized via isoformat() without any
+        # offset, which SurrealDB's type::datetime rejects with an ERR envelope
+        # — taking down the live-spend budget leg. The shared format_datetime
+        # contract treats naive as UTC and always emits the Z suffix.
+        naive_since = datetime(2026, 11, 1, 0, 0, 0)
+        with patch("extractor.surreal_db.run", return_value=[{"total": 0}]) as mock_run:
+            surreal_documents.get_user_total_spend(user_id="u", since=naive_since)
+        sent = mock_run.call_args[0][1]["since"]
+        self.assertTrue(sent.endswith("Z"), sent)

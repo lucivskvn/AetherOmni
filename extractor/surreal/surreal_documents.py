@@ -1196,6 +1196,8 @@ def get_user_total_spend(*, user_id: str | None = None, since: datetime | None =
         agg = qs.aggregate(total=Sum("cost_usd"))["total"]
         return Decimal(str(agg or 0))
 
+    from extractor.utils import format_datetime
+
     clauses: list[str] = []
     params: dict[str, Any] = {}
     if user_id is not None:
@@ -1203,7 +1205,7 @@ def get_user_total_spend(*, user_id: str | None = None, since: datetime | None =
         params["user_id"] = str(user_id)
     if since is not None:
         clauses.append("updated_at >= type::datetime($since)")
-        params["since"] = since.isoformat()
+        params["since"] = format_datetime(since)
 
     where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
     sql = f"SELECT math::sum(cost_usd) AS total FROM documents{where_sql} GROUP ALL;"  # nosec B608 # noqa: S608
