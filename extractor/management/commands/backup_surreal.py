@@ -23,6 +23,7 @@ import gzip
 import hashlib
 import logging
 import os
+import uuid
 from datetime import UTC, datetime
 
 import httpx
@@ -56,7 +57,11 @@ class Command(BaseCommand):
         blob_name = f"backups/{surreal_ns}/{surreal_db}/{stamp}.surql.gz"
         # staging/ is the only prefix where the runtime identity holds
         # get/delete/update (IAM-conditioned); backups/ stays write-only.
-        staging_name = f"staging/{surreal_ns}/{surreal_db}/{stamp}.surql.gz"
+        # The stamp is second-resolution, so two overlapping runs (scheduler
+        # retry + manual invocation) would otherwise stream into the same
+        # staging object and interleave their gzip bytes; the uuid suffix
+        # keeps every run's staging object private to that run.
+        staging_name = f"staging/{surreal_ns}/{surreal_db}/{stamp}-{uuid.uuid4().hex[:8]}.surql.gz"
 
         client = storage.Client()
         bucket = client.bucket(backup_bucket)
@@ -69,7 +74,10 @@ class Command(BaseCommand):
                 http_url, surreal_user, surreal_pass, surreal_ns, surreal_db, staging_blob
             )
         except CommandError:
-            staging_blob.delete()
+            try:
+                staging_blob.delete()
+            except Exception:
+                logger.warning("[Backup] Failed to delete staging object %s", staging_blob.name)
             raise
         except Exception as exc:
             try:
@@ -91,8 +99,24 @@ class Command(BaseCommand):
         staging_blob.patch()
 
         try:
-            bucket.copy_blob(staging_blob, bucket, blob_name)
-        finally:
+            # if_generation_match=0 is a destination precondition: the copy
+            # fails rather than overwriting an existing final backup, so two
+            # same-second runs cannot race the promotion either — the loser
+            # fails loudly instead of silently clobbering or entangling the
+            # immutable artifact.
+            bucket.copy_blob(staging_blob, bucket, blob_name, if_generation_match=0)
+        except Exception:
+            # Preserve the staging object on copy failure: it is the only
+            # complete copy of a successfully finished export, and deleting
+            # it would destroy the forensic/retry artifact. Operator cleanup
+            # is possible because the staging/ IAM condition covers delete.
+            logger.exception(
+                "[Backup] Promotion to %s failed; preserving staging object %s for operator recovery",
+                blob_name,
+                staging_blob.name,
+            )
+            raise
+        else:
             try:
                 staging_blob.delete()
             except Exception:
