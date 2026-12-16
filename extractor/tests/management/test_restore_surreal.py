@@ -160,6 +160,38 @@ class RestoreSurrealCommandTestCase(TestCase):
         self.assertIn(b"correct_answer ON exam_item", body)
         self.assertIn(b"INSERT INTO documents", body)
 
+    def _mock_import_client(self, info_tables=None, import_status=200, wipe_status=200, wipe_statements=None):
+        """Build a mock httpx client modeling the preflight/wipe/import exchange."""
+        mock_client = MagicMock()
+
+        def _post(url, **kwargs):
+            resp = MagicMock()
+            if url == "/sql" and kwargs.get("content") == b"INFO FOR DB;":
+                resp.status_code = 200
+                resp.json.return_value = [{"result": {"tables": info_tables or {}}}]
+            elif url == "/sql" and kwargs.get("content", b"").startswith(b"REMOVE DATABASE"):
+                resp.status_code = wipe_status
+                resp.text = "wipe failure detail"
+                resp.json.return_value = (
+                    wipe_statements
+                    if wipe_statements is not None
+                    else [
+                        {"status": "OK", "result": None},
+                        {"status": "OK", "result": None},
+                    ]
+                )
+            else:
+                resp.status_code = 200 if url == "/sql" else import_status
+                resp.text = "import failure detail"
+                resp.json.return_value = [{"result": {}}]
+            return resp
+
+        mock_client.post.side_effect = _post
+        ctx = MagicMock()
+        ctx.__enter__ = MagicMock(return_value=mock_client)
+        ctx.__exit__ = MagicMock(return_value=False)
+        return ctx, mock_client
+
     def test_loopback_http_url_accepted_for_drills(self):
         blob = _make_blob(PAYLOAD, _sha256(PAYLOAD))
         mock_response = MagicMock()
@@ -173,6 +205,125 @@ class RestoreSurrealCommandTestCase(TestCase):
             mock_httpx.Client.return_value = mock_client_ctx
             self._run(blob, "--confirm-restore", env=self._env(SURREAL_URL="http://127.0.0.1:8100"))
         self.assertTrue(mock_client.post.called)
+
+    def test_wipe_requires_typed_db_name(self):
+        blob = _make_blob(PAYLOAD, _sha256(PAYLOAD))
+        with self.assertRaises(CommandError) as ctx:
+            self._run(blob, "--confirm-restore", "--wipe", "--wipe-confirm", "wrong-name")
+        self.assertIn("--wipe-confirm", str(ctx.exception))
+
+    def test_wipe_aborts_when_engine_reports_statement_errors(self):
+        # /sql returns HTTP 200 even when individual statements fail — the
+        # per-statement envelope carries status ERR. Proceeding to /import after
+        # a failed REMOVE would recreate the exact non-empty-target collision
+        # the wipe exists to prevent.
+        blob = _make_blob(PAYLOAD, _sha256(PAYLOAD))
+        ctx, mock_client = self._mock_import_client(
+            info_tables={},
+            wipe_statements=[{"status": "ERR", "result": "permission denied"}],
+        )
+        with patch("extractor.management.commands.restore_surreal.httpx") as mock_httpx:
+            mock_httpx.Client.return_value = ctx
+            with self.assertRaises(CommandError) as err_ctx:
+                self._run(blob, "--confirm-restore", "--wipe", "--wipe-confirm", "extractor")
+        self.assertIn("Wipe", str(err_ctx.exception))
+        import_calls = [c for c in mock_client.post.call_args_list if c.args[0] == "/import"]
+        self.assertEqual(import_calls, [])
+
+    def test_preflight_probe_transport_failure_is_inconclusive(self):
+        # A ReadTimeout on the INFO FOR DB probe must not abort as a phantom
+        # mid-import failure — no import has started, so the correct behavior
+        # is to fall through and let the import itself be the authority.
+        import httpx as real_httpx
+
+        blob = _make_blob(PAYLOAD, _sha256(PAYLOAD))
+        ctx, mock_client = self._mock_import_client(info_tables={})
+
+        original_post = mock_client.post.side_effect
+
+        def post_with_probe_timeout(url, **kwargs):
+            if url == "/sql" and kwargs.get("content") == b"INFO FOR DB;":
+                raise real_httpx.ReadTimeout("probe timeout")
+            return original_post(url, **kwargs)
+
+        mock_client.post.side_effect = post_with_probe_timeout
+        with patch("extractor.management.commands.restore_surreal.httpx") as mock_httpx:
+            mock_httpx.Client.return_value = ctx
+            mock_httpx.HTTPError = real_httpx.HTTPError
+            self._run(blob, "--confirm-restore")
+        import_calls = [c for c in mock_client.post.call_args_list if c.args[0] == "/import"]
+        self.assertEqual(len(import_calls), 1)
+
+    def test_wipe_rejected_with_dry_run(self):
+        blob = _make_blob(PAYLOAD, _sha256(PAYLOAD))
+        with self.assertRaises(CommandError) as ctx:
+            self._run(blob, "--dry-run", "--wipe", "--wipe-confirm", "extractor")
+        self.assertIn("dry-run", str(ctx.exception))
+
+    def test_wipe_remove_precedes_import(self):
+        blob = _make_blob(PAYLOAD, _sha256(PAYLOAD))
+        ctx, mock_client = self._mock_import_client(info_tables={"documents": "x"})
+        with patch("extractor.management.commands.restore_surreal.httpx") as mock_httpx:
+            mock_httpx.Client.return_value = ctx
+            self._run(blob, "--confirm-restore", "--wipe", "--wipe-confirm", "extractor")
+        urls_and_bodies = [(c.args[0], c.kwargs.get("content", b"")) for c in mock_client.post.call_args_list]
+        wipe_idx = next(i for i, (u, b) in enumerate(urls_and_bodies) if b.startswith(b"REMOVE DATABASE"))
+        import_idx = next(i for i, (u, b) in enumerate(urls_and_bodies) if u == "/import")
+        self.assertLess(wipe_idx, import_idx)
+
+    def test_non_empty_target_without_wipe_fails_before_import(self):
+        blob = _make_blob(PAYLOAD, _sha256(PAYLOAD))
+        ctx, mock_client = self._mock_import_client(info_tables={"documents": "def", "chunks": "def"})
+        with patch("extractor.management.commands.restore_surreal.httpx") as mock_httpx:
+            mock_httpx.Client.return_value = ctx
+            with self.assertRaises(CommandError) as exc_ctx:
+                self._run(blob, "--confirm-restore")
+        self.assertIn("already defines 2 table(s)", str(exc_ctx.exception))
+        import_calls = [c for c in mock_client.post.call_args_list if c.args[0] == "/import"]
+        self.assertEqual(import_calls, [])
+
+    def test_empty_target_proceeds_to_import(self):
+        blob = _make_blob(PAYLOAD, _sha256(PAYLOAD))
+        ctx, mock_client = self._mock_import_client(info_tables={})
+        with patch("extractor.management.commands.restore_surreal.httpx") as mock_httpx:
+            mock_httpx.Client.return_value = ctx
+            self._run(blob, "--confirm-restore")
+        import_calls = [c for c in mock_client.post.call_args_list if c.args[0] == "/import"]
+        self.assertEqual(len(import_calls), 1)
+
+    def test_transport_error_reports_partial_state_guidance(self):
+        import httpx as real_httpx
+
+        blob = _make_blob(PAYLOAD, _sha256(PAYLOAD))
+        ctx, mock_client = self._mock_import_client()
+
+        def _explode(url, **kwargs):
+            if url == "/import":
+                raise real_httpx.ReadTimeout("import read timed out")
+            return mock_client.post.side_effect and mock_client.post.side_effect(url, **kwargs)
+
+        # Wrap the side effect so only the import raises
+        base = mock_client.post.side_effect
+        mock_client.post.side_effect = lambda url, **kw: (
+            (_ for _ in ()).throw(real_httpx.ReadTimeout("x")) if url == "/import" else base(url, **kw)
+        )
+        with patch("extractor.management.commands.restore_surreal.httpx") as mock_httpx:
+            mock_httpx.Client.return_value = ctx
+            mock_httpx.HTTPError = real_httpx.HTTPError
+            with self.assertRaises(CommandError) as exc_ctx:
+                self._run(blob, "--confirm-restore")
+        self.assertIn("partial state", str(exc_ctx.exception))
+        self.assertIn("--wipe", str(exc_ctx.exception))
+
+    def test_import_failure_status_carries_retry_guidance(self):
+        blob = _make_blob(PAYLOAD, _sha256(PAYLOAD))
+        ctx, _mock_client = self._mock_import_client(import_status=422)
+        with patch("extractor.management.commands.restore_surreal.httpx") as mock_httpx:
+            mock_httpx.Client.return_value = ctx
+            with self.assertRaises(CommandError) as exc_ctx:
+                self._run(blob, "--confirm-restore")
+        self.assertIn("--wipe", str(exc_ctx.exception))
+        self.assertIn("422", str(exc_ctx.exception))
 
     def test_insecure_url_rejected(self):
         blob = _make_blob(PAYLOAD, _sha256(PAYLOAD))

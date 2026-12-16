@@ -631,7 +631,22 @@ python manage.py restore_surreal \
 # 2. Restore only after the dry run verifies cleanly:
 python manage.py restore_surreal \
   --backup "backups/korda/extractor/<STAMP>.surql.gz" --confirm-restore
+
+# 3. Retry after a failed/partial restore, or restore over a non-empty
+#    database: exports INSERT rows by explicit record id, so already-imported
+#    rows collide and abort the import mid-stream (statements before the
+#    failure are committed — there is no import transaction). The target must
+#    be replaced, which requires the type-the-name interlock:
+python manage.py restore_surreal \
+  --backup "backups/korda/extractor/<STAMP>.surql.gz" --confirm-restore \
+  --wipe --wipe-confirm extractor
 ```
+
+Without `--wipe` the command preflights the target and fails fast when it
+already holds tables, rather than burning both download passes toward an
+inevitable mid-import collision. `--timeout <seconds>` raises the 300-second
+default import budget for large backups; a transport abort leaves the same
+partial state and the same `--wipe` retry requirement.
 
 The command refuses objects without integrity metadata, refuses empty
 snapshots, and requires the explicit confirmation flag because importing
