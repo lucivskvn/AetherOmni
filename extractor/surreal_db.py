@@ -861,6 +861,7 @@ from extractor.surreal.surreal_exam import (  # noqa: F401
     ExamAttempt,
     GeneratedExamItemRaw,
     attempt_session_exists,
+    get_exam_items_by_ids,
     get_exam_items_with_anchor_map,
     list_exam_items,
     record_attempt,

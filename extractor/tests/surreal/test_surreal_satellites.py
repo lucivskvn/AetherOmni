@@ -460,3 +460,47 @@ class DocumentUuidListingTests(SimpleTestCase):
             result = surreal_documents.list_completed_document_uuids()
         self.assertEqual(result, ["done-1"])
         self.assertIn("status = 'COMPLETED'", mock_run.call_args[0][0])
+
+
+class RecordAttemptConflictTests(SimpleTestCase):
+    """A concurrent duplicate submission losing the create race is idempotent
+    dedupe, not a 503 — attempt_id is deterministic per (owner, session,
+    item) and the unique index covers the same key."""
+
+    def _run_record_attempt(self, error_text):
+        from unittest.mock import patch
+
+        from extractor import surreal_db
+        from extractor.surreal import surreal_exam
+
+        def fake_run(sql, params):
+            return [{"status": "ERR", "detail": error_text}]
+
+        with (
+            patch.object(surreal_exam, "is_offline", return_value=False),
+            patch.object(surreal_db, "run", side_effect=fake_run),
+        ):
+            return surreal_exam.record_attempt(
+                surreal_exam.ExamAttempt(
+                    attempt_id="owner:sess:item",
+                    session_id="sess",
+                    item_id="item",
+                    owner_id="owner",
+                    is_correct=True,
+                    rating=3,
+                )
+            )
+
+    def test_unique_index_conflict_is_dedupe_not_error(self):
+        result = self._run_record_attempt(
+            "Database index idx_attempt_session_item already contains ['sess', 'item', 'owner']"
+        )
+        self.assertFalse(result)
+
+    def test_record_exists_conflict_is_dedupe_not_error(self):
+        result = self._run_record_attempt("Database record attempt:owner:sess:item already exists")
+        self.assertFalse(result)
+
+    def test_unrelated_errors_still_raise(self):
+        with self.assertRaises(RuntimeError):
+            self._run_record_attempt("connection reset by peer")

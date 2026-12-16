@@ -217,7 +217,14 @@ class QuizSubmitAPIView(LoginRequiredMixin, View):
         ):
             return JsonResponse({"error": view_common.ERR_RATE_LIMIT}, status=429)
 
-        session_id = str(body.get("session_id") or "").strip()[:64] or uuid.uuid4().hex[:16]
+        # A missing session_id must be rejected, not replaced with a random
+        # one: attempt dedup keys on (session_id, item_id, owner), so a
+        # per-request random fallback makes every session-less submission a
+        # brand-new attempt — network retries double-count FSRS reps, and a
+        # scripted caller can inflate scheduling stability unboundedly.
+        session_id = str(body.get("session_id") or "").strip()[:64]
+        if not session_id:
+            return JsonResponse({"error": "session_id is required."}, status=400)
         answers = body["answers"]
         raw_item_ids = body.get("item_ids")
         target_ids = (

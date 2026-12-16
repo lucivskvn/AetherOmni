@@ -334,7 +334,19 @@ def record_attempt(attempt: ExamAttempt) -> bool:
             "response_ms": safe_ms,
         },
     )
-    surreal_db.check_surreal_error(res)
+    try:
+        surreal_db.check_surreal_error(res)
+    except RuntimeError as exc:
+        detail = str(exc).lower()
+        if "idx_attempt_session_item" in detail or ("record" in detail and "already exists" in detail):
+            # A concurrent duplicate submission lost the create race. Because
+            # attempt_id is deterministic per (owner, session, item) and the
+            # unique index covers the same key, the conflicting row is this
+            # exact logical attempt — the correct outcome is idempotent
+            # dedupe (not created here), not a 503 for a benign double-click
+            # or bfcache resubmission race.
+            return False
+        raise
     return bool(surreal_db.last_non_null_result(res))
 
 

@@ -35,6 +35,9 @@ from django.views import View
 
 import extractor.views.view_common as view_common
 from extractor.documents.export_generators import (
+    EXPORT_MAX_LIMIT_MSG,
+    EXPORT_TOO_LARGE_MSG,
+    NO_COMPLETED_DOCS_MSG,
     generate_curated_csv_bundle,
     generate_curated_sqlite_bundle,
     generate_curated_zip_bundle,
@@ -51,6 +54,8 @@ logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 EXPORT_RATE_LIMIT_MSG = "Export rate limit exceeded. Please wait 60 seconds before trying again."
 EXPORT_FAILURE_MSG = "Export generation failed. Please try again later."
 EXPORT_BUSY_MSG = "Another export is already in progress for your account. Please wait for it to finish."
+
+_CURATED_EXPORT_ERROR_MESSAGES = frozenset({NO_COMPLETED_DOCS_MSG, EXPORT_MAX_LIMIT_MSG, EXPORT_TOO_LARGE_MSG})
 
 
 # Export lock states: ACQUIRED means this request owns the kv_cache row and
@@ -241,7 +246,15 @@ def _run_document_export_post(request: HttpRequest, spec: _ExportSpec) -> HttpRe
         response["Cache-Control"] = HEADER_CACHE_PRIVATE_NO_TRANSFORM
         return response
     except ValueError as exc:
-        messages.error(request, str(exc))
+        # Only curated, user-facing constants may be rendered. A ValueError
+        # raised deeper in the generation path carries internal detail
+        # (schema fields, sizes, row identifiers) that must not reach the
+        # page — same treatment as an unexpected failure.
+        if str(exc) in _CURATED_EXPORT_ERROR_MESSAGES:
+            messages.error(request, str(exc))
+        else:
+            logger.warning("[Export] %s failed with internal ValueError: %s", spec.log_tag, exc)
+            messages.error(request, EXPORT_FAILURE_MSG)
         return redirect("dashboard")
     except Exception:
         logger.exception("[Export] %s generation failed", spec.log_tag)
