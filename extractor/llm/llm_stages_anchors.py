@@ -84,6 +84,12 @@ def _parse_anchor_extraction_response(
     except json.JSONDecodeError as exc:
         logger.warning("[VertexURI] Invalid JSON from %s for %s: %s", model_name, doc_slug or gcs_uri, exc)
         parsed = {}
+    # Envelope drift: the model systematically wraps the extraction object in a
+    # single-element array for some content classes (plain-text especially) —
+    # the content inside is intact, so unwrap it instead of discarding every
+    # anchor as a shape violation.
+    if isinstance(parsed, list) and len(parsed) == 1 and isinstance(parsed[0], dict):
+        parsed = parsed[0]
     if not isinstance(parsed, dict):
         logger.warning(
             "[VertexURI] Anchor extraction for %s returned non-object JSON; treating as empty.",

@@ -28,6 +28,7 @@ preserve mock.patch semantics.
 from __future__ import annotations
 
 import hashlib
+import math
 from dataclasses import dataclass
 from typing import cast
 
@@ -104,8 +105,16 @@ def get_next_source_version(owner_id: str, doc_slug: str) -> int:
         "WHERE owner_id = $owner_id AND doc_slug = $doc_slug GROUP ALL;"
     )
     rows = surreal_db.first_result(surreal_db.run(sql, {"owner_id": str(owner_id), "doc_slug": doc_slug}))
-    if rows and isinstance(rows[0], dict) and rows[0].get("max_ver") is not None:
-        return int(rows[0]["max_ver"]) + 1
+    if rows and isinstance(rows[0], dict):
+        max_ver = rows[0].get("max_ver")
+        # Empty-table aggregation is engine-version-dependent: some SurrealDB
+        # builds yield NONE, others +/-inf (observed in production as
+        # "cannot convert float infinity to integer" on the first-ever source
+        # for an owner/slug — no document could digitalize). A non-finite
+        # aggregate carries no ordering information, so it must collapse to
+        # the initial version exactly like NONE does.
+        if isinstance(max_ver, (int, float)) and math.isfinite(max_ver):
+            return int(max_ver) + 1
     return 1
 
 
