@@ -105,6 +105,27 @@ class ParseDatetimeTestCase(TestCase):
         self.assertEqual(parsed.hour, 10)
         self.assertEqual(parsed.tzinfo, timezone.UTC)
 
+    def test_parse_datetime_naive_object_is_normalized_to_utc(self):
+        from datetime import datetime
+
+        from extractor.utils import parse_datetime
+
+        # Naive datetime objects must not pass through unnormalized — every
+        # string path forces UTC, and mixed naive/aware comparisons downstream
+        # (dashboard sort keys, projection epoch sentinels) raise TypeError.
+        naive = datetime(2026, 11, 1, 12, 0, 0)
+        result = parse_datetime(naive)
+        self.assertIsNotNone(result.tzinfo)
+        self.assertEqual(result.replace(tzinfo=None), naive)
+
+    def test_parse_datetime_aware_object_passes_through(self):
+        from datetime import UTC, datetime
+
+        from extractor.utils import parse_datetime
+
+        aware = datetime(2026, 11, 1, 12, 0, 0, tzinfo=UTC)
+        self.assertIs(parse_datetime(aware), aware)
+
     def test_parse_datetime_fallback_on_invalid(self):
         from extractor.utils import parse_datetime
 

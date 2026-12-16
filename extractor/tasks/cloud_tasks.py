@@ -210,6 +210,14 @@ def _enqueue_cloud(task_name: str, payload: TaskPayload, countdown: int) -> None
             try:
                 return super().default(obj)
             except TypeError:
+                # Non-JSON-native values serialize as their repr — a silent
+                # re-typing that handlers receive as a plain string. Log the
+                # type so an unexpected payload shape is visible at dispatch
+                # rather than surfacing as a worker-side mis-parse.
+                logger.warning(
+                    "Cloud Tasks payload value of type %s serialized via str() fallback",
+                    type(obj).__name__,
+                )
                 return str(obj)
 
     task_resource_name = f"{queue_path}/tasks/{uuid.uuid4().hex}"

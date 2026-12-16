@@ -66,7 +66,10 @@ def parse_datetime(val: Any) -> datetime | None:
     if not val:
         return None
     if isinstance(val, datetime):
-        return val
+        # Naive objects must not pass through unnormalized — every string path
+        # below forces UTC, and mixed naive/aware comparisons downstream (the
+        # dashboard sort, projection epoch sentinels) raise TypeError.
+        return val if val.tzinfo is not None else val.replace(tzinfo=UTC)
     try:
         return datetime.strptime(val, ISO_8601_FORMAT).replace(tzinfo=UTC)
     except ValueError, TypeError:
