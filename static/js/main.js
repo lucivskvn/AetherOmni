@@ -55,6 +55,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 15. Real-time form submission loading spinners
     initializeFormSubmitSpinners();
+    initializeDeleteDocumentConfirm();
 
     // 16. Real-time password matching feedback for credential forms
     initializePasswordMatchFeedback();
@@ -305,23 +306,43 @@ function initializePasswordMatchFeedback() {
 /**
  * Handle alert-card manual and automatic dismissals with hover pause.
  */
-function initializeAlerts() {
-    const alertCards = document.querySelectorAll('.alert-card');
+/**
+ * Wires auto-dismissal for one alert card under the shared alert contract:
+ * error cards never auto-dismiss (they carry failure detail the user must not
+ * lose mid-reading — WCAG 2.2.1); other cards dismiss after a delay that
+ * pauses while the card holds hover OR keyboard focus, so keyboard and screen
+ * -reader users get the same reading time as mouse users.
+ */
+function wireAlertDismissal(card) {
     const AUTO_DISMISS_DELAY = 5000;
-
-    alertCards.forEach(card => {
-        let dismissTimeout = setTimeout(() => {
+    const isError = card.classList.contains('alert-error');
+    let dismissTimeout = null;
+    const arm = () => {
+        if (isError) return;
+        dismissTimeout = setTimeout(() => {
             dismissCard(card);
         }, AUTO_DISMISS_DELAY);
+    };
+    const disarm = () => {
+        if (dismissTimeout) {
+            clearTimeout(dismissTimeout);
+            dismissTimeout = null;
+        }
+    };
+    arm();
 
-        // Pause countdown on hover
-        card.addEventListener('mouseenter', () => clearTimeout(dismissTimeout));
-        card.addEventListener('mouseleave', () => {
-            dismissTimeout = setTimeout(() => {
-                dismissCard(card);
-            }, AUTO_DISMISS_DELAY);
-        });
+    card.addEventListener('mouseenter', disarm);
+    card.addEventListener('mouseleave', arm);
+    card.addEventListener('focusin', disarm);
+    card.addEventListener('focusout', event => {
+        // Only re-arm when focus leaves the card entirely, not when it moves
+        // between the message text and the dismiss button.
+        if (!card.contains(event.relatedTarget)) arm();
     });
+}
+
+function initializeAlerts() {
+    document.querySelectorAll('.alert-card').forEach(card => wireAlertDismissal(card));
 
     // Delegated click for manual dismissal
     document.addEventListener('click', (event) => {
@@ -552,6 +573,27 @@ function setFormSubmitLoadingState(form) {
 }
 
 /**
+ * Gates the document-detail delete form behind a confirmation dialog. Every
+ * other deletion path (dashboard rows, bulk delete, memory purge) already
+ * confirms; the detail page was the asymmetric exception, and the button sits
+ * pixels from "Restart Curation", so a single misclick permanently destroyed
+ * the document with no undo.
+ */
+function initializeDeleteDocumentConfirm() {
+    const form = document.getElementById('delete-document-form');
+    if (!form) return;
+    form.addEventListener('submit', event => {
+        if (event.defaultPrevented) return;
+        const btn = form.querySelector('button[type="submit"]');
+        const title = (btn && btn.getAttribute('aria-label') || '').replace(/^Delete Document\s*/, '').trim();
+        const target = title ? `"${title}"` : 'this document';
+        if (!window.confirm(`Are you sure you want to permanently delete ${target}? This cannot be undone.`)) {
+            event.preventDefault();
+        }
+    });
+}
+
+/**
  * Attaches real-time, context-specific loading spinners to standard form submission buttons
  * across authentication and security credentials views with bfcache restoration support.
  */
@@ -618,16 +660,7 @@ function showClientSideAlert(message, type = 'error') {
         lucide.createIcons();
     }
 
-    let dismissTimeout = setTimeout(() => {
-        dismissCard(card);
-    }, 5000);
-
-    card.addEventListener('mouseenter', () => clearTimeout(dismissTimeout));
-    card.addEventListener('mouseleave', () => {
-        dismissTimeout = setTimeout(() => {
-            dismissCard(card);
-        }, 5000);
-    });
+    wireAlertDismissal(card);
 }
 globalThis.showClientSideAlert = showClientSideAlert;
 
@@ -977,9 +1010,19 @@ function initializeExportActions() {
     });
 }
 
+/**
+ * True when a document checkbox's row is not hidden by the library filter.
+ * Shared by the export-footer count and export/RAG collection so hidden rows
+ * never ghost-pollute actions while their checked state is preserved.
+ */
+function isDocCheckboxVisible(cb) {
+    const row = cb.closest('tr');
+    return !row || row.style.display !== 'none';
+}
+
 function toggleExportFooter() {
     const checkboxes = document.querySelectorAll('.doc-selector:checked');
-    const count = checkboxes.length;
+    const count = Array.from(checkboxes).filter(isDocCheckboxVisible).length;
     const footer = document.getElementById('export-actions-bar');
     const countLabel = document.getElementById('selected-count');
 
@@ -1119,9 +1162,10 @@ function applyLibraryFilter(filterValue) {
             visibleCount++;
         } else {
             row.style.display = 'none';
-            // Uncheck hidden rows so they can't ghost-pollute the export footer count
-            const cb = row.querySelector('.doc-selector');
-            if (cb) cb.checked = false;
+            // Selections are preserved, not discarded: the user checked these
+            // rows explicitly, and silently unchecking them destroys work when
+            // the filter is cleared. Export/RAG collection scopes to visible
+            // rows instead, so hidden selections can't ghost-pollute either.
         }
     });
 
@@ -1228,7 +1272,10 @@ function initializeRAGSearch() {
 
     function getSelectedDocIds() {
         const checkedBoxes = document.querySelectorAll('.doc-selector:checked');
-        return Array.from(checkedBoxes).map(cb => cb.value);
+        // Hidden-by-filter rows keep their checked state (so clearing the
+        // filter restores the user's full selection) but are excluded here —
+        // export and RAG scoping act on what the user can see is selected.
+        return Array.from(checkedBoxes).filter(isDocCheckboxVisible).map(cb => cb.value);
     }
 
     function buildRagUrl(query, streaming = false) {
@@ -1410,6 +1457,13 @@ function initializeRAGSearch() {
         let streamedSources = [];
         ragAnswer.textContent = '';
         ragResults.style.display = 'block';
+        // Per-token mutation inside an aria-live region re-announces the whole
+        // answer hundreds of times on screen readers — effectively unlistenable.
+        // Mute the live region while tokens stream, then restore it and announce
+        // completion once through the dedicated status node.
+        const liveRegion = ragAnswer.closest('[aria-live]');
+        const hadPolite = liveRegion && liveRegion.getAttribute('aria-live') === 'polite';
+        if (hadPolite) liveRegion.setAttribute('aria-live', 'off');
         try {
             await executeRagStream(buildRagUrl(query, true), event => {
                 if (event.error) throw new Error(event.error);
@@ -1419,11 +1473,19 @@ function initializeRAGSearch() {
                 }
                 if (event.token) ragAnswer.textContent += event.token;
             });
+            _announceRagAnswerComplete();
         } catch (streamError) {
             if (!(streamError instanceof RagStreamUnavailableError)) throw streamError;
             const data = await executeRagFetch(buildRagUrl(query));
             _renderFallbackRagAnswer(data);
+        } finally {
+            if (hadPolite) liveRegion.setAttribute('aria-live', 'polite');
         }
+    }
+
+    function _announceRagAnswerComplete() {
+        const statusNode = document.getElementById('rag-sr-status');
+        if (statusNode) statusNode.textContent = 'Answer received.';
     }
 
     let ragSearchInFlight = false;
@@ -2230,6 +2292,9 @@ if (typeof module !== 'undefined' && module.exports) {
         updateDocumentDetailScreen,
         _updateDetailMetaFields,
         _checkNeedsPolling,
-        initializeSupabaseRealtime
+        initializeSupabaseRealtime,
+        initializeDeleteDocumentConfirm,
+        wireAlertDismissal,
+        isDocCheckboxVisible
     };
 }
