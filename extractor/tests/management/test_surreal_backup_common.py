@@ -173,6 +173,51 @@ class SanitizeExportStreamTestCase(SimpleTestCase):
         self.assertNotIn(b"correct_answer.*", result)
         self.assertIn(b"correct_answer ON exam_item", result)
 
+    def test_wildcard_with_custom_assert_clause_survives(self):
+        # A wildcard carrying user-defined constraints is not engine
+        # materialization: dropping it would silently strip the constraint
+        # on restore even though the type matches the element type.
+        payload = (
+            b"DEFINE FIELD OVERWRITE tags ON documents TYPE array<string> PERMISSIONS FULL;\n"
+            b"DEFINE FIELD OVERWRITE tags.* ON documents TYPE string ASSERT $value != '' PERMISSIONS FULL;\n"
+        )
+        result = self._sanitize(payload)
+        self.assertIn(b"tags.* ON documents TYPE string ASSERT", result)
+
+    def test_wildcard_with_custom_permissions_survives(self):
+        payload = (
+            b"DEFINE FIELD OVERWRITE tags ON documents TYPE array<string> PERMISSIONS FULL;\n"
+            b"DEFINE FIELD OVERWRITE tags.* ON documents TYPE string PERMISSIONS FOR select NONE;\n"
+        )
+        result = self._sanitize(payload)
+        self.assertIn(b"tags.* ON documents TYPE string PERMISSIONS FOR select NONE", result)
+
+    def test_bare_wildcard_without_permissions_still_stripped(self):
+        payload = (
+            b"DEFINE FIELD OVERWRITE embedding ON chunks TYPE array<float>;\n"
+            b"DEFINE FIELD OVERWRITE embedding.* ON chunks TYPE float;\n"
+        )
+        result = self._sanitize(payload)
+        self.assertNotIn(b"embedding.*", result)
+
+    def test_unterminated_final_line_separated_from_flushed_wildcard(self):
+        # The orphan wildcard is deferred, the final line has no trailing
+        # newline: without a separating boundary the flush concatenates the
+        # definition into the comment, silently absorbing it.
+        payload = b"DEFINE FIELD OVERWRITE orphan.* ON documents TYPE string;\n-- end"
+        result = self._sanitize(payload)
+        self.assertIn(b"-- end\nDEFINE FIELD", result)
+
+    def test_unterminated_final_parent_separated_from_released_wildcard(self):
+        # A mismatched deferred wildcard released by an unterminated final
+        # parent must not merge into the parent statement.
+        payload = (
+            b"DEFINE FIELD OVERWRITE embedding.* ON chunks TYPE string;\n"
+            b"DEFINE FIELD OVERWRITE embedding ON chunks TYPE array<float> PERMISSIONS FULL;"
+        )
+        result = self._sanitize(payload)
+        self.assertIn(b"PERMISSIONS FULL;\nDEFINE FIELD OVERWRITE embedding.*", result)
+
     def test_nested_array_element_type_matched(self):
         payload = (
             b"DEFINE FIELD OVERWRITE matrix ON t TYPE array<array<float>> PERMISSIONS FULL;\n"
