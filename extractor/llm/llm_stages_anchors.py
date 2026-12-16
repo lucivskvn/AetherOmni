@@ -112,6 +112,55 @@ def _parse_anchor_extraction_response(
     )
 
 
+def _attempt_extraction(client: Any, model_name: str, part: Any, prompt: str, config_kwargs: dict[str, Any]) -> Any:
+    return _llm.execute_with_backoff(
+        lambda: client.models.generate_content(
+            model=model_name,
+            contents=[part, prompt],
+            config=types.GenerateContentConfig(**config_kwargs),
+        )
+    )
+
+
+def _extraction_error_is_terminal(err: Exception) -> bool:
+    """Mirror the transport cascade's early-exit classification: quota-cap
+    exhaustion is project-wide, and terminal client errors fail identically in
+    every region, so neither should burn the region matrix."""
+    if _llm.is_quota_cap_error(err):
+        return True
+    return not _llm.is_cascadable_error(err)
+
+
+def _generate_with_region_cascade(
+    primary_client: Any, model_name: str, part: Any, prompt: str, config_kwargs: dict[str, Any]
+) -> Any:
+    """Attempt extraction on the primary client, then cascade across the Vertex
+    region chain. Model availability is region-dependent — gemini-2.5-flash-lite
+    is absent in asia-southeast1 (the default primary), which silently killed
+    every production extraction with a 404 once signing was fixed. Cascading
+    regions mirrors ``_execute_vertex_fallback`` semantics with the extraction
+    model held fixed (cost/shape are deliberate)."""
+    try:
+        return _attempt_extraction(primary_client, model_name, part, prompt, config_kwargs)
+    except Exception as primary_exc:
+        if _extraction_error_is_terminal(primary_exc):
+            raise
+        last_error: Exception = primary_exc
+    for region in _llm.vertex_region_fallback_chain():
+        region_client = _llm.get_vertex_client_for_location(region)
+        if region_client is None:
+            continue
+        try:
+            outcome = _attempt_extraction(region_client, model_name, part, prompt, config_kwargs)
+            logger.info("[VertexURI] Extraction succeeded in fallback region %s for model %s", region, model_name)
+            return outcome
+        except Exception as region_exc:
+            if _extraction_error_is_terminal(region_exc):
+                raise
+            last_error = region_exc
+    raise last_error
+
+
 def extract_anchors_from_gcs_uri(
     gcs_uri: str,
     mime_type: str = _llm.MIME_PDF,
@@ -146,13 +195,7 @@ def extract_anchors_from_gcs_uri(
     if not dense_mode and "gemini-3" in model_name and hasattr(types, "ThinkingConfig"):
         config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level=types.ThinkingLevel.MINIMAL)
 
-    response = _llm.execute_with_backoff(
-        lambda: client.models.generate_content(
-            model=model_name,
-            contents=[part, prompt],
-            config=types.GenerateContentConfig(**config_kwargs),
-        )
-    )
+    response = _generate_with_region_cascade(client, model_name, part, prompt, config_kwargs)
     return _parse_anchor_extraction_response(response, model_name, doc_slug, gcs_uri)
 
 

@@ -14,6 +14,90 @@ class ProvenanceIngestTests(TestCase):
     def setUp(self):
         self.factory = RequestFactory()
 
+    def test_extraction_cascades_to_fallback_region_on_model_unavailable(self):
+        import json as jsonlib
+
+        mock_response = MagicMock()
+        mock_response.text = jsonlib.dumps({"title": "T", "anchors": [{"quote": "q", "page_num": 1}]})
+        mock_response.usage_metadata = None
+
+        class ModelNotFoundError(Exception):
+            status_code = 404
+
+        primary_client = MagicMock()
+        primary_client.models.generate_content.side_effect = ModelNotFoundError("404 NOT_FOUND model was not found")
+        fallback_client = MagicMock()
+        fallback_client.models.generate_content.return_value = mock_response
+        with (
+            patch("extractor.llm.llm_stages.get_ocr_vertex_client", return_value=primary_client),
+            patch(
+                "extractor.llm.llm_stages_anchors._llm.get_vertex_client_for_location",
+                return_value=fallback_client,
+            ) as mock_loc,
+            patch(
+                "extractor.llm.llm_stages_anchors._llm.vertex_region_fallback_chain",
+                return_value=["asia-southeast1", "europe-west9"],
+            ),
+        ):
+            from extractor.llm.llm_stages_anchors import extract_anchors_from_gcs_uri
+
+            result = extract_anchors_from_gcs_uri(
+                "gs://bucket/raw/ephemeral/o/s/f.txt", mime_type="text/plain", doc_slug="s", access_uri="https://x"
+            )
+        self.assertEqual(result["anchors"][0]["quote"], "q")
+        self.assertTrue(mock_loc.called)
+
+    def test_extraction_terminal_error_skips_region_cascade(self):
+        class TerminalClientError(Exception):
+            status_code = 403
+
+        primary_client = MagicMock()
+        primary_client.models.generate_content.side_effect = TerminalClientError("403 PERMISSION_DENIED")
+        with (
+            patch("extractor.llm.llm_stages.get_ocr_vertex_client", return_value=primary_client),
+            patch(
+                "extractor.llm.llm_stages_anchors._llm.get_vertex_client_for_location",
+            ) as mock_loc,
+            patch(
+                "extractor.llm.llm_stages_anchors._llm.vertex_region_fallback_chain",
+                return_value=["europe-west9"],
+            ),
+        ):
+            from extractor.llm.llm_stages_anchors import extract_anchors_from_gcs_uri
+
+            with self.assertRaises(TerminalClientError):
+                extract_anchors_from_gcs_uri(
+                    "gs://bucket/raw/ephemeral/o/s/f.txt", mime_type="text/plain", doc_slug="s", access_uri="https://x"
+                )
+        mock_loc.assert_not_called()
+
+    def test_extraction_raises_last_error_when_all_regions_fail(self):
+        class ModelNotFoundError(Exception):
+            status_code = 404
+
+        primary_client = MagicMock()
+        primary_client.models.generate_content.side_effect = ModelNotFoundError("404 NOT_FOUND model was not found")
+        fallback_client = MagicMock()
+        fallback_client.models.generate_content.side_effect = ModelNotFoundError("404 NOT_FOUND model was not found")
+        with (
+            patch("extractor.llm.llm_stages.get_ocr_vertex_client", return_value=primary_client),
+            patch(
+                "extractor.llm.llm_stages_anchors._llm.get_vertex_client_for_location",
+                return_value=fallback_client,
+            ),
+            patch(
+                "extractor.llm.llm_stages_anchors._llm.vertex_region_fallback_chain",
+                return_value=["europe-west9", "europe-west4"],
+            ),
+        ):
+            from extractor.llm.llm_stages_anchors import extract_anchors_from_gcs_uri
+
+            with self.assertRaises(ModelNotFoundError) as ctx:
+                extract_anchors_from_gcs_uri(
+                    "gs://bucket/raw/ephemeral/o/s/f.txt", mime_type="text/plain", doc_slug="s", access_uri="https://x"
+                )
+        self.assertIn("404", str(ctx.exception))
+
     def test_extract_anchors_from_gcs_uri_uses_part_from_uri_and_minimal_thinking(self):
         mock_part = MagicMock()
         mock_response = MagicMock()
