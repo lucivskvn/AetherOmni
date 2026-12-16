@@ -131,3 +131,55 @@ class ParseAnchorExtractionResponseTests(SimpleTestCase):
             self._response({"anchors": []}), "m", "slug-name", "gs://b/o"
         )
         self.assertEqual(result["title"], "slug-name")
+
+
+class VertexFallbackCascadeTests(SimpleTestCase):
+    """Terminal client errors must not burn the full region×model matrix."""
+
+    def test_terminal_error_exits_without_cascading(self):
+        from unittest.mock import patch
+
+        from extractor.llm import llm_stages
+
+        terminal = RuntimeError("400 INVALID_ARGUMENT: payload malformed")
+        terminal.status_code = 400
+        attempts = []
+
+        def fake_attempt(client, region, model, contents, config):
+            attempts.append(model)
+            raise terminal
+
+        with (
+            patch.object(llm_stages._llm, "vertex_region_fallback_chain", return_value=["r1", "r2"]),
+            patch.object(llm_stages._llm, "get_vertex_client_for_location", return_value=object()),
+            patch.object(llm_stages, "_attempt_vertex_model", side_effect=fake_attempt),
+            self.assertRaises(RuntimeError),
+        ):
+            llm_stages._execute_vertex_fallback(["m1", "m2"], None, [])
+
+        # A 400 fails identically in every region and model — exactly one
+        # attempt, no matrix burn.
+        self.assertEqual(attempts, ["m1"])
+
+    def test_cascadable_error_still_uses_matrix(self):
+        from unittest.mock import patch
+
+        from extractor.llm import llm_stages
+
+        cascadable = RuntimeError("404 model not found in region")
+        cascadable.status_code = 404
+        attempts = []
+
+        def fake_attempt(client, region, model, contents, config):
+            attempts.append((region, model))
+            raise cascadable
+
+        with (
+            patch.object(llm_stages._llm, "vertex_region_fallback_chain", return_value=["r1", "r2"]),
+            patch.object(llm_stages._llm, "get_vertex_client_for_location", return_value=object()),
+            patch.object(llm_stages, "_attempt_vertex_model", side_effect=fake_attempt),
+            self.assertRaises(RuntimeError),
+        ):
+            llm_stages._execute_vertex_fallback(["m1", "m2"], None, [])
+
+        self.assertEqual(len(attempts), 4)
