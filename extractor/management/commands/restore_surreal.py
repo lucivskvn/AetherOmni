@@ -17,12 +17,16 @@
 
 """Restore a gzip-compressed SurrealDB backup produced by ``backup_surreal``.
 
-Integrity is verified before any byte reaches the database: pass one streams
+Corruption is detected before any byte reaches the database: pass one streams
 the download once to recompute the uncompressed SHA-256 and compare it against
 the export-time object metadata, and only a matching hash unlocks pass two,
-which streams the decompressed payload into ``/import``. Cloud Run ``/tmp`` is
-memory-backed, so nothing spools through disk; the cost is a second download
-of an object that restore operations already accept as expensive.
+which streams the decompressed payload into ``/import``. This is a corruption
+check, not authenticity — the reference hash lives on the same object, so any
+principal able to write the bucket could forge both. Authenticity comes from
+the bucket's write-only promotion path and immutable final objects, not from
+the hash. Cloud Run ``/tmp`` is memory-backed, so nothing spools through disk;
+the cost is a second download of an object that restore operations already
+accept as expensive.
 """
 
 from __future__ import annotations
@@ -36,6 +40,7 @@ from collections.abc import Iterator
 import httpx
 from django.core.management.base import BaseCommand, CommandError
 from google.cloud import storage
+from httpx import HTTPError as _HTTPError
 
 from extractor.management.commands._surreal_backup_common import (
     normalize_offhost_http_url,
@@ -47,6 +52,19 @@ logger = logging.getLogger(__name__)
 _JSON_MIME = "application/json"
 
 CHUNK_SIZE = 65536
+
+
+def _validate_wipe_interlock(wipe: bool, dry_run: bool, wipe_confirm: str, surreal_db: str) -> None:
+    """Enforce the type-the-name interlock for destructive wipe restores."""
+    if not wipe:
+        return
+    if dry_run:
+        raise CommandError("--wipe is meaningless with --dry-run; dry runs never touch the database.")
+    if wipe_confirm != surreal_db:
+        raise CommandError(
+            f"--wipe requires --wipe-confirm exactly equal to the target database name ({surreal_db!r}); "
+            "type-the-name interlock so a destructive wipe cannot fire in the wrong environment."
+        )
 
 
 class Command(BaseCommand):
@@ -65,6 +83,25 @@ class Command(BaseCommand):
             "--dry-run",
             action="store_true",
             help="Download and verify integrity only; report what would be imported without touching the database.",
+        )
+        parser.add_argument(
+            "--wipe",
+            action="store_true",
+            help="Remove and recreate the target database before importing. Required for retries after a "
+            "partial or failed restore, because export INSERT statements collide with already-imported rows.",
+        )
+        parser.add_argument(
+            "--wipe-confirm",
+            default="",
+            help="Must exactly equal the target database name when --wipe is given; type-the-name interlock "
+            "so a wipe cannot be triggered by accident or in the wrong environment.",
+        )
+        parser.add_argument(
+            "--timeout",
+            type=float,
+            default=300.0,
+            help="Import read timeout in seconds (default 300). Raise for large backups whose import "
+            "exceeds the default; a transport abort mid-import leaves partial state that requires --wipe.",
         )
 
     def handle(self, *args, **options):
@@ -85,6 +122,8 @@ class Command(BaseCommand):
             raise CommandError(
                 "Restoring overwrites live data; pass --confirm-restore or use --dry-run to inspect first."
             )
+        wipe = bool(options["wipe"])
+        _validate_wipe_interlock(wipe, dry_run, str(options["wipe_confirm"]).strip(), surreal_db)
 
         try:
             http_url = normalize_offhost_http_url(surreal_url)
@@ -118,7 +157,16 @@ class Command(BaseCommand):
         # Pass two: stream the verified payload into /import. The second
         # download is deliberate — hashing must finish before any byte reaches
         # the database, and memory-backed /tmp cannot spool large exports.
-        self._stream_import(http_url, surreal_user, surreal_pass, surreal_ns, surreal_db, blob)
+        self._stream_import(
+            http_url,
+            surreal_user,
+            surreal_pass,
+            surreal_ns,
+            surreal_db,
+            blob,
+            wipe=wipe,
+            timeout=float(options["timeout"]),
+        )
         self.stdout.write(f"Imported {blob_name} into {surreal_ns}/{surreal_db} ({total_bytes} uncompressed bytes).")
 
     def _decompressed_chunks(self, blob) -> Iterator[bytes]:
@@ -137,22 +185,166 @@ class Command(BaseCommand):
             raise CommandError(f"Backup {blob.name} decompressed to zero bytes; refusing to import an empty snapshot.")
         return total_bytes, digest.hexdigest()
 
-    def _stream_import(self, http_url: str, user: str, password: str, ns: str, db: str, blob) -> None:
+    def _stream_import(
+        self,
+        http_url: str,
+        user: str,
+        password: str,
+        ns: str,
+        db: str,
+        blob,
+        *,
+        wipe: bool = False,
+        timeout: float = 300.0,
+    ) -> None:
         # Pre-define namespace and database so imports into a fresh or
         # recovered instance behave like the bootstrap schema application.
+        # IF NOT EXISTS keeps the pre-definitions idempotent across retries.
         auth = (user, password) if user else None
         headers = {"surreal-ns": ns, "surreal-db": db, "Accept": _JSON_MIME}
-        with httpx.Client(base_url=http_url, auth=auth, timeout=300.0) as client:
-            client.post("/sql", content=f"DEFINE NAMESPACE `{ns}`;".encode(), headers={"Accept": _JSON_MIME})
-            client.post(
-                "/sql",
-                content=f"DEFINE DATABASE `{db}`;".encode(),
-                headers={"surreal-ns": ns, "Accept": _JSON_MIME},
-            )
-            resp = client.post(
-                "/import",
-                content=sanitize_export_stream(self._decompressed_chunks(blob)),
-                headers={**headers, "Content-Type": "text/plain"},
-            )
+        # Phase tracking: a transport failure before the import request means
+        # no import ever began, so reporting partial-import state would send the
+        # operator towards --wipe remediation for corruption that cannot exist.
+        phase = "setup"
+        try:
+            with httpx.Client(base_url=http_url, auth=auth, timeout=timeout) as client:
+                ns_resp = client.post(
+                    "/sql", content=f"DEFINE NAMESPACE IF NOT EXISTS `{ns}`;".encode(), headers={"Accept": _JSON_MIME}
+                )
+                db_resp = client.post(
+                    "/sql",
+                    content=f"DEFINE DATABASE IF NOT EXISTS `{db}`;".encode(),
+                    headers={"surreal-ns": ns, "Accept": _JSON_MIME},
+                )
+                for label, scope_resp in (("namespace", ns_resp), ("database", db_resp)):
+                    if scope_resp.status_code != 200:
+                        raise CommandError(
+                            f"Could not prepare the target {label} (status {scope_resp.status_code}): "
+                            f"{scope_resp.text[:300]}. Check credentials and target scope before retrying."
+                        )
+                if wipe:
+                    # REMOVE + recreate makes retry-after-partial-failure correct:
+                    # export INSERT statements carry explicit record ids and abort
+                    # on collision, so a partially-imported database can never be
+                    # re-imported into as-is. Integrity has already been verified
+                    # at this point, so the wipe never destroys state for a backup
+                    # that cannot be imported.
+                    wipe_resp = client.post(
+                        "/sql",
+                        # IF EXISTS keeps the wipe idempotent for fresh targets:
+                        # a bare REMOVE errors NotFound when the database was
+                        # never created, which the statement-envelope check would
+                        # correctly-but-unhelpfully fatal on. Any remaining ERR
+                        # after IF EXISTS is genuinely fatal (e.g. the DEFINE hit
+                        # AlreadyExists because the REMOVE failed for real).
+                        content=f"REMOVE DATABASE IF EXISTS `{db}`; DEFINE DATABASE `{db}`;".encode(),
+                        headers={"surreal-ns": ns, "Accept": _JSON_MIME},
+                    )
+                    if wipe_resp.status_code != 200:
+                        raise CommandError(
+                            f"Wipe of database {db!r} failed (status {wipe_resp.status_code}): {wipe_resp.text[:300]}. "
+                            "The target is untouched by the import; investigate before retrying."
+                        )
+                    self._raise_if_wipe_failed(wipe_resp, db)
+                else:
+                    self._preflight_empty_target(client, ns, db)
+                phase = "import"
+                resp = client.post(
+                    "/import",
+                    content=sanitize_export_stream(self._decompressed_chunks(blob)),
+                    headers={**headers, "Content-Type": "text/plain"},
+                )
+        except _HTTPError as exc:
+            raise self._transport_error_command_error(phase, exc) from exc
         if resp.status_code != 200:
-            raise CommandError(f"Import failed with status {resp.status_code}: {resp.text[:500]}")
+            raise CommandError(
+                f"Import failed with status {resp.status_code}: {resp.text[:500]}. Statements before the failure "
+                "point are committed; a plain retry will collide on already-imported rows — use --wipe or a "
+                "fresh target."
+            )
+
+    @staticmethod
+    def _transport_error_command_error(phase: str, exc: Exception) -> CommandError:
+        """Classify a transport failure by the phase in which it occurred.
+
+        A timeout during namespace/database preparation or the wipe leg means
+        the import request was never sent — reporting partial-import state
+        would misdirect the operator towards --wipe remediation for corruption
+        that cannot exist.
+        """
+        if phase != "import":
+            return CommandError(
+                f"{phase.capitalize()} transport failed ({exc!r}) before the import request was ever sent; "
+                "no import began, so the target holds no partial import state. Investigate connectivity "
+                "and credentials, then retry."
+            )
+        return CommandError(
+            f"Import transport failed partway ({exc!r}). The engine applies statements sequentially and "
+            "commits everything before the failure point, so the target may hold partial state; export "
+            "INSERT statements collide with already-imported rows, making a plain retry impossible. "
+            "Retry with --wipe (and --wipe-confirm) or restore into a fresh database."
+        )
+
+    @staticmethod
+    def _raise_if_wipe_failed(wipe_resp, db: str) -> None:
+        """Abort when any wipe statement failed at the engine.
+
+        /sql returns HTTP 200 even when individual statements fail — the
+        per-statement envelope carries status: "ERR". Proceeding to import
+        after a failed REMOVE recreates the exact non-empty-target collision
+        this flow exists to prevent.
+        """
+        try:
+            entries = wipe_resp.json()
+        except ValueError:
+            entries = []
+        if not isinstance(entries, list):
+            entries = [entries]
+        errors = [entry.get("result") for entry in entries if isinstance(entry, dict) and entry.get("status") == "ERR"]
+        if errors:
+            raise CommandError(
+                f"Wipe of database {db!r} failed at the engine ({errors[0]!r}). "
+                "The target is untouched by the import; investigate before retrying."
+            )
+
+    @staticmethod
+    def _preflight_empty_target(client: httpx.Client, ns: str, db: str) -> None:
+        """Fail fast when the target already holds tables and no wipe was requested.
+
+        Export INSERT statements carry explicit record ids and abort on the first
+        collision, so importing into a non-empty database is guaranteed to fail
+        after burning both download passes. Surfacing that before the expensive
+        transfer is cheaper and clearer than the inevitable mid-import error.
+        """
+        try:
+            probe = client.post(
+                "/sql",
+                content=b"INFO FOR DB;",
+                headers={"surreal-ns": ns, "surreal-db": db, "Accept": _JSON_MIME},
+            )
+        except _HTTPError:
+            # A transport failure here is inconclusive — no import has started,
+            # so falling through lets the import itself be the authority rather
+            # than misreporting a phantom mid-import partial state.
+            return
+        if probe.status_code != 200:
+            # An unscopable probe is inconclusive: fall through and let the
+            # import itself be the authority rather than blocking recovery.
+            return
+        try:
+            result = probe.json()
+            entries = result if isinstance(result, list) else [result]
+            first = entries[0] if entries and isinstance(entries[0], dict) else {}
+            inner = first.get("result")
+            tables = inner.get("tables") if isinstance(inner, dict) else None
+        except ValueError, AttributeError:
+            return
+        if not isinstance(tables, dict):
+            # Malformed payloads are inconclusive rather than blocking.
+            return
+        if tables:
+            raise CommandError(
+                f"Target database {ns}/{db} already defines {len(tables)} table(s). Export INSERT statements "
+                "abort on the first record-id collision, so importing here cannot succeed. Pass --wipe with "
+                "--wipe-confirm to replace the database contents, or restore into a fresh database."
+            )
