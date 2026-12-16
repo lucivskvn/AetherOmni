@@ -183,8 +183,13 @@ def _write_provenance_raw_object(saved_path: str, orig_name: str, title: str, fi
         object_name = f"raw/ephemeral/{actor_id}/{doc_slug}/{base}"
         client = gcs_helpers.get_storage_client()
         blob = client.bucket(bucket_name).blob(object_name)
+        # google-cloud-storage upload_from_file has no metadata kwarg — object
+        # metadata must be set on the blob before the upload or the call raises
+        # TypeError, which the best-effort guard would swallow into a silently
+        # dead provenance leg.
+        blob.metadata = {"title": title, "sha256": file_hash}
         with default_storage.open(saved_path, "rb") as src:
-            blob.upload_from_file(src, rewind=True, metadata={"title": title})
+            blob.upload_from_file(src, rewind=True)
         logger.info("[Upload] Provenance raw object written to gs://%s/%s", bucket_name, object_name)
     except Exception as prov_exc:
         logger.warning(
