@@ -150,6 +150,48 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
     return {"status": "success", "name": f"{orig_name} (re-enqueued)"}
 
 
+def _write_provenance_raw_object(saved_path: str, orig_name: str, title: str, file_hash: str, actor_id: str) -> None:
+    """Best-effort dual-write of an upload into the raw/ provenance ingestion path.
+
+    The Eventarc pipeline only produces anchors for objects under raw/; UI
+    uploads historically never reached it, leaving Strict Librarian, crystal
+    grounding, and quiz generation without provenance input (ARCH-PROV-01).
+    The object path carries the server-controlled owner/slug contract the
+    receiver validates. The slug is content-addressed (title + hash prefix):
+    re-uploading identical bytes re-keys the same lineage with correct version
+    semantics, while differing content can never collide across documents.
+
+    Failure must never break the upload itself — the provenance leg is an
+    enhancement, not a hard dependency — so every exception is logged and
+    swallowed. Extractions are budget-gated downstream: monthly-budget
+    exhaustion defers digitalization rather than dropping it.
+    """
+    try:
+        from django.conf import settings
+        from django.utils.text import slugify
+
+        bucket_name = (getattr(settings, "GS_BUCKET_NAME", "") or "").strip()
+        if not bucket_name:
+            return
+        from django.core.files.storage import default_storage
+
+        from extractor.gcp import gcs as gcs_helpers
+
+        base = os.path.basename(orig_name) or "upload.bin"
+        slug_core = slugify(title)[:150] or "document"
+        doc_slug = f"{slug_core}-{file_hash[:8]}"
+        object_name = f"raw/ephemeral/{actor_id}/{doc_slug}/{base}"
+        client = gcs_helpers.get_storage_client()
+        blob = client.bucket(bucket_name).blob(object_name)
+        with default_storage.open(saved_path, "rb") as src:
+            blob.upload_from_file(src, rewind=True, metadata={"title": title})
+        logger.info("[Upload] Provenance raw object written to gs://%s/%s", bucket_name, object_name)
+    except Exception as prov_exc:
+        logger.warning(
+            "[Upload] Provenance raw write failed for %s (upload itself unaffected): %s", orig_name, prov_exc
+        )
+
+
 def _create_fresh_uploaded_doc(request, uploaded_file, file_hash: str) -> dict[str, str]:
 
     from django.core.files.storage import default_storage
@@ -196,6 +238,10 @@ def _create_fresh_uploaded_doc(request, uploaded_file, file_hash: str) -> dict[s
         )
 
         cloud_tasks.enqueue_document_task(PROCESS_DOCUMENT_TASK, offline_doc=doc, surreal_uuid=new_uuid)
+
+        # Best-effort provenance dual-write: failure is logged inside the
+        # helper and never affects the upload outcome.
+        _write_provenance_raw_object(saved_path, orig_name, title_guess, file_hash, str(data["uploaded_by_id"]))
     except Exception:
         if doc_created:
             # Remove the Surreal record too — otherwise the reaper picks up a
