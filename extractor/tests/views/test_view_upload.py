@@ -27,11 +27,29 @@ class UploadViewTestCase(TestCase):
         client.bucket.return_value.blob.return_value = blob
         written = {}
 
-        def _capture(src, rewind=False, metadata=None):
-            written["metadata"] = metadata
+        def _capture(src, **kwargs):
             written["body"] = src.read()
 
-        blob.upload_from_file.side_effect = _capture
+        # Pin the client-library contract: upload_from_file has no metadata
+        # kwarg in google-cloud-storage — passing one is a TypeError the
+        # best-effort guard would silently swallow. The mock enforces the real
+        # signature so this regression cannot pass silently again.
+        import inspect as _inspect
+
+        from google.cloud.storage.blob import Blob as _RealBlob
+
+        real_sig = _inspect.signature(_RealBlob.upload_from_file)
+        self.assertNotIn(
+            "metadata",
+            real_sig.parameters,
+            "client library gained a metadata kwarg — this pin and the producer should be re-evaluated",
+        )
+
+        def _guarded_upload(src, **kwargs):
+            real_sig.bind(MagicMock(), src, **kwargs)  # raises TypeError on unknown kwargs, like the real method
+            return _capture(src, **kwargs)
+
+        blob.upload_from_file.side_effect = _guarded_upload
         storage_file = MagicMock()
         storage_file.__enter__ = MagicMock(return_value=type("F", (), {"read": lambda self: b"file-bytes"})())
         storage_file.__exit__ = MagicMock(return_value=False)
@@ -47,7 +65,7 @@ class UploadViewTestCase(TestCase):
         self.assertTrue(object_name.startswith("raw/ephemeral/user-1/"), object_name)
         self.assertIn("my-paper-abcdef12", object_name)
         self.assertTrue(object_name.endswith("/My Paper.pdf"), object_name)
-        self.assertEqual(written["metadata"], {"title": "My Paper"})
+        self.assertEqual(blob.metadata, {"title": "My Paper", "sha256": "abcdef1234567890"})
 
     def test_provenance_raw_write_failure_is_swallowed(self):
         from extractor.views import view_upload
