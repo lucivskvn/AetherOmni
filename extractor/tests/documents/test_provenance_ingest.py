@@ -260,6 +260,68 @@ class ProvenanceIngestTests(TestCase):
         self.assertEqual(data["reason"], "permanent-validation-failure")
         mock_upsert.assert_not_called()
 
+    def _run_digitalize_with_extraction_failure(self, probe_exists):
+        """Drive _digitalize_gcs_object to the extraction boundary with a failing fetch."""
+        payload = {
+            "bucket": "korda-media",
+            "name": "raw/ephemeral/user-1/report/doc.pdf",
+            "contentType": "application/pdf",
+            "generation": "101",
+        }
+        blob = MagicMock()
+        blob.exists.return_value = probe_exists
+        mock_storage_client = MagicMock()
+        mock_storage_client.bucket.return_value.blob.return_value = blob
+        with (
+            patch("extractor.surreal_db.get_source_version_state", return_value=None),
+            patch("extractor.llm.llm_gateway.enforce_monthly_budget"),
+            patch("extractor.gcp.gcs.generate_v4_signed_url", return_value="https://signed.example/x"),
+            patch("extractor.gcp.gcs.get_storage_client", return_value=mock_storage_client),
+            patch(
+                "extractor.llm.llm_stages.extract_anchors_from_gcs_uri",
+                side_effect=RuntimeError("signed URL fetch failed"),
+            ),
+        ):
+            eventarc_gcs._digitalize_gcs_object(payload, "korda-media", "raw/ephemeral/user-1/report/doc.pdf")
+
+    def test_deleted_object_extraction_failure_is_terminal_not_retryable(self):
+        # A generation-pinned object deleted before extraction (lifecycle expiry,
+        # overwrite) can never be digitalized from the immutable event — the
+        # webhook must ack-drop rather than 503-loop the redelivery for the
+        # full subscription retention window (SEC-EVENTARC-01).
+        with self.assertRaises(eventarc_gcs.ObjectGonePermanentlyError) as ctx:
+            self._run_digitalize_with_extraction_failure(probe_exists=False)
+        self.assertIsInstance(ctx.exception, ValueError)
+
+    def test_extraction_failure_with_surviving_object_stays_retryable(self):
+        with self.assertRaises(RuntimeError):
+            self._run_digitalize_with_extraction_failure(probe_exists=True)
+
+    def test_inconclusive_deletion_probe_keeps_failure_retryable(self):
+        blob = MagicMock()
+        blob.exists.side_effect = RuntimeError("probe transport failure")
+        mock_storage_client = MagicMock()
+        mock_storage_client.bucket.return_value.blob.return_value = blob
+        payload = {
+            "bucket": "korda-media",
+            "name": "raw/ephemeral/user-1/report/doc.pdf",
+            "contentType": "application/pdf",
+            "generation": "101",
+        }
+        with (
+            patch("extractor.surreal_db.get_source_version_state", return_value=None),
+            patch("extractor.llm.llm_gateway.enforce_monthly_budget"),
+            patch("extractor.gcp.gcs.generate_v4_signed_url", return_value="https://signed.example/x"),
+            patch("extractor.gcp.gcs.get_storage_client", return_value=mock_storage_client),
+            patch(
+                "extractor.llm.llm_stages.extract_anchors_from_gcs_uri",
+                side_effect=RuntimeError("signed URL fetch failed"),
+            ),
+            self.assertRaises(RuntimeError) as ctx,
+        ):
+            eventarc_gcs._digitalize_gcs_object(payload, "korda-media", "raw/ephemeral/user-1/report/doc.pdf")
+        self.assertNotIsInstance(ctx.exception, eventarc_gcs.ObjectGonePermanentlyError)
+
     def test_eventarc_generation_parser_rejects_missing_invalid_and_out_of_range_values(self):
         self.assertEqual(eventarc_gcs._parse_object_generation({"generation": "101"}), 101)
         for payload in (
