@@ -240,6 +240,35 @@ def _stale_generation_result(
     }
 
 
+class ObjectGonePermanentlyError(ValueError):
+    """The generation-pinned object no longer exists; no redelivery can succeed.
+
+    Subclasses ValueError so every boundary that already classifies permanent
+    validation outcomes (webhook ack-drop, deferred-task swallow) treats the
+    deletion as terminal without further wiring.
+    """
+
+
+def _pinned_generation_missing(gcs_helpers, meta: GcsEventMeta, bucket_name: str, object_name: str) -> bool:
+    """True only when the pinned generation is definitively absent.
+
+    Probe errors are inconclusive and return False so the original failure
+    keeps its retryable classification rather than dropping legitimate work.
+    """
+    try:
+        client = gcs_helpers.get_storage_client()
+        blob_kwargs: dict[str, Any] = {}
+        generation = meta.get("gcs_generation")
+        if generation is not None:
+            blob_kwargs["generation"] = int(generation)
+        return not bool(client.bucket(bucket_name).blob(object_name, **blob_kwargs).exists())
+    except Exception as probe_exc:
+        logger.warning(
+            "[EventarcGCSRaw] Deletion probe inconclusive for gs://%s/%s: %s", bucket_name, object_name, probe_exc
+        )
+        return False
+
+
 def _digitalize_gcs_object(payload: dict[str, Any], bucket_name: str, object_name: str) -> DigitalizeResult:
     """Upsert source metadata and extract verbatim anchors from a raw/ GCS object."""
     from extractor import surreal_db
@@ -260,9 +289,23 @@ def _digitalize_gcs_object(payload: dict[str, Any], bucket_name: str, object_nam
     access_uri = gcs_helpers.generate_v4_signed_url(meta["gcs_uri"], generation=meta["gcs_generation"])
     if not access_uri:
         raise RuntimeError("Could not sign generation-pinned GCS object URI")
-    extracted = llm_stages.extract_anchors_from_gcs_uri(
-        gcs_uri=meta["gcs_uri"], mime_type=meta["mime_type"], doc_slug=meta["doc_slug"], access_uri=access_uri
-    )
+    try:
+        extracted = llm_stages.extract_anchors_from_gcs_uri(
+            gcs_uri=meta["gcs_uri"], mime_type=meta["mime_type"], doc_slug=meta["doc_slug"], access_uri=access_uri
+        )
+    except Exception as extract_exc:
+        # A generation-pinned object deleted between event emission and
+        # extraction (lifecycle expiry, overwrite, manual delete) can never be
+        # digitalized from this delivery — the event is immutable, so retrying
+        # loops the same permanent failure for the full subscription retention
+        # window. Classify definitively-absent objects as terminal; anything
+        # inconclusive keeps the retryable path.
+        if _pinned_generation_missing(gcs_helpers, meta, bucket_name, object_name):
+            raise ObjectGonePermanentlyError(
+                f"Pinned generation of gs://{bucket_name}/{object_name} no longer exists; "
+                "the object cannot be digitalized from this delivery."
+            ) from extract_exc
+        raise
     _record_eventarc_spend(
         str(extracted.get("model_used") or settings.GEMINI_MODEL_LITE),
         int(extracted.get("input_tokens") or 0),
