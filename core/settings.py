@@ -439,6 +439,15 @@ def _validated_supabase_url(raw_url: str, *, debug: bool) -> str:
 SUPABASE_URL = _validated_supabase_url(os.getenv("SUPABASE_URL", ""), debug=DEBUG)
 SUPABASE_PUBLIC_KEY = os.getenv("SUPABASE_PUBLIC_KEY", "")
 
+# Email-confirmation enforcement at the session-exchange boundary. Defaults
+# fail-closed: the documented project posture is that Supabase email
+# confirmation is configured, and in both Supabase console modes this is safe
+# — with confirmation enabled unconfirmed users are correctly blocked, and
+# with autoconfirm Supabase populates email_confirmed_at at signup so nobody
+# is locked out. Operators deliberately running allow-unverified-sign-ins
+# must opt out explicitly.
+SUPABASE_CONFIRM_EMAIL_REQUIRED = os.getenv("SUPABASE_CONFIRM_EMAIL_REQUIRED", "True").lower() in ("true", "1", "t")
+
 # Cloudflare Turnstile — site key is public (safe to render in templates).
 # The paired secret intentionally stays in Supabase GoTrue configuration rather
 # than Django: Turnstile tokens are single-use and GoTrue is the sole verifier.

@@ -422,7 +422,7 @@ class SupabaseSessionExchangeView(View):
             if fetch_err is not None:
                 return fetch_err
 
-            if getattr(settings, "SUPABASE_CONFIRM_EMAIL_REQUIRED", False):
+            if settings.SUPABASE_CONFIRM_EMAIL_REQUIRED:
                 email_confirmed = bool(user_info.get("email_confirmed_at") or user_info.get("confirmed_at"))
                 if not email_confirmed:
                     return JsonResponse({"error": "Email address not verified."}, status=403)

@@ -465,6 +465,15 @@ class SecurityAuthTestCase(TestCase):
 class SupabaseSessionExchangeTestCase(TestCase):
     """Verifies Supabase client-side OAuth session exchange view."""
 
+    def setUp(self):
+        # The offline rate limiter shares the Django cache across tests in a
+        # run, so cumulative POSTs in one test can exhaust the per-scope budget
+        # of a later test — an ordering-dependent false failure. Reset it per
+        # test so each exercises the view logic, not the suite's history.
+        from django.core.cache import cache
+
+        cache.clear()
+
     def test_missing_access_token(self):
         import json
 
@@ -492,7 +501,9 @@ class SupabaseSessionExchangeTestCase(TestCase):
     def test_successful_session_exchange(self, mock_request):
         import json
 
-        mock_request.return_value = json_response({"id": "oauth-uuid-123", "email": "oauth.user@example.com"})
+        mock_request.return_value = json_response(
+            {"id": "oauth-uuid-123", "email": "oauth.user@example.com", "email_confirmed_at": "2026-01-01T00:00:00Z"}
+        )
 
         with self.settings(
             SUPABASE_URL="https://project.supabase.co",
@@ -533,6 +544,52 @@ class SupabaseSessionExchangeTestCase(TestCase):
             self.assertEqual(response.status_code, 403)
             data = response.json()
             self.assertEqual(data.get("error"), "Email address not verified.")
+
+    @patch("extractor.http_utils.request")
+    def test_confirmed_email_passes_enforcement(self, mock_request):
+        import json
+
+        mock_request.return_value = json_response(
+            {"id": "confirmed-uuid", "email": "confirmed@example.com", "email_confirmed_at": "2026-01-01T00:00:00Z"}
+        )
+
+        with self.settings(
+            SUPABASE_URL="https://project.supabase.co",
+            SUPABASE_PUBLIC_KEY="mock-public-key",
+            SUPABASE_CONFIRM_EMAIL_REQUIRED=True,
+            ADMIN_EMAIL="",
+        ):
+            response = self.client.post(
+                reverse("supabase_session_exchange"),
+                data=json.dumps({"access_token": "confirmed-jwt"}),
+                content_type="application/json",
+            )
+            self.assertEqual(response.status_code, 200)
+
+    @patch("extractor.http_utils.request")
+    def test_enforcement_active_by_default(self, mock_request):
+        # The setting must exist and default fail-closed: before it was
+        # defined, the enforcement branch was unreachable dead code and
+        # unconfirmed users signed in silently.
+        import json
+
+        mock_request.return_value = json_response(
+            {"id": "unconfirmed-uuid", "email": "unconfirmed@example.com", "email_confirmed_at": None}
+        )
+
+        with self.settings(
+            SUPABASE_URL="https://project.supabase.co",
+            SUPABASE_PUBLIC_KEY="mock-public-key",
+            ADMIN_EMAIL="",
+        ):
+            # Deliberately no SUPABASE_CONFIRM_EMAIL_REQUIRED override —
+            # the production default must enforce.
+            response = self.client.post(
+                reverse("supabase_session_exchange"),
+                data=json.dumps({"access_token": "unconfirmed-jwt"}),
+                content_type="application/json",
+            )
+            self.assertEqual(response.status_code, 403)
 
     def test_supabase_session_exchange_malformed_json_guard(self):
         """Verify SupabaseSessionExchangeView returns 400 on malformed JSON payload."""
