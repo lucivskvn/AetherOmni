@@ -62,6 +62,54 @@ def get_storage_client() -> Any:
     return _STORAGE_CLIENT_CACHE["client"]
 
 
+def _iam_signing_kwargs(client: Any, expiration_minutes: int) -> dict[str, str]:
+    """Resolve service_account_email/access_token for IAM-based URL signing.
+
+    Metadata-server access tokens do not always carry a scope the IAM signBlob
+    API accepts (ACCESS_TOKEN_SCOPE_INSUFFICIENT in production), which silently
+    killed every extraction signing attempt. The canonical Cloud Run pattern is
+    self-impersonation: generateAccessToken mints a cloud-platform-scoped token
+    for the runtime account — authorized because Pulumi grants the account
+    token-creator on itself — and signBlob then authenticates with that token
+    instead of the ambient one. Falls back to the ambient token when
+    impersonation itself is unavailable (e.g. local user credentials without
+    token-creator on the runtime account).
+    """
+    creds = getattr(client, "_credentials", None)
+    if creds is None or hasattr(creds, "signer"):
+        return {}
+    import google.auth.transport.requests
+
+    request = google.auth.transport.requests.Request()
+    if not getattr(creds, "valid", False) or not getattr(creds, "token", None):
+        creds.refresh(request)
+    email = getattr(creds, "service_account_email", None)
+    if not email:
+        return {}
+    try:
+        from google.auth import impersonated_credentials
+
+        impersonated = impersonated_credentials.Credentials(
+            source_credentials=creds,
+            target_principal=email,
+            target_scopes=["https://www.googleapis.com/auth/cloud-platform"],
+            lifetime=min(expiration_minutes * 60 + 300, 3600),
+        )
+        impersonated.refresh(request)
+        return {"service_account_email": email, "access_token": impersonated.token}
+    except Exception as impersonation_exc:
+        # Only the exception type is safe to log — transport error messages can
+        # echo request metadata that includes credential material.
+        logger.info(
+            "[GCS] Impersonated signing unavailable for %s (%s), falling back to ambient token",
+            email,
+            type(impersonation_exc).__name__,
+        )
+        if getattr(creds, "token", None):
+            return {"service_account_email": email, "access_token": creds.token}
+        return {}
+
+
 def generate_v4_signed_url(
     gcs_uri: str, *, generation: int | str | None = None, expiration_minutes: int = 15
 ) -> str | None:
@@ -81,15 +129,8 @@ def generate_v4_signed_url(
         }
         if generation is not None:
             kwargs["generation"] = str(generation)
-        creds = getattr(client, "_credentials", None)
-        if creds is not None and not hasattr(creds, "signer"):
-            if not getattr(creds, "valid", False) or not getattr(creds, "token", None):
-                import google.auth.transport.requests
-
-                creds.refresh(google.auth.transport.requests.Request())
-            if getattr(creds, "service_account_email", None) and getattr(creds, "token", None):
-                kwargs["service_account_email"] = creds.service_account_email
-                kwargs["access_token"] = creds.token
+        signing = _iam_signing_kwargs(client, expiration_minutes)
+        kwargs.update(signing)
         return cast(str | None, blob.generate_signed_url(**kwargs))
     except Exception as exc:
         logger.warning("[GCS] Failed to sign V4 URL for %s: %s", gcs_uri, exc)
