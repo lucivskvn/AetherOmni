@@ -639,8 +639,9 @@ def backfill_pending_anchor_embeddings(_payload: TaskPayload | None = None) -> i
             # valid anchor behind them. Retryable failures keep their marker.
             surreal_db.check_surreal_error(
                 surreal_db.run(
-                    "UPDATE anchor SET embedding_pending = false WHERE anchor_id = $anchor_id AND embedding_pending = true;",
-                    {"anchor_id": anchor_id},
+                    "UPDATE anchor SET embedding_pending = false"
+                    " WHERE anchor_id = $anchor_id AND embedding_pending = true AND quote = $selected_quote;",
+                    {"anchor_id": anchor_id, "selected_quote": str(row.get("quote") or "")},
                 )
             )
             continue
