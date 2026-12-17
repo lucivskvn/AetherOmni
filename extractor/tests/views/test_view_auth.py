@@ -336,7 +336,14 @@ class SecurityAuthTestCase(TestCase):
 
         # User has app_metadata.is_admin = True — this must be IGNORED
         mock_request.return_value = json_response(
-            {"user": {"id": "mock-uuid-2", "email": "promoted_user@example.com", "app_metadata": {"is_admin": True}}}
+            {
+                "user": {
+                    "id": "mock-uuid-2",
+                    "email": "promoted_user@example.com",
+                    "email_confirmed_at": "2026-01-01T00:00:00Z",
+                    "app_metadata": {"is_admin": True},
+                }
+            }
         )
 
         backend = SupabaseAuthBackend()
@@ -363,7 +370,15 @@ class SecurityAuthTestCase(TestCase):
         # An empty local database must not turn the first public signup into an administrator.
         User.objects.all().delete()
 
-        mock_request.return_value = json_response({"user": {"id": "mock-uuid-3", "email": "first_user@example.com"}})
+        mock_request.return_value = json_response(
+            {
+                "user": {
+                    "email_confirmed_at": "2026-01-01T00:00:00Z",
+                    "id": "mock-uuid-3",
+                    "email": "first_user@example.com",
+                }
+            }
+        )
 
         backend = SupabaseAuthBackend()
         with self.settings(
@@ -429,7 +444,15 @@ class SecurityAuthTestCase(TestCase):
         User.objects.create_superuser(username="existing_admin", email="existing_admin@example.com", password="pwd")
 
         # User email is not admin@<domain>
-        mock_request.return_value = json_response({"user": {"id": "mock-uuid-1", "email": "normal_user@example.com"}})
+        mock_request.return_value = json_response(
+            {
+                "user": {
+                    "email_confirmed_at": "2026-01-01T00:00:00Z",
+                    "id": "mock-uuid-1",
+                    "email": "normal_user@example.com",
+                }
+            }
+        )
 
         backend = SupabaseAuthBackend()
         with self.settings(
@@ -719,7 +742,10 @@ class AuthViewRegressionTests(TestCase):
         ):
             success, msg = _register_supabase_user("test@example.com", "pass", ctx)
             self.assertFalse(success)
-            self.assertIn("User already registered", msg)
+            # GoTrue detail ("User already registered") must NOT surface:
+            # it enables account enumeration. Neutral copy is shown instead.
+            self.assertNotIn("User already registered", msg)
+            self.assertIn("check your details", msg)
 
         # Test HTTPError 5xx: IdP outage must not masquerade as a credential error
         # or leak the raw upstream body (matches session-exchange 503 contract).

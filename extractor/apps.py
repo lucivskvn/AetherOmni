@@ -47,6 +47,14 @@ class ExtractorConfig(AppConfig):
         """
 
         from django.conf import settings
+        from django.contrib.auth.signals import user_logged_in
+
+        from extractor.auth import attach_supabase_subject_after_login
+
+        # The supabase subject must be written after login()'s session flush;
+        # connecting unconditionally (not only in production) keeps offline
+        # behavior identical since offline users carry no _supabase_subject.
+        user_logged_in.connect(attach_supabase_subject_after_login, dispatch_uid="extractor.attach_supabase_subject")
 
         if not getattr(settings, "ENABLE_PERIODIC_MAINTENANCE", False):
             return
