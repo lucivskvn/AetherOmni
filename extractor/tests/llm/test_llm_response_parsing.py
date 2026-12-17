@@ -108,6 +108,27 @@ class RepairAndParseQaJsonTests(SimpleTestCase):
         items = lrp._repair_and_parse_qa_json(raw)
         self.assertEqual(items, [{"question": "Q", "answer": "A"}])
 
+    def test_value_type_contamination_filtered_on_every_path(self):
+        # Key presence alone is not the shape: nested objects, arrays, and
+        # non-string values must be rejected on the direct, repair, and
+        # balanced-extraction paths alike — they would otherwise serialize
+        # into SFT export rows as type-corrupted training data.
+        raw = json.dumps(
+            [
+                {"question": "Q", "answer": "A"},
+                {"question": {"nested": "object"}, "answer": "A"},
+                {"question": "Q", "answer": ["list", "valued"]},
+                {"question": None, "answer": "A"},
+                {"question": 42, "answer": "A"},
+            ]
+        )
+        items = lrp._repair_and_parse_qa_json(raw)
+        self.assertEqual(items, [{"question": "Q", "answer": "A"}])
+        balanced = lrp._extract_balanced_qa_objects(
+            '{"question": {"x": 1}, "answer": "A"} {"question": "Q", "answer": "A"}'
+        )
+        self.assertEqual(balanced, [{"question": "Q", "answer": "A"}])
+
     def test_repair_path_filters_wrong_shaped_items(self):
         raw = '[{"question": "Q", "answer": "A"}, {"q": "x", "a": "y"}'
         items = lrp._repair_and_parse_qa_json(raw)

@@ -2105,6 +2105,12 @@ dialog.settings-dialog .dialog-footer button i {
     font-weight: 800;
 }
 
+.detail-header-left h1 {
+    font-family: var(--font-display);
+    font-size: 26px;
+    font-weight: 800;
+}
+
 .detail-header-left .original-filename {
     font-size: 12px;
     color: var(--text-muted);
