@@ -821,7 +821,7 @@ class DashboardReliabilityTests(TestCase):
     @patch("django.core.cache.cache.add", side_effect=RuntimeError("Cache unreachable"))
     @patch("extractor.surreal_db.consume_rate_limit_slot_atomic", return_value=False)
     def test_rag_search_rate_limit_surreal_fallback_denies_on_limit(self, mock_atomic, _mock_cache):
-        request = RequestFactory().get("/rag-search/?q=query")
+        request = RequestFactory().get("/rag-search/?q=query", HTTP_X_REQUESTED_WITH="fetch")
         request.user = self.user
         response = DocumentRAGSearchView().get(request)
         self.assertEqual(response.status_code, 429)

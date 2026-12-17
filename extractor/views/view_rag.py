@@ -99,6 +99,14 @@ class DocumentRAGSearchView(LoginRequiredMixin, View):
     """
 
     def get(self, request: HttpRequest) -> JsonResponse:
+        # Same scripted-request gate as the SSE sibling: this endpoint performs
+        # the identical generation spend on a cookie-authenticated GET, so a
+        # malicious page could burn the victim's monthly budget by linking or
+        # redirecting here. Placed before the rate-limit gate so rejected
+        # navigations never burn the bucket.
+        if request.headers.get("X-Requested-With") != "fetch":
+            return JsonResponse({"error": "Search requires a scripted request."}, status=403)
+
         query = request.GET.get("q", "").strip()[:1000]
         if not query:
             return JsonResponse({"error": "Empty search query."}, status=400)

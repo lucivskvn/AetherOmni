@@ -109,7 +109,7 @@ class UserIsolationDashboardAndRAGTestCase(TestCase):
         mock_generate.return_value = mock_unified_resp
 
         with self.settings(GEMINI_API_KEY="mock-api-key"):
-            response = self.client.get(reverse("rag_search"), {"q": "sacred-content-a"})
+            response = self.client.get(reverse("rag_search"), {"q": "sacred-content-a"}, HTTP_X_REQUESTED_WITH="fetch")
             self.assertEqual(response.status_code, 200)
             data = response.json()
 
@@ -143,7 +143,7 @@ class UserIsolationDashboardAndRAGTestCase(TestCase):
         ]
 
         with self.settings(GEMINI_API_KEY="mock-api-key"):
-            response = self.client.get(reverse("rag_search"), {"q": "cached-query"})
+            response = self.client.get(reverse("rag_search"), {"q": "cached-query"}, HTTP_X_REQUESTED_WITH="fetch")
             self.assertEqual(response.status_code, 200)
             data = response.json()
 
