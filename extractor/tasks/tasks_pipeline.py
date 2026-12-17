@@ -413,7 +413,7 @@ def run_chunking_stage(text_for_chunks: str, doc_uuid: str) -> DocumentRecord | 
             )
             return None
 
-        embeddings = generate_surreal_embeddings(chunks, model_name="text-embedding-004")
+        embeddings = generate_surreal_embeddings(chunks, model_name=settings.GEMINI_EMBEDDING_MODEL)
         doc_lang = doc.get("language") or ""
         chunk_payloads = [
             build_chunk_payload(i, chunk_text, emb, doc_lang)

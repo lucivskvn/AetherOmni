@@ -51,3 +51,9 @@ CrystalStatus = Literal["draft", "verified", "archived"]
 CRYSTAL_STATUS_DRAFT: CrystalStatus = "draft"
 CRYSTAL_STATUS_VERIFIED: CrystalStatus = "verified"
 CRYSTAL_STATUS_ARCHIVED: CrystalStatus = "archived"
+
+# HNSW vector indexes in schema.surql are fixed at 768 dimensions. The constant
+# lives in this leaf module because both the embedding producer (llm layer) and
+# the store-layer validators (surreal layer) need it — importing across those
+# layers directly is circular.
+EMBEDDING_DIMENSION = 768

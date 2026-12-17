@@ -27,14 +27,17 @@ preserve mock.patch semantics.
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 from typing import Any, cast
 
 from extractor.document_record import AnchorRecord
-from extractor.provenance_state import ANCHOR_STATUS_ACTIVE, ANCHOR_STATUS_SUPERSEDED
+from extractor.provenance_state import ANCHOR_STATUS_ACTIVE, ANCHOR_STATUS_SUPERSEDED, EMBEDDING_DIMENSION
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline
+
+logger = logging.getLogger(__name__)
 
 _ANCHOR_ID_SAFE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,200}$")
 
@@ -255,6 +258,85 @@ def _offline_search_anchors(
     return matches[:limit]
 
 
+def _bm25_anchor_leg(query_text: str, doc_filter: str, params: dict[str, Any]) -> list[AnchorRecord]:
+    """Lexical leg with fault isolation — failure degrades to vector-only."""
+    if not query_text.strip():
+        return []
+    from extractor import surreal_db
+
+    bm25_sql = f"""
+    SELECT anchor_id, source_id, doc_slug, quote, page_num, section_heading, start_sec, end_sec, figure_id,
+           search::score(1) AS bm25_score, search::highlight('**', '**', 1) AS highlighted_quote
+    FROM anchor
+    WHERE owner_id = $owner_id AND status = "{ANCHOR_STATUS_ACTIVE}"{doc_filter} AND quote @1@ $query_text
+    ORDER BY bm25_score DESC
+    LIMIT $limit;
+    """  # nosec B608 # noqa: S608 -- static doc_filter clause
+    try:
+        return cast(
+            list[AnchorRecord],
+            surreal_db.first_result(surreal_db.run(bm25_sql, {**params, "query_text": query_text})),
+        )
+    except Exception as bm25_exc:
+        # Per-leg fault isolation: a lexical-leg failure must not kill the
+        # vector leg — degraded hybrid search beats no search at all.
+        logger.warning("[Anchors] BM25 leg failed, degrading to vector-only: %s", bm25_exc)
+        return []
+
+
+def _hnsw_anchor_leg(
+    query_embedding: list[float] | None, doc_filter: str, params: dict[str, Any], k_limit: int
+) -> list[AnchorRecord]:
+    """Vector leg with fault isolation + dimension defense in depth."""
+    if not query_embedding:
+        return []
+    if len(query_embedding) != EMBEDDING_DIMENSION:
+        # Defense in depth: the generation path validates dimensionality,
+        # but a wrong-dim vector reaching the store layer fails the whole
+        # query — degrade to BM25 instead.
+        logger.warning(
+            "[Anchors] Query embedding dimension %d != %d; degrading to BM25-only",
+            len(query_embedding),
+            EMBEDDING_DIMENSION,
+        )
+        return []
+    from extractor import surreal_db
+
+    hnsw_k = min(k_limit * 3, 100)
+    hnsw_sql = f"""
+    SELECT anchor_id, source_id, doc_slug, quote, page_num, section_heading, start_sec, end_sec, figure_id,
+           vector::distance::knn() AS dist
+    FROM anchor
+    WHERE owner_id = $owner_id AND status = "{ANCHOR_STATUS_ACTIVE}"{doc_filter} AND embedding != NONE
+          AND embedding <|{hnsw_k},40|> $query_embedding
+    ORDER BY dist ASC
+    LIMIT $limit;
+    """  # nosec B608 # noqa: S608 -- hnsw_k is a bounded integer and doc_filter is static
+    try:
+        return cast(
+            list[AnchorRecord],
+            surreal_db.first_result(surreal_db.run(hnsw_sql, {**params, "query_embedding": query_embedding})),
+        )
+    except Exception as hnsw_exc:
+        logger.warning("[Anchors] HNSW leg failed, degrading to BM25-only: %s", hnsw_exc)
+        return []
+
+
+def _fuse_rrf(bm25_rows: list[AnchorRecord], hnsw_rows: list[AnchorRecord], k_limit: int) -> list[AnchorRecord]:
+    """Reciprocal Rank Fusion over the surviving legs' rows."""
+    rrf_scores: dict[str, float] = {}
+    records: dict[str, AnchorRecord] = {}
+    for leg_rows in (bm25_rows, hnsw_rows):
+        for rank, row in enumerate(leg_rows, 1):
+            aid = str(row.get("anchor_id") or "")
+            if not aid:
+                continue
+            rrf_scores[aid] = rrf_scores.get(aid, 0.0) + (1.0 / (60.0 + rank))
+            records.setdefault(aid, row)
+    ranked_ids = sorted(rrf_scores, key=lambda aid: rrf_scores[aid], reverse=True)[:k_limit]
+    return [cast(AnchorRecord, {**records[aid], "rrf_score": rrf_scores[aid]}) for aid in ranked_ids]
+
+
 def search_anchors_hybrid(
     query_text: str,
     *,
@@ -264,8 +346,6 @@ def search_anchors_hybrid(
     doc_slug: str | None = None,
 ) -> list[AnchorRecord]:
     """Run BM25 + F16 HNSW search on active anchors and fuse via Reciprocal Rank Fusion (RRF)."""
-    from extractor import surreal_db
-
     k_limit = max(1, min(int(limit), 50))
     if is_offline():
         return _offline_search_anchors(query_text, owner_id, k_limit, doc_slug)
@@ -275,51 +355,6 @@ def search_anchors_hybrid(
     if doc_slug:
         params["doc_slug"] = doc_slug
 
-    bm25_rows: list[AnchorRecord] = []
-    if query_text.strip():
-        bm25_sql = f"""
-        SELECT anchor_id, source_id, doc_slug, quote, page_num, section_heading, start_sec, end_sec, figure_id,
-               search::score(1) AS bm25_score, search::highlight('**', '**', 1) AS highlighted_quote
-        FROM anchor
-        WHERE owner_id = $owner_id AND status = "{ANCHOR_STATUS_ACTIVE}"{doc_filter} AND quote @1@ $query_text
-        ORDER BY bm25_score DESC
-        LIMIT $limit;
-        """  # nosec B608 # noqa: S608 -- static doc_filter clause
-        bm25_rows = cast(
-            list[AnchorRecord], surreal_db.first_result(surreal_db.run(bm25_sql, {**params, "query_text": query_text}))
-        )
-
-    hnsw_rows: list[AnchorRecord] = []
-    if query_embedding:
-        hnsw_k = min(k_limit * 3, 100)
-        hnsw_sql = f"""
-        SELECT anchor_id, source_id, doc_slug, quote, page_num, section_heading, start_sec, end_sec, figure_id,
-               vector::distance::knn() AS dist
-        FROM anchor
-        WHERE owner_id = $owner_id AND status = "{ANCHOR_STATUS_ACTIVE}"{doc_filter} AND embedding != NONE
-              AND embedding <|{hnsw_k},40|> $query_embedding
-        ORDER BY dist ASC
-        LIMIT $limit;
-        """  # nosec B608 # noqa: S608 -- hnsw_k is a bounded integer and doc_filter is static
-        hnsw_rows = cast(
-            list[AnchorRecord],
-            surreal_db.first_result(surreal_db.run(hnsw_sql, {**params, "query_embedding": query_embedding})),
-        )
-
-    rrf_scores: dict[str, float] = {}
-    records: dict[str, AnchorRecord] = {}
-    for rank, row in enumerate(bm25_rows, 1):
-        aid = str(row.get("anchor_id") or "")
-        if not aid:
-            continue
-        rrf_scores[aid] = rrf_scores.get(aid, 0.0) + (1.0 / (60.0 + rank))
-        records[aid] = row
-    for rank, row in enumerate(hnsw_rows, 1):
-        aid = str(row.get("anchor_id") or "")
-        if not aid:
-            continue
-        rrf_scores[aid] = rrf_scores.get(aid, 0.0) + (1.0 / (60.0 + rank))
-        records.setdefault(aid, row)
-
-    ranked_ids = sorted(rrf_scores, key=lambda aid: rrf_scores[aid], reverse=True)[:k_limit]
-    return [cast(AnchorRecord, {**records[aid], "rrf_score": rrf_scores[aid]}) for aid in ranked_ids]
+    bm25_rows = _bm25_anchor_leg(query_text, doc_filter, params)
+    hnsw_rows = _hnsw_anchor_leg(query_embedding, doc_filter, params, k_limit)
+    return _fuse_rrf(bm25_rows, hnsw_rows, k_limit)

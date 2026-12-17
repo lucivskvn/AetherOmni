@@ -38,6 +38,8 @@ import re
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
+from django.conf import settings
+
 from extractor.document_record import ChunkSearchRecord, DocumentMetadataRecord
 from extractor.documents.document_projection import split_document_ids
 from extractor.llm.llm_gateway import (
@@ -268,7 +270,9 @@ def get_query_embedding(query_cleaned: str) -> list[float]:
     from extractor.llm.llm_gateway import GeminiProcessingError, execute_embed_content_with_fallback
 
     try:
-        query_emb_resp = execute_embed_content_with_fallback(model_name="text-embedding-004", contents=[query_cleaned])
+        query_emb_resp = execute_embed_content_with_fallback(
+            model_name=settings.GEMINI_EMBEDDING_MODEL, contents=[query_cleaned]
+        )
         values = query_emb_resp.embeddings[0].values if query_emb_resp.embeddings else None
         if not values:
             # Provider failure, not bad input — keep it out of the ValueError

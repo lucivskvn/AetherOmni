@@ -612,6 +612,30 @@ class SurrealLiveContractTests(SimpleTestCase):
         ]
         self.assertEqual(linked_ids, [owned_anchor])
 
+        # An owned citation that has gone superseded is stale evidence: partial
+        # active grounding must not wear the verified label (A4), while the
+        # foreign-anchor filtering above stays silent by contract.
+        sdb.run(
+            "UPDATE anchor SET status = 'superseded' WHERE anchor_id = $aid;",
+            {"aid": owned_anchor},
+        )
+        stale_crystal = sdb.create_crystal_with_provenance(
+            sdb.CrystalGrounding(
+                crystal_id=f"cry-{uuid.uuid4().hex[:8]}",
+                owner_id=self.owner_a,
+                doc_slug="doc-1",
+                title="Stale grounding",
+                summary="Cites a superseded anchor",
+                anchor_ids=[owned_anchor],
+                status="verified",
+            )
+        )
+        self.assertEqual(stale_crystal["status"], "draft")
+        sdb.run(
+            "UPDATE anchor SET status = 'active' WHERE anchor_id = $aid;",
+            {"aid": owned_anchor},
+        )
+
         crystal_before_retry = sdb.first_result(
             sdb.run("SELECT created_at FROM crystal WHERE crystal_id = $cid;", {"cid": crystal_id})
         )

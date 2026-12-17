@@ -783,3 +783,86 @@ class DocumentWriteFenceSurrealTests(SimpleTestCase):
         self.assertIn("cancel_requested != true", sql)
         self.assertIn("cloud_task_name = $expected_task", sql)
         self.assertEqual(params["statuses"], ["PENDING", "COMPLETED", "FAILED"])
+
+
+class CrystalEvidenceJoinTests(SimpleTestCase):
+    """The crystal evidence join must never present superseded anchors as current."""
+
+    def test_superseded_anchors_excluded_and_counted(self):
+        from extractor.surreal import surreal_provenance_crystals
+
+        crystals = [
+            {
+                "crystal_id": "c1",
+                "anchor_ids": ["a-active", "a-stale"],
+                "title": "T",
+                "status": "verified",
+            }
+        ]
+        anchors = {
+            "a-active": {"anchor_id": "a-active", "status": "active", "quote": "current"},
+            "a-stale": {"anchor_id": "a-stale", "status": "superseded", "quote": "outdated"},
+        }
+        with (
+            patch.object(surreal_provenance_crystals, "list_crystals_for_user", return_value=crystals),
+            patch(
+                "extractor.surreal.surreal_exam.get_anchors_by_ids",
+                return_value=anchors,
+            ),
+        ):
+            result = surreal_provenance_crystals.list_crystals_with_anchors("owner-1")
+
+        self.assertEqual(len(result), 1)
+        joined = result[0]["anchors"]
+        self.assertEqual([a["anchor_id"] for a in joined], ["a-active"])
+        self.assertEqual(result[0]["superseded_anchor_count"], 1)
+
+
+class HybridFusionIsolationTests(SimpleTestCase):
+    """Each retrieval leg degrades independently — one leg's failure must not
+    kill the surviving leg's results."""
+
+    def test_hnsw_leg_failure_preserves_bm25_results(self):
+        from extractor.surreal import surreal_provenance_anchors as spa
+
+        bm25_row = {"anchor_id": "a-bm25", "quote": "lexical hit", "status": "active"}
+
+        def fake_run(sql, params=None):
+            if "@1@" in sql:
+                return [bm25_row]
+            if "<|" in sql:
+                raise RuntimeError("vector index exploded")
+            return [[]]
+
+        with (
+            patch("extractor.surreal_db.run", side_effect=fake_run),
+            patch.object(spa, "is_offline", return_value=False),
+        ):
+            rows = spa.search_anchors_hybrid("query", owner_id="owner", query_embedding=[0.1] * 768, limit=5)
+
+        self.assertEqual([r["anchor_id"] for r in rows], ["a-bm25"])
+
+    def test_wrong_dim_embedding_degrades_to_bm25(self):
+        """A wrong-dimension query vector must not fail the whole query — the
+        HNSW leg is skipped and BM25 still answers."""
+        from extractor.surreal import surreal_provenance_anchors as spa
+
+        bm25_row = {"anchor_id": "a-bm25", "quote": "lexical hit", "status": "active"}
+        hnsw_attempted = []
+
+        def fake_run(sql, params=None):
+            if "@1@" in sql:
+                return [bm25_row]
+            if "<|" in sql:
+                hnsw_attempted.append(True)
+                return [[]]
+            return [[]]
+
+        with (
+            patch("extractor.surreal_db.run", side_effect=fake_run),
+            patch.object(spa, "is_offline", return_value=False),
+        ):
+            rows = spa.search_anchors_hybrid("query", owner_id="owner", query_embedding=[0.1] * 256, limit=5)
+
+        self.assertEqual([r["anchor_id"] for r in rows], ["a-bm25"])
+        self.assertFalse(hnsw_attempted)

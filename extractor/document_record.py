@@ -334,6 +334,9 @@ class CrystalRecord(TypedDict, total=False):
     anchor_ids: list[str]
     # Enriched anchor records attached by list_crystals_with_anchors.
     anchors: list[AnchorRecord]
+    # Count of grounded anchors excluded from the evidence join because they
+    # are superseded; lets consumers surface staleness instead of silence.
+    superseded_anchor_count: int
 
 
 class AttemptRecord(TypedDict, total=False):
