@@ -616,12 +616,15 @@ def is_rate_limit_error(exception: Exception) -> bool:
     )
 
 
-def execute_embed_content_with_fallback(
-    model_name: str,
-    contents: Any,
-) -> Any:
-    """Execute embedding content generation across fallback chains."""
-    # 1. Prioritise Vertex AI via ADC across regions fallback chain
+def _embed_via_vertex_regions(model_name: str, contents: Any) -> Any:
+    """Try Vertex embedding across the region chain.
+
+    Region failover is only meaningful for transient/regional failures: quota
+    caps are project-wide (every region shares the budget) and terminal client
+    errors (4xx) cannot heal across regions. Both classes stop region iteration
+    immediately — mirroring the stream cascade's quota-cap semantics.
+    Returns None when every region fails cascadably.
+    """
     for region in vertex_region_fallback_chain():
         vertex_client = get_vertex_client_for_location(region)
         if vertex_client:
@@ -632,6 +635,27 @@ def execute_embed_content_with_fallback(
                 return response
             except Exception as e:
                 logger.warning("[Embed Gateway] Vertex AI embedding in region %s failed: %s.", region, e)
+                if is_quota_cap_error(e) or not is_cascadable_error(e):
+                    return None
+    return None
+
+
+def execute_embed_content_with_fallback(
+    model_name: str,
+    contents: Any,
+) -> Any:
+    """Execute embedding content generation across fallback chains.
+
+    Region failover is only meaningful for transient/regional failures: quota
+    caps are project-wide (every region shares the budget) and terminal client
+    errors (4xx) cannot heal across regions. Both classes stop region iteration
+    immediately — mirroring the stream cascade's quota-cap semantics — while
+    still falling through to AI Studio, whose key quota is independent.
+    """
+    # 1. Prioritise Vertex AI via ADC across regions fallback chain
+    response = _embed_via_vertex_regions(model_name, contents)
+    if response is not None:
+        return response
 
     # 2. Fallback to AI Studio key
     api_key = getattr(settings, "GEMINI_API_KEY", "")

@@ -468,7 +468,10 @@ def _build_evidence_card(anchor: AnchorRecord) -> ExamEvidenceCard:
         card_type = "superseded"
     else:
         card_type = "live_gcs"
-        signed_url = anchor.get("signed_url") or _generate_v4_signed_url(gcs_uri, generation=generation)
+        # Always mint fresh: no schema field persists signed_url on anchors, so
+        # any stored value would be an expired or attacker-controlled stale
+        # URL silently taking precedence over real signing.
+        signed_url = _generate_v4_signed_url(gcs_uri, generation=generation)
     return {
         "anchor_id": anchor.get("anchor_id"),
         "source_id": anchor.get("source_id"),
