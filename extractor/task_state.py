@@ -117,6 +117,7 @@ CLEANUP_EXPIRED_DOCUMENTS_TASK = "cleanup_expired_documents"
 REAP_STALE_TASKS_TASK = "reap_stale_tasks"
 STORE_USER_MEMORY_TASK = "store_user_memory"
 DIGITALIZE_GCS_OBJECT_TASK = "digitalize_gcs_object"
+BACKFILL_ANCHOR_EMBEDDINGS_TASK = "backfill_anchor_embeddings"
 
 # Service-account email allowed to invoke OIDC-verified internal endpoints
 # (Cloud Tasks workers and Eventarc receivers). Read from settings/env by the

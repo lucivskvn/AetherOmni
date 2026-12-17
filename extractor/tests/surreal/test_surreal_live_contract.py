@@ -887,6 +887,51 @@ class SurrealLiveContractTests(SimpleTestCase):
         anchor_rows = sdb.first_result(sdb.run("SELECT status FROM anchor WHERE anchor_id = $aid;", {"aid": anc_a}))
         self.assertEqual(anchor_rows[0]["status"], "active")
 
+    def test_backfill_sweep_live_clears_dead_rows_and_embeds_valid(self) -> None:
+        """Live-engine pin for the sweep: dead (whitespace-quote) rows must be
+        resolved without an embedding write, valid rows must embed and clear —
+        the deterministic created_at ordering would otherwise starve the batch."""
+        from unittest.mock import patch as _patch
+
+        from extractor.tasks import tasks_maintenance
+
+        dead_id = f"anc-dead-{uuid.uuid4().hex[:8]}"
+        valid_id = f"anc-ok-{uuid.uuid4().hex[:8]}"
+        for anchor_id, quote in ((dead_id, "   "), (valid_id, "genuine fact")):
+            self._insert(
+                "anchor",
+                {
+                    "anchor_id": anchor_id,
+                    "source_id": f"src-{uuid.uuid4().hex[:6]}",
+                    "owner_id": self.owner_a,
+                    "doc_slug": f"doc-{uuid.uuid4().hex[:6]}",
+                    "quote": quote,
+                    "status": "active",
+                    "embedding_pending": True,
+                },
+            )
+
+        with (
+            _patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[0.1] * 768),
+            _patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
+        ):
+            count = tasks_maintenance.backfill_pending_anchor_embeddings()
+
+        rows = {
+            r["anchor_id"]: r
+            for r in sdb.first_result(
+                sdb.run(
+                    "SELECT anchor_id, embedding_pending, embedding FROM anchor WHERE anchor_id IN [$d, $v];",
+                    {"d": dead_id, "v": valid_id},
+                )
+            )
+        }
+        self.assertFalse(rows[dead_id]["embedding_pending"])
+        self.assertIsNone(rows[dead_id].get("embedding"))
+        self.assertFalse(rows[valid_id]["embedding_pending"])
+        self.assertIsNotNone(rows[valid_id].get("embedding"))
+        self.assertEqual(count, 1)
+
     def test_attempt_create_increments_fsrs_reps_once_and_rating_update_does_not(self) -> None:
         item_id = f"item-{uuid.uuid4().hex[:8]}"
         session_id = f"sess-{uuid.uuid4().hex[:8]}"

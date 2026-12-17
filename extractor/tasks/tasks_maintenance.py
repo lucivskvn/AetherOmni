@@ -43,8 +43,10 @@ from extractor.document_record import DocumentRecord, SourceRecord
 from extractor.documents import document_teardown
 from extractor.documents.document_projection import resolve_user_by_id
 from extractor.models import AuditAction, DocumentStatus, SourceDocument
+from extractor.provenance_state import ANCHOR_EMBEDDING_PENDING_KEY
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import (
+    BACKFILL_ANCHOR_EMBEDDINGS_TASK,
     CANCEL_REQUESTED,
     CLOUD_TASK_NAME,
     IN_FLIGHT_STATUSES,
@@ -216,6 +218,23 @@ def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:
             logger.warning("[Cron] Failed to purge expired %s rows: %s", label, exc)
 
     _reconcile_source_assets()
+
+    # The production maintenance architecture is scheduler-triggered internal
+    # tasks — in-process periodic threads are disabled in the deployment
+    # (ENABLE_PERIODIC_MAINTENANCE=False) — so this dispatch is the backfill's
+    # production activation path. It must NOT run inline: the sweep performs
+    # provider embedding calls whose 429 backoff can individually burn minutes,
+    # and the cleanup request answers to Cloud Scheduler's 3-minute default
+    # deadline — an inline sweep can push the response past it, and Scheduler
+    # would then retry the entire (already durable) cleanup. Dispatching as its
+    # own task gives the sweep its own request deadline and the queue retry
+    # policy; offline/self-hosted runtimes fall back to a daemon thread.
+    try:
+        import extractor.tasks.cloud_tasks as cloud_tasks
+
+        cloud_tasks.enqueue(BACKFILL_ANCHOR_EMBEDDINGS_TASK, {})
+    except Exception as exc:
+        logger.warning("[Cron] Anchor embedding backfill dispatch failed: %s", exc)
 
     logger.info("[Cron] Cleanup finished. Deleted %s expired records.", purged_count)
 
@@ -608,9 +627,22 @@ def backfill_pending_anchor_embeddings(_payload: TaskPayload | None = None) -> i
 
     embedded = 0
     for row in rows:
-        quote = str(row.get("quote") or "")
+        quote = str(row.get("quote") or "").strip()
         anchor_id = str(row.get("anchor_id") or "")
-        if not quote or not anchor_id:
+        if not anchor_id:
+            continue
+        if not quote:
+            # Permanently unembeddable (the embedding helper strips to empty
+            # and returns nothing by design): the batch selection is
+            # deterministic (created_at ASC), so skipping without clearing
+            # would reselect the same dead rows every pass and starve every
+            # valid anchor behind them. Retryable failures keep their marker.
+            surreal_db.check_surreal_error(
+                surreal_db.run(
+                    "UPDATE anchor SET embedding_pending = false WHERE anchor_id = $anchor_id AND embedding_pending = true;",
+                    {"anchor_id": anchor_id},
+                )
+            )
             continue
         try:
             enforce_monthly_budget()
@@ -643,10 +675,13 @@ def _backfill_pending_anchor_embeddings_offline(llm_stages) -> int:
     for row in list(surreal_offline_store.offline_korda_anchors.values()):
         if embedded >= _EMBED_BACKFILL_BATCH:
             break
-        if not row.get("embedding_pending") or row.get("embedding") or row.get("status") != "active":
+        if not row.get(ANCHOR_EMBEDDING_PENDING_KEY) or row.get("embedding") or row.get("status") != "active":
             continue
-        quote = str(row.get("quote") or "")
+        quote = str(row.get("quote") or "").strip()
         if not quote:
+            # Mirror of the live leg: dead rows must leave the pending set or
+            # they starve valid anchors under deterministic selection.
+            row["embedding_pending"] = False
             continue
         emb = llm_stages.generate_query_embedding(quote)
         if emb:
