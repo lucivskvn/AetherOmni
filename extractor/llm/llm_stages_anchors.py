@@ -152,7 +152,12 @@ def _generate_with_region_cascade(
         if _extraction_error_is_terminal(primary_exc):
             raise
         last_error: Exception = primary_exc
+    primary_region = _llm.primary_vertex_region()
     for region in _llm.vertex_region_fallback_chain():
+        if region == primary_region:
+            # Chain entry zero IS the primary that just failed — re-attempting
+            # it is a doomed duplicate call (full latency, zero recovery odds).
+            continue
         region_client = _llm.get_vertex_client_for_location(region)
         if region_client is None:
             continue

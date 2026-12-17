@@ -249,6 +249,7 @@ from extractor.llm.llm_transport import (  # noqa: F401
     is_cascadable_error,
     is_quota_cap_error,
     is_rate_limit_error,
+    primary_vertex_region,
     stream_gemini_direct,
     vertex_region_fallback_chain,
 )

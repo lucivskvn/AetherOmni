@@ -83,9 +83,9 @@ jobs:
 
       - name: Install SurrealDB CLI
         run: |
-          archive="$RUNNER_TEMP/surreal-v3.3.4.linux-amd64.tgz"
+          archive="$RUNNER_TEMP/surreal-v3.3.5.linux-amd64.tgz"
           curl --proto '=https' --tlsv1.2 -fsSL --retry 3 \
-            https://download.surrealdb.com/v3.3.4/surreal-v3.3.4.linux-amd64.tgz \
+            https://download.surrealdb.com/v3.3.5/surreal-v3.3.5.linux-amd64.tgz \
             -o "$archive"
           echo "6593071833ad9c85cf533cf70b1643eb08966c868f8624001e30839ea29a2689  $archive" \
             | sha256sum --check --status
@@ -241,9 +241,9 @@ jobs:
 
       - name: Install SurrealDB CLI (live contract tests)
         run: |
-          archive="$RUNNER_TEMP/surreal-v3.3.4.linux-amd64.tgz"
+          archive="$RUNNER_TEMP/surreal-v3.3.5.linux-amd64.tgz"
           curl --proto '=https' --tlsv1.2 -fsSL --retry 3 \
-            https://download.surrealdb.com/v3.3.4/surreal-v3.3.4.linux-amd64.tgz \
+            https://download.surrealdb.com/v3.3.5/surreal-v3.3.5.linux-amd64.tgz \
             -o "$archive"
           echo "6593071833ad9c85cf533cf70b1643eb08966c868f8624001e30839ea29a2689  $archive" \
             | sha256sum --check --status
