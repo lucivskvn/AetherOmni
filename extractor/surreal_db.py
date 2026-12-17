@@ -35,6 +35,7 @@ import atexit
 import concurrent.futures
 import logging
 import os
+import random
 import sys
 import threading
 import time
@@ -699,7 +700,10 @@ def execute_write_transaction(sql: str, params: dict[str, Any], attempts: int = 
             conflict = "failed transaction" in str(exc).lower()
             if not conflict or attempt == attempts - 1:
                 raise
-            time.sleep(0.01 * 2**attempt)
+            # Full jitter decorrelates contending writers: fixed exponential
+            # backoff retries every competitor on the same schedule, so writers
+            # that collided once keep colliding until the attempt budget exhausts.
+            time.sleep(random.uniform(0, 0.01 * 2**attempt))  # nosec B311 # noqa: S311 -- non-cryptographic retry-timing decorrelation
     raise RuntimeError("unreachable write transaction retry state")
 
 
