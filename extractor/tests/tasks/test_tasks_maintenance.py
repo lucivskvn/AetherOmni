@@ -449,6 +449,47 @@ class CleanupExpiredDocumentsTestCase(TestCase):
             self.assertEqual(mock_first_res.call_count, 2)
 
 
+class BackfillChainingTestCase(TestCase):
+    """The scheduler-triggered cleanup is the backfill sweep's only production
+    activation path — in-process periodic threads are disabled in deployment."""
+
+    @patch("extractor.tasks.tasks_maintenance._reconcile_source_assets")
+    @patch("extractor.tasks.tasks_maintenance.backfill_pending_anchor_embeddings")
+    @patch("extractor.surreal_db.list_expired_documents", return_value=[])
+    @patch("extractor.surreal_db.purge_expired_rag_cache", return_value=0)
+    @patch("extractor.surreal_db.purge_expired_kv_cache", return_value=0)
+    @patch("extractor.surreal_db.purge_expired_rate_limits", return_value=0)
+    @patch("extractor.surreal_db.purge_expired_user_memories", return_value=0)
+    def test_cleanup_chains_backfill_sweep(self, _um, _rl, _kv, _rag, _docs, mock_backfill, _reconcile):
+        from extractor.tasks.tasks_maintenance import cleanup_expired_documents_task
+
+        cleanup_expired_documents_task()
+        mock_backfill.assert_called_once_with()
+
+    @patch("extractor.tasks.tasks_maintenance._reconcile_source_assets")
+    @patch(
+        "extractor.tasks.tasks_maintenance.backfill_pending_anchor_embeddings",
+        side_effect=RuntimeError("embedding outage"),
+    )
+    @patch("extractor.surreal_db.list_expired_documents", return_value=[])
+    @patch("extractor.surreal_db.purge_expired_rag_cache", return_value=0)
+    @patch("extractor.surreal_db.purge_expired_kv_cache", return_value=0)
+    @patch("extractor.surreal_db.purge_expired_rate_limits", return_value=0)
+    @patch("extractor.surreal_db.purge_expired_user_memories", return_value=0)
+    def test_backfill_failure_never_fails_cleanup(self, _um, _rl, _kv, _rag, _docs, _bf, _reconcile):
+        from extractor.tasks.tasks_maintenance import cleanup_expired_documents_task
+
+        # Must not propagate: the cleanup outcome is already durable.
+        cleanup_expired_documents_task()
+
+    def test_registry_exposes_backfill_task(self):
+        from extractor.task_state import BACKFILL_ANCHOR_EMBEDDINGS_TASK
+        from extractor.tasks.task_handlers import ensure_task_registry
+
+        registry = ensure_task_registry()
+        self.assertIn(BACKFILL_ANCHOR_EMBEDDINGS_TASK, registry)
+
+
 class AssertRlsPostureTestCase(TestCase):
     """The hourly RLS invariant assertion must skip non-Postgres and fail loud."""
 

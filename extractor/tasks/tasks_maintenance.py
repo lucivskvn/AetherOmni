@@ -217,6 +217,17 @@ def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:
 
     _reconcile_source_assets()
 
+    # The production maintenance architecture is scheduler-triggered internal
+    # tasks — in-process periodic threads are disabled in the deployment
+    # (ENABLE_PERIODIC_MAINTENANCE=False) — so this chained invocation is the
+    # backfill's only production activation path. Failure-isolated: a sweep
+    # error must never fail the already-durable cleanup outcome. The sweep is
+    # idempotent and budget-fenced, so hourly cadence sharing is safe.
+    try:
+        backfill_pending_anchor_embeddings()
+    except Exception as exc:
+        logger.warning("[Cron] Anchor embedding backfill sweep failed: %s", exc)
+
     logger.info("[Cron] Cleanup finished. Deleted %s expired records.", purged_count)
 
 
