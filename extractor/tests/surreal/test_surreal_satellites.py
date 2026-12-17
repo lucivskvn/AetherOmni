@@ -93,6 +93,24 @@ class MonthlySpendLedgerTests(SimpleTestCase):
         self.assertEqual(params["input_tokens"], 10)
         self.assertEqual(params["output_tokens"], 20)
 
+    def test_monthly_spend_ledger_add_idempotent_under_transport_retry(self):
+        # Ambiguous-commit transport retries re-send identical params: the write
+        # must UPSERT a deterministic per-event record id so the retry collides
+        # with itself instead of duplicating budget spend.
+        with patch("extractor.surreal_db.run", return_value=[{"result": []}]) as mock_run:
+            surreal_audit.monthly_spend_ledger_add(2026, month=1, cost_usd=1.0, input_tokens=1, output_tokens=1)
+        sql, params = mock_run.call_args[0]
+        self.assertIn("UPSERT type::record('monthly_spend_ledger', $event_id)", sql)
+        self.assertNotIn("CREATE monthly_spend_ledger", sql)
+        self.assertRegex(params["event_id"], r"^[0-9a-f]{32}$")
+
+    def test_monthly_spend_ledger_event_ids_unique_per_call(self):
+        with patch("extractor.surreal_db.run", return_value=[{"result": []}]) as mock_run:
+            surreal_audit.monthly_spend_ledger_add(2026, month=1, cost_usd=1.0, input_tokens=1, output_tokens=1)
+            surreal_audit.monthly_spend_ledger_add(2026, month=1, cost_usd=1.0, input_tokens=1, output_tokens=1)
+        ids = [c[0][1]["event_id"] for c in mock_run.call_args_list]
+        self.assertNotEqual(ids[0], ids[1])
+
     def test_monthly_spend_ledger_add_failure_returns_false(self):
         with patch("extractor.surreal_db.run", side_effect=RuntimeError("db down")):
             self.assertFalse(

@@ -57,7 +57,11 @@ class UserMemoryWriteTests(SimpleTestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(calls[0][1]["mem_key"], calls[1][1]["mem_key"])
         self.assertIn("UPSERT", calls[0][0])
-        self.assertIsInstance(calls[0][1]["expires_at"], datetime)
+        # Expiry is computed on the server clock from the ttl_days param; a
+        # client-clock expires_at param must never be sent (clock-skew class).
+        self.assertIn("ttl_days", calls[0][1])
+        self.assertNotIn("expires_at", calls[0][1])
+        self.assertIn("time::now()", calls[0][0])
 
     def test_add_user_memory_different_text_different_key(self):
         keys = []
@@ -80,7 +84,8 @@ class UserMemoryWriteTests(SimpleTestCase):
         self.assertEqual(params["mem_key"], expected_key)
         self.assertIn("UPSERT", sql)
         self.assertIn("type::record('user_memories'", sql)
-        self.assertIsNotNone(params["expires_at"])
+        self.assertNotIn("expires_at", params)
+        self.assertEqual(params["ttl_days"], surreal_memory._memory_ttl_days())
 
 
 class SearchUserMemoriesTests(SimpleTestCase):

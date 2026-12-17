@@ -1142,6 +1142,28 @@ class SurrealLiveContractTests(SimpleTestCase):
         self.assertEqual(sdb.kv_cache_get(permanent_key), {"v": 1})
         self.assertIsNone(sdb.kv_cache_get(expired_key))
 
+    def test_monthly_ledger_retry_reapplication_never_double_counts(self) -> None:
+        # Ambiguous-commit transport retries re-send identical params: the
+        # per-event deterministic record id must make the retry UPSERT-collide
+        # rather than duplicate budget spend.
+        from unittest.mock import patch
+
+        from extractor.surreal import surreal_audit
+
+        fixed = uuid.uuid4().hex
+        with patch("extractor.surreal.surreal_audit.uuid.uuid4") as mock_uuid:
+            mock_uuid.return_value.hex = fixed
+            surreal_audit.monthly_spend_ledger_add(2026, 6, cost_usd=1.25, input_tokens=10, output_tokens=5)
+            surreal_audit.monthly_spend_ledger_add(2026, 6, cost_usd=1.25, input_tokens=10, output_tokens=5)
+        rows = sdb.first_result(
+            sdb.run(
+                "SELECT * FROM monthly_spend_ledger WHERE year = $y AND month = $m;",
+                {"y": 2026, "m": 6},
+            )
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(float(rows[0]["cost_usd"]), 1.25)
+
     def test_purge_expired_rag_cache_reaps_expired_rows(self) -> None:
         """The reap path must still delete genuinely expired rows — the NONE
         guard retains permanent entries without over-retaining expired ones.
