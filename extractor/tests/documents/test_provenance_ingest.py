@@ -142,6 +142,42 @@ class ProvenanceIngestTests(TestCase):
                 )
         self.assertIn("404", str(ctx.exception))
 
+    def test_anchor_embedding_loop_breaks_gracefully_on_budget_exhaustion(self):
+        """Per-call budget fencing: a 200-call embedding loop must stop
+        spending when the monthly cap hits mid-flight — without discarding
+        the embeddings already completed or failing the digitalization."""
+        from extractor.gcp.eventarc_gcs import _attach_anchor_embeddings
+        from extractor.llm.llm_gateway import BudgetExceededException
+
+        anchors = [{"quote": f"fact {i}"} for i in range(5)]
+        embedded_calls = []
+
+        def fake_embed(text):
+            embedded_calls.append(text)
+            return [0.1] * 768
+
+        class FakeStages:
+            @staticmethod
+            def generate_query_embedding(text):
+                return fake_embed(text)
+
+        # Budget hits after two successful embedding calls.
+        state = {"calls": 0}
+
+        def fake_enforce():
+            state["calls"] += 1
+            if state["calls"] > 2:
+                raise BudgetExceededException("cap")
+
+        with patch("extractor.llm.llm_gateway.enforce_monthly_budget", side_effect=fake_enforce):
+            _attach_anchor_embeddings(anchors, FakeStages)
+
+        # Only two embedding calls happened; the loop broke rather than raising.
+        self.assertEqual(len(embedded_calls), 2)
+        self.assertIn("embedding", anchors[0])
+        self.assertIn("embedding", anchors[1])
+        self.assertNotIn("embedding", anchors[2])
+
     def test_extract_anchors_from_gcs_uri_uses_part_from_uri_and_minimal_thinking(self):
         mock_part = MagicMock()
         mock_response = MagicMock()
