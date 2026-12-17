@@ -392,6 +392,63 @@ class UncheckedWriteResultTests(SimpleTestCase):
         self.assertIn("UPDATE $s SET version = $version", captured["sql"])
 
     @override_settings(SURREALDB_OFFLINE=False)
+    def test_crystal_write_routes_through_conflict_retrying_transaction(self):
+        """The crystal write deliberately touch-writes source rows to force
+        write-write conflicts against the deletion cascade — the conflict is
+        the detection mechanism, so the write MUST go through the retrying
+        helper: a bare run() would convert every detected race into a 503."""
+        import extractor.surreal.surreal_provenance_crystals as crystals
+
+        captured: dict[str, bool] = {}
+
+        def fake_txn(sql: str, _params: dict) -> list:
+            captured["retried_lane"] = True
+            return [{"result": {"crystal_id": "c1", "anchor_ids": []}}]
+
+        with (
+            patch("extractor.surreal_db.execute_write_transaction", side_effect=fake_txn),
+            patch("extractor.surreal_db.run") as bare_run,
+        ):
+            crystals.create_crystal_with_provenance(
+                crystals.CrystalGrounding(
+                    crystal_id="c1",
+                    owner_id="owner",
+                    doc_slug="slug",
+                    title="t",
+                    summary="s",
+                    anchor_ids=[],
+                    status="draft",
+                    tags=[],
+                )
+            )
+        self.assertTrue(captured.get("retried_lane"), "crystal write bypassed execute_write_transaction")
+        bare_run.assert_not_called()
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_save_exam_items_routes_through_conflict_retrying_transaction(self):
+        """Concurrent quiz generations collide on exam_item UPSERTs; the write
+        is convergent, so it must retry rather than 503 the loser."""
+        import extractor.surreal.surreal_exam as surreal_exam
+
+        captured: dict[str, bool] = {}
+
+        def fake_txn(sql: str, _params: dict) -> list:
+            captured["retried_lane"] = True
+            return [{"result": True}]
+
+        with (
+            patch("extractor.surreal_db.execute_write_transaction", side_effect=fake_txn),
+            patch("extractor.surreal_db.run") as bare_run,
+        ):
+            surreal_exam.save_exam_items(
+                owner_id="owner",
+                items=[{"item_id": "i1", "stem": "s", "correct_answer": "a"}],
+                crystal_ids=[],
+            )
+        self.assertTrue(captured.get("retried_lane"), "save_exam_items bypassed execute_write_transaction")
+        bare_run.assert_not_called()
+
+    @override_settings(SURREALDB_OFFLINE=False)
     def test_add_user_memory_err_entry_raises(self):
         with patch("extractor.surreal_db.run", return_value=self._ERR), self.assertRaises(RuntimeError):
             surreal_memory.add_user_memory("u1", "prefers concise answers", [0.1] * 768)
