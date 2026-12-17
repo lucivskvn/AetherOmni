@@ -366,7 +366,11 @@ def rag_request_context(
     else:
         user_part = "guest"
     allowed_uuids = _get_allowed_doc_uuids(user, document_ids, actor_id=actor_id)
-    scope_part = f"{user_part}:{_rag_scope_key(allowed_uuids)}"
+    # Cache entries are model-generation-bound: an operator switching the
+    # selected model must not serve answers the previous model produced —
+    # there is no other invalidation path besides document edits.
+    model_part = get_selected_rag_model()
+    scope_part = f"{user_part}:{_rag_scope_key(allowed_uuids)}:{model_part}"
     cache_key = f"{surreal_db.RAG_SEARCH_CACHE_PREFIX}{scope_part}:{query_hash}"
     return RagRequestContext(query_cleaned, scope_part, cache_key, allowed_uuids)
 
