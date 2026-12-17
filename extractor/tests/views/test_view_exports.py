@@ -5,7 +5,7 @@ from decimal import Decimal
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from extractor.models import SourceDocument
@@ -44,6 +44,20 @@ class ExportViewsTestCase(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Content-Type"], "application/zip")
         self.assertEqual(response.content, b"fake-zip-data")
+
+    @override_settings(DATA_UPLOAD_MAX_NUMBER_FIELDS=2000)
+    @patch("extractor.views.view_exports.generate_curated_zip_bundle")
+    def test_export_selection_over_1000_rejected_not_truncated(self, mock_zip):
+        """G5: selections beyond 1000 must be rejected with the explicit limit
+        message — silent truncation would ship partial exports as successful."""
+        from django.core.cache import cache
+
+        cache.clear()
+        response = self.client.post(reverse("export_zip"), {"selected_documents": [str(i) for i in range(1001)]})
+        self.assertEqual(response.status_code, 302)
+        mock_zip.assert_not_called()
+        msgs = [str(m) for m in response.wsgi_request._messages]
+        self.assertTrue(any("1000" in m or "limit" in m.lower() for m in msgs), f"no limit message in {msgs}")
 
     def test_export_sft_jsonl_empty(self):
         response = self.client.post(reverse("export_sft_jsonl"))

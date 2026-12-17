@@ -1167,11 +1167,15 @@ def list_stale_documents(*, states: Sequence[DocumentStatusValue], threshold: da
     threshold_str = format_datetime(threshold)
     in_flight = surreal_db.first_result(
         surreal_db.run(
-            "SELECT * FROM documents WHERE status INSIDE $states AND updated_at <= <datetime> $threshold;",
+            # updated_at IS NOT NONE guards the SurrealDB ordering contract:
+            # NONE sorts below every datetime, so an unguarded <= matches rows
+            # materialized without the field (e.g. restore-time explicit field
+            # lists) — they would scan as permanently stale and churn to FAILED.
+            "SELECT * FROM documents WHERE status INSIDE $states AND updated_at IS NOT NONE AND updated_at <= <datetime> $threshold;",
             {"states": list(states), "threshold": threshold_str},
         )
     )
-    sql = f"SELECT * FROM documents WHERE status = '{STATUS_COMPLETED}' AND pending_operation = '{PENDING_OP_REEMBED}' AND updated_at <= <datetime> $threshold;"  # nosec B608 # noqa: S608 -- constant literals; threshold bound
+    sql = f"SELECT * FROM documents WHERE status = '{STATUS_COMPLETED}' AND pending_operation = '{PENDING_OP_REEMBED}' AND updated_at IS NOT NONE AND updated_at <= <datetime> $threshold;"  # nosec B608 # noqa: S608 -- constant literals; threshold bound
     marked = surreal_db.first_result(surreal_db.run(sql, {"threshold": threshold_str}))
     return cast(list[DocumentRecord], (in_flight or []) + (marked or []))
 
