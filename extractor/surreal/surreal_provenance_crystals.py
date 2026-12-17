@@ -146,6 +146,15 @@ def create_crystal_with_provenance(crystal: CrystalGrounding) -> CrystalRecord:
         tags: $tags,
         updated_at: time::now()
     });
+    // Write-skew closure against document deletion: the deletion cascade
+    // supersedes this lineage's source rows inside its transaction. Crystal
+    // creation otherwise writes disjoint records (new crystal + edges), so
+    // snapshot isolation cannot reject the pair — a crystal could commit
+    // verified on a snapshot of anchors the deletion has since superseded.
+    // Touch-writing the grounding sources forces the write-write conflict:
+    // whichever transaction commits second sees the correct anchor states.
+    LET $grounding_sources = array::distinct((SELECT VALUE source_id FROM anchor WHERE owner_id = $owner_id AND anchor_id INSIDE $owned_anchors));
+    UPDATE source SET updated_at = time::now() WHERE source_id INSIDE $grounding_sources AND owner_id = $owner_id;
     // Replace grounding edges on re-synthesis: UPSERT updates the crystal but
     // stale grounded_in edges would otherwise accumulate and keep superseded
     // anchors reachable (AUD-368).

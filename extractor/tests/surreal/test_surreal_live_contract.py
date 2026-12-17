@@ -707,6 +707,64 @@ class SurrealLiveContractTests(SimpleTestCase):
         self.assertEqual(owner_rows[0]["owner_id"], self.owner_a)
         self.assertEqual(owner_rows[0]["status"], "verified")
 
+    def test_equal_generation_replay_preserves_deletion_tombstone(self) -> None:
+        """CodeRabbit major (valid): an Eventarc redelivery that finishes
+        extraction before deletion but upserts afterward must not resurrect
+        the deletion tombstone — the row stays superseded and the version is
+        not reused for active evidence."""
+        source_id = f"src-{uuid.uuid4().hex[:8]}"
+        sha = f"sha-{uuid.uuid4().hex[:12]}"
+
+        def make_upsert(generation: int) -> sdb.SourceUpsert:
+            return sdb.SourceUpsert(
+                source_id=source_id,
+                doc_slug="doc-tomb",
+                owner_id=self.owner_a,
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://bucket/tomb.pdf",
+                sha256=sha,
+                gcs_generation=generation,
+            )
+
+        sdb.upsert_source(make_upsert(100))
+
+        # Deletion tombstones the lineage.
+        tomb_doc_uuid = f"doc-{uuid.uuid4().hex[:8]}"
+        self._insert(
+            "documents",
+            {
+                "doc_uuid": tomb_doc_uuid,
+                "uploaded_by_id": self.owner_a,
+                "file": f"uploads/{tomb_doc_uuid}.pdf",
+                "original_filename": "tomb.pdf",
+                "file_hash": sha,
+                "status": "COMPLETED",
+            },
+        )
+        sdb.delete_document(tomb_doc_uuid)
+        tombstoned = sdb.first_result(
+            sdb.run("SELECT status, version FROM source WHERE source_id = $s;", {"s": source_id})
+        )
+        self.assertEqual(tombstoned[0]["status"], "superseded")
+        version_at_delete = tombstoned[0]["version"]
+
+        # Equal-generation replay: the tombstone must win.
+        sdb.upsert_source(make_upsert(100))
+        after_replay = sdb.first_result(
+            sdb.run("SELECT status, version FROM source WHERE source_id = $s;", {"s": source_id})
+        )
+        self.assertEqual(after_replay[0]["status"], "superseded")
+        self.assertEqual(after_replay[0]["version"], version_at_delete)
+
+        # A genuinely newer generation reactivates with a fresh version.
+        sdb.upsert_source(make_upsert(101))
+        after_new = sdb.first_result(
+            sdb.run("SELECT status, version FROM source WHERE source_id = $s;", {"s": source_id})
+        )
+        self.assertEqual(after_new[0]["status"], "active")
+        self.assertGreater(after_new[0]["version"], version_at_delete)
+
     def test_document_deletion_cascades_to_provenance_rows(self) -> None:
         """A1: deleting a document must supersede its lineage anchors and the
         source row, and downgrade verified crystals whose grounding went
