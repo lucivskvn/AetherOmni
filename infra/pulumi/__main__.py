@@ -84,6 +84,7 @@ media_bucket = ComplianceBucket(
     project=project,
     ephemeral=True,
     legacy_name="korda-media-bucket",
+    protect=True,
     opts=pulumi.ResourceOptions(provider=gcp_provider),
 )
 
@@ -95,6 +96,7 @@ backup_bucket = ComplianceBucket(
     project=project,
     ephemeral=False,
     backup_retention_days=90,
+    protect=True,
     opts=pulumi.ResourceOptions(provider=gcp_provider),
 )
 
@@ -340,14 +342,12 @@ artifact_repo = gcp.artifactregistry.Repository(
     description="Cloud Run Source Deployments",
     cleanup_policy_dry_run=False,
     cleanup_policies=[
-        gcp.artifactregistry.RepositoryCleanupPolicyArgs(
-            id="delete-all-versions-after-30-days",
-            action="DELETE",
-            condition=gcp.artifactregistry.RepositoryCleanupPolicyConditionArgs(
-                older_than="2592000s",
-                tag_state="ANY",
-            ),
-        ),
+        # Tagged (release) images must never auto-delete: the deployed digest
+        # falls out of any most-recent KEEP window within weeks, and deleting
+        # it leaves every future scale-up, revision restart, and self-healing
+        # event failing image-pull — a silent ticking outage exactly the
+        # digest-pinning contract exists to prevent. Only untagged scratch
+        # images are garbage-collected.
         gcp.artifactregistry.RepositoryCleanupPolicyArgs(
             id="delete-untagged-after-1-day",
             action="DELETE",
@@ -399,6 +399,10 @@ common_env = [
     gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="DJANGO_DEBUG", value="False"),
     gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="RELEASE_VERSION", value=release_version),
     gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="GCP_PROJECT_ID", value=project),
+    # settings.GCP_PROJECT resolves this variable (not GCP_PROJECT_ID); the
+    # Cloud Build deploy path and service manifests already inject it, so a
+    # Pulumi-only provisioned environment must not diverge.
+    gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="GOOGLE_CLOUD_PROJECT", value=project),
     gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="GCP_REGION", value=region),
     gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="GCP_QUEUE_LOCATION", value=queue_region),
     gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="GCP_QUEUE_NAME", value=tasks_queue.name),
@@ -650,7 +654,7 @@ backup_job = gcp.cloudrunv2.Job(
     ),
 )
 
-gcp.cloudrunv2.JobIamMember(
+backup_job_invoker = gcp.cloudrunv2.JobIamMember(
     "korda-backup-job-invoker",
     name=backup_job.name,
     location=region,
@@ -675,7 +679,17 @@ backup_schedule = gcp.cloudscheduler.Job(
             service_account_email=service_account.email,
         ),
     ),
-    opts=pulumi.ResourceOptions(provider=gcp_provider, depends_on=[backup_job]),
+    # Bounded retries mirror the worker maintenance schedulers: a transient
+    # 403/503 must not silently cost an entire day of backups.
+    retry_config=gcp.cloudscheduler.JobRetryConfigArgs(
+        retry_count=3,
+        min_backoff_duration="30s",
+        max_backoff_duration="300s",
+        max_doublings=3,
+    ),
+    # Order after the invoker binding converges or the first fire 403s — the
+    # worker maintenance schedulers already carry this ordering edge.
+    opts=pulumi.ResourceOptions(provider=gcp_provider, depends_on=[backup_job, backup_job_invoker]),
 )
 
 # 8. Cloud Scheduler maintenance dispatches -> private worker task handler.

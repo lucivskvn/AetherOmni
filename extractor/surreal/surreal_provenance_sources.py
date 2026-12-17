@@ -37,6 +37,7 @@ from extractor.provenance_state import (
     GCS_STATUS_ACTIVE,
     GCS_STATUS_PURGED,
     SOURCE_STATUS_ACTIVE,
+    SourceStatus,
 )
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline
@@ -181,6 +182,11 @@ def _upsert_source_offline(source: SourceUpsert) -> SourceRecord:
     if existing is not None and 0 < incoming_generation < existing_generation:
         return existing
     rec_version = _offline_source_version(existing, source)
+    # Tombstone preservation parity with the live path: an equal-generation
+    # replay must not resurrect a deletion tombstone; only a newer generation
+    # (which allocates a fresh version) reactivates evidence.
+    same_content = existing is not None and _offline_same_content(existing, source)
+    tombstoned = bool(same_content and existing is not None and existing.get("status") in ("superseded", "erased"))
     rec: SourceRecord = {
         "source_id": source.source_id,
         "doc_slug": source.doc_slug,
@@ -194,7 +200,7 @@ def _upsert_source_offline(source: SourceUpsert) -> SourceRecord:
             source.gcs_generation if source.gcs_generation is not None else (existing or {}).get("gcs_generation")
         ),
         "version": rec_version,
-        "status": SOURCE_STATUS_ACTIVE,
+        "status": cast(SourceStatus, (existing or {}).get("status")) if tombstoned else SOURCE_STATUS_ACTIVE,
         "custom_time": source.custom_time,
     }
     surreal_offline_store.offline_korda_sources[source.source_id] = rec
@@ -265,7 +271,10 @@ def upsert_source(source: SourceUpsert) -> SourceRecord:
         sha256: $sha256,
         gcs_generation: IF $incoming_generation > 0 THEN $incoming_generation ELSE $existing.gcs_generation END,
         version: $next_ver,
-        status: $source_status_active,
+        // Tombstone preservation: an equal-generation replay (same object
+        // redelivered) must not resurrect a deletion tombstone. Only a newer
+        // generation — which allocates a fresh version — reactivates evidence.
+        status: IF $existing != NONE AND $same_content AND ($existing.status = "superseded" OR $existing.status = "erased") THEN $existing.status ELSE $source_status_active END,
         custom_time: IF $custom_time != NONE AND $custom_time != NULL THEN type::datetime($custom_time) ELSE NONE END,
         updated_at: time::now()
     }) END;

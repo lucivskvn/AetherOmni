@@ -129,8 +129,15 @@ def _persist_offline_anchors(
     source_rec = surreal_offline_store.offline_korda_sources.get(source_id)
     slug_current = _offline_slug_current_version(owner_id, doc_slug)
     max_existing = _offline_max_anchor_version(owner_id, doc_slug)
+    # Status gates parity with the live path: a deletion tombstone holds its
+    # version, so version-matching alone would let a redelivered batch write
+    # active anchors over the tombstone.
     stale_or_superseded = (
-        source_rec is None or int(source_rec.get("version") or 1) != ver or ver != slug_current or ver < max_existing
+        source_rec is None
+        or int(source_rec.get("version") or 1) != ver
+        or source_rec.get("status", ANCHOR_STATUS_ACTIVE) != ANCHOR_STATUS_ACTIVE
+        or ver != slug_current
+        or ver < max_existing
     )
     if stale_or_superseded:
         return 0
@@ -168,7 +175,11 @@ def create_anchors_with_provenance(batch: AnchorBatchWrite) -> int:
     BEGIN TRANSACTION;
     LET $s = type::record("source", $source_id);
     LET $source_row = (SELECT * FROM $s)[0];
-    LET $source_current = $source_row != NONE AND $source_row.version = $version;
+    // Status is part of currency: a deletion tombstone holds its version, so
+    // a redelivered extraction batch matching that version would otherwise
+    // overwrite the tombstoned anchor ids with active rows. Only an active
+    // source at the matching version may accept anchors.
+    LET $source_current = $source_row != NONE AND $source_row.version = $version AND $source_row.status = $anchor_status_active;
     // Write-lock the source row: a concurrent purge's DELETE FROM source must
     // conflict at commit. Snapshot reads alone let an in-flight batch recreate
     // anchors and anchored_in edges for a source deleted mid-transaction.

@@ -623,6 +623,10 @@ GEMINI_MODEL_LITE = os.getenv("GEMINI_MODEL_LITE", "gemini-2.5-flash-lite")
 # Single embedding-model selector: every producer/consumer must read this
 # setting — divergent models across paths silently corrupt vector-space compatibility.
 GEMINI_EMBEDDING_MODEL = os.getenv("GEMINI_EMBEDDING_MODEL", "text-embedding-004")
+# Batch/multimodal stage-1 model — injected by Cloud Build, Pulumi, and both
+# service manifests; without this setting the injected value was dead config
+# and the batch stage silently pinned to the code fallback.
+GEMINI_MODEL_BATCH = os.getenv("GEMINI_MODEL_BATCH", "gemini-2.5-flash-lite")
 GEMINI_MODEL_PRO = os.getenv("GEMINI_MODEL_PRO", "gemini-2.5-flash")
 
 if not DEBUG and not GEMINI_API_KEY and not os.getenv("GOOGLE_CLOUD_PROJECT") and not os.getenv("GCP_PROJECT"):
