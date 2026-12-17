@@ -343,6 +343,29 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
         )
         self.assertEqual(unanchored["status"], "draft")
 
+        # Parity with the live completeness rule: a mix of active and
+        # superseded owned citations must downgrade to draft — owned-but-stale
+        # evidence cannot wear the verified label even when active anchors remain.
+        surreal_offline_store.offline_korda_anchors["u1:doc:anc-stale"] = {
+            "anchor_id": "u1:doc:anc-stale",
+            "owner_id": "u1",
+            "doc_slug": "doc",
+            "quote": "stale",
+            "status": "superseded",
+        }
+        mixed = surreal_db.create_crystal_with_provenance(
+            surreal_db.CrystalGrounding(
+                crystal_id="c3",
+                owner_id="u1",
+                doc_slug="doc",
+                title="T3",
+                summary="S3",
+                anchor_ids=["u1:doc:anc-1", "u1:doc:anc-stale"],
+                status="verified",
+            )
+        )
+        self.assertEqual(mixed["status"], "draft")
+
         with self.assertRaises(ValueError):
             surreal_db.create_crystal_with_provenance(
                 surreal_db.CrystalGrounding(
