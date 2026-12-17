@@ -47,6 +47,50 @@ class ProvenanceIngestTests(TestCase):
         self.assertEqual(result["anchors"][0]["quote"], "q")
         self.assertTrue(mock_loc.called)
 
+    def test_extraction_cascade_never_repeats_the_primary_region(self):
+        """The chain's first entry IS the primary region that just failed;
+        re-attempting it burns a full doomed API call per extraction."""
+        mock_response = MagicMock()
+        mock_response.text = json.dumps({"title": "T", "anchors": [{"quote": "q", "page_num": 1}]})
+        mock_response.usage_metadata = None
+
+        class ModelNotFoundError(Exception):
+            status_code = 404
+
+        primary_client = MagicMock()
+        primary_client.models.generate_content.side_effect = ModelNotFoundError("404 NOT_FOUND model was not found")
+        fallback_client = MagicMock()
+        fallback_client.models.generate_content.return_value = mock_response
+        attempted_regions = []
+
+        def client_for(region):
+            attempted_regions.append(region)
+            return fallback_client
+
+        with (
+            patch("extractor.llm.llm_stages.get_ocr_vertex_client", return_value=primary_client),
+            patch(
+                "extractor.llm.llm_stages_anchors._llm.get_vertex_client_for_location",
+                side_effect=client_for,
+            ),
+            patch(
+                "extractor.llm.llm_stages_anchors._llm.vertex_region_fallback_chain",
+                return_value=["asia-southeast1", "europe-west9", "europe-west4"],
+            ),
+            patch(
+                "extractor.llm.llm_stages_anchors._llm.primary_vertex_region",
+                return_value="asia-southeast1",
+            ),
+        ):
+            from extractor.llm.llm_stages_anchors import extract_anchors_from_gcs_uri
+
+            result = extract_anchors_from_gcs_uri(
+                "gs://bucket/raw/ephemeral/o/s/f.txt", mime_type="text/plain", doc_slug="s", access_uri="https://x"
+            )
+        self.assertEqual(result["anchors"][0]["quote"], "q")
+        self.assertNotIn("asia-southeast1", attempted_regions)
+        self.assertEqual(attempted_regions, ["europe-west9"])
+
     def test_extraction_terminal_error_skips_region_cascade(self):
         class TerminalClientError(Exception):
             status_code = 403

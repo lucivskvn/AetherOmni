@@ -187,17 +187,23 @@ def get_vertex_client_for_location(location: str) -> Any | None:
         return None
 
 
+def primary_vertex_region() -> str:
+    """Resolve the region ``get_vertex_client`` binds to, shared with cascades
+    so they can skip re-attempting the primary entry that already failed."""
+    return (
+        getattr(settings, "GCP_REGION", None)
+        or os.getenv("GCP_REGION")
+        or ((vertex_region_fallback_chain() or ["asia-southeast1"])[0])
+    )
+
+
 def get_vertex_client() -> Any | None:
     """
     Initializes and returns a Google GenAI Client with vertexai=True,
     using the *primary* region (GCP_REGION setting or first entry in VERTEX_REGION_FALLBACK_CHAIN).
     Returns None if necessary configurations are missing.
     """
-    primary_location = (
-        getattr(settings, "GCP_REGION", None)
-        or os.getenv("GCP_REGION")
-        or ((vertex_region_fallback_chain() or ["asia-southeast1"])[0])
-    )
+    primary_location = primary_vertex_region()
     client = get_vertex_client_for_location(primary_location)
     if client:
         logger.info("[Gateway] Initialized Vertex AI Client (primary region: %s).", primary_location)
