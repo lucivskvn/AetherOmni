@@ -32,7 +32,7 @@ import logging
 import os  # noqa: F401  # patch seam: tests patch extractor.llm.llm_gateway.os.getenv
 import time  # noqa: F401  # patch seam: tests patch extractor.llm.llm_gateway.time.sleep
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from typing import Any
 
 from django.utils import timezone
@@ -132,9 +132,22 @@ def generate_llm_content_unified(
         )
 
 
-def _record_stream_usage_spend(model_name: str, usage: Any) -> None:
-    """Persist token spend observed on a streaming response (last-chunk usage_metadata)."""
+def _record_stream_usage_spend(
+    model_name: str, usage: Any, *, approx_input_chars: int = 0, approx_output_chars: int = 0
+) -> None:
+    """Persist token spend observed on a streaming response (last-chunk usage_metadata).
+
+    Gemini streaming carries usage_metadata only on the final chunk, which a
+    client disconnect never receives. When the provider-reported counts are
+    absent the spend is estimated from emitted/prompt text volume (chars/4
+    heuristic, erring toward the input side for RAG prompts) so abort-retry
+    loops cannot evade the monthly budget while provider cost accrues.
+    """
     input_tokens, output_tokens = usage_token_counts(usage)
+    if output_tokens <= 0 and approx_output_chars > 0:
+        output_tokens = max(1, approx_output_chars // 4)
+    if input_tokens <= 0 and output_tokens > 0 and approx_input_chars > 0:
+        input_tokens = max(1, approx_input_chars // 4)
     record_llm_spend(model_name, input_tokens, output_tokens, log_tag="[Gateway Stream]")
 
 
@@ -150,6 +163,47 @@ def record_unified_response_spend(resp: UnifiedResponse) -> None:
         )
     except Exception as exc:
         logger.warning("[Gateway] Failed to record unified response spend: %s", exc)
+
+
+def _stream_gemini_with_spend(
+    prompt: str, system_instruction: str | None, final_model: str
+) -> Generator[str, None, tuple[bool, bool]]:
+    """Yield Gemini stream chunks while guaranteeing spend recording.
+
+    The ``(streamed, truncated)`` outcome is the generator return value,
+    captured by the caller through ``yield from`` so truncation handling stays
+    out of the spend finally-path.
+    """
+    streamed = False
+    usage_sink: StreamUsageSink = {}
+    emitted_chars = 0
+    gemini_model = final_model
+    if gemini_model.startswith(_transport.PREFIX_GOOGLE):
+        gemini_model = gemini_model.replace(_transport.PREFIX_GOOGLE, "")
+    try:
+        for chunk in _transport.stream_gemini_direct(final_model, prompt, system_instruction, usage_sink):
+            # Account the chunk before yielding it: once handed to the
+            # caller the provider cost is incurred, and a client abort at
+            # the yield must still see the volume in the finally ledger.
+            streamed = True
+            emitted_chars += len(chunk)
+            yield chunk
+    finally:
+        if streamed:
+            # Streamed tokens bypass the non-streaming cost accounting path.
+            # The finally placement matters: a client disconnect raises
+            # GeneratorExit at the yield, skipping any post-loop recording —
+            # abort-retry loops would otherwise evade the monthly budget
+            # entirely while provider cost accrues. Usage metadata lives on
+            # the provider's final chunk, so aborted streams estimate spend
+            # from text volume instead.
+            _record_stream_usage_spend(
+                gemini_model,
+                usage_sink.get("usage"),
+                approx_input_chars=len(prompt) + len(system_instruction or ""),
+                approx_output_chars=emitted_chars,
+            )
+    return streamed, bool(usage_sink.get("truncated"))
 
 
 def generate_llm_stream_unified(
@@ -175,19 +229,9 @@ def generate_llm_stream_unified(
     final_model, use_openrouter = _routing.determine_api_routing(model_name, False, openrouter_api_key)
 
     if not use_openrouter:
-        streamed = False
-        usage_sink: StreamUsageSink = {}
-        gemini_model = final_model
-        if gemini_model.startswith(_transport.PREFIX_GOOGLE):
-            gemini_model = gemini_model.replace(_transport.PREFIX_GOOGLE, "")
-        for chunk in _transport.stream_gemini_direct(final_model, prompt, system_instruction, usage_sink):
-            yield chunk
-            streamed = True
+        streamed, truncated = yield from _stream_gemini_with_spend(prompt, system_instruction, final_model)
         if streamed:
-            # Streamed tokens bypass the non-streaming cost accounting path;
-            # persist provider-reported usage so the monthly budget stays honest.
-            _record_stream_usage_spend(gemini_model, usage_sink.get("usage"))
-            if usage_sink.get("truncated"):
+            if truncated:
                 # The provider stream died mid-answer. Raising (rather than
                 # ending silently) lets callers avoid caching the partial
                 # answer as a complete response.

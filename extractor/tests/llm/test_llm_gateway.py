@@ -393,16 +393,59 @@ class LLMGatewayTestCase(TestCase):
     @patch("extractor.llm.llm_routing.determine_api_routing", return_value=("gemini-2.5-flash", False))
     @patch("extractor.llm.llm_routing.resolve_model_name", return_value="gemini-2.5-flash")
     @patch("extractor.llm.llm_transport.get_openrouter_api_key", return_value="")
-    def test_stream_unified_skips_spend_when_no_usage_metadata(
+    def test_stream_unified_estimates_spend_when_no_usage_metadata(
         self, mock_or_key, mock_resolve, mock_routing, mock_stream, mock_add_cost
     ):
-        """Providers that omit usage_metadata must not write zero-cost ledger rows."""
+        """Streams without usage metadata record estimated spend, never zero rows.
+
+        Generation cost accrues at the provider regardless of whether the
+        final usage chunk arrives — treating absent metadata as zero spend
+        would make usage-less providers free-of-charge. Truly empty streams
+        still record nothing because there is no text volume to estimate.
+        """
         mock_stream.side_effect = lambda *a, **k: iter(["chunk"])
 
         chunks = list(generate_llm_stream_unified("query", model_name="gemini-2.5-flash"))
 
         self.assertEqual(chunks, ["chunk"])
-        mock_add_cost.assert_not_called()
+        mock_add_cost.assert_called_once()
+        _args, kwargs = mock_add_cost.call_args
+        self.assertGreater(kwargs.get("output_tokens"), 0)
+
+    @patch("extractor.models.MonthlySpendLog.add_cost")
+    @patch("extractor.llm.llm_transport.stream_gemini_direct")
+    @patch("extractor.llm.llm_routing.determine_api_routing", return_value=("gemini-2.5-flash", False))
+    @patch("extractor.llm.llm_routing.resolve_model_name", return_value="gemini-2.5-flash")
+    @patch("extractor.llm.llm_transport.get_openrouter_api_key", return_value="")
+    def test_stream_unified_records_spend_on_client_abort(
+        self, mock_or_key, mock_resolve, mock_routing, mock_stream, mock_add_cost
+    ):
+        """Client disconnect mid-stream must still ledger the accrued spend.
+
+        Regression: GeneratorExit at the yield skipped post-loop recording, so
+        abort-retry loops consumed provider budget invisibly.
+        """
+
+        def fake_stream(model_name, prompt, system_instruction, usage_sink=None):
+            yield "Hello "
+            yield "world"
+            yield "never-delivered"
+
+        mock_stream.side_effect = fake_stream
+
+        gen = generate_llm_stream_unified("query", model_name="gemini-2.5-flash")
+        first = next(gen)
+        self.assertEqual(first, "Hello ")
+        # Simulate the client disconnecting: the server closes the generator,
+        # raising GeneratorExit at the suspended yield.
+        gen.close()
+
+        mock_add_cost.assert_called_once()
+        _args, kwargs = mock_add_cost.call_args
+        # Only the first chunk was delivered before close; usage metadata never
+        # arrived, so the estimate reflects delivered text volume.
+        self.assertGreaterEqual(kwargs.get("output_tokens"), 1)
+        self.assertGreaterEqual(kwargs.get("input_tokens"), 1)
 
     @patch("extractor.llm.llm_pricing.resolve_realtime_pricing", return_value=None)
     def test_openrouter_cost_free_suffix_only(self, _mock_pricing):

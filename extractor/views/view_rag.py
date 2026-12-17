@@ -80,10 +80,12 @@ def _enforce_rag_query_limits(request: HttpRequest, actor_id: str, scope: str) -
         )
 
     rl_key = f"rag_ratelimit_{actor_id}"
-    # Local (offline) key mirrors the Surreal key so dev/prod rate-limit
-    # semantics match: search and stream get independent 10/min buckets (AUD-344).
+    # Unified generation bucket: AUD-344 split search/stream into independent
+    # 10/min buckets, but both endpoints burn generation spend, so the split
+    # doubled the per-user generation ceiling to 20/min. Interleaving beyond
+    # 10 combined generations/minute is automation, not interactive use.
     if not view_common.consume_distributed_rate_limit_slot(
-        surreal_key=f"{scope}:{rl_key}", cache_key=f"{scope}:{rl_key}", max_requests=10, window_seconds=60
+        surreal_key=rl_key, cache_key=rl_key, max_requests=10, window_seconds=60
     ):
         logger.warning("%s for %s", _RAG_RATE_LIMIT_MESSAGES[scope], rl_key)
         return JsonResponse({"error": RAG_RATE_LIMIT_MSG}, status=429)

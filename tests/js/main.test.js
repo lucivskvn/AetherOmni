@@ -1047,6 +1047,68 @@ describe('initializeRAGSearch Flow', () => {
     expect(document.querySelector('.alert-container')?.textContent).toContain('provider failed');
     expect(document.getElementById('rag-loader').style.display).not.toBe('block');
   });
+
+  it('clears partial tokens when a server-sent error event arrives mid-stream', async () => {
+    initializeRAGSearch();
+    document.getElementById('rag-query').value = 'failing stream';
+    const encoder = new TextEncoder();
+    const stream = new globalThis.ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"token":"partial answer"}\n\n'));
+        controller.enqueue(encoder.encode('data: {"error":"provider died"}\n\n'));
+        controller.close();
+      },
+    });
+    globalThis.fetch.mockResolvedValueOnce({ ok: true, body: stream });
+
+    document.getElementById('rag-search-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    // The partial fragment must not survive as a plausible-looking short answer.
+    expect(document.getElementById('rag-answer').textContent).toBe('');
+    expect(document.querySelector('.alert-container')?.textContent).toContain('provider died');
+  });
+
+  it('flags answers whose stream ends without the done sentinel as incomplete', async () => {
+    initializeRAGSearch();
+    document.getElementById('rag-query').value = 'cut stream';
+    const encoder = new TextEncoder();
+    const stream = new globalThis.ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"token":"truncated text"}\n\n'));
+        // Transport-level cut: the connection closes without the terminal
+        // done event — the answer must not present as complete.
+        controller.close();
+      },
+    });
+    globalThis.fetch.mockResolvedValueOnce({ ok: true, body: stream });
+
+    document.getElementById('rag-search-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(document.getElementById('rag-answer').textContent).toContain('truncated text');
+    expect(document.getElementById('rag-answer').textContent).toContain('may be incomplete');
+  });
+
+  it('does not flag answers whose stream completed with the done sentinel', async () => {
+    initializeRAGSearch();
+    document.getElementById('rag-query').value = 'clean stream';
+    const encoder = new TextEncoder();
+    const stream = new globalThis.ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"token":"full answer"}\n\n'));
+        controller.enqueue(encoder.encode('data: {"done":true}\n\n'));
+        controller.close();
+      },
+    });
+    globalThis.fetch.mockResolvedValueOnce({ ok: true, body: stream });
+
+    document.getElementById('rag-search-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(document.getElementById('rag-answer').textContent).toBe('full answer');
+    expect(document.getElementById('rag-answer').textContent).not.toContain('may be incomplete');
+  });
 });
 
 // ---------------------------------------------------------------------------
