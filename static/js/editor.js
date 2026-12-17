@@ -260,7 +260,47 @@ document.addEventListener('DOMContentLoaded', () => {
                 } else if (key === 'k') {
                     e.preventDefault();
                     insertFormatting('link');
+                } else if (key === 's') {
+                    // The template advertises Ctrl+S on the save button;
+                    // without this binding the browser's native "save page"
+                    // dialog opens instead and edits are NOT saved.
+                    e.preventDefault();
+                    const form = document.getElementById('editor-form');
+                    if (form) form.requestSubmit();
                 }
+            }
+        });
+
+        // Dirty-state tracking drives two contract-critical behaviors: the
+        // unsaved-changes badge (the element exists in the template but was
+        // never wired) and the beforeunload guard — a user navigating away
+        // from the document detail page silently discards refined_markdown
+        // edits, and only server-initiated reloads were previously guarded.
+        const editorForm = document.getElementById('editor-form');
+        const unsavedBadge = document.getElementById('unsaved-badge');
+        const initialContent = editor.value;
+        let metadataDirty = false;
+        let submittingForm = false;
+        const isDirty = () => submittingForm === false && (editor.value !== initialContent || metadataDirty);
+        const refreshUnsavedBadge = () => {
+            if (unsavedBadge) unsavedBadge.style.display = isDirty() ? '' : 'none';
+        };
+        for (const metaInput of document.querySelectorAll('input[form="editor-form"]')) {
+            metaInput.addEventListener('input', () => {
+                metadataDirty = true;
+                refreshUnsavedBadge();
+            });
+        }
+        if (editorForm) {
+            editorForm.addEventListener('submit', () => {
+                // The save IS the resolution of the dirty state — the guard
+                // must not intercept the submission's own navigation.
+                submittingForm = true;
+            });
+        }
+        globalThis.addEventListener('beforeunload', (e) => {
+            if (isDirty()) {
+                e.preventDefault();
             }
         });
 
@@ -269,6 +309,7 @@ document.addEventListener('DOMContentLoaded', () => {
             preview.innerHTML = compileMarkdown(editor.value);
             applyPostRenderFeatures(preview);
             updateCounts();
+            refreshUnsavedBadge();
         });
 
         // Bi-directional proportional scroll synchronisation
