@@ -29,7 +29,6 @@ from __future__ import annotations
 import json
 import logging
 import math
-import os
 from typing import Any
 
 from django.conf import settings
@@ -39,6 +38,7 @@ from extractor.json_security import loads_json_within_budget
 from extractor.llm import llm_gateway as _llm
 from extractor.llm.llm_pricing import usage_token_counts
 from extractor.llm.llm_results import AnchorResult
+from extractor.provenance_state import EMBEDDING_DIMENSION
 
 logger = logging.getLogger(__name__)
 
@@ -213,8 +213,9 @@ def extract_anchors_from_gcs_uri(
 # HNSW vector indexes in schema.surql are fixed at 768 dimensions; an
 # env-overridden embedding model returning any other width would fail every
 # vector write, so mismatched output is rejected here and callers degrade to
-# BM25-only instead of poisoning the ingest pipeline.
-EMBEDDING_DIMENSION = 768
+# BM25-only instead of poisoning the ingest pipeline. The constant itself lives
+# in extractor.provenance_state (leaf module) so the surreal layer can validate
+# without a circular import.
 
 
 def generate_query_embedding(text: str) -> list[float]:
@@ -224,7 +225,7 @@ def generate_query_embedding(text: str) -> list[float]:
         return []
     try:
         resp = _llm.execute_embed_content_with_fallback(
-            model_name=os.getenv("GEMINI_EMBEDDING_MODEL", "text-embedding-004"),
+            model_name=settings.GEMINI_EMBEDDING_MODEL,
             contents=[clean[:4000]],
         )
         embeddings = getattr(resp, "embeddings", None) or []

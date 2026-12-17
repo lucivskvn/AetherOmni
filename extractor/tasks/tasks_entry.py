@@ -741,7 +741,7 @@ def _recreate_and_embed_chunks(
         logger.info("[Worker] Document %s deleted during re-embedding, aborting.", doc_uuid)
         return None
 
-    embeddings = generate_surreal_embeddings(chunks, model_name="text-embedding-004")
+    embeddings = generate_surreal_embeddings(chunks, model_name=settings.GEMINI_EMBEDDING_MODEL)
     # Re-check after the embedding call: the document may have been deleted or
     # cancelled while provider latency elapsed. Without this guard,
     # recreate_chunks would write orphaned vector chunks for a dead document.

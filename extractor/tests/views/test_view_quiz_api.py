@@ -312,6 +312,39 @@ class QuizApiClientTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["status"], "ok")
 
+    def test_crystal_synthesize_derives_deterministic_idempotency_key(self):
+        """Identical synthesis payloads must converge on one crystal row:
+        transport retries after a 503/timeout otherwise duplicate verified
+        crystals under fresh random ids."""
+        captured = []
+
+        def capture(grounding):
+            captured.append(grounding.crystal_id)
+            return {"crystal_id": grounding.crystal_id, "status": "verified"}
+
+        payload = {"title": "Concept", "summary": "A verified summary.", "anchor_ids": ["a1", "a2"]}
+        for _ in range(2):
+            response = _json_post(
+                self.client,
+                "crystal_synthesize",
+                payload,
+                patches=[patch("extractor.surreal_db.create_crystal_with_provenance", side_effect=capture)],
+            )
+            self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(captured), 2)
+        self.assertEqual(captured[0], captured[1])
+
+        # A genuinely edited summary yields a distinct crystal.
+        edited = dict(payload, summary="A revised summary.")
+        response = _json_post(
+            self.client,
+            "crystal_synthesize",
+            edited,
+            patches=[patch("extractor.surreal_db.create_crystal_with_provenance", side_effect=capture)],
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertNotEqual(captured[2], captured[0])
+
     def test_crystal_synthesize_missing_fields_returns_400(self):
         response = _json_post(self.client, "crystal_synthesize", {"title": ""})
         self.assertEqual(response.status_code, 400)

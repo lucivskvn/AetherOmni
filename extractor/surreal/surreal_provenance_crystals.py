@@ -124,7 +124,13 @@ def create_crystal_with_provenance(crystal: CrystalGrounding) -> CrystalRecord:
     // Only active anchors may ground a crystal — superseded-version anchors
     // must not validate new verified crystals (AUD-327).
     LET $owned_anchors = (SELECT VALUE anchor_id FROM anchor WHERE owner_id = $owner_id AND status = $anchor_status_active AND anchor_id INSIDE $anchor_ids);
-    LET $effective_status = IF $status == $crystal_status_verified AND array::len($owned_anchors) == 0 THEN $crystal_status_draft ELSE $status END;
+    // Verified means completely grounded as cited: an owned citation that has
+    // gone superseded is stale evidence and must not wear the verified label.
+    // Foreign anchors are ownership-filtered silently (the long-standing
+    // contract) and do not count toward completeness; anchorless verification
+    // remains meaningless.
+    LET $owned_any_status = (SELECT VALUE anchor_id FROM anchor WHERE owner_id = $owner_id AND anchor_id INSIDE $anchor_ids);
+    LET $effective_status = IF $status == $crystal_status_verified AND (array::len($owned_anchors) == 0 OR array::len($owned_anchors) < array::len($owned_any_status)) THEN $crystal_status_draft ELSE $status END;
     LET $c = type::record("crystal", $crystal_id);
     LET $existing_crystal = (SELECT * FROM $c)[0];
     IF $existing_crystal != NONE AND $existing_crystal.owner_id != $owner_id {
@@ -230,6 +236,12 @@ def list_crystals_with_anchors(
     result: list[CrystalRecord] = []
     for crystal in crystals:
         enriched = cast(CrystalRecord, dict(crystal))
-        enriched["anchors"] = [anchors_by_id[aid] for aid in (enriched.get("anchor_ids") or []) if aid in anchors_by_id]
+        joined = [anchors_by_id[aid] for aid in (enriched.get("anchor_ids") or []) if aid in anchors_by_id]
+        # Superseded anchors are excluded from the evidence join: exporting
+        # them as "Verbatim Evidence" presents outdated quotes as current
+        # ground truth. The count lets consumers surface the staleness instead.
+        active = [a for a in joined if a.get("status", ANCHOR_STATUS_ACTIVE) == ANCHOR_STATUS_ACTIVE]
+        enriched["anchors"] = active
+        enriched["superseded_anchor_count"] = len(joined) - len(active)
         result.append(enriched)
     return result

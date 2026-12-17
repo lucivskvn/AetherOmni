@@ -61,7 +61,10 @@ def _fetch_missing_embeddings(
         batch_indices = missing_indices[i : i + batch_size]
         try:
             response = execute_embed_content_with_fallback(model_name=model_name, contents=batch)
-            values = [embedding_obj.values or None for embedding_obj in response.embeddings]
+            values = [
+                _dim_validated_or_sentinel(embedding_obj.values, context="batch") if embedding_obj.values else None
+                for embedding_obj in response.embeddings
+            ]
         except Exception as e:
             values = _fallback_batch_embeddings(batch, e, offline_mode)
         # Align within each batch: a short provider response must not shift
@@ -139,6 +142,27 @@ def generate_deterministic_embedding(text: str, dimension: int = 768) -> list[fl
 _EMBEDDING_FAILED_SENTINEL = None
 
 
+def _dim_validated_or_sentinel(vec: object, *, context: str) -> list[float] | None:
+    """Reject wrong-dimension vectors to the failed sentinel.
+
+    The HNSW indexes are fixed-width (schema.surql DIMENSION 768); a model or
+    output_dimensionality change emitting any other width would otherwise write
+    rows the vector leg silently can never serve — invisible to vector search
+    while BM25 masks the outage. The sentinel keeps the row re-embeddable.
+    """
+    from extractor.provenance_state import EMBEDDING_DIMENSION
+
+    if isinstance(vec, list) and len(vec) == EMBEDDING_DIMENSION:
+        return vec
+    logger.warning(
+        "[Embeddings] Rejecting %s vector of dimension %s (expected %s) — storing sentinel instead.",
+        context,
+        len(vec) if isinstance(vec, list) else type(vec).__name__,
+        EMBEDDING_DIMENSION,
+    )
+    return _EMBEDDING_FAILED_SENTINEL
+
+
 def _fill_missing_fallbacks(final_embeddings, chunks_list, model_name):
 
     from extractor.llm.llm_gateway import execute_embed_content_with_fallback
@@ -167,7 +191,10 @@ def _fill_missing_fallbacks(final_embeddings, chunks_list, model_name):
             response = execute_embed_content_with_fallback(model_name=model_name, contents=[chunks_list[idx]])
             if not response.embeddings:
                 raise ValueError("Embedding provider returned no embeddings.")
-            final_embeddings[idx] = response.embeddings[0].values or None
+            raw_vec = response.embeddings[0].values
+            final_embeddings[idx] = (
+                _dim_validated_or_sentinel(raw_vec, context=f"chunk {idx}") if raw_vec else _EMBEDDING_FAILED_SENTINEL
+            )
             consecutive_failures = 0
         except Exception as exc:
             # Match _fetch_missing_embeddings' contract: any provider/transport
@@ -182,16 +209,21 @@ def _fill_missing_fallbacks(final_embeddings, chunks_list, model_name):
             final_embeddings[idx] = _EMBEDDING_FAILED_SENTINEL
 
 
-def generate_surreal_embeddings(
-    chunks_list: list[str], model_name: str = "text-embedding-004"
-) -> list[list[float] | None]:
+def generate_surreal_embeddings(chunks_list: list[str], model_name: str | None = None) -> list[list[float] | None]:
     """
     Fetch 768-dimension text embeddings from Google Vertex AI / AI Studio for a list of text chunks.
     Replaces the old generate_pgvector_embeddings function.
     Results are stored in SurrealDB chunks via surreal_db.recreate_chunks.
     Reuse existing vectors from SurrealDB if they exist to avoid Gemini costs.
     """
+    from django.conf import settings as django_settings
+
     from extractor import surreal_db
+
+    if model_name is None:
+        # The selector is deployment-wide state, resolved at call time so an
+        # env change never leaves producer/consumer paths in divergent spaces.
+        model_name = django_settings.GEMINI_EMBEDDING_MODEL
 
     logger.info("[Embeddings] Fetching embeddings for %s chunks...", len(chunks_list))
 

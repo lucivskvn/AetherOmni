@@ -19,8 +19,8 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
-import uuid
 from typing import Any
 
 from django.contrib.auth.mixins import LoginRequiredMixin
@@ -381,9 +381,24 @@ class CrystalSynthesizeAPIView(LoginRequiredMixin, View):
             return JsonResponse({"error": view_common.ERR_INVALID_JSON_PAYLOAD}, status=400)
 
         try:
+            # Content-derived idempotency key: transport/client retries after a
+            # 503 or timeout re-issue the identical synthesis, converging on one
+            # row instead of duplicating verified crystals (UPSERT is already
+            # convergent on the id). Summary is part of the key so a genuine
+            # edit still yields a distinct crystal.
+            idem_src = "|".join(
+                [
+                    actor_id,
+                    parsed["doc_slug"],
+                    parsed["title"],
+                    parsed["summary"],
+                    ",".join(sorted(str(a) for a in parsed["anchor_ids"])),
+                ]
+            )
+            crystal_id = hashlib.sha256(idem_src.encode()).hexdigest()[:16]
             crystal = surreal_db.create_crystal_with_provenance(
                 surreal_db.CrystalGrounding(
-                    crystal_id=uuid.uuid4().hex[:16],
+                    crystal_id=crystal_id,
                     owner_id=actor_id,
                     doc_slug=parsed["doc_slug"],
                     title=parsed["title"],

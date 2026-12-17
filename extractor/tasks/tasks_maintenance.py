@@ -33,6 +33,7 @@ import logging
 from datetime import timedelta
 from typing import Any
 
+from django.conf import settings
 from django.core.files.storage import default_storage
 from django.db import connection
 from django.utils import timezone
@@ -544,7 +545,7 @@ def store_user_memory_task(payload: TaskPayload) -> None:
         return
 
     try:
-        embeddings = generate_surreal_embeddings([distilled], model_name="text-embedding-004")
+        embeddings = generate_surreal_embeddings([distilled], model_name=settings.GEMINI_EMBEDDING_MODEL)
     except Exception as exc:
         logger.exception("[Memory Task] Failed to generate embedding for distilled preference: %s", exc)
         raise
