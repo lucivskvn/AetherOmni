@@ -39,11 +39,15 @@ class ComplianceBucket(pulumi.ComponentResource):
         export_retention_days: int = 14,
         backup_retention_days: int | None = None,
         legacy_name: str | None = None,
+        protect: bool = False,
         opts: pulumi.ResourceOptions | None = None,
     ) -> None:
         super().__init__("korda:storage:ComplianceBucket", name, None, opts)
         aliases = [pulumi.Alias(name=legacy_name, parent=pulumi.ROOT_STACK_RESOURCE)] if legacy_name else None
-        child_opts = pulumi.ResourceOptions(parent=self, aliases=aliases)
+        # protect does not cascade from component to child in Pulumi — the
+        # bucket itself must carry it or a targeted destroy/replace can still
+        # delete the corpus or the sole off-host backup target.
+        child_opts = pulumi.ResourceOptions(parent=self, aliases=aliases, protect=protect)
 
         if ephemeral:
             soft_delete = gcp.storage.BucketSoftDeletePolicyArgs(retention_duration_seconds=0)

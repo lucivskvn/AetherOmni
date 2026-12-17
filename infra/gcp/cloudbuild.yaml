@@ -646,3 +646,7 @@ steps:
 
 options:
   logging: CLOUD_LOGGING_ONLY
+# The quality-gate poller alone may legitimately wait ~15 minutes before the
+# two deploys begin; the 600s default can cancel the pipeline between the
+# worker and web deploys, stranding production on split digests.
+timeout: '3600s'

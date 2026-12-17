@@ -21,6 +21,7 @@ permissions:
 jobs:
   freshness:
     name: Verify newest main commit deployed
+    timeout-minutes: 10
     runs-on: ubuntu-24.04
     permissions:
       contents: read  # resolve the newest main commit metadata

@@ -176,7 +176,15 @@ class MainEntrypointWiringTests(TestCase):
         repo = _find(self.registry, "gcp:artifactregistry/Repository", "korda-artifact-registry")
         self.assertEqual(repo["repository_id"], "cloud-run-source-deploy")
         self.assertEqual(repo["format"], "DOCKER")
-        self.assertEqual(len(repo["cleanup_policies"]), 3)
+        # Retention invariant: the KEEP policy protects recent versions and no
+        # DELETE policy may target tagged images — a delete-any rule combined
+        # with tag_state ANY can age out the live deployed digest during a
+        # deployment pause, breaking scale-up and self-healing pulls.
+        policies = repo["cleanup_policies"]
+        self.assertEqual(len(policies), 2)
+        delete_policies = [p for p in policies if p.action == "DELETE"]
+        for p in delete_policies:
+            self.assertEqual(p.condition.tag_state, "UNTAGGED")
         legacy = _find(self.registry, "gcp:artifactregistry/Repository", "korda-repo")
         self.assertTrue(legacy["opts"].protect)
 
