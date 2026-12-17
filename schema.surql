@@ -91,6 +91,11 @@ DEFINE FIELD IF NOT EXISTS page_number     ON chunks TYPE option<int> DEFAULT 1;
 DEFINE FIELD IF NOT EXISTS chapter_title   ON chunks TYPE option<string> DEFAULT "";
 DEFINE FIELD IF NOT EXISTS anchor_id       ON chunks TYPE option<string> DEFAULT "";
 DEFINE FIELD IF NOT EXISTS embedding       ON chunks TYPE option<array<float>>;
+-- Producing embedding model: the reuse cache must never serve vectors across
+-- model generations, even at equal dimensionality. Rows predating the field
+-- carry "" and never match a strict model predicate — they age out untrusted
+-- rather than poisoning a migrated index space.
+DEFINE FIELD IF NOT EXISTS embedding_model ON chunks TYPE string DEFAULT "";
 DEFINE FIELD IF NOT EXISTS created_at      ON chunks TYPE datetime DEFAULT time::now();
 
 DEFINE INDEX IF NOT EXISTS idx_chunks_doc  ON chunks FIELDS doc_uuid;

@@ -187,8 +187,15 @@ def recreate_chunks(doc_uuid: str, chunk_payloads: list[ChunkRecord]) -> None:
         surreal_db.run("INSERT INTO chunks $payloads;", {"payloads": payloads})
         return
 
+    from django.conf import settings as django_settings
+
     for chunk in payloads:
         chunk["doc_uuid"] = doc_uuid
+        if chunk.get("embedding"):
+            # Stamp the producing model unless the payload carries an explicit
+            # one (e.g. a clone of a row written under an earlier selector).
+            # Strict cache reads never serve vectors across model generations.
+            chunk.setdefault("embedding_model", getattr(django_settings, "GEMINI_EMBEDDING_MODEL", "") or "")
 
     # First, atomically delete all existing chunks for this document
     fenced_out = not _write_chunks_guarded(doc_uuid)
@@ -379,6 +386,9 @@ def clone_chunks(source_uuid: str, target_uuid: str) -> None:
             "chapter_title": c.get("chapter_title", ""),
             "anchor_id": c.get("anchor_id", ""),
             "embedding": c.get("embedding"),
+            # Cloned vectors keep their original producing model — copying the
+            # bytes does not re-embed them under the current selector.
+            "embedding_model": c.get("embedding_model", ""),
         }
         new_payloads.append(payload)
 
@@ -536,14 +546,31 @@ def _valid_embedding_dim(embedding: Any) -> bool:
     return isinstance(embedding, list) and len(embedding) == 768
 
 
+def _current_embedding_model() -> str:
+    from django.conf import settings as django_settings
+
+    return getattr(django_settings, "GEMINI_EMBEDDING_MODEL", "") or ""
+
+
 def find_chunk_embedding(text: str) -> list[float] | None:
     """Finds an existing embedding for the exact text block from any previously ingested document."""
     from extractor import surreal_db
 
     # embedding != NONE: a chunk row without an embedding must not shadow a
-    # reusable one for identical content (AUD-372).
-    sql = "SELECT embedding FROM chunks WHERE content = $text AND embedding != NONE LIMIT 1;"
-    results = surreal_db.first_result(surreal_db.run(sql, {"text": text}))
+    # reusable one for identical content (AUD-372). The model predicate is
+    # strict: vectors from another model generation — even at equal dimension —
+    # inhabit an incompatible space and must never be reused (rows predating
+    # the field carry "" and simply never match).
+    sql = (
+        "SELECT embedding FROM chunks WHERE content = $text AND embedding != NONE AND embedding_model = $model LIMIT 1;"
+    )
+    model = _current_embedding_model()
+    if not model:
+        # An empty selector is misconfiguration, not a cache key: rows stamped
+        # "" are unknown-provenance vectors and must never satisfy reuse —
+        # otherwise a settings outage would silently entrench them.
+        return None
+    results = surreal_db.first_result(surreal_db.run(sql, {"text": text, "model": model}))
     if results and isinstance(results[0], dict) and "embedding" in results[0]:
         emb = results[0]["embedding"]
         return emb if _valid_embedding_dim(emb) else None
@@ -562,8 +589,13 @@ def find_chunk_embeddings_batch(texts: list[str]) -> dict[str, list[float]]:
     unique_texts = [t for t in set(texts) if t][:500]
     if not unique_texts:
         return {}
-    sql = "SELECT content, embedding FROM chunks WHERE content IN $texts AND embedding != NONE;"
-    results = surreal_db.first_result(surreal_db.run(sql, {"texts": unique_texts}))
+    model = _current_embedding_model()
+    if not model:
+        # Empty-selector parity with the single lookup: unknown-provenance
+        # rows must never satisfy reuse.
+        return {}
+    sql = "SELECT content, embedding FROM chunks WHERE content IN $texts AND embedding != NONE AND embedding_model = $model;"
+    results = surreal_db.first_result(surreal_db.run(sql, {"texts": unique_texts, "model": model}))
     mapping: dict[str, list[float]] = {}
     if results and isinstance(results, list):
         for row in results:

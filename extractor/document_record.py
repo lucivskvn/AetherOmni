@@ -172,6 +172,7 @@ class ChunkRecord(TypedDict, total=False):
     chapter_title: str | None
     anchor_id: str | None
     embedding: list[float] | None
+    embedding_model: str
     created_at: TemporalValue
 
 

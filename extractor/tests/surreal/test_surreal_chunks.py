@@ -79,6 +79,77 @@ class ValidEmbeddingDimTests(SimpleTestCase):
         self.assertFalse(surreal_chunks._valid_embedding_dim([]))
 
 
+@override_settings(SURREALDB_OFFLINE=False)
+class EmbeddingModelCachePredicateTests(SimpleTestCase):
+    """B8/G3: cache reads must never serve vectors across model generations."""
+
+    @patch("extractor.surreal_db.run")
+    def test_batch_lookup_binds_current_model(self, mock_run):
+        mock_run.return_value = [{"content": "hello", "embedding": [0.1] * 768}]
+        from extractor.surreal.surreal_chunks import find_chunk_embeddings_batch
+
+        with self.settings(GEMINI_EMBEDDING_MODEL="text-embedding-004"):
+            mapping = find_chunk_embeddings_batch(["hello"])
+        sql, params = mock_run.call_args.args[0], mock_run.call_args.args[1]
+        self.assertIn("embedding_model = $model", sql)
+        self.assertEqual(params["model"], "text-embedding-004")
+        self.assertEqual(mapping["hello"], [0.1] * 768)
+
+    @patch("extractor.surreal_db.run")
+    def test_empty_model_selector_never_keys_cache(self, mock_run):
+        """An empty GEMINI_EMBEDDING_MODEL is misconfiguration, not a cache key:
+        rows stamped "" are unknown-provenance vectors and must never satisfy
+        reuse — the lookups must short-circuit before querying at all."""
+        from extractor.surreal.surreal_chunks import find_chunk_embedding, find_chunk_embeddings_batch
+
+        with self.settings(GEMINI_EMBEDDING_MODEL=""):
+            self.assertIsNone(find_chunk_embedding("hello"))
+            self.assertEqual(find_chunk_embeddings_batch(["hello"]), {})
+        mock_run.assert_not_called()
+
+    @patch("extractor.surreal_db.run")
+    def test_single_lookup_binds_current_model(self, mock_run):
+        mock_run.return_value = []
+        from extractor.surreal.surreal_chunks import find_chunk_embedding
+
+        with self.settings(GEMINI_EMBEDDING_MODEL="future-model-v2"):
+            result = find_chunk_embedding("hello")
+        params = mock_run.call_args.args[1]
+        self.assertEqual(params["model"], "future-model-v2")
+        self.assertIsNone(result)
+
+    @patch("extractor.surreal_db.run")
+    def test_recreate_chunks_stamps_current_model(self, mock_run):
+        from extractor.surreal.surreal_chunks import recreate_chunks
+
+        mock_run.return_value = [{"status": "OK", "result": True}]
+        with self.settings(GEMINI_EMBEDDING_MODEL="text-embedding-004"):
+            recreate_chunks("doc-x", [{"content": "c", "embedding": [0.1] * 768, "chunk_index": 0}])
+        payloads = []
+        for c in mock_run.call_args_list:
+            if len(c.args) > 1 and isinstance(c.args[1], dict) and c.args[1].get("payloads"):
+                payloads.extend(c.args[1]["payloads"])
+        self.assertTrue(payloads, "no insert payloads captured")
+        self.assertTrue(all(row.get("embedding_model") == "text-embedding-004" for row in payloads))
+
+    @patch("extractor.surreal_db.run")
+    def test_recreate_chunks_preserves_explicit_model(self, mock_run):
+        """Cloned rows carry their original producing model; stamping must not overwrite it."""
+        from extractor.surreal.surreal_chunks import recreate_chunks
+
+        mock_run.return_value = [{"status": "OK", "result": True}]
+        with self.settings(GEMINI_EMBEDDING_MODEL="new-model"):
+            recreate_chunks(
+                "doc-x", [{"content": "c", "embedding": [0.1] * 768, "chunk_index": 0, "embedding_model": "old-model"}]
+            )
+        payloads = []
+        for c in mock_run.call_args_list:
+            if len(c.args) > 1 and isinstance(c.args[1], dict) and c.args[1].get("payloads"):
+                payloads.extend(c.args[1]["payloads"])
+        self.assertTrue(payloads, "no insert payloads captured")
+        self.assertTrue(all(row.get("embedding_model") == "old-model" for row in payloads))
+
+
 @override_settings(SURREALDB_OFFLINE=True)
 class OfflineChunkStoreTests(SimpleTestCase):
     def setUp(self):
