@@ -129,15 +129,21 @@ def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict[str, int]
     # then duplicate the row on the next sweep.
     uploaded_by_id = doc.get("uploaded_by_id")
     user = resolve_user_by_id(uploaded_by_id)
-    log_audit_event(
-        AuditEvent(
-            action=AuditAction.DELETE,
-            user=user,
-            actor_id=uploaded_by_id,
-            document=doc,
-            details=f"GDPR retention cleanup: document '{doc.get('original_filename')}' (UUID: {doc_uuid}) expired and purged.",
+    try:
+        log_audit_event(
+            AuditEvent(
+                action=AuditAction.DELETE,
+                user=user,
+                actor_id=uploaded_by_id,
+                document=doc,
+                details=f"GDPR retention cleanup: document '{doc.get('original_filename')}' (UUID: {doc_uuid}) expired and purged.",
+            )
         )
-    )
+    except Exception as audit_err:
+        # The Surreal record is already gone, so the sweep never revisits this
+        # document: an audit failure must not strand the mirror-row delete,
+        # orphan sweep, and deletion broadcast permanently.
+        logger.warning("[Cron] Audit write failed for purged doc %s: %s", doc_uuid, audit_err)
 
     try:
         SourceDocument.objects.filter(uuid=doc_uuid).delete()
@@ -393,9 +399,14 @@ def _reap_auto_retry(doc: DocumentRecord, doc_uuid: str, task_name: str, retry_c
         logger.warning("[Reaper] Auto-retry enqueue failed for %s: %s", doc_uuid, enq_err)
         # Only roll back while the document is still the PENDING row we just wrote;
         # an unconditional write could clobber a concurrent worker transition.
+        # The retry_count increment is NOT rolled back: a failed dispatch is a
+        # legitimately consumed attempt. Rolling it back would loop forever on
+        # persistent enqueue failure (deleted queue, missing IAM) — the document
+        # would churn PENDING→EXTRACTING indefinitely and never reach the FAILED
+        # threshold.
         surreal_db.update_document_lifecycle_if_status(
             doc_uuid,
-            {"retry_count": retry_count, "status": current_status},
+            {"status": current_status},
             allowed_statuses=[DocumentStatus.PENDING],
             allowed_pending_operations=[doc.get(PENDING_OPERATION) or ""],
         )

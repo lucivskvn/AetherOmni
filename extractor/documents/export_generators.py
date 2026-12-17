@@ -484,13 +484,19 @@ def _offline_doc_chunks(doc: SourceDocument | DocumentView) -> list[ChunkRecord]
 
 
 def _get_doc_chunks(doc: SourceDocument | DocumentView, doc_uuid: str, limit: int) -> list[ChunkRecord]:
-    """Return bounded SFT chunks; retrieval errors propagate so exports fail loudly."""
+    """Return SFT chunks; retrieval errors propagate so exports fail loudly.
+
+    Uses the atomic full-document read rather than the 500-row-clamped
+    paginated getter: routing through get_document_chunks silently dropped
+    every chunk past 500, shipping incomplete training data as a successful
+    export. The pair budget remains an explicit caller-side cap.
+    """
     from extractor import surreal_db
 
     if is_offline():
         return _offline_doc_chunks(doc)[:limit]
 
-    return surreal_db.get_document_chunks(doc_uuid, limit=limit)
+    return list(surreal_db.get_document_all_chunks(doc_uuid))
 
 
 def _iter_all_doc_chunks(doc: SourceDocument | DocumentView, doc_uuid: str) -> Iterator[ChunkRecord]:
