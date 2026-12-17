@@ -165,3 +165,17 @@ class ExtractorConfig(AppConfig):
             error_label="cleanup_expired_documents_task",
             started_message="Document cleanup thread started (interval: 60 min).",
         )
+
+        def _embed_backfill() -> None:
+            from extractor.tasks.tasks_maintenance import backfill_pending_anchor_embeddings
+
+            backfill_pending_anchor_embeddings()
+
+        self._start_periodic_thread(
+            name="anchor-embed-backfill",
+            initial_delay=180,
+            interval=3600,
+            run_once=_embed_backfill,
+            error_label="backfill_pending_anchor_embeddings",
+            started_message="Anchor embedding backfill thread started (interval: 60 min).",
+        )

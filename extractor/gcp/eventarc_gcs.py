@@ -48,6 +48,7 @@ from django.views.decorators.csrf import csrf_exempt
 from extractor import json_security
 from extractor.gcp.oidc import verify_oidc_token
 from extractor.json_security import json_nesting_within_budget
+from extractor.provenance_state import ANCHOR_EMBEDDING_PENDING_KEY
 from extractor.task_state import DIGITALIZE_GCS_OBJECT_TASK, ENV_CLOUD_TASKS_SA, TaskPayload
 
 logger = logging.getLogger(__name__)
@@ -100,32 +101,57 @@ def _parse_eventarc_payload(request: HttpRequest) -> tuple[dict[str, Any] | None
     return unwrapped, event_type, None
 
 
-def _attach_anchor_embeddings(anchors: list[dict[str, Any]], llm_stages) -> None:
+def _embeddable(anc: Any) -> bool:
+    return isinstance(anc, dict) and not anc.get("embedding") and bool(anc.get("quote"))
+
+
+def _embed_one_anchor(anc: dict[str, Any], llm_stages, embedded_so_far: int) -> bool:
+    """Embed one anchor with per-call budget fencing; False means stop the pass.
+
+    Per-call fencing (the stage-2 contract): one upfront gate cannot stop a
+    200-call loop from overshooting the cap mid-flight. Breaking — not
+    raising — because embeddings are an enhancement leg: anchors persist
+    BM25-searchable, and a deferred-retry would waste every completed call.
+    """
     from extractor.llm.llm_gateway import BudgetExceededException, enforce_monthly_budget
 
+    try:
+        enforce_monthly_budget()
+    except BudgetExceededException:
+        logger.warning(
+            "[Eventarc] Monthly budget exhausted mid-embedding pass after %d anchors; "
+            "remaining anchors persist keyword-only.",
+            embedded_so_far,
+        )
+        return False
+    emb = llm_stages.generate_query_embedding(str(anc["quote"]))
+    if emb:
+        anc["embedding"] = emb
+    return True
+
+
+def _attach_anchor_embeddings(anchors: list[dict[str, Any]], llm_stages) -> None:
     embedded = 0
+    stopped_early = False
     for anc in anchors:
         if embedded >= MAX_ANCHOR_EMBEDDINGS:
+            stopped_early = True
             break
-        if isinstance(anc, dict) and not anc.get("embedding") and anc.get("quote"):
-            try:
-                # Per-call budget fencing (the stage-2 contract): one upfront
-                # gate cannot stop a 200-call loop from overshooting the cap
-                # mid-flight. Breaking — not raising — because embeddings are
-                # an enhancement leg: anchors persist BM25-searchable, and a
-                # deferred-retry would waste every completed embedding call.
-                enforce_monthly_budget()
-            except BudgetExceededException:
-                logger.warning(
-                    "[Eventarc] Monthly budget exhausted mid-embedding pass after %d anchors; "
-                    "remaining anchors persist keyword-only.",
-                    embedded,
-                )
-                break
-            emb = llm_stages.generate_query_embedding(str(anc["quote"]))
-            if emb:
-                anc["embedding"] = emb
-                embedded += 1
+        if not _embeddable(anc):
+            continue
+        if not _embed_one_anchor(anc, llm_stages, embedded):
+            stopped_early = True
+            break
+        if anc.get("embedding"):
+            embedded += 1
+    if stopped_early:
+        # The cap/budget ceiling is a deferral, not permanent vector-invisibility:
+        # mark every skipped embeddable anchor so the hourly backfill sweep
+        # re-embeds it in budget-respecting batches. Quoteless anchors are
+        # unembeddable by construction and never carry the marker.
+        for anc in anchors:
+            if _embeddable(anc):
+                anc[ANCHOR_EMBEDDING_PENDING_KEY] = True
 
 
 def _record_eventarc_spend(model_used: str, input_tokens: int, output_tokens: int) -> None:
