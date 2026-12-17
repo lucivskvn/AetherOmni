@@ -62,6 +62,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 17. Enables keyboard shortcuts and instant clearing for the Audit Logs search input
     initializeAuditSearch();
+
+    // 18. Restore library filter/selection preserved across a status-transition
+    // reload — deliberately LAST: the filter and checkbox listeners must be
+    // bound before the restore dispatches events into them.
+    _restoreLibraryStateAfterReload();
 });
 
 const MAX_UPLOAD_FILE_SIZE = 30 * 1024 * 1024;
@@ -1881,6 +1886,11 @@ function updateDocumentsTable(documents, complete = false, visibleIds = []) {
         row.dataset.status = doc.status;
 
         if (previousStatus && previousStatus !== doc.status && (doc.status === 'COMPLETED' || doc.status === 'FAILED')) {
+            // A background transition hard-reloads the page to refresh the
+            // row's available actions — preserve filter text and checkbox
+            // selections first or the user's export/RAG scoping work is
+            // silently destroyed (recurring on busy pipelines).
+            _preservelibraryStateAcrossReload();
             globalThis.location.reload();
             return;
         }
@@ -1904,6 +1914,7 @@ function updateDocumentsTable(documents, complete = false, visibleIds = []) {
     // BUG-06: Prune rows for documents no longer returned by the status API.
     if (newVisibleDocument && !globalThis._reloadTriggered) {
         globalThis._reloadTriggered = true;
+        _preservelibraryStateAcrossReload();
         globalThis.location.reload();
     }
     // Previously, deleted documents stayed visible until a hard page reload.
@@ -2075,6 +2086,51 @@ function _setButtonLoading(btn, isLoading) {
     }
     if (btn) {
         btn.disabled = isLoading;
+    }
+}
+
+function _preservelibraryStateAcrossReload() {
+    // The status-transition reload is unavoidable (row actions differ per
+    // terminal state), but losing the user's filter text and checkbox
+    // selections is not. sessionStorage survives exactly the reload and no
+    // longer — no stale state haunts later visits.
+    try {
+        const filterInput = document.getElementById('table-filter');
+        const checked = [...document.querySelectorAll('.doc-selector:checked')].map(cb => cb.value);
+        sessionStorage.setItem('libraryReloadState', JSON.stringify({
+            filter: filterInput ? filterInput.value : '',
+            checked,
+        }));
+    } catch {
+        // Storage unavailable (private mode quota) — the reload still works,
+        // just without state restoration.
+    }
+}
+
+function _restoreLibraryStateAfterReload() {
+    let state = null;
+    try {
+        const raw = sessionStorage.getItem('libraryReloadState');
+        if (raw) {
+            sessionStorage.removeItem('libraryReloadState');
+            state = JSON.parse(raw);
+        }
+    } catch {
+        return;
+    }
+    if (!state) return;
+    const filterInput = document.getElementById('table-filter');
+    if (filterInput && state.filter) {
+        filterInput.value = state.filter;
+        filterInput.dispatchEvent(new Event('input'));
+    }
+    if (Array.isArray(state.checked)) {
+        for (const cb of document.querySelectorAll('.doc-selector')) {
+            if (state.checked.includes(cb.value)) {
+                cb.checked = true;
+                cb.dispatchEvent(new Event('change'));
+            }
+        }
     }
 }
 
