@@ -66,14 +66,25 @@ def _create_crystal_offline(
         # ValueError is the permanent-failure vocabulary shared with the
         # online THROW path (see permanent_owner_mismatch).
         raise ValueError("Crystal record belongs to a different owner.")
-    owned_aids = [
+    owned_any_status = [
         aid
         for aid in dedup_aids
         if surreal_offline_store.offline_korda_anchors.get(aid, {}).get("owner_id") == str(owner_id)
-        and surreal_offline_store.offline_korda_anchors.get(aid, {}).get("status", ANCHOR_STATUS_ACTIVE)
+    ]
+    owned_aids = [
+        aid
+        for aid in owned_any_status
+        if surreal_offline_store.offline_korda_anchors.get(aid, {}).get("status", ANCHOR_STATUS_ACTIVE)
         == ANCHOR_STATUS_ACTIVE
     ]
-    effective_status = safe_status if (safe_status != CRYSTAL_STATUS_VERIFIED or owned_aids) else CRYSTAL_STATUS_DRAFT
+    # Parity with the live rule: verified requires COMPLETE active grounding —
+    # at least one active owned citation AND every owned citation still active.
+    # Owned-but-superseded citations downgrade to draft even when other active
+    # anchors remain; foreign anchors are silently excluded in both legs.
+    complete_active_grounding = bool(owned_aids) and len(owned_aids) >= len(owned_any_status)
+    effective_status = (
+        safe_status if (safe_status != CRYSTAL_STATUS_VERIFIED or complete_active_grounding) else CRYSTAL_STATUS_DRAFT
+    )
     rec: CrystalRecord = {
         "crystal_id": crystal_id,
         "owner_id": str(owner_id),
@@ -166,8 +177,14 @@ def create_crystal_with_provenance(crystal: CrystalGrounding) -> CrystalRecord:
     RETURN { crystal: $created[0], anchor_ids: $owned_anchors };
     COMMIT TRANSACTION;
     """
+    # execute_write_transaction is mandatory here, not optional: the touch-write
+    # on grounding source rows deliberately manufactures write-write conflicts
+    # against the deletion cascade (and concurrent syntheses/anchor batches
+    # citing the same sources) — the conflict is the detection mechanism, and
+    # without retry the detected loser always 503s despite the write being
+    # fully idempotent (content-derived id + convergent UPSERT).
     with surreal_db.permanent_owner_mismatch("Crystal record belongs to a different owner."):
-        res = surreal_db.run(
+        res = surreal_db.execute_write_transaction(
             sql,
             {
                 "crystal_id": crystal_id,
@@ -183,7 +200,6 @@ def create_crystal_with_provenance(crystal: CrystalGrounding) -> CrystalRecord:
                 "crystal_status_draft": CRYSTAL_STATUS_DRAFT,
             },
         )
-        surreal_db.check_surreal_error(res)
     return _crystal_record_from_live_result(surreal_db.last_non_null_result(res), dedup_aids, crystal_id)
 
 
