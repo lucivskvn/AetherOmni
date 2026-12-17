@@ -322,20 +322,19 @@ def record_attempt(attempt: ExamAttempt) -> bool:
     RETURN $owned_item != NONE AND $existing == NONE;
     COMMIT TRANSACTION;
     """
-    res = surreal_db.run(
-        sql,
-        {
-            "attempt_id": attempt_id,
-            "session_id": session_id,
-            "item_id": item_id,
-            "owner_id": str(owner_id),
-            "is_correct": bool(is_correct),
-            "rating": safe_rating,
-            "response_ms": safe_ms,
-        },
-    )
     try:
-        surreal_db.check_surreal_error(res)
+        res = surreal_db.execute_write_transaction(
+            sql,
+            {
+                "attempt_id": attempt_id,
+                "session_id": session_id,
+                "item_id": item_id,
+                "owner_id": str(owner_id),
+                "is_correct": bool(is_correct),
+                "rating": safe_rating,
+                "response_ms": safe_ms,
+            },
+        )
     except RuntimeError as exc:
         detail = str(exc).lower()
         if "idx_attempt_session_item" in detail or ("record" in detail and "already exists" in detail):
@@ -396,15 +395,15 @@ def update_attempt_rating(*, session_id: str, item_id: str, owner_id: str, ratin
         )
     sql = """
     UPDATE attempt SET rating = $rating
-    WHERE session_id = $session_id AND item_id = $item_id AND owner_id = $owner_id
-    AND submitted_at = (
-        SELECT VALUE submitted_at FROM attempt
+    WHERE attempt_id = (
+        SELECT VALUE attempt_id FROM attempt
         WHERE owner_id = $owner_id AND item_id = $item_id
-        ORDER BY submitted_at DESC LIMIT 1
+        ORDER BY submitted_at DESC, attempt_id DESC LIMIT 1
     )[0]
+    AND session_id = $session_id AND item_id = $item_id AND owner_id = $owner_id
     RETURN AFTER;
     """
-    res = surreal_db.run(
+    res = surreal_db.execute_write_transaction(
         sql,
         {
             "session_id": session_id,
@@ -413,7 +412,6 @@ def update_attempt_rating(*, session_id: str, item_id: str, owner_id: str, ratin
             "rating": safe_rating,
         },
     )
-    surreal_db.check_surreal_error(res)
     rows = surreal_db.first_result(res)
     return cast(AttemptRecord, rows[0]) if rows else None
 

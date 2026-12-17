@@ -439,7 +439,11 @@ DEFINE INDEX IF NOT EXISTS idx_attempt_owner_item   ON attempt FIELDS owner_id, 
 -- Computes from pre_stability / pre_difficulty when present so UPDATE self-ratings remain idempotent.
 DEFINE EVENT OVERWRITE evt_attempt_fsrs_update ON attempt WHEN $event IN ["CREATE", "UPDATE"] THEN {
     LET $item = (SELECT fsrs_stability, fsrs_difficulty FROM exam_item WHERE item_id = $after.item_id AND owner_id = $after.owner_id LIMIT 1)[0];
-    IF $item != NONE {
+    // UPDATE replays must recompute from the attempt's recorded baseline: falling
+    // back to the item's current (already-rescheduled) state compounds stability
+    // on every re-rate. Legacy/seeded attempts lacking pre_* are no-ops on UPDATE;
+    // CREATE fallback to current state is correct because it is pre-attempt state.
+    IF $item != NONE AND ($event = "CREATE" OR ($after.pre_stability != NONE AND $after.pre_difficulty != NONE)) {
         LET $base_stability = $after.pre_stability ?? $item.fsrs_stability ?? 1.0;
         LET $base_difficulty = $after.pre_difficulty ?? $item.fsrs_difficulty ?? 5.0;
         LET $passed = $after.is_correct AND $after.rating >= 2;
