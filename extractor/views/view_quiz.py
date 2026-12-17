@@ -415,6 +415,11 @@ class CrystalSynthesizeAPIView(LoginRequiredMixin, View):
                     tags=parsed["tags"],
                 )
             )
+        except ValueError as exc:
+            # Permanent failure vocabulary: a cross-owner crystal_id reuse can
+            # never succeed on retry, so the transient 503 invitation is wrong.
+            logger.warning("[CrystalSynthesize] Permanent failure for actor=%s: %s", actor_id, exc)
+            return JsonResponse({"error": "Synthesis request conflicts with an existing record."}, status=409)
         except Exception as exc:
             logger.exception("[CrystalSynthesize] Failed for actor=%s: %s", actor_id, exc)
             return JsonResponse({"error": view_common.ERR_SERVICE_UNAVAILABLE}, status=503)
