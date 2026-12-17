@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, NamedTuple, cast
@@ -91,15 +92,24 @@ def monthly_spend_ledger_add(year: int, month: int, *, cost_usd: float, input_to
     """Append one NON-DOCUMENT spend event to the monthly ledger (atomic INSERT, no read-modify-write)."""
     from extractor import surreal_db
 
+    # A fresh random event id per logical spend event makes the write
+    # idempotent under ambiguous-commit transport retries: the retry re-sends
+    # identical params, so the UPSERT collides with itself rather than
+    # duplicating the row and double-counting budget spend.
+    event_id = uuid.uuid4().hex
+    # CONTENT replaces the whole row, so server DEFAULT clauses do not fill
+    # omitted fields on UPSERT — recorded_at must be written explicitly.
     sql = (
-        "CREATE monthly_spend_ledger CONTENT {"
+        "UPSERT type::record('monthly_spend_ledger', $event_id) CONTENT {"
         "year: $year, month: $month, cost_usd: $cost_usd, "
-        "input_tokens: $input_tokens, output_tokens: $output_tokens};"
+        "input_tokens: $input_tokens, output_tokens: $output_tokens, "
+        "recorded_at: time::now()};"
     )
     try:
         res = surreal_db.run(
             sql,
             {
+                "event_id": event_id,
                 "year": int(year),
                 "month": int(month),
                 "cost_usd": float(cost_usd),
@@ -263,14 +273,18 @@ def insert_audit_log_row(
         "ip_address": ip_address,
     }
     sql = (
-        "INSERT INTO audit_logs {"
+        "UPSERT type::record('audit_logs', $event_id) CONTENT {"
         "  action: $action,"
         "  user_id: $user_id,"
         "  doc_uuid: $doc_uuid,"
         "  metadata: $metadata,"
-        "  ip_address: $ip_address"
+        "  ip_address: $ip_address,"
+        "  timestamp: time::now()"
         "};"
     )
+    # Per-event random id: an ambiguous-commit transport retry re-sends
+    # identical params and UPSERT-collides rather than duplicating the entry.
+    params["event_id"] = uuid.uuid4().hex
     try:
         res = surreal_db.run(sql, params)
         surreal_db.check_surreal_error(res)

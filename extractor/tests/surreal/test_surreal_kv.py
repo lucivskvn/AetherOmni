@@ -50,17 +50,22 @@ class KvCacheSetTests(SimpleTestCase):
     def test_ttl_produces_datetime_expiry(self, mock_run):
         surreal_kv.kv_cache_set("k", {"x": 1}, ttl_seconds=60)
         _, params = mock_run.call_args[0]
-        self.assertIsNotNone(params["expires_at"])
+        # Server-clock expiry: the write carries the window, never a
+        # client-clock expires_at timestamp (clock-skew class).
+        self.assertEqual(params["window_sec"], 60)
+        self.assertNotIn("expires_at", params)
         self.assertEqual(json.loads(params["cache_value"]), {"x": 1})
         sql = mock_run.call_args[0][0]
+        self.assertIn("time::now() + type::duration", sql)
         self.assertIn("DELETE FROM kv_cache", sql)
         self.assertIn("BEGIN TRANSACTION", sql)
 
     @patch("extractor.surreal_db.run")
     def test_no_ttl_writes_none_expiry(self, mock_run):
         surreal_kv.kv_cache_set("k", "v")
-        _, params = mock_run.call_args[0]
-        self.assertIsNone(params["expires_at"])
+        sql = mock_run.call_args[0][0]
+        self.assertIn("expires_at: NONE", sql)
+        self.assertNotIn("time::now() + type::duration", sql)
 
     @patch("extractor.surreal_db.run", side_effect=RuntimeError("db down"))
     def test_failure_swallowed_best_effort(self, _mock_run):
