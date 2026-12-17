@@ -186,6 +186,32 @@ class CleanupExpiredDocumentsTestCase(TestCase):
 
     @patch("extractor.tasks.cloud_tasks.enqueue")
     @patch("django.utils.timezone.now")
+    def test_reap_enqueue_failure_preserves_retry_increment(self, mock_now, mock_enqueue):
+        """G2: a failed dispatch is a consumed attempt. Rolling retry_count back
+        would loop forever on persistent enqueue failure — the document would
+        churn indefinitely and never reach the FAILED threshold."""
+        from datetime import datetime, timedelta
+
+        from extractor.tasks.tasks_maintenance import reap_stale_tasks
+
+        base_time = datetime(2026, 6, 19, 12, 0, 0, tzinfo=UTC)
+        mock_now.return_value = base_time
+        mock_enqueue.side_effect = RuntimeError("queue deleted")
+
+        doc = SourceDocument.objects.create(
+            original_filename="churn.pdf", file_hash="churn-hash", status="EXTRACTING", retry_count=2
+        )
+        SourceDocument.objects.filter(id=doc.id).update(updated_at=base_time - timedelta(minutes=6))
+
+        reap_stale_tasks()
+
+        doc.refresh_from_db()
+        # retry_count consumed the failed attempt: the next sweep sees 3 and
+        # marks FAILED instead of churning forever.
+        self.assertEqual(doc.retry_count, 3)
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    @patch("django.utils.timezone.now")
     def test_reap_stale_tasks_recovers_completed_doc_with_reembed_marker(self, mock_now, mock_enqueue):
         from datetime import datetime, timedelta
 

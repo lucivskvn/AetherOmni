@@ -216,7 +216,14 @@ class _ExportSpec:
 
 def _run_document_export_post(request: HttpRequest, spec: _ExportSpec) -> HttpResponse:
     """Shared export pipeline: select → single-flight lock → rate limit → generate → audit → download."""
-    document_ids = [d.strip() for d in request.POST.getlist("selected_documents") if d.strip()][:1000]
+    raw_ids = [d.strip() for d in request.POST.getlist("selected_documents") if d.strip()]
+    if len(raw_ids) > 1000:
+        # Reject rather than truncate: silently dropping selections beyond
+        # 1000 would ship a partial export reported as successful, and the
+        # generator-side EXPORT_MAX_LIMIT_MSG guard could never fire.
+        messages.error(request, EXPORT_MAX_LIMIT_MSG)
+        return redirect("dashboard")
+    document_ids = raw_ids
     if not document_ids:
         messages.error(request, spec.empty_message)
         return redirect("dashboard")
