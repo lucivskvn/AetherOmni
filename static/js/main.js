@@ -99,7 +99,12 @@ async function executeRagFetch(url) {
     let response;
     let data = null;
     try {
-        response = await fetch(url, { signal: controller.signal });
+        response = await fetch(url, {
+            signal: controller.signal,
+            // The JSON endpoint requires the same scripted-request marker as
+            // the SSE endpoint: the spend gate rejects bare navigations.
+            headers: { 'X-Requested-With': 'fetch' },
+        });
         // Keep the timeout armed until the body finishes: fetch() resolves on
         // headers, so a stalled body would otherwise hang the fallback search.
         try {

@@ -197,12 +197,19 @@ def _stream_gemini_with_spend(
             # entirely while provider cost accrues. Usage metadata lives on
             # the provider's final chunk, so aborted streams estimate spend
             # from text volume instead.
-            _record_stream_usage_spend(
-                gemini_model,
-                usage_sink.get("usage"),
-                approx_input_chars=len(prompt) + len(system_instruction or ""),
-                approx_output_chars=emitted_chars,
-            )
+            try:
+                _record_stream_usage_spend(
+                    gemini_model,
+                    usage_sink.get("usage"),
+                    approx_input_chars=len(prompt) + len(system_instruction or ""),
+                    approx_output_chars=emitted_chars,
+                )
+            except Exception:
+                # GeneratorExit teardown must not convert a routine client
+                # abort into an exception escaping generator.close(): the
+                # ledger write is best-effort here and its loss must not
+                # corrupt response teardown.
+                logger.warning("[Gateway Stream] Stream usage spend write failed during teardown.", exc_info=True)
     return streamed, bool(usage_sink.get("truncated"))
 
 

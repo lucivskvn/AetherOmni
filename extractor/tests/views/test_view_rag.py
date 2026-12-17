@@ -54,7 +54,7 @@ class RagSearchViewTests(TestCase):
                 return_value=not rate_limited,
             ),
         ):
-            return self.client.get(reverse("rag_search"), query_params or {"q": "test"})
+            return self.client.get(reverse("rag_search"), query_params or {"q": "test"}, HTTP_X_REQUESTED_WITH="fetch")
 
     def test_empty_query_returns_400(self):
         response = self._get({"q": ""})
@@ -99,7 +99,9 @@ class RagSearchViewTests(TestCase):
             "extractor.views.view_rag.query_semantic_knowledge_rag",
             return_value=dict(payload),
         ) as mock_rag:
-            response = self.client.get(reverse("rag_search"), {"q": "hello", "document_ids": "document:7"})
+            response = self.client.get(
+                reverse("rag_search"), {"q": "hello", "document_ids": "document:7"}, HTTP_X_REQUESTED_WITH="fetch"
+            )
         self.assertEqual(response.status_code, 200)
         body = response.json()
         self.assertIn("answer_html", body)
@@ -148,7 +150,9 @@ class RAGViewRegressionTests(TestCase):
     @patch("extractor.views.view_rag.query_semantic_knowledge_rag")
     def test_document_rag_search_view_with_document_ids(self, mock_rag):
         mock_rag.return_value = {"answer": "this is filtered answer", "sources": []}
-        response = self.client.get(reverse("rag_search") + "?q=filtered-query&document_ids=5,12")
+        response = self.client.get(
+            reverse("rag_search") + "?q=filtered-query&document_ids=5,12", HTTP_X_REQUESTED_WITH="fetch"
+        )
         self.assertEqual(response.status_code, 200)
         mock_rag.assert_called_once_with(
             "filtered-query", document_ids=[5, 12], top_k=5, user=self.user, actor_id=str(self.user.id)
@@ -158,7 +162,9 @@ class RAGViewRegressionTests(TestCase):
     def test_document_rag_search_view_bounds_query_and_document_ids(self, mock_rag):
         mock_rag.return_value = {"answer": "bounded", "sources": []}
         many_ids = ",".join(str(i) for i in range(200))
-        response = self.client.get(reverse("rag_search") + "?q=" + "x" * 2000 + f"&document_ids={many_ids}")
+        response = self.client.get(
+            reverse("rag_search") + "?q=" + "x" * 2000 + f"&document_ids={many_ids}", HTTP_X_REQUESTED_WITH="fetch"
+        )
         self.assertEqual(response.status_code, 200)
         call_args = mock_rag.call_args
         self.assertEqual(len(call_args.kwargs["document_ids"]), 50)
@@ -168,7 +174,9 @@ class RAGViewRegressionTests(TestCase):
     def test_document_rag_search_view_ignores_empty_id_slots_before_cap(self, mock_rag):
         mock_rag.return_value = {"answer": "filtered", "sources": []}
         empty_slots = ",".join([""] * 60)
-        response = self.client.get(reverse("rag_search") + f"?q=filtered&document_ids={empty_slots},7")
+        response = self.client.get(
+            reverse("rag_search") + f"?q=filtered&document_ids={empty_slots},7", HTTP_X_REQUESTED_WITH="fetch"
+        )
         self.assertEqual(response.status_code, 200)
         mock_rag.assert_called_once_with(
             "filtered", document_ids=[7], top_k=5, user=self.user, actor_id=str(self.user.id)
@@ -177,7 +185,7 @@ class RAGViewRegressionTests(TestCase):
     @patch("extractor.views.view_common.consume_distributed_rate_limit_slot")
     @patch("extractor.views.view_common.is_budget_exceeded", return_value=True)
     def test_document_rag_search_view_budget_exceeded_skips_rate_limit(self, mock_budget, mock_rate_limit):
-        response = self.client.get(reverse("rag_search") + "?q=budgeted")
+        response = self.client.get(reverse("rag_search") + "?q=budgeted", HTTP_X_REQUESTED_WITH="fetch")
         self.assertEqual(response.status_code, 402)
         mock_budget.assert_called_once()
         mock_rate_limit.assert_not_called()
@@ -195,6 +203,12 @@ class RAGViewRegressionTests(TestCase):
         require a custom header — top-level navigations cannot set one, so a
         malicious page cannot burn the victim's budget by linking here."""
         response = self.client.get(reverse("stream_query_rag") + "?q=navigated")
+        self.assertEqual(response.status_code, 403)
+
+    def test_json_endpoint_rejects_navigation_style_requests(self):
+        """M-F1: the JSON endpoint performs the same generation spend as the
+        SSE sibling, so it carries the identical scripted-request gate."""
+        response = self.client.get(reverse("rag_search") + "?q=navigated")
         self.assertEqual(response.status_code, 403)
 
     def test_stream_endpoint_accepts_scripted_requests(self):
@@ -223,7 +237,7 @@ class RAGViewRegressionTests(TestCase):
             "extractor.views.view_common.consume_distributed_rate_limit_slot",
             side_effect=capture,
         ):
-            self.client.get(reverse("rag_search") + "?q=first")
+            self.client.get(reverse("rag_search") + "?q=first", HTTP_X_REQUESTED_WITH="fetch")
             self.client.get(reverse("stream_query_rag") + "?q=second", HTTP_X_REQUESTED_WITH="fetch")
 
         self.assertEqual(len(keys), 2)
