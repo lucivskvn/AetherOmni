@@ -62,7 +62,52 @@ def get_storage_client() -> Any:
     return _STORAGE_CLIENT_CACHE["client"]
 
 
-def _iam_signing_kwargs(client: Any, expiration_minutes: int) -> dict[str, str]:
+# Impersonated signing credentials memoized per service account. Without the
+# cache every signed URL mints a fresh generateAccessToken round-trip — quiz
+# grading signs per evidence card, so one submission could fan out dozens of
+# blocking IAM calls and burn the generateAccessToken/signBlob quota.
+_IMPERSONATED_CACHE: dict[str, Any] = {}
+# Safety margin so a token handed to signBlob never sits at the edge of expiry.
+_IMPERSONATED_REFRESH_MARGIN_SECONDS = 300
+
+
+def _impersonated_signing_token(creds: Any, email: str, request: Any) -> str | None:
+    """Return a cloud-platform-scoped impersonated token, memoized per account.
+
+    The signed URL's own validity is independent of the signing token's
+    lifetime, so the cache always mints the maximum one-hour lifetime and
+    refreshes only when the cached credential is expired or inside the safety
+    margin. google-auth credentials serialize refresh internally, so worst-case
+    concurrent refreshes are duplicate mints, never corruption.
+    """
+    from google.auth import impersonated_credentials
+
+    impersonated = _IMPERSONATED_CACHE.get(email)
+    if impersonated is None:
+        impersonated = impersonated_credentials.Credentials(
+            source_credentials=creds,
+            target_principal=email,
+            target_scopes=["https://www.googleapis.com/auth/cloud-platform"],
+            lifetime=3600,
+        )
+        _IMPERSONATED_CACHE[email] = impersonated
+    from datetime import UTC, datetime
+
+    now = datetime.now(UTC)
+    expiry = getattr(impersonated, "expiry", None)
+    if expiry is not None and expiry.tzinfo is None:
+        # google-auth migrated expiry from naive-UTC to tz-aware across 2.x;
+        # normalizing keeps the comparison correct on either shape.
+        expiry = expiry.replace(tzinfo=UTC)
+    needs_refresh = not getattr(impersonated, "valid", False) or (
+        expiry is not None and (expiry - now).total_seconds() < _IMPERSONATED_REFRESH_MARGIN_SECONDS
+    )
+    if needs_refresh or not getattr(impersonated, "token", None):
+        impersonated.refresh(request)
+    return cast(str | None, getattr(impersonated, "token", None))
+
+
+def _iam_signing_kwargs(client: Any) -> dict[str, str]:
     """Resolve service_account_email/access_token for IAM-based URL signing.
 
     Metadata-server access tokens do not always carry a scope the IAM signBlob
@@ -87,16 +132,10 @@ def _iam_signing_kwargs(client: Any, expiration_minutes: int) -> dict[str, str]:
     if not email:
         return {}
     try:
-        from google.auth import impersonated_credentials
-
-        impersonated = impersonated_credentials.Credentials(
-            source_credentials=creds,
-            target_principal=email,
-            target_scopes=["https://www.googleapis.com/auth/cloud-platform"],
-            lifetime=min(expiration_minutes * 60 + 300, 3600),
-        )
-        impersonated.refresh(request)
-        return {"service_account_email": email, "access_token": impersonated.token}
+        token = _impersonated_signing_token(creds, email, request)
+        if token:
+            return {"service_account_email": email, "access_token": token}
+        return {}
     except Exception as impersonation_exc:
         # Only the exception type is safe to log — transport error messages can
         # echo request metadata that includes credential material.
@@ -129,7 +168,7 @@ def generate_v4_signed_url(
         }
         if generation is not None:
             kwargs["generation"] = str(generation)
-        signing = _iam_signing_kwargs(client, expiration_minutes)
+        signing = _iam_signing_kwargs(client)
         kwargs.update(signing)
         return cast(str | None, blob.generate_signed_url(**kwargs))
     except Exception as exc:
