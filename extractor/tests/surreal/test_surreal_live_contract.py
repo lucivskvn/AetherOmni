@@ -567,7 +567,9 @@ class SurrealLiveContractTests(SimpleTestCase):
         owned_anchor = f"anc-{uuid.uuid4().hex[:8]}"
         foreign_anchor = f"anc-{uuid.uuid4().hex[:8]}"
         self._create_source(source_id, self.owner_a)
+        second_owned_anchor = f"anc-{uuid.uuid4().hex[:8]}"
         self._create_anchor(owned_anchor, source_id, self.owner_a)
+        self._create_anchor(second_owned_anchor, source_id, self.owner_a)
         self._create_anchor(foreign_anchor, source_id, self.owner_b)
 
         # Verified status with no owned anchors must degrade to draft.
@@ -614,7 +616,10 @@ class SurrealLiveContractTests(SimpleTestCase):
 
         # An owned citation that has gone superseded is stale evidence: partial
         # active grounding must not wear the verified label (A4), while the
-        # foreign-anchor filtering above stays silent by contract.
+        # foreign-anchor filtering above stays silent by contract. Cite BOTH
+        # owned anchors and supersede only one — with one active anchor
+        # remaining, the zero-active rule alone would pass this crystal as
+        # verified; only the completeness comparison catches the partial gap.
         sdb.run(
             "UPDATE anchor SET status = 'superseded' WHERE anchor_id = $aid;",
             {"aid": owned_anchor},
@@ -625,16 +630,29 @@ class SurrealLiveContractTests(SimpleTestCase):
                 owner_id=self.owner_a,
                 doc_slug="doc-1",
                 title="Stale grounding",
-                summary="Cites a superseded anchor",
-                anchor_ids=[owned_anchor],
+                summary="Cites a superseded anchor alongside an active one",
+                anchor_ids=[owned_anchor, second_owned_anchor],
                 status="verified",
             )
         )
         self.assertEqual(stale_crystal["status"], "draft")
+        # And the control: the same pair while both are active verifies cleanly.
         sdb.run(
             "UPDATE anchor SET status = 'active' WHERE anchor_id = $aid;",
             {"aid": owned_anchor},
         )
+        complete_crystal = sdb.create_crystal_with_provenance(
+            sdb.CrystalGrounding(
+                crystal_id=f"cry-{uuid.uuid4().hex[:8]}",
+                owner_id=self.owner_a,
+                doc_slug="doc-1",
+                title="Complete grounding",
+                summary="Cites two active owned anchors",
+                anchor_ids=[owned_anchor, second_owned_anchor],
+                status="verified",
+            )
+        )
+        self.assertEqual(complete_crystal["status"], "verified")
 
         crystal_before_retry = sdb.first_result(
             sdb.run("SELECT created_at FROM crystal WHERE crystal_id = $cid;", {"cid": crystal_id})

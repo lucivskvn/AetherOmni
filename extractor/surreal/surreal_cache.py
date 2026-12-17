@@ -161,10 +161,21 @@ def purge_expired_table(table: str, *, reap_null_expires_at: bool = False) -> in
         "RETURN $c;"
         "COMMIT TRANSACTION;"
     )
-    res = surreal_db.run(sql)
-    surreal_db.check_surreal_error(res)
-    found = _find_purge_count(res)
-    return found if found is not None else 0
+    # The count+delete pair is one transaction; concurrent writers (live-contract
+    # test batches share one engine; overlapping hourly purges in production) can
+    # lose the write-conflict race through no fault of their own. A single bounded
+    # retry converts that transient into a correct outcome without masking real errors.
+    for _attempt in range(2):
+        res = surreal_db.run(sql)
+        try:
+            surreal_db.check_surreal_error(res)
+        except RuntimeError as exc:
+            if "failed transaction" in str(exc) and _attempt == 0:
+                continue
+            raise
+        found = _find_purge_count(res)
+        return found if found is not None else 0
+    return 0  # pragma: no cover -- the loop either returns or raises; this satisfies type checkers
 
 
 def _find_purge_count(node: Any) -> int | None:

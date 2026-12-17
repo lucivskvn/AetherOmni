@@ -334,6 +334,31 @@ class QuizApiClientTests(TestCase):
         self.assertEqual(len(captured), 2)
         self.assertEqual(captured[0], captured[1])
 
+    def test_crystal_idempotency_key_has_no_delimiter_collisions(self):
+        """Pipe-bearing titles must not collide: ('A|B','C') and ('A','B|C')
+        produce distinct keys under structured serialization — a delimiter-joined
+        key would overwrite the first crystal via the convergent UPSERT."""
+        captured = []
+
+        def capture(grounding):
+            captured.append(grounding.crystal_id)
+            return {"crystal_id": grounding.crystal_id, "status": "verified"}
+
+        variants = [
+            {"title": "A|B", "summary": "C", "anchor_ids": ["a1"]},
+            {"title": "A", "summary": "B|C", "anchor_ids": ["a1"]},
+        ]
+        for payload in variants:
+            response = _json_post(
+                self.client,
+                "crystal_synthesize",
+                payload,
+                patches=[patch("extractor.surreal_db.create_crystal_with_provenance", side_effect=capture)],
+            )
+            self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(captured), 2)
+        self.assertNotEqual(captured[0], captured[1])
+
         # A genuinely edited summary yields a distinct crystal.
         edited = dict(payload, summary="A revised summary.")
         response = _json_post(

@@ -58,3 +58,39 @@ class SurrealDBSearchTestCase(TestCase):
         self.assertEqual(sources[0]["chunk_index"], 1)
         self.assertEqual(sources[1]["chunk_index"], 2)
         self.assertEqual(sources[2]["chunk_index"], 3)
+
+    @patch("extractor.surreal_db.search_chunks_bm25")
+    @patch("extractor.surreal_db.search_chunks_hnsw")
+    def test_dense_leg_failure_degrades_to_bm25_only(self, mock_hnsw, mock_bm25):
+        """A dense-leg failure (for instance a query vector the fixed-width
+        HNSW index rejects) must not take the sparse leg down with it."""
+        from extractor.rag.core import _retrieve_matching_chunks
+
+        mock_hnsw.side_effect = RuntimeError("SurrealDB query failed: dimension mismatch")
+        mock_bm25.return_value = [{"doc_uuid": "d1", "chunk_index": 3}]
+        out = _retrieve_matching_chunks([0.1] * 768, "q", None, 5)
+        self.assertIsNotNone(out)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["chunk_index"], 3)
+
+    @patch("extractor.surreal_db.search_chunks_bm25")
+    @patch("extractor.surreal_db.search_chunks_hnsw")
+    def test_both_legs_failing_is_a_backend_outage(self, mock_hnsw, mock_bm25):
+        """Only when both legs fail does the AUD-349 None-outage contract apply."""
+        from extractor.rag.core import _retrieve_matching_chunks
+
+        mock_hnsw.side_effect = RuntimeError("dense down")
+        mock_bm25.side_effect = OSError("sparse down")
+        self.assertIsNone(_retrieve_matching_chunks([0.1] * 768, "q", None, 5))
+
+    @patch("extractor.surreal_db.search_chunks_bm25")
+    @patch("extractor.surreal_db.search_chunks_hnsw")
+    def test_sparse_leg_failure_degrades_to_dense_only(self, mock_hnsw, mock_bm25):
+        from extractor.rag.core import _retrieve_matching_chunks
+
+        mock_hnsw.return_value = [{"doc_uuid": "d2", "chunk_index": 7}]
+        mock_bm25.side_effect = RuntimeError("sparse down")
+        out = _retrieve_matching_chunks([0.1] * 768, "q", None, 5)
+        self.assertIsNotNone(out)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["chunk_index"], 7)
