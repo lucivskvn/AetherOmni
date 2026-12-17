@@ -564,7 +564,13 @@ def find_chunk_embedding(text: str) -> list[float] | None:
     sql = (
         "SELECT embedding FROM chunks WHERE content = $text AND embedding != NONE AND embedding_model = $model LIMIT 1;"
     )
-    results = surreal_db.first_result(surreal_db.run(sql, {"text": text, "model": _current_embedding_model()}))
+    model = _current_embedding_model()
+    if not model:
+        # An empty selector is misconfiguration, not a cache key: rows stamped
+        # "" are unknown-provenance vectors and must never satisfy reuse —
+        # otherwise a settings outage would silently entrench them.
+        return None
+    results = surreal_db.first_result(surreal_db.run(sql, {"text": text, "model": model}))
     if results and isinstance(results[0], dict) and "embedding" in results[0]:
         emb = results[0]["embedding"]
         return emb if _valid_embedding_dim(emb) else None
@@ -583,8 +589,13 @@ def find_chunk_embeddings_batch(texts: list[str]) -> dict[str, list[float]]:
     unique_texts = [t for t in set(texts) if t][:500]
     if not unique_texts:
         return {}
+    model = _current_embedding_model()
+    if not model:
+        # Empty-selector parity with the single lookup: unknown-provenance
+        # rows must never satisfy reuse.
+        return {}
     sql = "SELECT content, embedding FROM chunks WHERE content IN $texts AND embedding != NONE AND embedding_model = $model;"
-    results = surreal_db.first_result(surreal_db.run(sql, {"texts": unique_texts, "model": _current_embedding_model()}))
+    results = surreal_db.first_result(surreal_db.run(sql, {"texts": unique_texts, "model": model}))
     mapping: dict[str, list[float]] = {}
     if results and isinstance(results, list):
         for row in results:

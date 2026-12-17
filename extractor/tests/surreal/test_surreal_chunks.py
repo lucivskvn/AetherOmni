@@ -96,6 +96,18 @@ class EmbeddingModelCachePredicateTests(SimpleTestCase):
         self.assertEqual(mapping["hello"], [0.1] * 768)
 
     @patch("extractor.surreal_db.run")
+    def test_empty_model_selector_never_keys_cache(self, mock_run):
+        """An empty GEMINI_EMBEDDING_MODEL is misconfiguration, not a cache key:
+        rows stamped "" are unknown-provenance vectors and must never satisfy
+        reuse — the lookups must short-circuit before querying at all."""
+        from extractor.surreal.surreal_chunks import find_chunk_embedding, find_chunk_embeddings_batch
+
+        with self.settings(GEMINI_EMBEDDING_MODEL=""):
+            self.assertIsNone(find_chunk_embedding("hello"))
+            self.assertEqual(find_chunk_embeddings_batch(["hello"]), {})
+        mock_run.assert_not_called()
+
+    @patch("extractor.surreal_db.run")
     def test_single_lookup_binds_current_model(self, mock_run):
         mock_run.return_value = []
         from extractor.surreal.surreal_chunks import find_chunk_embedding
