@@ -295,6 +295,7 @@ class AnchorRecord(TypedDict, total=False):
     version: int
     status: AnchorStatus
     quote: str
+    embedding_pending: bool
     page_num: int | None
     section_heading: str | None
     start_sec: float | None

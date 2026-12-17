@@ -33,7 +33,12 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from extractor.document_record import AnchorRecord
-from extractor.provenance_state import ANCHOR_STATUS_ACTIVE, ANCHOR_STATUS_SUPERSEDED, EMBEDDING_DIMENSION
+from extractor.provenance_state import (
+    ANCHOR_EMBEDDING_PENDING_KEY,
+    ANCHOR_STATUS_ACTIVE,
+    ANCHOR_STATUS_SUPERSEDED,
+    EMBEDDING_DIMENSION,
+)
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline
 
@@ -86,6 +91,8 @@ def _build_anchor_payloads(source_id: str, ver: int, anchors: list[dict[str, Any
         for opt_key in ("page_num", "section_heading", "start_sec", "end_sec", "figure_id", "embedding"):
             if anc.get(opt_key) is not None:
                 item[opt_key] = anc[opt_key]
+        if anc.get(ANCHOR_EMBEDDING_PENDING_KEY) is True:
+            item[ANCHOR_EMBEDDING_PENDING_KEY] = True
         payload_anchors.append(item)
     return payload_anchors
 
@@ -223,7 +230,8 @@ def create_anchors_with_provenance(batch: AnchorBatchWrite) -> int:
                 start_sec: IF $anc.start_sec != NONE AND $anc.start_sec != NULL THEN $anc.start_sec ELSE NONE END,
                 end_sec: IF $anc.end_sec != NONE AND $anc.end_sec != NULL THEN $anc.end_sec ELSE NONE END,
                 figure_id: IF $anc.figure_id != NONE AND $anc.figure_id != NULL THEN $anc.figure_id ELSE NONE END,
-                embedding: IF $anc.embedding != NONE AND $anc.embedding != NULL THEN $anc.embedding ELSE NONE END
+                embedding: IF $anc.embedding != NONE AND $anc.embedding != NULL THEN $anc.embedding ELSE NONE END,
+                embedding_pending: IF $anc.embedding_pending != NONE AND $anc.embedding_pending != NULL THEN $anc.embedding_pending ELSE false END
             };
             RELATE $a->anchored_in->$s;
         };

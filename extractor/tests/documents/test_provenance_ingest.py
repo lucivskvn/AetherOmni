@@ -178,6 +178,67 @@ class ProvenanceIngestTests(TestCase):
         self.assertIn("embedding", anchors[1])
         self.assertNotIn("embedding", anchors[2])
 
+    def test_embedding_cap_marks_skipped_anchors_pending(self):
+        """B1: the cap is a deferral, not permanent vector-invisibility —
+        anchors skipped by the ceiling must carry embedding_pending so the
+        hourly backfill sweep can find them."""
+        from extractor.gcp.eventarc_gcs import MAX_ANCHOR_EMBEDDINGS, _attach_anchor_embeddings
+
+        anchors = [{"quote": f"fact {i}"} for i in range(MAX_ANCHOR_EMBEDDINGS + 3)]
+
+        class FakeStages:
+            @staticmethod
+            def generate_query_embedding(text):
+                return [0.1] * 768
+
+        with patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None):
+            _attach_anchor_embeddings(anchors, FakeStages)
+
+        embedded = [a for a in anchors if a.get("embedding")]
+        pending = [a for a in anchors if a.get("embedding_pending") is True]
+        self.assertEqual(len(embedded), MAX_ANCHOR_EMBEDDINGS)
+        self.assertEqual(len(pending), 3)
+        # Pending rows are exactly the unembedded ones.
+        self.assertTrue(all(not a.get("embedding") for a in pending))
+
+    def test_budget_break_marks_remainder_pending(self):
+        """B1: budget exhaustion mid-pass marks the remainder pending too —
+        the sweep doubles as budget-exhaustion recovery."""
+        from extractor.gcp.eventarc_gcs import _attach_anchor_embeddings
+        from extractor.llm.llm_gateway import BudgetExceededException
+
+        anchors = [{"quote": f"fact {i}"} for i in range(4)]
+
+        class FakeStages:
+            @staticmethod
+            def generate_query_embedding(text):
+                return [0.1] * 768
+
+        def fake_enforce():
+            raise BudgetExceededException("cap")
+
+        with patch("extractor.llm.llm_gateway.enforce_monthly_budget", side_effect=fake_enforce):
+            _attach_anchor_embeddings(anchors, FakeStages)
+
+        self.assertTrue(all(a.get("embedding_pending") is True for a in anchors))
+        self.assertTrue(all("embedding" not in a for a in anchors))
+
+    def test_full_pass_marks_nothing_pending(self):
+        """A pass that completes under the cap writes no markers."""
+        from extractor.gcp.eventarc_gcs import _attach_anchor_embeddings
+
+        anchors = [{"quote": "fact 0"}, {"quote": "fact 1"}]
+
+        class FakeStages:
+            @staticmethod
+            def generate_query_embedding(text):
+                return [0.1] * 768
+
+        with patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None):
+            _attach_anchor_embeddings(anchors, FakeStages)
+
+        self.assertTrue(all("embedding_pending" not in a for a in anchors))
+
     def test_extract_anchors_from_gcs_uri_uses_part_from_uri_and_minimal_thinking(self):
         mock_part = MagicMock()
         mock_response = MagicMock()
