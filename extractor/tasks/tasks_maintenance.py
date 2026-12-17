@@ -43,6 +43,7 @@ from extractor.document_record import DocumentRecord, SourceRecord
 from extractor.documents import document_teardown
 from extractor.documents.document_projection import resolve_user_by_id
 from extractor.models import AuditAction, DocumentStatus, SourceDocument
+from extractor.provenance_state import ANCHOR_EMBEDDING_PENDING_KEY
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import (
     BACKFILL_ANCHOR_EMBEDDINGS_TASK,
@@ -674,7 +675,7 @@ def _backfill_pending_anchor_embeddings_offline(llm_stages) -> int:
     for row in list(surreal_offline_store.offline_korda_anchors.values()):
         if embedded >= _EMBED_BACKFILL_BATCH:
             break
-        if not row.get("embedding_pending") or row.get("embedding") or row.get("status") != "active":
+        if not row.get(ANCHOR_EMBEDDING_PENDING_KEY) or row.get("embedding") or row.get("status") != "active":
             continue
         quote = str(row.get("quote") or "").strip()
         if not quote:
