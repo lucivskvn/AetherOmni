@@ -21,6 +21,7 @@ jobs:
   # ──────────────────────────────────────────────────────────────────────────────
   compute-version:
     name: Compute Version
+    timeout-minutes: 10
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -72,6 +73,7 @@ jobs:
   # ──────────────────────────────────────────────────────────────────────────────
   update-docs:
     name: Refresh Docs — ${{ needs.compute-version.outputs.release_ver }}
+    timeout-minutes: 10
     runs-on: ubuntu-24.04
     needs: compute-version
 
