@@ -1345,15 +1345,50 @@ def delete_document(doc_uuid: str) -> None:
                 doc_uuid,
             )
 
+    # A1 provenance cascade: the content-addressed lineage is indexed by
+    # (sha256, owner), so document deletion can join straight to its provenance
+    # rows. Anchors are superseded rather than deleted — quiz evidence
+    # deliberately surfaces superseded anchors as tombstones, and a same-bytes
+    # re-upload regenerates active anchors at a higher version through the
+    # normal ingest path. The source-row UPDATE additionally write-locks the
+    # lineage: a concurrent in-flight anchor batch conflicts at commit instead
+    # of writing fresh active anchors for a document that no longer exists.
+    # Verified crystals citing any lineage anchor lose complete active
+    # grounding by the write-path rule and must not keep the label (A4).
+    file_hash = str((doc or {}).get("file_hash") or "")
+    owner_id = str((doc or {}).get("uploaded_by_id") or "")
+    if not file_hash:
+        # A missing hash must never widen the join: sha256 is a plain string
+        # column where "" is a storable value, so matching on empty would
+        # supersede every hashless lineage the owner has. The sentinel matches
+        # nothing, turning the cascade statements into no-ops.
+        file_hash = "\x00-no-lineage"
+    lineage_owner = owner_id
     sql = (
         "BEGIN TRANSACTION;"
+        "LET $lineage_sources = (SELECT source_id FROM source WHERE sha256 = $file_hash AND owner_id = $owner_id);"
+        "UPDATE anchor SET status = 'superseded'"
+        " WHERE status = 'active' AND owner_id = $owner_id"
+        " AND source_id INSIDE $lineage_sources.*.source_id;"
+        "UPDATE crystal SET status = 'draft'"
+        " WHERE status = 'verified' AND owner_id = $owner_id"
+        " AND id INSIDE ("
+        "  SELECT VALUE in FROM grounded_in"
+        "  WHERE out INSIDE ("
+        "   SELECT VALUE id FROM anchor"
+        "   WHERE owner_id = $owner_id AND source_id INSIDE $lineage_sources.*.source_id"
+        "  )"
+        " );"
+        "UPDATE source SET status = 'superseded', updated_at = time::now()"
+        " WHERE sha256 = $file_hash AND owner_id = $owner_id AND status = 'active';"
         "DELETE FROM documents WHERE doc_uuid = $doc_uuid;"
         "DELETE FROM chunks WHERE doc_uuid = $doc_uuid;"
         "DELETE FROM rag_cache WHERE $doc_uuid INSIDE sources;"
         "DELETE FROM context_cache WHERE doc_uuid = $doc_uuid;"
         "COMMIT TRANSACTION;"
     )
-    res = surreal_db.run(sql, {"doc_uuid": doc_uuid})
+    params = {"doc_uuid": doc_uuid, "file_hash": file_hash, "owner_id": lineage_owner}
+    res = surreal_db.run(sql, params)
     # Surface statement-level ERR entries: an unchecked failure would report a
     # completed delete while leaving ghost document/chunk rows behind.
     surreal_db.check_surreal_error(res)
