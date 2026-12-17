@@ -189,3 +189,25 @@ class RAGViewRegressionTests(TestCase):
         self.assertEqual(response.status_code, 402)
         mock_budget.assert_called_once()
         mock_rate_limit.assert_not_called()
+
+    def test_search_and_stream_share_one_generation_bucket(self):
+        """Both endpoints burn generation spend; independent rag:/stream:
+        buckets doubled the per-user generation ceiling to 20/min. The keys
+        must be scope-free so the throttle covers combined usage."""
+        keys = []
+
+        def capture(*, surreal_key, cache_key, **_kwargs):
+            keys.append(surreal_key)
+            return True
+
+        with patch(
+            "extractor.views.view_common.consume_distributed_rate_limit_slot",
+            side_effect=capture,
+        ):
+            self.client.get(reverse("rag_search") + "?q=first")
+            self.client.get(reverse("stream_query_rag") + "?q=second")
+
+        self.assertEqual(len(keys), 2)
+        self.assertEqual(keys[0], keys[1])
+        self.assertNotIn("rag:", keys[0])
+        self.assertNotIn("stream:", keys[0])

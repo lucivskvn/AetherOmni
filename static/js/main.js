@@ -1464,15 +1464,29 @@ function initializeRAGSearch() {
         const liveRegion = ragAnswer.closest('[aria-live]');
         const hadPolite = liveRegion && liveRegion.getAttribute('aria-live') === 'polite';
         if (hadPolite) liveRegion.setAttribute('aria-live', 'off');
+        // The server emits a terminal {done:true} event only after the final
+        // token. Transport-level cuts (worker timeout, proxy reset, scale-down)
+        // end the reader without it — without tracking, a truncated answer is
+        // indistinguishable from a complete one.
+        let sawDoneEvent = false;
         try {
             await executeRagStream(buildRagUrl(query, true), event => {
-                if (event.error) throw new Error(event.error);
+                if (event.error) {
+                    // Clear partial tokens before surfacing the error: leftover
+                    // fragments read as a complete short answer otherwise.
+                    ragAnswer.textContent = '';
+                    throw new Error(event.error);
+                }
+                if (event.done) sawDoneEvent = true;
                 if (event.sources) {
                     streamedSources = event.sources;
                     renderRagSources(streamedSources);
                 }
                 if (event.token) ragAnswer.textContent += event.token;
             });
+            if (!sawDoneEvent && ragAnswer.textContent) {
+                ragAnswer.textContent += '\n\n[This answer may be incomplete — the response stream ended early. Please retry if needed.]';
+            }
             _announceRagAnswerComplete();
         } catch (streamError) {
             if (!(streamError instanceof RagStreamUnavailableError)) throw streamError;

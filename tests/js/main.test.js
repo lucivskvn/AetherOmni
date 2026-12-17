@@ -1028,24 +1028,55 @@ describe('initializeRAGSearch Flow', () => {
     }
   });
 
-  it('surfaces server-sent SSE error events instead of swallowing them', async () => {
+  // Shared harness: submit one RAG query whose SSE body emits the given
+  // data payloads in order, then settle one microtask flush.
+  async function submitRagStream(query, payloads) {
     initializeRAGSearch();
-    document.getElementById('rag-query').value = 'Stream the failure';
+    document.getElementById('rag-query').value = query;
     const encoder = new TextEncoder();
     const stream = new globalThis.ReadableStream({
       start(controller) {
-        controller.enqueue(encoder.encode('data: {"error":"provider failed"}\n\n'));
+        for (const payload of payloads) {
+          controller.enqueue(encoder.encode(`data: ${payload}\n\n`));
+        }
         controller.close();
       },
     });
     globalThis.fetch.mockResolvedValueOnce({ ok: true, body: stream });
-
     document.getElementById('rag-search-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await new Promise(resolve => setTimeout(resolve, 0));
+  }
+
+  it('surfaces server-sent SSE error events instead of swallowing them', async () => {
+    await submitRagStream('Stream the failure', ['{"error":"provider failed"}']);
 
     expect(globalThis.fetch).toHaveBeenCalledTimes(1);
     expect(document.querySelector('.alert-container')?.textContent).toContain('provider failed');
     expect(document.getElementById('rag-loader').style.display).not.toBe('block');
+  });
+
+  it('clears partial tokens when a server-sent error event arrives mid-stream', async () => {
+    await submitRagStream('failing stream', ['{"token":"partial answer"}', '{"error":"provider died"}']);
+
+    // The partial fragment must not survive as a plausible-looking short answer.
+    expect(document.getElementById('rag-answer').textContent).toBe('');
+    expect(document.querySelector('.alert-container')?.textContent).toContain('provider died');
+  });
+
+  it('flags answers whose stream ends without the done sentinel as incomplete', async () => {
+    // Transport-level cut: the connection closes without the terminal done
+    // event — the answer must not present as complete.
+    await submitRagStream('cut stream', ['{"token":"truncated text"}']);
+
+    expect(document.getElementById('rag-answer').textContent).toContain('truncated text');
+    expect(document.getElementById('rag-answer').textContent).toContain('may be incomplete');
+  });
+
+  it('does not flag answers whose stream completed with the done sentinel', async () => {
+    await submitRagStream('clean stream', ['{"token":"full answer"}', '{"done":true}']);
+
+    expect(document.getElementById('rag-answer').textContent).toBe('full answer');
+    expect(document.getElementById('rag-answer').textContent).not.toContain('may be incomplete');
   });
 });
 
