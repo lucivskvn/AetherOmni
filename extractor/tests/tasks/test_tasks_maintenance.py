@@ -221,6 +221,39 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         self.assertNotIn("embedding", surreal_offline_store.offline_korda_anchors["anc-2"])
         surreal_offline_store.offline_korda_anchors.clear()
 
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_embed_backfill_clears_permanently_unembeddable_rows(self):
+        """Whitespace-only quotes can never embed (the helper strips to empty
+        by design). The batch selection is deterministic, so skipping them
+        without clearing would reselect the same dead rows every pass and
+        starve valid anchors behind them."""
+        from extractor.surreal import surreal_offline_store
+        from extractor.tasks.tasks_maintenance import backfill_pending_anchor_embeddings
+
+        surreal_offline_store.offline_korda_anchors.clear()
+        surreal_offline_store.offline_korda_anchors["anc-dead"] = {
+            "anchor_id": "anc-dead",
+            "quote": "   ",
+            "status": "active",
+            "embedding_pending": True,
+        }
+        surreal_offline_store.offline_korda_anchors["anc-valid"] = {
+            "anchor_id": "anc-valid",
+            "quote": "real fact",
+            "status": "active",
+            "embedding_pending": True,
+        }
+
+        with patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[0.1] * 768):
+            count = backfill_pending_anchor_embeddings()
+
+        # The dead row is resolved without an embedding write; the valid row embeds.
+        self.assertFalse(surreal_offline_store.offline_korda_anchors["anc-dead"]["embedding_pending"])
+        self.assertNotIn("embedding", surreal_offline_store.offline_korda_anchors["anc-dead"])
+        self.assertEqual(count, 1)
+        self.assertIn("embedding", surreal_offline_store.offline_korda_anchors["anc-valid"])
+        surreal_offline_store.offline_korda_anchors.clear()
+
     @override_settings(SURREALDB_OFFLINE=False)
     def test_embed_backfill_live_scan_filters_pending(self):
         """B1: the live sweep scans only pending active rows, budget-fenced per batch."""
@@ -454,29 +487,35 @@ class BackfillChainingTestCase(TestCase):
     activation path — in-process periodic threads are disabled in deployment."""
 
     @patch("extractor.tasks.tasks_maintenance._reconcile_source_assets")
-    @patch("extractor.tasks.tasks_maintenance.backfill_pending_anchor_embeddings")
+    @patch("extractor.tasks.cloud_tasks.enqueue")
     @patch("extractor.surreal_db.list_expired_documents", return_value=[])
     @patch("extractor.surreal_db.purge_expired_rag_cache", return_value=0)
     @patch("extractor.surreal_db.purge_expired_kv_cache", return_value=0)
     @patch("extractor.surreal_db.purge_expired_rate_limits", return_value=0)
     @patch("extractor.surreal_db.purge_expired_user_memories", return_value=0)
-    def test_cleanup_chains_backfill_sweep(self, _um, _rl, _kv, _rag, _docs, mock_backfill, _reconcile):
+    def test_cleanup_dispatches_backfill_sweep_task(self, _um, _rl, _kv, _rag, _docs, mock_enqueue, _reconcile):
+        """The sweep must be dispatched as its own task, never run inline:
+        provider 429 backoff inside the sweep can individually burn minutes,
+        and the cleanup request answers to Cloud Scheduler's 3-minute default
+        deadline — an inline sweep can push the response past it and cause
+        retries of the already-durable cleanup."""
+        from extractor.task_state import BACKFILL_ANCHOR_EMBEDDINGS_TASK
         from extractor.tasks.tasks_maintenance import cleanup_expired_documents_task
 
         cleanup_expired_documents_task()
-        mock_backfill.assert_called_once_with()
+        mock_enqueue.assert_called_once_with(BACKFILL_ANCHOR_EMBEDDINGS_TASK, {})
 
     @patch("extractor.tasks.tasks_maintenance._reconcile_source_assets")
     @patch(
-        "extractor.tasks.tasks_maintenance.backfill_pending_anchor_embeddings",
-        side_effect=RuntimeError("embedding outage"),
+        "extractor.tasks.cloud_tasks.enqueue",
+        side_effect=RuntimeError("queue outage"),
     )
     @patch("extractor.surreal_db.list_expired_documents", return_value=[])
     @patch("extractor.surreal_db.purge_expired_rag_cache", return_value=0)
     @patch("extractor.surreal_db.purge_expired_kv_cache", return_value=0)
     @patch("extractor.surreal_db.purge_expired_rate_limits", return_value=0)
     @patch("extractor.surreal_db.purge_expired_user_memories", return_value=0)
-    def test_backfill_failure_never_fails_cleanup(self, _um, _rl, _kv, _rag, _docs, _bf, _reconcile):
+    def test_backfill_dispatch_failure_never_fails_cleanup(self, _um, _rl, _kv, _rag, _docs, _bf, _reconcile):
         from extractor.tasks.tasks_maintenance import cleanup_expired_documents_task
 
         # Must not propagate: the cleanup outcome is already durable.
