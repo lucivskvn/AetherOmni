@@ -262,3 +262,31 @@ class EmailUniquenessTests(TestCase):
         doc.refresh_from_db()
         self.assertEqual(doc.uploaded_by_id, canonical.pk)
         self.assertIn(group, canonical.groups.all())
+
+    def test_dedupe_user_emails_survives_shared_group_collision(self):
+        """Regression: dup and canonical sharing a group/permission must not
+        abort the migration — the through-table unique_together collision on
+        the bulk reassignment is pre-cleared, and the canonical row already
+        represents the membership."""
+        import importlib
+
+        from django.apps import apps
+        from django.contrib.auth.models import Group
+
+        migration = importlib.import_module("extractor.migrations.0024_user_email_unique")
+        self._drop_email_unique_index()
+
+        canonical = User.objects.create_user(username="canonical2", email="Shared@Example.com", password="x")
+        dup = User.objects.create_user(username="dup2", email="shared@example.com", password="x")
+        shared = Group.objects.create(name="shared-editors")
+        canonical.groups.add(shared)
+        dup.groups.add(shared)
+        dup_only = Group.objects.create(name="dup-only")
+        dup.groups.add(dup_only)
+
+        migration.dedupe_user_emails(apps, None)
+
+        self.assertFalse(User.objects.filter(pk=dup.pk).exists())
+        # Shared membership survives as exactly one row; dup-only membership transfers.
+        self.assertEqual(canonical.groups.filter(pk=shared.pk).count(), 1)
+        self.assertIn(dup_only, canonical.groups.all())
