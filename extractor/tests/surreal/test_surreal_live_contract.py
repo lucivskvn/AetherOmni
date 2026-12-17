@@ -155,9 +155,17 @@ class SurrealLiveContractTests(SimpleTestCase):
 
     # ── helpers ──────────────────────────────────────────────────────────
 
+    # Provenance tables write deterministic record ids in production
+    # (type::record("anchor", anchor_id) etc.); grounded_in/anchored_in edges
+    # resolve only against those ids, so fixtures must match or edges point at
+    # phantom records.
+    _DETERMINISTIC_ID_KEYS = {"source": "source_id", "anchor": "anchor_id", "crystal": "crystal_id"}
+
     def _insert(self, table: str, fields: dict) -> None:
         assignments = ", ".join(f"{k}: ${k}" for k in fields)
-        sql = f"CREATE {table} CONTENT {{ {assignments} }};"
+        id_key = self._DETERMINISTIC_ID_KEYS.get(table)
+        target = f'type::record("{table}", ${id_key})' if id_key and id_key in fields else table
+        sql = f"CREATE {target} CONTENT {{ {assignments} }};"
         sdb.check_surreal_error(sdb.run(sql, fields))
 
     def _create_source(self, source_id: str, owner_id: str) -> None:
@@ -698,6 +706,128 @@ class SurrealLiveContractTests(SimpleTestCase):
         )
         self.assertEqual(owner_rows[0]["owner_id"], self.owner_a)
         self.assertEqual(owner_rows[0]["status"], "verified")
+
+    def test_document_deletion_cascades_to_provenance_rows(self) -> None:
+        """A1: deleting a document must supersede its lineage anchors and the
+        source row, and downgrade verified crystals whose grounding went
+        incomplete — while never touching another tenant's identical-content
+        lineage."""
+        shared_sha = f"sha-{uuid.uuid4().hex[:12]}"
+        doc_uuid = f"doc-{uuid.uuid4().hex[:8]}"
+        src_a = f"src-{uuid.uuid4().hex[:8]}"
+        src_b = f"src-{uuid.uuid4().hex[:8]}"
+        anc_a = f"anc-{uuid.uuid4().hex[:8]}"
+        anc_b = f"anc-{uuid.uuid4().hex[:8]}"
+
+        # Owner A lineage with a document row keyed by the same content hash.
+        self._insert(
+            "source",
+            {"source_id": src_a, "doc_slug": f"doc-{src_a}", "owner_id": self.owner_a, "sha256": shared_sha},
+        )
+        self._insert(
+            "anchor",
+            {
+                "anchor_id": anc_a,
+                "source_id": src_a,
+                "doc_slug": f"doc-{src_a}",
+                "owner_id": self.owner_a,
+                "quote": "cascade quote A",
+            },
+        )
+        # Owner B lineage for identical bytes — tenant isolation control.
+        self._insert(
+            "source",
+            {"source_id": src_b, "doc_slug": f"doc-{src_b}", "owner_id": self.owner_b, "sha256": shared_sha},
+        )
+        self._insert(
+            "anchor",
+            {
+                "anchor_id": anc_b,
+                "source_id": src_b,
+                "doc_slug": f"doc-{src_b}",
+                "owner_id": self.owner_b,
+                "quote": "cascade quote B",
+            },
+        )
+        crystal = sdb.create_crystal_with_provenance(
+            sdb.CrystalGrounding(
+                crystal_id=f"cry-{uuid.uuid4().hex[:8]}",
+                owner_id=self.owner_a,
+                doc_slug=f"doc-{src_a}",
+                title="Cascade target",
+                summary="Grounded in the lineage being deleted",
+                anchor_ids=[anc_a],
+                status="verified",
+            )
+        )
+        self.assertEqual(crystal["status"], "verified")
+
+        self._insert(
+            "documents",
+            {
+                "doc_uuid": doc_uuid,
+                "uploaded_by_id": self.owner_a,
+                "file": f"uploads/{doc_uuid}.pdf",
+                "original_filename": "cascade.pdf",
+                "file_hash": shared_sha,
+                "status": "COMPLETED",
+                "document_type": "PDF",
+            },
+        )
+
+        sdb.delete_document(doc_uuid)
+
+        anchor_a_rows = sdb.first_result(sdb.run("SELECT status FROM anchor WHERE anchor_id = $aid;", {"aid": anc_a}))
+        self.assertEqual(anchor_a_rows[0]["status"], "superseded")
+        source_a_rows = sdb.first_result(sdb.run("SELECT status FROM source WHERE source_id = $sid;", {"sid": src_a}))
+        self.assertEqual(source_a_rows[0]["status"], "superseded")
+        crystal_rows = sdb.first_result(
+            sdb.run("SELECT status FROM crystal WHERE crystal_id = $cid;", {"cid": crystal["crystal_id"]})
+        )
+        self.assertEqual(crystal_rows[0]["status"], "draft")
+
+        # Tenant isolation: identical bytes under another owner are untouched.
+        anchor_b_rows = sdb.first_result(sdb.run("SELECT status FROM anchor WHERE anchor_id = $aid;", {"aid": anc_b}))
+        self.assertEqual(anchor_b_rows[0]["status"], "active")
+        source_b_rows = sdb.first_result(sdb.run("SELECT status FROM source WHERE source_id = $sid;", {"sid": src_b}))
+        self.assertEqual(source_b_rows[0]["status"], "active")
+
+    def test_document_deletion_cascade_is_noop_without_file_hash(self) -> None:
+        """A hashless document row must never widen the join to other lineages."""
+        doc_uuid = f"doc-{uuid.uuid4().hex[:8]}"
+        src_a = f"src-{uuid.uuid4().hex[:8]}"
+        anc_a = f"anc-{uuid.uuid4().hex[:8]}"
+        self._insert(
+            "source",
+            {"source_id": src_a, "doc_slug": f"doc-{src_a}", "owner_id": self.owner_a, "sha256": ""},
+        )
+        self._insert(
+            "anchor",
+            {
+                "anchor_id": anc_a,
+                "source_id": src_a,
+                "doc_slug": f"doc-{src_a}",
+                "owner_id": self.owner_a,
+                "quote": "hashless guard quote",
+            },
+        )
+        self._insert(
+            "documents",
+            {
+                "doc_uuid": doc_uuid,
+                "uploaded_by_id": self.owner_a,
+                "file": f"uploads/{doc_uuid}.pdf",
+                "original_filename": "hashless.pdf",
+                "file_hash": "",
+                "status": "COMPLETED",
+                "document_type": "PDF",
+            },
+        )
+
+        sdb.delete_document(doc_uuid)
+
+        anchor_rows = sdb.first_result(sdb.run("SELECT status FROM anchor WHERE anchor_id = $aid;", {"aid": anc_a}))
+        self.assertEqual(anchor_rows[0]["status"], "active")
 
     def test_attempt_create_increments_fsrs_reps_once_and_rating_update_does_not(self) -> None:
         item_id = f"item-{uuid.uuid4().hex[:8]}"
