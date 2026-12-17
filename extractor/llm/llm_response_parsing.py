@@ -79,6 +79,13 @@ def _parse_yaml_block(refined_text: str) -> tuple[str, str]:
     return yaml_block, refined_text
 
 
+def _is_valid_qa_item(item: Any) -> bool:
+    """Value types are part of the shape: key presence alone admits nested
+    objects or arrays whose downstream rendering would contaminate SFT
+    training rows or break serialization in export paths."""
+    return isinstance(item, dict) and isinstance(item.get("question"), str) and isinstance(item.get("answer"), str)
+
+
 def _extract_balanced_qa_objects(raw: str) -> list[Any]:
     """Extract complete JSON objects without regex backtracking on malformed LLM output."""
     items: list[Any] = []
@@ -89,7 +96,7 @@ def _extract_balanced_qa_objects(raw: str) -> list[Any]:
             continue
         try:
             item = loads_json_within_budget(candidate)
-            if isinstance(item, dict) and "question" in item and "answer" in item:
+            if _is_valid_qa_item(item):
                 items.append(item)
         except json.JSONDecodeError:
             continue
@@ -139,7 +146,7 @@ def _filter_valid_qa_items(items: list[Any]) -> list[Any]:
     injected by document content) must never reach qa_dataset and contaminate
     SFT training exports.
     """
-    return [item for item in items if isinstance(item, dict) and "question" in item and "answer" in item]
+    return [item for item in items if _is_valid_qa_item(item)]
 
 
 def _repair_and_parse_qa_json(raw_json_str: str) -> list[Any]:
