@@ -14,10 +14,13 @@ class SupabaseAuthBackendSecurityTests(TestCase):
         self.user = User.objects.create_user(username="member", email=self.email, password=self.password)
 
     def _successful_payload(self, is_admin):
+        # A successful grant in the ordinary case is a confirmed identity;
+        # the enforcement parity gate rejects unverified ones.
         return {
             "user": {
                 "id": "supabase-user-id",
                 "email": self.email,
+                "email_confirmed_at": "2026-01-01T00:00:00Z",
                 "app_metadata": {"is_admin": is_admin},
             }
         }
@@ -76,6 +79,45 @@ class SupabaseAuthBackendSecurityTests(TestCase):
         requested_urls = [call.args[1] for call in mock_request.call_args_list]
         self.assertFalse(any("challenges.cloudflare.com" in url for url in requested_urls))
         self.assertTrue(any("supabase" in url for url in requested_urls))
+
+    @override_settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="public-key")
+    @patch("extractor.http_utils.request")
+    def test_unconfirmed_email_password_grant_rejected(self, mock_request):
+        # Enforcement parity with the session-exchange boundary: the password
+        # grant must not admit unverified identities either.
+        payload = self._successful_payload(is_admin=False)
+        del payload["user"]["email_confirmed_at"]
+        mock_request.return_value = json_response(payload)
+
+        authenticated = SupabaseAuthBackend().authenticate(
+            MagicMock(POST={}), username=self.email, password=self.password
+        )
+
+        self.assertIsNone(authenticated)
+
+    @override_settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="public-key")
+    @patch("extractor.http_utils.request")
+    def test_supabase_subject_attached_after_login_flush(self, mock_request):
+        # login() flushes the session when switching accounts; the subject must
+        # be written by the post-login receiver, not before the flush.
+        mock_request.return_value = json_response(self._successful_payload(is_admin=False))
+        self.client.force_login(self.user)
+        self.client.logout()  # reset to anonymous with a real session
+
+        other = User.objects.create_user(username="other", email="other@example.com")
+        other.set_unusable_password()
+        # Simulate an existing session belonging to another account, then log in.
+        session = self.client.session
+        session["_auth_user_id"] = str(other.pk)
+        session.save()
+
+        response = self.client.post(
+            "/login/",
+            {"username": self.email, "password": self.password},
+            follow=False,
+        )
+        self.assertIn(response.status_code, (200, 302))
+        self.assertEqual(self.client.session.get("supabase_user_id"), "supabase-user-id")
 
     @override_settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="public-key")
     @patch("extractor.http_utils.request")
