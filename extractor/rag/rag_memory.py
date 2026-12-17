@@ -59,6 +59,9 @@ def _format_memories_block(memories: list[UserMemorySearchRecord]) -> str:
         re.compile(r"\bsystem\s+prompt\b", re.IGNORECASE),
         re.compile(r"\bact\s+as\s+dan\b", re.IGNORECASE),
         re.compile(r"\bdisregard\b", re.IGNORECASE),
+        re.compile(r"\byou\s+are\s+now\b", re.IGNORECASE),
+        re.compile(r"\bforget\s+(?:all|your|everything|previous)\b", re.IGNORECASE),
+        re.compile(r"\bnew\s+(?:persona|instructions?|rules?)\b", re.IGNORECASE),
     )
     for m in memories:
         text = str(m.get("memory_text", "")).strip()[:200]
