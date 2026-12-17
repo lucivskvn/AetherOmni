@@ -130,13 +130,20 @@ def _evaluate_admin_claim(user_email: str, user_info: dict[str, Any]) -> bool:
     return bool(admin_emails) and user_email.lower() in admin_emails
 
 
-def _attach_supabase_session(request: HttpRequest | None, user_info: dict[str, Any]) -> None:
-    supabase_user_id = user_info.get("id", "")
-    if request and supabase_user_id:
-        try:
-            request.session["supabase_user_id"] = supabase_user_id
-        except Exception as sess_err:
-            logger.debug("[Auth] Failed to set supabase_user_id on session: %s", sess_err)
+def attach_supabase_subject_after_login(sender, user, request, **kwargs) -> None:
+    """Write the Supabase subject into the post-flush session.
+
+    django.contrib.auth.login() flushes the session when switching accounts,
+    wiping anything written before it; this user_logged_in receiver fires after
+    the flush/cycle in every login path (exchange view and form login alike).
+    """
+    subject = getattr(user, "_supabase_subject", None)
+    if not subject or request is None:
+        return
+    try:
+        request.session["supabase_user_id"] = subject
+    except Exception as sess_err:
+        logger.debug("[Auth] Failed to set supabase_user_id on session: %s", sess_err)
 
 
 def sync_supabase_user(
@@ -181,7 +188,10 @@ def sync_supabase_user(
         else:
             logger.info("[Auth] Supabase user session established: %s", user_email)
 
-        _attach_supabase_session(request, user_info)
+        # Carry the subject on the user object; the user_logged_in receiver
+        # writes it into the session after login()'s flush (AUD: account
+        # switching wiped the pre-login write and emptied the actor id).
+        user._supabase_subject = user_info.get("id", "")
 
     return user
 
@@ -268,6 +278,14 @@ class SupabaseAuthBackend(ModelBackend):
         resp_data = _request_supabase_token(request, supabase_url, supabase_key, body)
         if resp_data is None:
             return None
+        if getattr(settings, "SUPABASE_CONFIRM_EMAIL_REQUIRED", True):
+            # Enforcement parity with the session-exchange boundary: the
+            # password grant must not admit unverified identities either.
+            grant_user = resp_data.get("user", {}) if isinstance(resp_data, dict) else {}
+            email_confirmed = bool(grant_user.get("email_confirmed_at") or grant_user.get("confirmed_at"))
+            if not email_confirmed:
+                logger.info("[Auth] Supabase password grant rejected: email unconfirmed.")
+                return None
         return sync_supabase_user(request, resp_data, target_email)
 
 

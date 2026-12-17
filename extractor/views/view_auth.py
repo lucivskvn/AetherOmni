@@ -179,7 +179,11 @@ def _call_supabase_auth_endpoint(
             err_msg = next((err_data.get(field) for field in error_fields if err_data.get(field)), body_bytes)
         except json.JSONDecodeError, KeyError, AttributeError:
             err_msg = "Authentication provider returned an invalid response."
-        return False, f"{failure_prefix}: {str(err_msg)[:255]}"
+        # 4xx detail is logged server-side but never surfaced: GoTrue messages
+        # distinguish existing/absent accounts ("User already registered")
+        # and leak provider internals, enabling account enumeration.
+        logger.info("[Supabase Auth] %s rejected (HTTP %s): %s", endpoint, status_code, str(err_msg)[:255])
+        return False, f"{failure_prefix}: check your details and try again, or sign in if you already have an account."
     except ValueError as e:
         logger.warning("[Supabase Auth] %s rejected request URL: %s", endpoint, e)
         return False, f"{failure_prefix}: the authentication service rejected the request."

@@ -89,7 +89,11 @@ class SecurityGatewayAndAuthTestCase(TestCase):
 
         mock_request.return_value = json_response(
             {
-                "user": {"id": "supabase-uuid-456", "email": "supabase.test@example.com"},
+                "user": {
+                    "id": "supabase-uuid-456",
+                    "email": "supabase.test@example.com",
+                    "email_confirmed_at": "2026-01-01T00:00:00Z",
+                },
                 "access_token": "mock-jwt-token-123",
             }
         )
@@ -152,7 +156,11 @@ class SecurityGatewayAndAuthTestCase(TestCase):
         # Authenticate 'scholar.test@different-domain.com' (different domain than the stored user)
         mock_request.return_value = json_response(
             {
-                "user": {"id": "supabase-uuid-999", "email": "scholar.test@different-domain.com"},
+                "user": {
+                    "id": "supabase-uuid-999",
+                    "email": "scholar.test@different-domain.com",
+                    "email_confirmed_at": "2026-01-01T00:00:00Z",
+                },
                 "access_token": "mock-jwt-token-999",
             }
         )
@@ -187,7 +195,11 @@ class SecurityGatewayAndAuthTestCase(TestCase):
 
         mock_request.return_value = json_response(
             {
-                "user": {"id": "supabase-uuid-collision-multi", "email": "scholar.test@different-domain.com"},
+                "user": {
+                    "id": "supabase-uuid-collision-multi",
+                    "email": "scholar.test@different-domain.com",
+                    "email_confirmed_at": "2026-01-01T00:00:00Z",
+                },
                 "access_token": "mock-jwt-token-collision-multi",
             }
         )

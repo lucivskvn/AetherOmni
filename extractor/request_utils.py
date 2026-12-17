@@ -88,6 +88,10 @@ def is_ip_in_networks(ip_str: str, networks: tuple[ipaddress.IPv4Network | ipadd
 
 def get_client_ip(request: HttpRequest) -> str:
     """Extract the true client IP, ignoring spoofed X-Forwarded-For from untrusted peers."""
+    # Missing REMOTE_ADDR collapses into one shared bucket deliberately: the
+    # peer is unknowable only under server misconfiguration or test harnesses,
+    # and fail-closed strictness is the correct posture there. Widening the
+    # bucket (e.g. per-request unique keys) would silently disable throttling.
     remote_addr = str(request.META.get("REMOTE_ADDR", "127.0.0.1")).strip() or "127.0.0.1"
     x_forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR")
     trusted_networks = _configured_proxy_networks()
