@@ -149,6 +149,14 @@ class StreamQueryRAGView(LoginRequiredMixin, View):
     def get(self, request: HttpRequest) -> HttpResponse:
         from extractor.rag.core import stream_query_rag
 
+        # CSRF-like hardening for a cookie-authenticated GET that triggers
+        # generation spend: top-level navigations cannot set custom headers,
+        # so requiring one blocks a malicious page from burning the victim's
+        # monthly budget merely by linking/redirecting here. Placed before the
+        # rate-limit gate so rejected navigations never burn the bucket.
+        if request.headers.get("X-Requested-With") != "fetch":
+            return JsonResponse({"error": "Streaming search requires a scripted request."}, status=403)
+
         query = request.GET.get("q", "").strip()[:1000]
         if not query:
             return JsonResponse({"error": "Empty search query."}, status=400)

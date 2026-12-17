@@ -118,7 +118,7 @@ class StreamQueryRagViewTests(TestCase):
             patch("extractor.views.view_common.is_budget_exceeded", return_value=False),
             patch("extractor.views.view_common.consume_distributed_rate_limit_slot", return_value=True),
         ):
-            response = self.client.get(reverse("stream_query_rag"), {"q": ""})
+            response = self.client.get(reverse("stream_query_rag"), {"q": ""}, HTTP_X_REQUESTED_WITH="fetch")
         self.assertEqual(response.status_code, 400)
 
     def test_stream_returns_sse_response(self):
@@ -130,7 +130,7 @@ class StreamQueryRagViewTests(TestCase):
                 return_value=iter(["data: token\n\n"]),
             ),
         ):
-            response = self.client.get(reverse("stream_query_rag"), {"q": "hello"})
+            response = self.client.get(reverse("stream_query_rag"), {"q": "hello"}, HTTP_X_REQUESTED_WITH="fetch")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Content-Type"], "text/event-stream")
         self.assertEqual(response["Cache-Control"], "no-cache")
@@ -185,10 +185,29 @@ class RAGViewRegressionTests(TestCase):
     @patch("extractor.views.view_common.consume_distributed_rate_limit_slot")
     @patch("extractor.views.view_common.is_budget_exceeded", return_value=True)
     def test_stream_query_rag_budget_exceeded_skips_rate_limit(self, mock_budget, mock_rate_limit):
-        response = self.client.get(reverse("stream_query_rag") + "?q=budgeted")
+        response = self.client.get(reverse("stream_query_rag") + "?q=budgeted", HTTP_X_REQUESTED_WITH="fetch")
         self.assertEqual(response.status_code, 402)
         mock_budget.assert_called_once()
         mock_rate_limit.assert_not_called()
+
+    def test_stream_endpoint_rejects_navigation_style_requests(self):
+        """D3: a cookie-authenticated GET that triggers generation spend must
+        require a custom header — top-level navigations cannot set one, so a
+        malicious page cannot burn the victim's budget by linking here."""
+        response = self.client.get(reverse("stream_query_rag") + "?q=navigated")
+        self.assertEqual(response.status_code, 403)
+
+    def test_stream_endpoint_accepts_scripted_requests(self):
+        with patch(
+            "extractor.views.view_common.consume_distributed_rate_limit_slot",
+            return_value=True,
+        ):
+            response = self.client.get(
+                reverse("stream_query_rag") + "?q=scripted",
+                HTTP_X_REQUESTED_WITH="fetch",
+            )
+        # Past the header gate: anything other than the 403 navigation rejection.
+        self.assertNotEqual(response.status_code, 403)
 
     def test_search_and_stream_share_one_generation_bucket(self):
         """Both endpoints burn generation spend; independent rag:/stream:
@@ -205,7 +224,7 @@ class RAGViewRegressionTests(TestCase):
             side_effect=capture,
         ):
             self.client.get(reverse("rag_search") + "?q=first")
-            self.client.get(reverse("stream_query_rag") + "?q=second")
+            self.client.get(reverse("stream_query_rag") + "?q=second", HTTP_X_REQUESTED_WITH="fetch")
 
         self.assertEqual(len(keys), 2)
         self.assertEqual(keys[0], keys[1])

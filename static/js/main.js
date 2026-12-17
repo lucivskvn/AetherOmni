@@ -119,7 +119,7 @@ async function executeRagFetch(url) {
 class RagStreamUnavailableError extends Error {}
 
 async function executeRagStream(url, onEvent) {
-    const response = await fetch(url, { headers: { Accept: 'text/event-stream' } });
+    const response = await fetch(url, { headers: { Accept: 'text/event-stream', 'X-Requested-With': 'fetch' } });
     if (!response.ok) {
         let data = null;
         try {

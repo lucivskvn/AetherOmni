@@ -959,7 +959,7 @@ describe('initializeRAGSearch Flow', () => {
 
     expect(globalThis.fetch).toHaveBeenCalledWith(
       expect.stringContaining('/api/v1/stream-query/?q=What%20is%20ancient%20epigraphy%3F&document_ids=doc-1'),
-      { headers: { Accept: 'text/event-stream' } }
+      { headers: { Accept: 'text/event-stream', 'X-Requested-With': 'fetch' } }
     );
     expect(globalThis.fetch).toHaveBeenCalledWith(
       expect.stringContaining('/rag-search/?q=What%20is%20ancient%20epigraphy%3F&document_ids=doc-1'),
