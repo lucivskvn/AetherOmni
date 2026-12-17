@@ -69,7 +69,7 @@ def add_user_memory(user_id: str, memory_text: str, embedding: list[float]) -> N
         "  user_id = $user_id,"
         "  memory_text = $memory_text,"
         "  embedding = $embedding,"
-        "  expires_at = $expires_at;"
+        "  expires_at = time::now() + type::duration(string::concat(<string> $ttl_days, 'd'));"
     )
     res = surreal_db.run(
         sql,
@@ -78,7 +78,7 @@ def add_user_memory(user_id: str, memory_text: str, embedding: list[float]) -> N
             "user_id": user_id,
             "memory_text": memory_text,
             "embedding": embedding,
-            "expires_at": _memory_expires_at(),
+            "ttl_days": _memory_ttl_days(),
         },
     )
     # Surface statement-level ERR entries so a rejected memory write is not

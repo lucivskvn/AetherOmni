@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import UTC, datetime, timedelta
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -65,20 +64,22 @@ def kv_cache_set(key: str, value: Any, *, ttl_seconds: int | None = None) -> Non
 
     from extractor import surreal_db
 
-    if ttl_seconds is not None:
-        # Pass a Python datetime object — not an ISO string — so the SurrealDB 2.x driver
-        # serialises it as a native datetime type and schema coercion succeeds.
-        expires_at_val: datetime | None = datetime.now(UTC) + timedelta(seconds=ttl_seconds)
-    else:
-        expires_at_val = None
+    # Expiry is computed on the server clock: a client-clock timestamp compared
+    # against time::now() mis-expires rows under host clock skew.
+    expiry_sql = (
+        "time::now() + type::duration(string::concat(<string> $window_sec, 's'))" if ttl_seconds is not None else "NONE"
+    )
+    window_sec = max(1, int(ttl_seconds)) if ttl_seconds is not None else 1
 
+    # expiry_sql is one of two static literals selected by the Python
+    # conditional above — no untrusted data enters the composition.
     sql = (
-        "BEGIN TRANSACTION;"
+        "BEGIN TRANSACTION;"  # noqa: S608 -- expiry_sql is a static literal selected above
         "DELETE FROM kv_cache WHERE cache_key = $cache_key;"
         "INSERT INTO kv_cache {"
         "  cache_key: $cache_key,"
         "  cache_value: $cache_value,"
-        "  expires_at: $expires_at"
+        f"  expires_at: {expiry_sql} "  # nosec B608
         "};"
         "COMMIT TRANSACTION;"
     )
@@ -91,7 +92,7 @@ def kv_cache_set(key: str, value: Any, *, ttl_seconds: int | None = None) -> Non
             {
                 "cache_key": key,
                 "cache_value": json_value,
-                "expires_at": expires_at_val,
+                "window_sec": window_sec,
             },
         )
         # ERR entries return without raising; surface them so the best-effort
@@ -114,18 +115,21 @@ def kv_cache_add(key: str, value: Any, *, ttl_seconds: int | None = None) -> boo
 
     from extractor import surreal_db
 
-    expires_at_val = datetime.now(UTC) + timedelta(seconds=ttl_seconds) if ttl_seconds is not None else None
+    expiry_sql = (
+        "time::now() + type::duration(string::concat(<string> $window_sec, 's'))" if ttl_seconds is not None else "NONE"
+    )
+    window_sec = max(1, int(ttl_seconds)) if ttl_seconds is not None else 1
     # kv_cache_get treats expires_at <= now as expired; reclaim those rows before
     # the INSERT-only attempt or the unique index rejects the key until purge.
     sql = (
         # NONE sorts below every datetime in SurrealDB, so an unguarded
         # `expires_at <=` would also reclaim permanent (no-TTL) entries —
         # silently voiding mutual exclusion for permanent lock holders.
-        "DELETE FROM kv_cache WHERE cache_key = $cache_key AND expires_at IS NOT NONE AND expires_at <= time::now();"
+        "DELETE FROM kv_cache WHERE cache_key = $cache_key AND expires_at IS NOT NONE AND expires_at <= time::now();"  # noqa: S608 -- expiry_sql is a static literal selected above
         "INSERT INTO kv_cache {"
         "  cache_key: $cache_key,"
         "  cache_value: $cache_value,"
-        "  expires_at: $expires_at"
+        f"  expires_at: {expiry_sql} "  # nosec B608
         "};"
     )
     res = surreal_db.run(
@@ -133,7 +137,7 @@ def kv_cache_add(key: str, value: Any, *, ttl_seconds: int | None = None) -> boo
         {
             "cache_key": key,
             "cache_value": json.dumps(value),
-            "expires_at": expires_at_val,
+            "window_sec": window_sec,
         },
     )
     stmts = res if isinstance(res, list) else [res]
