@@ -919,6 +919,47 @@ class SurrealLiveContractTests(SimpleTestCase):
         rows = sdb.first_result(sdb.run("SELECT fsrs_reps FROM exam_item WHERE item_id = $iid;", {"iid": item_id}))
         self.assertEqual(rows[0]["fsrs_reps"], 1)
 
+    def test_legacy_attempt_update_replay_does_not_compound_stability(self) -> None:
+        """Attempts written without pre_* baselines (legacy rows, seeds, direct
+        imports) must be no-ops on UPDATE replay: the fallback read of the
+        item's already-rescheduled state would compound stability each time."""
+        item_id = f"item-{uuid.uuid4().hex[:8]}"
+        session_id = f"sess-{uuid.uuid4().hex[:8]}"
+        self._insert(
+            "exam_item",
+            {
+                "item_id": item_id,
+                "owner_id": self.owner_a,
+                "stem": "2+2?",
+                "correct_answer": "4",
+                "fsrs_stability": 7.5,
+                "fsrs_difficulty": 4.0,
+            },
+        )
+        # Legacy-shaped attempt: no pre_stability / pre_difficulty fields.
+        self._insert(
+            "attempt",
+            {
+                "attempt_id": f"att-{uuid.uuid4().hex[:8]}",
+                "session_id": session_id,
+                "item_id": item_id,
+                "owner_id": self.owner_a,
+                "is_correct": True,
+                "rating": 3,
+            },
+        )
+        before = sdb.first_result(
+            sdb.run("SELECT fsrs_stability, fsrs_difficulty FROM exam_item WHERE item_id = $iid;", {"iid": item_id})
+        )[0]
+        self.assertTrue(
+            sdb.update_attempt_rating(session_id=session_id, item_id=item_id, owner_id=self.owner_a, rating=4)
+        )
+        after = sdb.first_result(
+            sdb.run("SELECT fsrs_stability, fsrs_difficulty FROM exam_item WHERE item_id = $iid;", {"iid": item_id})
+        )[0]
+        self.assertEqual(before["fsrs_stability"], after["fsrs_stability"])
+        self.assertEqual(before["fsrs_difficulty"], after["fsrs_difficulty"])
+
     def test_update_attempt_rating_owner_fencing(self) -> None:
         item_id = f"item-{uuid.uuid4().hex[:8]}"
         session_id = f"sess-{uuid.uuid4().hex[:8]}"
