@@ -205,25 +205,45 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         updateCounts();
 
-        // Keyboard formatting and Tab indentation handling
+        // Keyboard formatting and Tab indentation handling.
+        // WCAG 2.1.2: unconditional Tab capture is a keyboard trap — users
+        // must have a way out. Pressing Escape arms a one-shot pass-through so
+        // the next Tab/Shift+Tab moves focus naturally instead of indenting.
+        // Shift+Tab unindent: strip the widest leading indentation unit
+        // present on the current line (4 spaces, then 2, then a tab).
+        const unindentCurrentLine = (ed, caret) => {
+            const lineStart = ed.value.lastIndexOf('\n', caret - 1) + 1;
+            for (const unit of ['    ', '  ', '\t']) {
+                if (ed.value.startsWith(unit, lineStart)) {
+                    ed.setRangeText('', lineStart, lineStart + unit.length, 'end');
+                    ed.dispatchEvent(new Event('input'));
+                    return;
+                }
+            }
+        };
+
+        let escapeArmed = false;
         editor.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                escapeArmed = true;
+                return;
+            }
+            if (e.key !== 'Tab') {
+                // Any other keypress disarms: an unexpected focus jump long
+                // after pressing Escape would be more confusing than the trap.
+                escapeArmed = false;
+            }
             if (e.key === 'Tab') {
+                if (escapeArmed) {
+                    // Let focus move naturally; disarm so editing resumes normally.
+                    escapeArmed = false;
+                    return;
+                }
                 e.preventDefault();
                 const start = editor.selectionStart;
                 const end = editor.selectionEnd;
                 if (e.shiftKey) {
-                    // Shift+Tab: Unindent current line
-                    const lineStart = editor.value.lastIndexOf('\n', start - 1) + 1;
-                    if (editor.value.startsWith('    ', lineStart)) {
-                        editor.setRangeText('', lineStart, lineStart + 4, 'end');
-                        editor.dispatchEvent(new Event('input'));
-                    } else if (editor.value.startsWith('  ', lineStart)) {
-                        editor.setRangeText('', lineStart, lineStart + 2, 'end');
-                        editor.dispatchEvent(new Event('input'));
-                    } else if (editor.value.startsWith('\t', lineStart)) {
-                        editor.setRangeText('', lineStart, lineStart + 1, 'end');
-                        editor.dispatchEvent(new Event('input'));
-                    }
+                    unindentCurrentLine(editor, start);
                 } else {
                     // Tab: Insert 2 spaces
                     editor.setRangeText('  ', start, end, 'end');

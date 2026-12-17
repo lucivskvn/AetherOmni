@@ -4,7 +4,7 @@ from datetime import UTC
 from unittest.mock import MagicMock, patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from extractor.models import SourceDocument
 
@@ -183,6 +183,107 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         self.assertEqual(doc_failed_refreshed.status, "FAILED")
         self.assertIn("Task timed out or terminated unexpectedly", doc_failed_refreshed.error_message)
         self.assertEqual(doc_healthy_refreshed.status, "EXTRACTING")
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_embed_backfill_offline_clears_pending(self):
+        """B1: the sweep re-embeds pending anchors and clears their markers."""
+        from extractor.surreal import surreal_offline_store
+        from extractor.tasks.tasks_maintenance import backfill_pending_anchor_embeddings
+
+        surreal_offline_store.offline_korda_anchors.clear()
+        surreal_offline_store.offline_korda_anchors["anc-1"] = {
+            "anchor_id": "anc-1",
+            "quote": "fact one",
+            "status": "active",
+            "embedding_pending": True,
+        }
+        surreal_offline_store.offline_korda_anchors["anc-2"] = {
+            "anchor_id": "anc-2",
+            "quote": "fact two",
+            "status": "active",
+            "embedding_pending": False,
+        }
+
+        class FakeStages:
+            @staticmethod
+            def generate_query_embedding(text):
+                return [0.1] * 768
+
+        with patch(
+            "extractor.llm.llm_stages.generate_query_embedding", side_effect=FakeStages.generate_query_embedding
+        ):
+            count = backfill_pending_anchor_embeddings()
+
+        self.assertEqual(count, 1)
+        self.assertFalse(surreal_offline_store.offline_korda_anchors["anc-1"]["embedding_pending"])
+        self.assertIn("embedding", surreal_offline_store.offline_korda_anchors["anc-1"])
+        # Non-pending rows untouched.
+        self.assertNotIn("embedding", surreal_offline_store.offline_korda_anchors["anc-2"])
+        surreal_offline_store.offline_korda_anchors.clear()
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_embed_backfill_live_scan_filters_pending(self):
+        """B1: the live sweep scans only pending active rows, budget-fenced per batch."""
+        from extractor.tasks import tasks_maintenance
+
+        with (
+            patch.object(tasks_maintenance.surreal_db, "run") as mock_run,
+            patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
+            patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[0.1] * 768),
+        ):
+            mock_run.return_value = [{"anchor_id": "a1", "quote": "q1"}]
+            count = tasks_maintenance.backfill_pending_anchor_embeddings()
+
+        scan_sql = mock_run.call_args_list[0].args[0]
+        self.assertIn("embedding_pending = true", scan_sql)
+        self.assertIn("status = 'active'", scan_sql)
+        self.assertEqual(count, 1)
+        # The update CASes on the pending marker so a concurrent re-ingest is never overwritten.
+        update_sql = mock_run.call_args_list[1].args[0]
+        self.assertIn("embedding_pending = true", update_sql)
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_embed_backfill_budget_break_keeps_pending(self):
+        """B1: budget exhaustion breaks the pass early — rows keep their markers for the next sweep."""
+        from extractor.llm.llm_gateway import BudgetExceededException
+        from extractor.tasks import tasks_maintenance
+
+        with (
+            patch.object(tasks_maintenance.surreal_db, "run") as mock_run,
+            patch("extractor.llm.llm_gateway.enforce_monthly_budget", side_effect=BudgetExceededException("cap")),
+            patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[0.1] * 768) as mock_embed,
+        ):
+            mock_run.return_value = [{"anchor_id": "a1", "quote": "q1"}, {"anchor_id": "a2", "quote": "q2"}]
+            count = tasks_maintenance.backfill_pending_anchor_embeddings()
+
+        self.assertEqual(count, 0)
+        mock_embed.assert_not_called()
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    @patch("django.utils.timezone.now")
+    def test_reap_enqueue_failure_preserves_retry_increment(self, mock_now, mock_enqueue):
+        """G2: a failed dispatch is a consumed attempt. Rolling retry_count back
+        would loop forever on persistent enqueue failure — the document would
+        churn indefinitely and never reach the FAILED threshold."""
+        from datetime import datetime, timedelta
+
+        from extractor.tasks.tasks_maintenance import reap_stale_tasks
+
+        base_time = datetime(2026, 6, 19, 12, 0, 0, tzinfo=UTC)
+        mock_now.return_value = base_time
+        mock_enqueue.side_effect = RuntimeError("queue deleted")
+
+        doc = SourceDocument.objects.create(
+            original_filename="churn.pdf", file_hash="churn-hash", status="EXTRACTING", retry_count=2
+        )
+        SourceDocument.objects.filter(id=doc.id).update(updated_at=base_time - timedelta(minutes=6))
+
+        reap_stale_tasks()
+
+        doc.refresh_from_db()
+        # retry_count consumed the failed attempt: the next sweep sees 3 and
+        # marks FAILED instead of churning forever.
+        self.assertEqual(doc.retry_count, 3)
 
     @patch("extractor.tasks.cloud_tasks.enqueue")
     @patch("django.utils.timezone.now")

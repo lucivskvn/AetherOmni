@@ -18,7 +18,7 @@
             <span class="original-filename">Original Filename: {{ document.original_filename }} (Hash: {{ document.file_hash }})</span>
         </div>
         {% else %}
-        <h2>{{ document.title }}</h2>
+        <h1>{{ document.title }}</h1>
         <span class="original-filename">Original Filename: {{ document.original_filename }} (Hash: {{ document.file_hash }})</span>
         {% endif %}
     </div>
@@ -50,11 +50,11 @@
 
     <!-- Step 2: OCR Ingestion -->
     <div class="timeline-step 
-        {% if document.status == 'EXTRACTING' %}active{% elif document.status in 'REFINING,EMBEDDING,COMPLETED' %}completed{% endif %}"
+        {% if document.status == 'EXTRACTING' %}active{% elif document.status == 'REFINING' or document.status == 'EMBEDDING' or document.status == 'COMPLETED' %}completed{% endif %}"
         {% if document.status == 'EXTRACTING' %}aria-current="step"{% endif %}>
         <div class="step-node">
             {% if document.status == 'EXTRACTING' %}<i data-lucide="loader" class="spinner" style="width:14px; height:14px;"></i>
-            {% elif document.status in 'REFINING,EMBEDDING,COMPLETED' %}<i data-lucide="check" style="width:14px; height:14px;"></i>
+            {% elif document.status == 'REFINING' or document.status == 'EMBEDDING' or document.status == 'COMPLETED' %}<i data-lucide="check" style="width:14px; height:14px;"></i>
             {% else %}2{% endif %}
         </div>
         <div class="step-label">OCR Ingestion</div>
@@ -62,11 +62,11 @@
 
     <!-- Step 3: Reasoning & Taxonomy -->
     <div class="timeline-step 
-        {% if document.status == 'REFINING' %}active{% elif document.status in 'EMBEDDING,COMPLETED' %}completed{% endif %}"
+        {% if document.status == 'REFINING' %}active{% elif document.status == 'EMBEDDING' or document.status == 'COMPLETED' %}completed{% endif %}"
         {% if document.status == 'REFINING' %}aria-current="step"{% endif %}>
         <div class="step-node">
             {% if document.status == 'REFINING' %}<i data-lucide="loader" class="spinner" style="width:14px; height:14px;"></i>
-            {% elif document.status in 'EMBEDDING,COMPLETED' %}<i data-lucide="check" style="width:14px; height:14px;"></i>
+            {% elif document.status == 'EMBEDDING' or document.status == 'COMPLETED' %}<i data-lucide="check" style="width:14px; height:14px;"></i>
             {% else %}3{% endif %}
         </div>
         <div class="step-label">Reasoning & Taxonomy</div>
@@ -300,7 +300,8 @@
             </div>
 
             <div class="pane-body">
-                <textarea id="markdown-input" name="refined_markdown" class="markdown-editor" aria-labelledby="editor-title" placeholder="Write refined Markdown text here...">{{ document.refined_markdown }}</textarea>
+                <textarea id="markdown-input" name="refined_markdown" class="markdown-editor" aria-labelledby="editor-title" aria-describedby="editor-keyboard-hint" placeholder="Write refined Markdown text here...">{{ document.refined_markdown }}</textarea>
+                <span id="editor-keyboard-hint" class="visually-hidden">Tab indents text. Press Escape, then Tab, to move focus out of the editor.</span>
                 <div class="editor-status-bar" style="padding: 6px 16px; background: var(--surface-editor); border-top: 1px solid var(--border-glass); display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--text-muted); font-weight: 500; font-family: var(--font-body); pointer-events: none;" aria-live="polite">
                     <span id="editor-char-word-count">0 characters | 0 words</span>
                 </div>
@@ -365,9 +366,9 @@
 {% endif %}
 
 <!-- SFT Dataset Interactive Preview Modal -->
-<dialog id="sft-preview-modal" style="border: 1px solid var(--border-glass); border-radius: 12px; background: var(--dialog-bg); color: var(--text-main); max-width: 760px; width: 90%; max-height: 85vh; padding: 24px; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7); backdrop-filter: blur(16px); margin: auto;">
+<dialog id="sft-preview-modal" aria-labelledby="sft-preview-title" style="border: 1px solid var(--border-glass); border-radius: 12px; background: var(--dialog-bg); color: var(--text-main); max-width: 760px; width: 90%; max-height: 85vh; padding: 24px; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7); backdrop-filter: blur(16px); margin: auto;">
     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; border-bottom: 1px solid var(--border-glass); padding-bottom: 12px;">
-        <h3 style="margin: 0; display: flex; align-items: center; gap: 8px; font-size: 1.1rem;">
+        <h3 id="sft-preview-title" style="margin: 0; display: flex; align-items: center; gap: 8px; font-size: 1.1rem;">
             <i data-lucide="database" style="color: var(--accent);"></i> SFT Instruction Dataset Pairs
         </h3>
         <button type="button" id="btn-close-sft-modal" aria-label="Close Dataset Viewer" title="Close Dataset Viewer" style="background: none; border: none; color: var(--text-muted); cursor: pointer; padding: 4px; font-size: 18px; line-height: 1;">
@@ -441,7 +442,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             } catch (err) {
                 modalBody.textContent = `Failed to load preview: ${String(err?.message || 'Unexpected error')}`;
-                modalBody.style.cssText = 'text-align:center; padding:24px; color:#ef4444;';
+                // Targeted properties only — assigning cssText here would erase
+                // the layout styles (max-height/overflow/flex) permanently,
+                // because the close handler restores content but not styles.
+                modalBody.style.textAlign = 'center';
+                modalBody.style.padding = '24px';
+                modalBody.style.color = '#ef4444';
             }
         });
     }
@@ -462,6 +468,9 @@ document.addEventListener('DOMContentLoaded', () => {
         modal.addEventListener('close', () => {
             if (modalBody) {
                 modalBody.innerHTML = '<div style="text-align: center; padding: 24px; color: var(--text-muted);">Click "Inspect Dataset Pairs" to load prompt-completion pairs.</div>';
+                modalBody.style.textAlign = '';
+                modalBody.style.padding = '';
+                modalBody.style.color = '';
             }
         });
     }

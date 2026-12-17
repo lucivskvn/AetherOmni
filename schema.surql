@@ -333,6 +333,10 @@ DEFINE FIELD IF NOT EXISTS start_sec       ON anchor TYPE option<float>;
 DEFINE FIELD IF NOT EXISTS end_sec         ON anchor TYPE option<float>;
 DEFINE FIELD IF NOT EXISTS figure_id       ON anchor TYPE option<string>;
 DEFINE FIELD IF NOT EXISTS embedding       ON anchor TYPE option<array<float>>;
+-- Set when the embedding pass skipped this anchor (cap or budget). The hourly
+-- backfill sweep re-embeds pending rows in budget-respecting batches so the
+-- MAX_ANCHOR_EMBEDDINGS ceiling is a deferral, not permanent vector-invisibility.
+DEFINE FIELD IF NOT EXISTS embedding_pending ON anchor TYPE bool DEFAULT false;
 DEFINE FIELD IF NOT EXISTS created_at      ON anchor TYPE datetime DEFAULT time::now();
 
 DEFINE INDEX IF NOT EXISTS idx_anchor_id     ON anchor FIELDS anchor_id UNIQUE;

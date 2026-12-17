@@ -129,15 +129,21 @@ def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict[str, int]
     # then duplicate the row on the next sweep.
     uploaded_by_id = doc.get("uploaded_by_id")
     user = resolve_user_by_id(uploaded_by_id)
-    log_audit_event(
-        AuditEvent(
-            action=AuditAction.DELETE,
-            user=user,
-            actor_id=uploaded_by_id,
-            document=doc,
-            details=f"GDPR retention cleanup: document '{doc.get('original_filename')}' (UUID: {doc_uuid}) expired and purged.",
+    try:
+        log_audit_event(
+            AuditEvent(
+                action=AuditAction.DELETE,
+                user=user,
+                actor_id=uploaded_by_id,
+                document=doc,
+                details=f"GDPR retention cleanup: document '{doc.get('original_filename')}' (UUID: {doc_uuid}) expired and purged.",
+            )
         )
-    )
+    except Exception as audit_err:
+        # The Surreal record is already gone, so the sweep never revisits this
+        # document: an audit failure must not strand the mirror-row delete,
+        # orphan sweep, and deletion broadcast permanently.
+        logger.warning("[Cron] Audit write failed for purged doc %s: %s", doc_uuid, audit_err)
 
     try:
         SourceDocument.objects.filter(uuid=doc_uuid).delete()
@@ -393,9 +399,14 @@ def _reap_auto_retry(doc: DocumentRecord, doc_uuid: str, task_name: str, retry_c
         logger.warning("[Reaper] Auto-retry enqueue failed for %s: %s", doc_uuid, enq_err)
         # Only roll back while the document is still the PENDING row we just wrote;
         # an unconditional write could clobber a concurrent worker transition.
+        # The retry_count increment is NOT rolled back: a failed dispatch is a
+        # legitimately consumed attempt. Rolling it back would loop forever on
+        # persistent enqueue failure (deleted queue, missing IAM) — the document
+        # would churn PENDING→EXTRACTING indefinitely and never reach the FAILED
+        # threshold.
         surreal_db.update_document_lifecycle_if_status(
             doc_uuid,
-            {"retry_count": retry_count, "status": current_status},
+            {"status": current_status},
             allowed_statuses=[DocumentStatus.PENDING],
             allowed_pending_operations=[doc.get(PENDING_OPERATION) or ""],
         )
@@ -562,3 +573,84 @@ def store_user_memory_task(payload: TaskPayload) -> None:
         logger.warning("[Memory Task] Failed to index memory in SurrealDB: %s", s_err)
         raise
     logger.info("[Memory Task] Memory indexed in SurrealDB for user %s: '%s'", user_display, distilled)
+
+
+_EMBED_BACKFILL_BATCH = 40
+
+
+def backfill_pending_anchor_embeddings(_payload: TaskPayload | None = None) -> int:
+    """Re-embed anchors the ingestion pass skipped (cap or budget), in small
+    budget-fenced batches. Returns the number of anchors embedded this pass.
+
+    The MAX_ANCHOR_EMBEDDINGS ceiling is a deferral, not permanent vector-
+    invisibility: without this sweep, up to 300 anchors per object are
+    unreachable by vector search forever. Budget exhaustion breaks the pass
+    early — remaining rows keep their pending marker for the next hourly run.
+    """
+    from extractor import surreal_db
+    from extractor.llm import llm_stages
+    from extractor.llm.llm_gateway import BudgetExceededException, enforce_monthly_budget
+
+    if is_offline():
+        return _backfill_pending_anchor_embeddings_offline(llm_stages)
+
+    rows = surreal_db.first_result(
+        surreal_db.run(
+            "SELECT anchor_id, quote FROM anchor"
+            " WHERE embedding_pending = true AND status = 'active'"
+            " AND embedding = NONE"
+            " ORDER BY created_at ASC LIMIT $batch;",
+            {"batch": _EMBED_BACKFILL_BATCH},
+        )
+    )
+    if not rows:
+        return 0
+
+    embedded = 0
+    for row in rows:
+        quote = str(row.get("quote") or "")
+        anchor_id = str(row.get("anchor_id") or "")
+        if not quote or not anchor_id:
+            continue
+        try:
+            enforce_monthly_budget()
+        except BudgetExceededException:
+            logger.info("[EmbedBackfill] Budget exhausted after %d anchors; remainder stay pending.", embedded)
+            break
+        emb = llm_stages.generate_query_embedding(quote)
+        if not emb:
+            continue
+        # CAS on the pending marker: a concurrent re-ingest that already wrote
+        # an embedding must not be overwritten, and a cleared marker means the
+        # row was resolved elsewhere.
+        surreal_db.check_surreal_error(
+            surreal_db.run(
+                "UPDATE anchor SET embedding = $emb, embedding_pending = false"
+                " WHERE anchor_id = $anchor_id AND embedding_pending = true AND embedding = NONE;",
+                {"emb": emb, "anchor_id": anchor_id},
+            )
+        )
+        embedded += 1
+    if embedded:
+        logger.info("[EmbedBackfill] Embedded %d pending anchors this pass.", embedded)
+    return embedded
+
+
+def _backfill_pending_anchor_embeddings_offline(llm_stages) -> int:
+    from extractor.surreal import surreal_offline_store
+
+    embedded = 0
+    for row in list(surreal_offline_store.offline_korda_anchors.values()):
+        if embedded >= _EMBED_BACKFILL_BATCH:
+            break
+        if not row.get("embedding_pending") or row.get("embedding") or row.get("status") != "active":
+            continue
+        quote = str(row.get("quote") or "")
+        if not quote:
+            continue
+        emb = llm_stages.generate_query_embedding(quote)
+        if emb:
+            row["embedding"] = emb
+            row["embedding_pending"] = False
+            embedded += 1
+    return embedded

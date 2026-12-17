@@ -47,6 +47,14 @@ class ExtractorConfig(AppConfig):
         """
 
         from django.conf import settings
+        from django.contrib.auth.signals import user_logged_in
+
+        from extractor.auth import attach_supabase_subject_after_login
+
+        # The supabase subject must be written after login()'s session flush;
+        # connecting unconditionally (not only in production) keeps offline
+        # behavior identical since offline users carry no _supabase_subject.
+        user_logged_in.connect(attach_supabase_subject_after_login, dispatch_uid="extractor.attach_supabase_subject")
 
         if not getattr(settings, "ENABLE_PERIODIC_MAINTENANCE", False):
             return
@@ -156,4 +164,18 @@ class ExtractorConfig(AppConfig):
             run_once=_cleanup,
             error_label="cleanup_expired_documents_task",
             started_message="Document cleanup thread started (interval: 60 min).",
+        )
+
+        def _embed_backfill() -> None:
+            from extractor.tasks.tasks_maintenance import backfill_pending_anchor_embeddings
+
+            backfill_pending_anchor_embeddings()
+
+        self._start_periodic_thread(
+            name="anchor-embed-backfill",
+            initial_delay=180,
+            interval=3600,
+            run_once=_embed_backfill,
+            error_label="backfill_pending_anchor_embeddings",
+            started_message="Anchor embedding backfill thread started (interval: 60 min).",
         )

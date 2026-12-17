@@ -40,6 +40,10 @@ SOURCE_STATUS_ACTIVE: SourceStatus = "active"
 SOURCE_STATUS_SUPERSEDED: SourceStatus = "superseded"
 SOURCE_STATUS_ERASED: SourceStatus = "erased"
 
+# anchor embedding-coverage deferral marker — cap/budget-skipped anchors
+# carry this key until the hourly backfill sweep re-embeds them.
+ANCHOR_EMBEDDING_PENDING_KEY = "embedding_pending"
+
 # source.gcs_status — schema.surql: DEFINE FIELD source.gcs_status (active | purged)
 GcsStatus = Literal["active", "purged"]
 GCS_STATUS_ACTIVE: GcsStatus = "active"
