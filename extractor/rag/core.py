@@ -249,13 +249,27 @@ def _retrieve_matching_chunks(
     """
     from extractor import surreal_db
 
+    # Fault isolation per leg: a dense-leg failure (for instance a query vector
+    # the fixed-width HNSW index rejects) must not take the BM25 leg down with
+    # it — the sparse leg still returns grounded results. Only when BOTH legs
+    # fail is this a backend outage (None), preserving the AUD-349 contract.
+    dense: list | None = None
+    sparse: list | None = None
+    dense_failed = False
+    sparse_failed = False
     try:
         dense = surreal_db.search_chunks_hnsw(query_embedding, limit=top_k, allowed_doc_uuids=allowed_uuids)
-        sparse = surreal_db.search_chunks_bm25(query_cleaned, limit=top_k, allowed_doc_uuids=allowed_uuids)
-        return reciprocal_rank_fusion(dense, sparse, k=60, top_k=top_k)
     except OSError, RuntimeError:
-        logger.exception("[RAG Search] Connection error to SurrealDB.")
+        dense_failed = True
+        logger.exception("[RAG Search] Dense (HNSW) leg failed — degrading to BM25-only fusion.")
+    try:
+        sparse = surreal_db.search_chunks_bm25(query_cleaned, limit=top_k, allowed_doc_uuids=allowed_uuids)
+    except OSError, RuntimeError:
+        sparse_failed = True
+        logger.exception("[RAG Search] Sparse (BM25) leg failed — degrading to dense-only fusion.")
+    if dense_failed and sparse_failed:
         return None
+    return reciprocal_rank_fusion(dense or [], sparse or [], k=60, top_k=top_k)
 
 
 def get_query_embedding(query_cleaned: str) -> list[float]:

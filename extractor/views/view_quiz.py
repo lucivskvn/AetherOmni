@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 from typing import Any
 
@@ -386,14 +387,20 @@ class CrystalSynthesizeAPIView(LoginRequiredMixin, View):
             # row instead of duplicating verified crystals (UPSERT is already
             # convergent on the id). Summary is part of the key so a genuine
             # edit still yields a distinct crystal.
-            idem_src = "|".join(
+            # Structured serialization, not delimiter-joined concatenation:
+            # "A|B"+"C" and "A"+"B|C" must never collapse to one key — the
+            # second request would overwrite the first crystal through the
+            # convergent UPSERT instead of yielding a distinct row.
+            idem_src = json.dumps(
                 [
                     actor_id,
                     parsed["doc_slug"],
                     parsed["title"],
                     parsed["summary"],
-                    ",".join(sorted(str(a) for a in parsed["anchor_ids"])),
-                ]
+                    sorted(str(a) for a in parsed["anchor_ids"]),
+                ],
+                separators=(",", ":"),
+                ensure_ascii=True,
             )
             crystal_id = hashlib.sha256(idem_src.encode()).hexdigest()[:16]
             crystal = surreal_db.create_crystal_with_provenance(
