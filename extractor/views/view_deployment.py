@@ -249,7 +249,17 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
         target_service = settings.WORKER_SERVICE_NAME
         from extractor.gcp.deployment import GCP_TOKEN_RE, sanitize_gcp_token
 
-        if not target_service or not GCP_TOKEN_RE.match(sanitize_gcp_token(target_service, "")):
+        # Strict equality, not merely regex-validity of the sanitized form:
+        # sanitize_gcp_token rewrites invalid characters rather than rejecting,
+        # so a typo'd name can silently target a different real service — and
+        # nothing previously prevented pointing the controller at the web
+        # service itself, whose scaling the deploy contract reserves to the train.
+        if (
+            not target_service
+            or sanitize_gcp_token(target_service, "") != target_service
+            or not GCP_TOKEN_RE.match(target_service)
+            or target_service == getattr(settings, "WEB_SERVICE_NAME", None)
+        ):
             messages.error(
                 request, "WORKER_SERVICE_NAME is not a valid Cloud Run service name; scaling was not changed."
             )
@@ -273,5 +283,14 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
         except Exception as exc:
             logger.exception("[Deployment] Cloud Run scaling update failed")
             messages.error(request, _scaling_failure_message(exc))
+            # Failed mutations are operator-significant events on a
+            # SYSTEM_CONTROL surface: an identity misconfiguration or probing
+            # must leave the same audit trail as a success.
+            view_common.record_view_audit(
+                request,
+                AuditAction.SYSTEM_CONTROL,
+                f"Scaling change to '{mode}' on {target_service} FAILED ({type(exc).__name__}).",
+                ip=get_client_ip(request),
+            )
 
         return redirect(view_common.ROUTE_DEPLOYMENT_CONTROLLER)
