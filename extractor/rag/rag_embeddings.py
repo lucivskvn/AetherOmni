@@ -163,9 +163,53 @@ def _dim_validated_or_sentinel(vec: object, *, context: str) -> list[float] | No
     return _EMBEDDING_FAILED_SENTINEL
 
 
-def _fill_missing_fallbacks(final_embeddings, chunks_list, model_name):
+def _budget_allows_embedding(idx: int) -> bool:
+    """Per-call budget fence for the embedding loop.
 
+    One upfront gate cannot stop a per-chunk loop from overshooting the cap
+    mid-flight. A False result means the chunk — and by iteration every later
+    chunk — stores the sentinel without spending.
+    """
+    from extractor.llm.llm_gateway import BudgetExceededException, enforce_monthly_budget
+
+    try:
+        enforce_monthly_budget()
+    except BudgetExceededException:
+        logger.warning(
+            "[Embeddings] Monthly budget exhausted mid-pass at chunk %s — remaining chunks store sentinels.",
+            idx,
+        )
+        return False
+    return True
+
+
+def _attempt_live_embedding(idx: int, chunk_text: str, model_name: str) -> list[float] | None:
+    """One budget-fenced provider embedding attempt for a single chunk.
+
+    Returns the vector on success, the failed sentinel on budget exhaustion or
+    any provider/transport failure — matching the batch contract that one bad
+    chunk never aborts the document's embedding pass.
+    """
     from extractor.llm.llm_gateway import execute_embed_content_with_fallback
+
+    if not _budget_allows_embedding(idx):
+        return _EMBEDDING_FAILED_SENTINEL
+    try:
+        response = execute_embed_content_with_fallback(model_name=model_name, contents=[chunk_text])
+        if not response.embeddings:
+            raise ValueError("Embedding provider returned no embeddings.")
+        raw_vec = response.embeddings[0].values
+        return _dim_validated_or_sentinel(raw_vec, context=f"chunk {idx}") if raw_vec else _EMBEDDING_FAILED_SENTINEL
+    except Exception as exc:
+        logger.warning(
+            "[Embeddings] Live embedding failed for chunk %s (%s) — storing sentinel value to exclude from HNSW queries.",
+            idx,
+            exc,
+        )
+        return _EMBEDDING_FAILED_SENTINEL
+
+
+def _fill_missing_fallbacks(final_embeddings, chunks_list, model_name):
 
     offline_mode = is_offline()
 
@@ -187,26 +231,13 @@ def _fill_missing_fallbacks(final_embeddings, chunks_list, model_name):
             final_embeddings[idx] = _EMBEDDING_FAILED_SENTINEL
             continue
 
-        try:
-            response = execute_embed_content_with_fallback(model_name=model_name, contents=[chunks_list[idx]])
-            if not response.embeddings:
-                raise ValueError("Embedding provider returned no embeddings.")
-            raw_vec = response.embeddings[0].values
-            final_embeddings[idx] = (
-                _dim_validated_or_sentinel(raw_vec, context=f"chunk {idx}") if raw_vec else _EMBEDDING_FAILED_SENTINEL
-            )
-            consecutive_failures = 0
-        except Exception as exc:
-            # Match _fetch_missing_embeddings' contract: any provider/transport
-            # failure degrades this chunk to the failed sentinel instead of
-            # aborting the whole document's embedding pass.
+        final_embeddings[idx] = _attempt_live_embedding(idx, chunks_list[idx], model_name)
+        if final_embeddings[idx] is None:
+            # Any sentinel outcome — provider failure, dimension rejection, or
+            # budget exhaustion — counts toward the bounded-failure circuit breaker.
             consecutive_failures += 1
-            logger.warning(
-                "[Embeddings] Live embedding failed for chunk %s (%s) — storing sentinel value to exclude from HNSW queries.",
-                idx,
-                exc,
-            )
-            final_embeddings[idx] = _EMBEDDING_FAILED_SENTINEL
+        else:
+            consecutive_failures = 0
 
 
 def generate_surreal_embeddings(chunks_list: list[str], model_name: str | None = None) -> list[list[float] | None]:

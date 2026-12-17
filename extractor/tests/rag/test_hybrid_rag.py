@@ -23,6 +23,16 @@ def _fake_doc_meta():
 
 
 class HybridRAGTestCase(TestCase):
+    def setUp(self):
+        super().setUp()
+        # The embedding fallback loop fences every provider call on the monthly
+        # budget; tests that exercise the loop without a live spend backend need
+        # the enforcer to pass by default. Budget-specific tests re-patch with
+        # their own side effects, which override this patcher while active.
+        self._budget_patcher = patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None)
+        self._budget_patcher.start()
+        self.addCleanup(self._budget_patcher.stop)
+
     def test_memory_block_rejects_jailbreak_phrases(self):
         block = _format_memories_block(
             [
@@ -194,6 +204,33 @@ class HybridRAGTestCase(TestCase):
         _fill_missing_fallbacks(final_embeddings, chunks_list, "text-embedding-004")
         self.assertEqual(final_embeddings[0], _EMBEDDING_FAILED_SENTINEL)
         self.assertIsNone(final_embeddings[0])
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    @patch("extractor.llm.llm_gateway.enforce_monthly_budget")
+    @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")
+    def test_fill_missing_fallbacks_stops_spending_when_budget_hits(self, mock_embed, mock_enforce):
+        """Per-call fencing: once the monthly cap hits mid-loop, no further
+        embedding API calls may be issued for the remaining chunks."""
+        from extractor.llm.llm_gateway import BudgetExceededException
+        from extractor.rag.rag_embeddings import _fill_missing_fallbacks
+
+        state = {"checks": 0}
+
+        def enforce_side_effect():
+            state["checks"] += 1
+            if state["checks"] > 1:
+                raise BudgetExceededException("cap")
+
+        mock_enforce.side_effect = enforce_side_effect
+        mock_embed.return_value = MagicMock(embeddings=[MagicMock(values=[0.1] * 768)])
+
+        final_embeddings = [None, None, None]
+        _fill_missing_fallbacks(final_embeddings, ["a", "b", "c"], "text-embedding-004")
+
+        self.assertEqual(mock_embed.call_count, 1)
+        self.assertEqual(final_embeddings[0], [0.1] * 768)
+        self.assertIsNone(final_embeddings[1])
+        self.assertIsNone(final_embeddings[2])
 
     @override_settings(SURREALDB_OFFLINE=False)
     @patch("extractor.rag.rag_embeddings._lookup_cached_embeddings", return_value=([None], [0], ["Test chunk"]))

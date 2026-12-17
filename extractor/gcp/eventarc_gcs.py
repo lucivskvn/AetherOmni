@@ -101,11 +101,27 @@ def _parse_eventarc_payload(request: HttpRequest) -> tuple[dict[str, Any] | None
 
 
 def _attach_anchor_embeddings(anchors: list[dict[str, Any]], llm_stages) -> None:
+    from extractor.llm.llm_gateway import BudgetExceededException, enforce_monthly_budget
+
     embedded = 0
     for anc in anchors:
         if embedded >= MAX_ANCHOR_EMBEDDINGS:
             break
         if isinstance(anc, dict) and not anc.get("embedding") and anc.get("quote"):
+            try:
+                # Per-call budget fencing (the stage-2 contract): one upfront
+                # gate cannot stop a 200-call loop from overshooting the cap
+                # mid-flight. Breaking — not raising — because embeddings are
+                # an enhancement leg: anchors persist BM25-searchable, and a
+                # deferred-retry would waste every completed embedding call.
+                enforce_monthly_budget()
+            except BudgetExceededException:
+                logger.warning(
+                    "[Eventarc] Monthly budget exhausted mid-embedding pass after %d anchors; "
+                    "remaining anchors persist keyword-only.",
+                    embedded,
+                )
+                break
             emb = llm_stages.generate_query_embedding(str(anc["quote"]))
             if emb:
                 anc["embedding"] = emb
