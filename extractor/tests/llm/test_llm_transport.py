@@ -283,3 +283,59 @@ class LLMGatewayVertexFallbackTestCase(TestCase):
             mock_vertex_client.models.embed_content.call_count, len(settings.VERTEX_REGION_FALLBACK_CHAIN) * 5
         )
         mock_ai_studio_client.models.embed_content.assert_called_once()
+
+    @patch("extractor.llm.llm_transport.settings")
+    @patch("extractor.llm.llm_transport.get_vertex_client_for_location")
+    @patch("google.genai.Client")
+    @patch("time.sleep")
+    def test_embed_cascade_stops_region_iteration_on_quota_cap(
+        self, mock_sleep, mock_client_init, mock_get_vertex_client_for_location, mock_settings
+    ):
+        """Quota caps are project-wide: every region shares the budget, so the
+        cascade must stop after the first region instead of burning the whole
+        region x backoff matrix — while still reaching AI Studio, whose key
+        quota is independent."""
+        mock_settings.GEMINI_API_KEY = "valid-api-key"
+        mock_settings.VERTEX_REGION_FALLBACK_CHAIN = ["r1", "r2", "r3", "r4"]
+        from extractor.llm.llm_gateway import execute_embed_content_with_fallback
+
+        mock_vertex_client = MagicMock()
+        mock_vertex_client.models.embed_content.side_effect = Exception("429 daily quota exhausted for this project")
+        mock_get_vertex_client_for_location.return_value = mock_vertex_client
+
+        mock_ai_studio_client = MagicMock()
+        mock_ai_studio_response = MagicMock()
+        mock_ai_studio_client.models.embed_content.return_value = mock_ai_studio_response
+        mock_client_init.return_value = mock_ai_studio_client
+
+        response = execute_embed_content_with_fallback(model_name="text-embedding-004", contents=["text"])
+
+        self.assertEqual(response, mock_ai_studio_response)
+        # One region, one attempt (backoff re-raises quota caps immediately),
+        # never the full region x backoff matrix.
+        self.assertEqual(mock_vertex_client.models.embed_content.call_count, 1)
+        mock_ai_studio_client.models.embed_content.assert_called_once()
+
+    @patch("extractor.llm.llm_transport.settings")
+    @patch("extractor.llm.llm_transport.get_vertex_client_for_location")
+    @patch("google.genai.Client")
+    @patch("time.sleep")
+    def test_embed_cascade_stops_region_iteration_on_terminal_client_error(
+        self, mock_sleep, mock_client_init, mock_get_vertex_client_for_location, mock_settings
+    ):
+        """Terminal 4xx input errors cannot heal across regions; iterating the
+        matrix multiplies latency per embed call with zero recovery chance."""
+        mock_settings.GEMINI_API_KEY = ""
+        mock_settings.VERTEX_REGION_FALLBACK_CHAIN = ["r1", "r2", "r3", "r4"]
+        from extractor.llm.llm_gateway import execute_embed_content_with_fallback
+
+        terminal_err = Exception("bad input")
+        terminal_err.status_code = 400
+        mock_vertex_client = MagicMock()
+        mock_vertex_client.models.embed_content.side_effect = terminal_err
+        mock_get_vertex_client_for_location.return_value = mock_vertex_client
+
+        with self.assertRaises(RuntimeError):
+            execute_embed_content_with_fallback(model_name="text-embedding-004", contents=["text"])
+
+        self.assertEqual(mock_vertex_client.models.embed_content.call_count, 1)

@@ -1,5 +1,6 @@
 """Direct unit tests for extractor.gcp.gcs bucket resolution."""
 
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 from django.core.exceptions import ImproperlyConfigured
@@ -33,7 +34,37 @@ class _MetadataLikeCreds:
         return None
 
 
+class _FakeImpersonatedCreds:
+    """Behavioral stand-in for impersonated credentials.
+
+    Mirrors the real lifecycle: constructed token-less and invalid, refresh()
+    mints a one-hour token. This shape is what makes the cache regression pin
+    decisive — uncached signing refreshes on every single call.
+    """
+
+    def __init__(self, token=None):
+        self._minted_token = token or "impersonated-token"
+        self.token = None
+        self.valid = False
+        self.expiry = None
+        self.refresh_count = 0
+
+    def refresh(self, request):
+        self.refresh_count += 1
+        self.token = self._minted_token
+        self.valid = True
+        self.expiry = datetime.now(UTC) + timedelta(seconds=3600)
+
+
 class GenerateSignedUrlImpersonationTests(SimpleTestCase):
+    def setUp(self):
+        # The impersonation cache is module-global; leftover entries would leak
+        # tokens across tests and defeat per-test patching.
+        gcs._IMPERSONATED_CACHE.clear()
+
+    def tearDown(self):
+        gcs._IMPERSONATED_CACHE.clear()
+
     def _client_with_metadata_creds(self):
         mock_client = MagicMock()
         mock_client._credentials = _MetadataLikeCreds()
@@ -43,8 +74,7 @@ class GenerateSignedUrlImpersonationTests(SimpleTestCase):
 
     def test_impersonated_token_is_preferred_for_signing(self):
         mock_client, mock_blob = self._client_with_metadata_creds()
-        impersonated = MagicMock()
-        impersonated.token = "impersonated-token"
+        impersonated = _FakeImpersonatedCreds()
         with (
             patch.object(gcs, "get_storage_client", return_value=mock_client),
             patch("google.auth.impersonated_credentials.Credentials", return_value=impersonated) as mock_imp_cls,
@@ -71,6 +101,36 @@ class GenerateSignedUrlImpersonationTests(SimpleTestCase):
         # environments where self-impersonation is authorized degrade nowhere.
         self.assertEqual(kwargs["access_token"], "ambient-token")
         self.assertEqual(result, "https://storage.googleapis.com/signed")
+
+    def test_second_signing_reuses_cached_token_without_refresh(self):
+        """Per-call generateAccessToken minting amplified one quiz grading into
+        dozens of blocking IAM round-trips; the cache must serve repeat signs."""
+        mock_client, _mock_blob = self._client_with_metadata_creds()
+        impersonated = _FakeImpersonatedCreds()
+        with (
+            patch.object(gcs, "get_storage_client", return_value=mock_client),
+            patch("google.auth.impersonated_credentials.Credentials", return_value=impersonated) as mock_imp_cls,
+        ):
+            gcs.generate_v4_signed_url("gs://bucket/path/a.pdf", generation=1)
+            gcs.generate_v4_signed_url("gs://bucket/path/b.pdf", generation=2)
+        self.assertEqual(mock_imp_cls.call_count, 1)
+        # Exactly one mint across both signings — the uncached implementation
+        # refreshed per call, so two signs meant two IAM round-trips.
+        self.assertEqual(impersonated.refresh_count, 1)
+
+    def test_expired_cached_token_is_refreshed(self):
+        mock_client, _mock_blob = self._client_with_metadata_creds()
+        impersonated = _FakeImpersonatedCreds(token="fresh-token")
+        with (
+            patch.object(gcs, "get_storage_client", return_value=mock_client),
+            patch("google.auth.impersonated_credentials.Credentials", return_value=impersonated),
+        ):
+            gcs.generate_v4_signed_url("gs://bucket/path/a.pdf", generation=1)
+            # Force the cached credential inside the safety margin: the next
+            # signing must re-mint rather than hand signBlob a dying token.
+            impersonated.expiry = datetime.now(UTC) + timedelta(seconds=60)
+            gcs.generate_v4_signed_url("gs://bucket/path/b.pdf", generation=2)
+        self.assertEqual(impersonated.refresh_count, 2)
 
 
 class GetGcsBucketTests(SimpleTestCase):
