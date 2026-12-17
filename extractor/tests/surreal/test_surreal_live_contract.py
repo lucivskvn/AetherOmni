@@ -919,6 +919,47 @@ class SurrealLiveContractTests(SimpleTestCase):
         rows = sdb.first_result(sdb.run("SELECT fsrs_reps FROM exam_item WHERE item_id = $iid;", {"iid": item_id}))
         self.assertEqual(rows[0]["fsrs_reps"], 1)
 
+    def test_legacy_attempt_update_replay_does_not_compound_stability(self) -> None:
+        """Attempts written without pre_* baselines (legacy rows, seeds, direct
+        imports) must be no-ops on UPDATE replay: the fallback read of the
+        item's already-rescheduled state would compound stability each time."""
+        item_id = f"item-{uuid.uuid4().hex[:8]}"
+        session_id = f"sess-{uuid.uuid4().hex[:8]}"
+        self._insert(
+            "exam_item",
+            {
+                "item_id": item_id,
+                "owner_id": self.owner_a,
+                "stem": "2+2?",
+                "correct_answer": "4",
+                "fsrs_stability": 7.5,
+                "fsrs_difficulty": 4.0,
+            },
+        )
+        # Legacy-shaped attempt: no pre_stability / pre_difficulty fields.
+        self._insert(
+            "attempt",
+            {
+                "attempt_id": f"att-{uuid.uuid4().hex[:8]}",
+                "session_id": session_id,
+                "item_id": item_id,
+                "owner_id": self.owner_a,
+                "is_correct": True,
+                "rating": 3,
+            },
+        )
+        before = sdb.first_result(
+            sdb.run("SELECT fsrs_stability, fsrs_difficulty FROM exam_item WHERE item_id = $iid;", {"iid": item_id})
+        )[0]
+        self.assertTrue(
+            sdb.update_attempt_rating(session_id=session_id, item_id=item_id, owner_id=self.owner_a, rating=4)
+        )
+        after = sdb.first_result(
+            sdb.run("SELECT fsrs_stability, fsrs_difficulty FROM exam_item WHERE item_id = $iid;", {"iid": item_id})
+        )[0]
+        self.assertEqual(before["fsrs_stability"], after["fsrs_stability"])
+        self.assertEqual(before["fsrs_difficulty"], after["fsrs_difficulty"])
+
     def test_update_attempt_rating_owner_fencing(self) -> None:
         item_id = f"item-{uuid.uuid4().hex[:8]}"
         session_id = f"sess-{uuid.uuid4().hex[:8]}"
@@ -1100,6 +1141,28 @@ class SurrealLiveContractTests(SimpleTestCase):
         self.assertGreaterEqual(purged, 1)
         self.assertEqual(sdb.kv_cache_get(permanent_key), {"v": 1})
         self.assertIsNone(sdb.kv_cache_get(expired_key))
+
+    def test_monthly_ledger_retry_reapplication_never_double_counts(self) -> None:
+        # Ambiguous-commit transport retries re-send identical params: the
+        # per-event deterministic record id must make the retry UPSERT-collide
+        # rather than duplicate budget spend.
+        from unittest.mock import patch
+
+        from extractor.surreal import surreal_audit
+
+        fixed = uuid.uuid4().hex
+        with patch("extractor.surreal.surreal_audit.uuid.uuid4") as mock_uuid:
+            mock_uuid.return_value.hex = fixed
+            surreal_audit.monthly_spend_ledger_add(2026, 6, cost_usd=1.25, input_tokens=10, output_tokens=5)
+            surreal_audit.monthly_spend_ledger_add(2026, 6, cost_usd=1.25, input_tokens=10, output_tokens=5)
+        rows = sdb.first_result(
+            sdb.run(
+                "SELECT * FROM monthly_spend_ledger WHERE year = $y AND month = $m;",
+                {"y": 2026, "m": 6},
+            )
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(float(rows[0]["cost_usd"]), 1.25)
 
     def test_purge_expired_rag_cache_reaps_expired_rows(self) -> None:
         """The reap path must still delete genuinely expired rows — the NONE

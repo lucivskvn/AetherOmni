@@ -29,7 +29,6 @@ KV cache lives in ``surreal_kv``, atomic rate limiting in
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from extractor.document_record import RagCacheRecord
@@ -56,7 +55,7 @@ def upsert_rag_cache(
 
     from extractor import surreal_db
 
-    expires_at_val: datetime = datetime.now(UTC) + timedelta(seconds=ttl_seconds)
+    # Server-clock expiry: client-clock timestamps mis-expire under host skew.
     sql = (
         "INSERT INTO rag_cache {"
         "  user_id: $user_id,"
@@ -64,7 +63,7 @@ def upsert_rag_cache(
         "  query_embedding: $query_embedding,"
         "  answer_text: $answer_text,"
         "  sources: $sources,"
-        "  expires_at: $expires_at"
+        "  expires_at: time::now() + type::duration(string::concat(<string> $window_sec, 's'))"
         "};"
     )
     res = surreal_db.run(
@@ -75,7 +74,7 @@ def upsert_rag_cache(
             "query_embedding": query_embedding,
             "answer_text": answer_text,
             "sources": sources,
-            "expires_at": expires_at_val,
+            "window_sec": max(1, int(ttl_seconds)),
         },
     )
     surreal_db.check_surreal_error(res)

@@ -1,6 +1,6 @@
 """Direct tests for extractor.surreal.surreal_cache RAG-cache and purge helpers."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
@@ -88,10 +88,10 @@ class RagCacheCrudTests(SimpleTestCase):
         self.assertEqual(params["query_embedding"], [0.1, 0.2])
         self.assertEqual(params["answer_text"], "answer")
         self.assertEqual(params["sources"], ["doc-a"])
-        expires = params["expires_at"]
-        self.assertIsInstance(expires, datetime)
-        self.assertGreaterEqual(expires, before + timedelta(seconds=55))
-        self.assertLessEqual(expires, datetime.now(UTC) + timedelta(seconds=65))
+        # Server-clock expiry: window param only, no client-clock timestamp.
+        self.assertEqual(params["window_sec"], 60)
+        self.assertNotIn("expires_at", params)
+        self.assertIn("time::now() + type::duration", sql)
 
     @patch("extractor.surreal_db.run", return_value=[{"status": "ERR", "detail": "rejected"}])
     def test_err_entry_raises(self, _mock_run):

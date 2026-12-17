@@ -26,7 +26,6 @@ of ``surreal_cache.py``; infrastructure resolves through
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
 from typing import Any
 
 from extractor.surreal.surreal_offline_store import is_offline
@@ -81,16 +80,18 @@ def consume_rate_limit_slot_atomic(key: str, max_requests: int, *, window_second
         return True
 
     try:
-        from django.utils import timezone as tz
-
         window_sec = max(1, int(window_seconds))
-        expires_at = tz.now() + timedelta(seconds=window_sec)
+        # Expiry must be computed on the server clock: a client-clock timestamp
+        # compared against time::now() fails open under host clock skew (the row
+        # is born expired, every request mints a fresh window, and the limiter
+        # silently allows unlimited traffic).
         sql = (
             "BEGIN TRANSACTION;"
             "DELETE FROM rate_limits WHERE key = $key AND expires_at IS NOT NONE AND expires_at <= time::now();"
             "LET $existing = (SELECT * FROM rate_limits WHERE key = $key AND expires_at > time::now() LIMIT 1);"
             "IF array::len($existing) = 0 {"
-            "  INSERT INTO rate_limits { key: $key, request_count: 1, window_start: time::now(), expires_at: $expires_at };"
+            "  INSERT INTO rate_limits { key: $key, request_count: 1, window_start: time::now(),"
+            "    expires_at: time::now() + type::duration(string::concat(<string> $window_sec, 's')) };"
             "  RETURN true;"
             "} ELSE IF $existing[0].request_count >= $max_requests {"
             "  RETURN false;"
@@ -100,7 +101,7 @@ def consume_rate_limit_slot_atomic(key: str, max_requests: int, *, window_second
             "};"
             "COMMIT TRANSACTION;"
         )
-        params = {"key": key, "max_requests": max_requests, "expires_at": expires_at}
+        params = {"key": key, "max_requests": max_requests, "window_sec": window_sec}
         decision = _execute_rate_limit_txn(sql, params, max_requests)
         if decision is not None:
             return decision
@@ -138,10 +139,7 @@ def consume_rate_limit_slot_pair_atomic(
         return consume_rate_limit_slot_atomic(key1, min(max_requests1, max_requests2), window_seconds=window_seconds)
 
     try:
-        from django.utils import timezone as tz
-
         window_sec = max(1, int(window_seconds))
-        expires_at = tz.now() + timedelta(seconds=window_sec)
         sql = (
             "BEGIN TRANSACTION;"
             "DELETE FROM rate_limits WHERE key = $key1 AND expires_at IS NOT NONE AND expires_at <= time::now();"
@@ -152,12 +150,14 @@ def consume_rate_limit_slot_pair_atomic(
             "LET $ok2 = $c2 == NONE OR $c2 < $max2;"
             "IF $ok1 AND $ok2 {"
             "  IF $c1 == NONE {"
-            "    INSERT INTO rate_limits { key: $key1, request_count: 1, window_start: time::now(), expires_at: $expires_at };"
+            "    INSERT INTO rate_limits { key: $key1, request_count: 1, window_start: time::now(),"
+            "      expires_at: time::now() + type::duration(string::concat(<string> $window_sec, 's')) };"
             "  } ELSE {"
             "    UPDATE rate_limits SET request_count += 1 WHERE key = $key1;"
             "  };"
             "  IF $c2 == NONE {"
-            "    INSERT INTO rate_limits { key: $key2, request_count: 1, window_start: time::now(), expires_at: $expires_at };"
+            "    INSERT INTO rate_limits { key: $key2, request_count: 1, window_start: time::now(),"
+            "      expires_at: time::now() + type::duration(string::concat(<string> $window_sec, 's')) };"
             "  } ELSE {"
             "    UPDATE rate_limits SET request_count += 1 WHERE key = $key2;"
             "  };"
@@ -167,14 +167,16 @@ def consume_rate_limit_slot_pair_atomic(
             "};"
             "COMMIT TRANSACTION;"
         )
+        max1 = max(1, int(max_requests1))
+        max2 = max(1, int(max_requests2))
         params = {
             "key1": key1,
             "key2": key2,
-            "max1": max(1, int(max_requests1)),
-            "max2": max(1, int(max_requests2)),
-            "expires_at": expires_at,
+            "max1": max1,
+            "max2": max2,
+            "window_sec": window_sec,
         }
-        decision = _execute_rate_limit_txn(sql, params, min(params["max1"], params["max2"]))
+        decision = _execute_rate_limit_txn(sql, params, min(max1, max2))
         if decision is not None:
             return decision
         logger.warning("[RateLimit] Unexpected SurrealDB pair transaction result; denying request.")
