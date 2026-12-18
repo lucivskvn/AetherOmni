@@ -26,6 +26,7 @@ of ``surreal_cache.py``; infrastructure resolves through
 from __future__ import annotations
 
 import logging
+import uuid
 from typing import Any
 
 from extractor.surreal.surreal_offline_store import is_offline
@@ -89,19 +90,31 @@ def consume_rate_limit_slot_atomic(key: str, max_requests: int, *, window_second
             "BEGIN TRANSACTION;"
             "DELETE FROM rate_limits WHERE key = $key AND expires_at IS NOT NONE AND expires_at <= time::now();"
             "LET $existing = (SELECT * FROM rate_limits WHERE key = $key AND expires_at > time::now() LIMIT 1);"
+            # Re-execution dedupe: when the transport retry re-runs this
+            # transaction after an ambiguous commit (server committed, response
+            # lost), the stored request id matches ours — the increment already
+            # happened and must not double-apply. Denials write nothing, so a
+            # rid match is only reachable from a committed allow: RETURN true
+            # is always the correct replay decision. Legacy rows lack the field
+            # entirely and NONE = $rid is false, falling through correctly.
             "IF array::len($existing) = 0 {"
             "  INSERT INTO rate_limits { key: $key, request_count: 1, window_start: time::now(),"
-            "    expires_at: time::now() + type::duration(string::concat(<string> $window_sec, 's')) };"
+            "    expires_at: time::now() + type::duration(string::concat(<string> $window_sec, 's')),"
+            "    last_request_id: $rid };"
+            "  RETURN true;"
+            "} ELSE IF $existing[0].last_request_id = $rid {"
             "  RETURN true;"
             "} ELSE IF $existing[0].request_count >= $max_requests {"
             "  RETURN false;"
             "} ELSE {"
-            "  UPDATE rate_limits SET request_count += 1 WHERE key = $key;"
+            "  UPDATE rate_limits SET request_count += 1, last_request_id = $rid WHERE key = $key;"
             "  RETURN true;"
             "};"
             "COMMIT TRANSACTION;"
         )
-        params = {"key": key, "max_requests": max_requests, "window_sec": window_sec}
+        # One request id per logical request, constant across the transport
+        # retry loop (params are reused) — the dedupe branches key on it.
+        params = {"key": key, "max_requests": max_requests, "window_sec": window_sec, "rid": uuid.uuid4().hex}
         decision = _execute_rate_limit_txn(sql, params, max_requests)
         if decision is not None:
             return decision
@@ -146,20 +159,29 @@ def consume_rate_limit_slot_pair_atomic(
             "DELETE FROM rate_limits WHERE key = $key2 AND expires_at IS NOT NONE AND expires_at <= time::now();"
             "LET $c1 = (SELECT VALUE request_count FROM rate_limits WHERE key = $key1 AND expires_at > time::now() LIMIT 1)[0];"
             "LET $c2 = (SELECT VALUE request_count FROM rate_limits WHERE key = $key2 AND expires_at > time::now() LIMIT 1)[0];"
+            "LET $r1 = (SELECT VALUE last_request_id FROM rate_limits WHERE key = $key1 AND expires_at > time::now() LIMIT 1)[0];"
+            "LET $r2 = (SELECT VALUE last_request_id FROM rate_limits WHERE key = $key2 AND expires_at > time::now() LIMIT 1)[0];"
             "LET $ok1 = $c1 == NONE OR $c1 < $max1;"
             "LET $ok2 = $c2 == NONE OR $c2 < $max2;"
-            "IF $ok1 AND $ok2 {"
+            # Ambiguous-commit replay: the transaction is atomic, so one key
+            # carrying our request id implies both do — the reservations
+            # already happened and must not double-apply (see single-key).
+            "IF $r1 = $rid OR $r2 = $rid {"
+            "  RETURN true;"
+            "} ELSE IF $ok1 AND $ok2 {"
             "  IF $c1 == NONE {"
             "    INSERT INTO rate_limits { key: $key1, request_count: 1, window_start: time::now(),"
-            "      expires_at: time::now() + type::duration(string::concat(<string> $window_sec, 's')) };"
+            "      expires_at: time::now() + type::duration(string::concat(<string> $window_sec, 's')),"
+            "      last_request_id: $rid };"
             "  } ELSE {"
-            "    UPDATE rate_limits SET request_count += 1 WHERE key = $key1;"
+            "    UPDATE rate_limits SET request_count += 1, last_request_id = $rid WHERE key = $key1;"
             "  };"
             "  IF $c2 == NONE {"
             "    INSERT INTO rate_limits { key: $key2, request_count: 1, window_start: time::now(),"
-            "      expires_at: time::now() + type::duration(string::concat(<string> $window_sec, 's')) };"
+            "      expires_at: time::now() + type::duration(string::concat(<string> $window_sec, 's')),"
+            "      last_request_id: $rid };"
             "  } ELSE {"
-            "    UPDATE rate_limits SET request_count += 1 WHERE key = $key2;"
+            "    UPDATE rate_limits SET request_count += 1, last_request_id = $rid WHERE key = $key2;"
             "  };"
             "  RETURN true;"
             "} ELSE {"
@@ -175,6 +197,7 @@ def consume_rate_limit_slot_pair_atomic(
             "max1": max1,
             "max2": max2,
             "window_sec": window_sec,
+            "rid": uuid.uuid4().hex,
         }
         decision = _execute_rate_limit_txn(sql, params, min(max1, max2))
         if decision is not None:

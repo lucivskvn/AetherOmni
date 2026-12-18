@@ -148,7 +148,18 @@ def kv_cache_add(key: str, value: Any, *, ttl_seconds: int | None = None) -> boo
             # SurrealDB phrases index violations as "Database index `<idx>`
             # already contains ..." (record-id conflicts say "already exists").
             if any(w in detail.lower() for w in ("already exists", "already contains", "duplicate", "unique")):
-                return False
+                # Ambiguous-commit ownership: the transport retry underneath
+                # re-executes this INSERT when the first attempt may have
+                # committed with its response lost. A collision whose stored
+                # value equals ours is that replay — the caller already owns
+                # the key and treating it as contended self-lockouts the lock
+                # holder for the full TTL. Distinct values are genuine
+                # contention as before. Correct because lock callers write a
+                # per-request unique token as the value.
+                existing = surreal_db.first_result(
+                    surreal_db.run("SELECT cache_value FROM kv_cache WHERE cache_key = $cache_key;", {"cache_key": key})
+                )
+                return bool(existing) and str(existing[0].get("cache_value") or "") == json.dumps(value)
             raise RuntimeError(f"SurrealDB kv_cache_add failed: {detail}")
     return True
 
