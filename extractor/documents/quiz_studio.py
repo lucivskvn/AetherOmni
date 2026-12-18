@@ -234,6 +234,12 @@ def _normalize_generated_item(
     raw_anchor_ids = _str_list(raw.get("anchor_ids")) or fallback_anchor_ids[:1]
     if valid_anchor_ids is not None:
         anchor_ids = [a for a in raw_anchor_ids if a in valid_anchor_ids]
+        # The fallback must apply AFTER filtering: a model emitting only
+        # hallucinated anchor ids produces a non-empty pre-filter list (so the
+        # or-fallback never fires) that filters to nothing — persisting the
+        # item permanently ungrounded with empty evidence cards.
+        if not anchor_ids:
+            anchor_ids = [a for a in fallback_anchor_ids[:1] if a in valid_anchor_ids]
     else:
         anchor_ids = raw_anchor_ids
     correct_answer = _coerce_correct_answer(
