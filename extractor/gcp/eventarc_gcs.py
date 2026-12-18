@@ -363,10 +363,22 @@ def _adjudicate_anchor_rejection(meta: GcsEventMeta, persisted_version: int, ext
     from extractor import surreal_db
 
     post_source = surreal_db.get_source(meta["source_id"])
+    # The writer rejects whenever the owner/slug version counter has moved past
+    # persisted_version — so the transient predicate must mirror that condition
+    # exactly. Checking only the source row is insufficient: a sibling version
+    # bump leaves this source active at its old version forever, and a
+    # same-generation redelivery converges back onto that same version, so a
+    # source-only predicate retries until the subscription expires. When the
+    # counter has moved, the rejection is permanent by design either way —
+    # superseded by newer content, or the concurrent twin already persisted
+    # the anchors (idempotent convergence). get_next is max+1, so counter ==
+    # persisted_version exactly when next == persisted_version + 1.
+    counter_moved = surreal_db.get_next_source_version(meta["owner_id"], meta["doc_slug"]) != persisted_version + 1
     rejection_is_transient = bool(
         post_source is not None
         and int(post_source.get("version") or 0) == persisted_version
         and post_source.get("status") == "active"
+        and not counter_moved
     )
     if rejection_is_transient:
         logger.warning(
