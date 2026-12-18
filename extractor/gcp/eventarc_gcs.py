@@ -365,15 +365,18 @@ def _adjudicate_anchor_rejection(meta: GcsEventMeta, persisted_version: int, ext
     post_source = surreal_db.get_source(meta["source_id"])
     # The writer rejects whenever the owner/slug version counter has moved past
     # persisted_version — so the transient predicate must mirror that condition
-    # exactly. Checking only the source row is insufficient: a sibling version
-    # bump leaves this source active at its old version forever, and a
-    # same-generation redelivery converges back onto that same version, so a
-    # source-only predicate retries until the subscription expires. When the
-    # counter has moved, the rejection is permanent by design either way —
-    # superseded by newer content, or the concurrent twin already persisted
-    # the anchors (idempotent convergence). get_next is max+1, so counter ==
-    # persisted_version exactly when next == persisted_version + 1.
-    counter_moved = surreal_db.get_next_source_version(meta["owner_id"], meta["doc_slug"]) != persisted_version + 1
+    # exactly, reading the SAME source_version counter row the writer compares
+    # against. Reconstructing from max(source.version) is wrong: the counter is
+    # monotonic and survives a sibling source moving to another slug, while the
+    # row-max regresses — a replayed old version would then look same-counter
+    # and retry paid extraction forever (CodeRabbit review thread on #481).
+    # When the counter has moved, the rejection is permanent by design either
+    # way — superseded by newer content, or the concurrent twin already
+    # persisted the anchors (idempotent convergence). An indeterminate counter
+    # read treats the rejection as transient: retry converges idempotently,
+    # while acking a possibly-transient rejection loses provenance forever.
+    counter_version = surreal_db.get_source_version_counter(meta["owner_id"], meta["doc_slug"])
+    counter_moved = counter_version is not None and counter_version > persisted_version
     rejection_is_transient = bool(
         post_source is not None
         and int(post_source.get("version") or 0) == persisted_version
