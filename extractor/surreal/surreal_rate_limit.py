@@ -33,7 +33,7 @@ from extractor.surreal.surreal_offline_store import is_offline
 logger = logging.getLogger(__name__)
 
 
-def _execute_rate_limit_txn(sql: str, params: dict[str, Any], heuristic_max: int) -> bool | None:
+def _execute_rate_limit_txn(sql: str, params: dict[str, Any], heuristic_max: int | None) -> bool | None:
     """Run a rate-limit transaction with one UNIQUE-key retry (AUD-374).
 
     The key column is UNIQUE-indexed: under concurrent first-requests the
@@ -176,7 +176,7 @@ def consume_rate_limit_slot_pair_atomic(
             "max2": max2,
             "window_sec": window_sec,
         }
-        decision = _execute_rate_limit_txn(sql, params, min(max1, max2))
+        decision = _execute_rate_limit_txn(sql, params, None)
         if decision is not None:
             return decision
         logger.warning("[RateLimit] Unexpected SurrealDB pair transaction result; denying request.")
@@ -186,7 +186,7 @@ def consume_rate_limit_slot_pair_atomic(
         return False
 
 
-def _extract_stmt_decision(val: Any, max_requests: int) -> bool | None:
+def _extract_stmt_decision(val: Any, max_requests: int | None) -> bool | None:
     if isinstance(val, bool):
         return val
     if isinstance(val, list) and val:
@@ -198,7 +198,7 @@ def _extract_stmt_decision(val: Any, max_requests: int) -> bool | None:
             # (it precedes the UPDATE in statement order), so allow requires
             # request_count < max_requests — matching the SQL guard
             # 'request_count >= max_requests -> deny' at the exact boundary.
-            return bool(first.get("request_count", 0) < max_requests)
+            return bool(max_requests is not None and first.get("request_count", 0) < max_requests)
     return None
 
 
@@ -209,7 +209,7 @@ def _is_bool_decision(val: Any) -> bool:
     return isinstance(val, list) and bool(val) and isinstance(val[0], bool)
 
 
-def _parse_rate_limit_transaction_result(res: Any, max_requests: int) -> bool | None:
+def _parse_rate_limit_transaction_result(res: Any, max_requests: int | None) -> bool | None:
     """Extract boolean decision from SurrealDB rate limit transaction statement results.
 
     Authoritative boolean RETURN values are preferred over row-count
@@ -231,7 +231,7 @@ def _parse_rate_limit_transaction_result(res: Any, max_requests: int) -> bool | 
             result = stmt.get("result")
             if _is_bool_decision(result):
                 return _extract_stmt_decision(result, max_requests)
-            if heuristic is None:
+            if heuristic is None and max_requests is not None:
                 heuristic = _extract_stmt_decision(result, max_requests)
     return heuristic
 
