@@ -24,7 +24,6 @@ class DeploymentControllerViewTestCase(TestCase):
             patch("extractor.gcp.deployment.get_gcp_project_details"),
             patch("extractor.gcp.deployment.get_service_config"),
             patch("extractor.gcp.deployment.get_service_logs"),
-            patch("extractor.gcp.controller_checks.render_qa_report"),
             patch("extractor.gcp.deployment.update_service_scale"),
         ]
         self.mocks = [p.start() for p in self.patchers]
@@ -43,8 +42,7 @@ class DeploymentControllerViewTestCase(TestCase):
             }
         }
         self.mocks[3].return_value = []
-        self.mocks[4].return_value = "QA OK"
-        self.mocks[5].return_value = {"status": "success"}
+        self.mocks[4].return_value = {"status": "success"}
 
     def tearDown(self):
         for p in self.patchers:
@@ -97,7 +95,7 @@ class DeploymentControllerViewTestCase(TestCase):
             self.patchers[0].start()
 
         self.assertEqual(response.status_code, 403)
-        self.mocks[5].assert_not_called()
+        self.mocks[4].assert_not_called()
 
     def test_get_dashboard_gcp_active(self):
         # Configure mocks specifically for this test
@@ -159,22 +157,22 @@ class DeploymentControllerViewTestCase(TestCase):
     def test_post_hibernate(self):
         response = self.client.post(reverse("deployment_controller"), {"mode": "hibernate"})
         self.assertRedirects(response, reverse("deployment_controller"))
-        self.mocks[5].assert_called_once_with("korda-worker", 0, 1)
+        self.mocks[4].assert_called_once_with("korda-worker", 0, 1)
 
     def test_post_on_demand(self):
         response = self.client.post(reverse("deployment_controller"), {"mode": "on-demand"})
         self.assertRedirects(response, reverse("deployment_controller"))
-        self.mocks[5].assert_called_once_with("korda-worker", 0, 5)
+        self.mocks[4].assert_called_once_with("korda-worker", 0, 5)
 
     def test_post_always_on(self):
         response = self.client.post(reverse("deployment_controller"), {"mode": "always-on"})
         self.assertRedirects(response, reverse("deployment_controller"))
-        self.mocks[5].assert_called_once_with("korda-worker", 1, 5)
+        self.mocks[4].assert_called_once_with("korda-worker", 1, 5)
 
     def test_post_invalid(self):
         response = self.client.post(reverse("deployment_controller"), {"mode": "invalid-mode"})
         self.assertRedirects(response, reverse("deployment_controller"))
-        self.mocks[5].assert_not_called()
+        self.mocks[4].assert_not_called()
 
     def test_post_scaling_permission_denied_shows_actionable_error(self):
         import httpx
@@ -182,7 +180,7 @@ class DeploymentControllerViewTestCase(TestCase):
 
         req = httpx.Request("PUT", "https://korda-worker-123.us-central1.run.app")
         resp = httpx.Response(403, request=req)
-        self.mocks[5].side_effect = httpx.HTTPStatusError("Forbidden", request=req, response=resp)
+        self.mocks[4].side_effect = httpx.HTTPStatusError("Forbidden", request=req, response=resp)
 
         response = self.client.post(reverse("deployment_controller"), {"mode": "hibernate"})
         self.assertRedirects(response, reverse("deployment_controller"))
