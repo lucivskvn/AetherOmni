@@ -129,7 +129,13 @@ class SurrealNamespaceMigrator:
         url = url.removesuffix("/rpc").rstrip("/")
         # Credentials and table data traverse this endpoint; require TLS for
         # any non-loopback target (mirrors init_surreal.py's wss/https rule).
-        host = url.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0]
+        # urlparse is mandatory here: splitting the string manually parses
+        # "http://localhost:8001@attacker.example/" as host "localhost" while
+        # the connection actually goes to attacker.example — a userinfo
+        # exfiltration bypass of this guard.
+        from urllib.parse import urlparse
+
+        host = (urlparse(url).hostname or "").lower()
         if not url.startswith("https://") and host not in ("localhost", "127.0.0.1", "::1"):
             raise ValueError("SURREAL_URL must use wss:// or https:// for non-local targets.")
         self.surreal_url = url
