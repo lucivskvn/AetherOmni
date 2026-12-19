@@ -177,9 +177,6 @@ def verify_output_elements() -> list[str]:
 # load-bearing for the SRI checker and harmless for stripping.
 SCRIPT_CLOSE_PATTERN = re.compile(r"</script\s*>", re.IGNORECASE)
 INLINE_HANDLER_PATTERN = re.compile(r"<[a-zA-Z][^>]*?\son[a-z]+\s*=\s*[\"']", re.DOTALL)
-INLINE_SCRIPT_BLOCK_PATTERN = re.compile(
-    r"<script\b(?![^>]*\ssrc\s*=)[^>]*>(.*?)</script[^>]*>", re.DOTALL | re.IGNORECASE
-)
 
 
 def strip_script_blocks(content: str) -> str:
@@ -244,13 +241,84 @@ def verify_csp_inline_script_inventory() -> list[str]:
     """
     import re as _re
 
-    errors: list[str] = []
     middleware_src = (ROOT / "core" / "middleware.py").read_text(encoding="utf-8")
     hash_match = _re.search(r'PRE_PAINT_THEME_SCRIPT_HASH\s*=\s*"(sha256-[^"]+)"', middleware_src)
     if hash_match is None:
         return ["core/middleware.py: PRE_PAINT_THEME_SCRIPT_HASH constant missing or unparseable"]
     expected_hash = hash_match.group(1)
 
+    inline_blocks = _collect_inline_script_blocks()
+    errors = _check_foreign_inline_blocks(inline_blocks)
+    errors.extend(_check_base_exception_block(inline_blocks, expected_hash))
+    return errors
+
+
+_SCRIPT_OPEN_PREFIX = "<script"
+_SCRIPT_CLOSE_PREFIX = "</script"
+_SRC_ATTRIBUTE_PATTERN = re.compile(r"\ssrc\s*=", re.IGNORECASE)
+
+
+def _tag_name_boundary(content: str, idx: int) -> bool:
+    """True when idx positions past a tag name (whitespace, '/', '>' or end)."""
+    if idx >= len(content):
+        return True
+    return not (content[idx].isalnum() or content[idx] in "_-")
+
+
+def iter_inline_script_blocks(content: str):
+    """Yield inline script bodies in linear time, skipping external-src tags.
+
+    Regex-free scan: nested lazy quantifiers over the block body are super-linear
+    for pathological markup (SonarCloud S8786), while str.find walks each offset
+    once. Case handling lowercases a copy for token searches — str.lower() is
+    length-preserving so offsets stay aligned with the original. Close tags accept
+    any trailing junk up to '>' because the HTML tokenizer treats everything up to
+    the next '>' as part of an end tag. Script bodies terminate at the first close
+    token regardless of JavaScript string context, matching browser parsing.
+    """
+    lowered = content.lower()
+    pos = 0
+    while True:
+        open_idx = lowered.find(_SCRIPT_OPEN_PREFIX, pos)
+        if open_idx == -1:
+            return
+        after_name = open_idx + len(_SCRIPT_OPEN_PREFIX)
+        if not _tag_name_boundary(content, after_name):
+            pos = after_name
+            continue
+        tag_end = content.find(">", after_name)
+        if tag_end == -1:
+            return
+        open_tag = lowered[after_name:tag_end]
+        body, pos = _scan_script_body(content, lowered, tag_end + 1)
+        if _SRC_ATTRIBUTE_PATTERN.search(open_tag) is None:
+            yield body
+
+
+def _scan_script_body(content: str, lowered: str, start: int) -> tuple[str, int]:
+    """Scan one inline script body; fail closed on malformed structure.
+
+    Returns (body, resume_offset). Close candidates failing the tag-name
+    boundary (``</scriptx``) are text per the HTML tokenizer, so scanning
+    continues for the real close. An unterminated or structurally broken
+    block yields the remainder of the document rather than nothing: the
+    inventory gate then counts it as inline content and fails closed,
+    because a browser would treat the rest of the page as script too.
+    """
+    close_idx = lowered.find(_SCRIPT_CLOSE_PREFIX, start)
+    while close_idx != -1:
+        close_name_end = close_idx + len(_SCRIPT_CLOSE_PREFIX)
+        if _tag_name_boundary(content, close_name_end):
+            close_end = content.find(">", close_name_end)
+            if close_end != -1:
+                return content[start:close_idx], close_end + 1
+            return content[start:], len(content)
+        close_idx = lowered.find(_SCRIPT_CLOSE_PREFIX, close_name_end)
+    return content[start:], len(content)
+
+
+def _collect_inline_script_blocks() -> list[tuple[Path, str]]:
+    """Scan every template for non-empty inline script blocks."""
     inline_blocks: list[tuple[Path, str]] = []
     for root, _dirs, files in os.walk(TEMPLATES_DIR):
         for file in files:
@@ -258,11 +326,15 @@ def verify_csp_inline_script_inventory() -> list[str]:
                 continue
             path = Path(root) / file
             content = path.read_text(encoding="utf-8")
-            for match in INLINE_SCRIPT_BLOCK_PATTERN.finditer(content):
-                body = match.group(1)
+            for body in iter_inline_script_blocks(content):
                 if body.strip():
                     inline_blocks.append((path, body))
+    return inline_blocks
 
+
+def _check_foreign_inline_blocks(inline_blocks: list[tuple[Path, str]]) -> list[str]:
+    """Fail any inline block outside the sanctioned base.html exception."""
+    errors: list[str] = []
     base_templates = {p for p, _ in inline_blocks}
     for path in sorted(base_templates):
         if path.name != "base.html":
@@ -271,19 +343,23 @@ def verify_csp_inline_script_inventory() -> list[str]:
                 f"{rel}: inline script block outside the sanctioned base.html pre-paint exception; "
                 "extract the behavior into static/js so script-src stays strict"
             )
+    return errors
 
+
+def _check_base_exception_block(inline_blocks: list[tuple[Path, str]], expected_hash: str) -> list[str]:
+    """Pin the base.html exception to exactly one hash-matching block."""
     base_blocks = [body for p, body in inline_blocks if p.name == "base.html"]
     if len(base_blocks) != 1:
-        errors.append(
+        return [
             f"extractor/templates/extractor/base.html: expected exactly 1 inline pre-paint block, found {len(base_blocks)}"
-        )
-    elif _sha256_csp_digest(base_blocks[0]) != expected_hash:
-        errors.append(
+        ]
+    if _sha256_csp_digest(base_blocks[0]) != expected_hash:
+        return [
             "base.html pre-paint theme bootstrap no longer matches PRE_PAINT_THEME_SCRIPT_HASH in "
             "core/middleware.py — recompute the sha256 over the exact script bytes and update the constant, "
             "or the strict CSP will silently disable theme initialization"
-        )
-    return errors
+        ]
+    return []
 
 
 def verify_sri_attributes() -> list[str]:

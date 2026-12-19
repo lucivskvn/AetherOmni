@@ -30,28 +30,47 @@ import os
 _MAX_JSON_NESTING_DEPTH = 64
 
 
+_QUOTE = 0x22
+_BACKSLASH = 0x5C
+_OUTSIDE_STRING = 0
+_IN_STRING = 1
+_ESCAPED = 2
+_CONTAINER_DELTAS = {
+    0x5B: 1,  # [
+    0x7B: 1,  # {
+    0x5D: -1,  # ]
+    0x7D: -1,  # }
+}
+
+
+def _next_lexer_state(state: int, byte: int) -> int:
+    if state == _ESCAPED:
+        return _IN_STRING
+    if state == _IN_STRING:
+        if byte == _BACKSLASH:
+            return _ESCAPED
+        if byte == _QUOTE:
+            return _OUTSIDE_STRING
+        return _IN_STRING
+    return _IN_STRING if byte == _QUOTE else _OUTSIDE_STRING
+
+
 def _json_nesting_within_budget(raw: str, max_depth: int = _MAX_JSON_NESTING_DEPTH) -> bool:
+    # State-machine shape matches extractor/json_security.py exactly: the zero-floor
+    # on depth means unmatched closers cannot create negative-depth headroom that a
+    # deep-nesting payload could spend against the budget.
     depth = 0
-    in_string = False
-    escaped = False
-    for char in raw:
-        if escaped:
-            escaped = False
+    state = _OUTSIDE_STRING
+    for byte in raw.encode("utf-8"):
+        state = _next_lexer_state(state, byte)
+        if state != _OUTSIDE_STRING:
             continue
-        if in_string:
-            if char == "\\":
-                escaped = True
-            elif char == '"':
-                in_string = False
+        delta = _CONTAINER_DELTAS.get(byte)
+        if delta is None:
             continue
-        if char == '"':
-            in_string = True
-        elif char in "[{":
-            depth += 1
-            if depth > max_depth:
-                return False
-        elif char in "]}":
-            depth -= 1
+        depth = max(0, depth + delta)
+        if depth > max_depth:
+            return False
     return True
 
 
