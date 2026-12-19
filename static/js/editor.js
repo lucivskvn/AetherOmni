@@ -260,13 +260,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 } else if (key === 'k') {
                     e.preventDefault();
                     insertFormatting('link');
-                } else if (key === 's') {
-                    // The template advertises Ctrl+S on the save button;
-                    // without this binding the browser's native "save page"
-                    // dialog opens instead and edits are NOT saved.
-                    e.preventDefault();
-                    const form = document.getElementById('editor-form');
-                    if (form) form.requestSubmit();
                 }
             }
         });
@@ -279,6 +272,10 @@ document.addEventListener('DOMContentLoaded', () => {
         const editorForm = document.getElementById('editor-form');
         const unsavedBadge = document.getElementById('unsaved-badge');
         const initialContent = editor.value;
+        const initialMetaValues = new Map();
+        for (const metaInput of document.querySelectorAll('input[form="editor-form"]')) {
+            initialMetaValues.set(metaInput, metaInput.value);
+        }
         let metadataDirty = false;
         let submittingForm = false;
         const isDirty = () => submittingForm === false && (editor.value !== initialContent || metadataDirty);
@@ -287,7 +284,16 @@ document.addEventListener('DOMContentLoaded', () => {
         };
         for (const metaInput of document.querySelectorAll('input[form="editor-form"]')) {
             metaInput.addEventListener('input', () => {
-                metadataDirty = true;
+                // Compare live against initial rather than latching dirty: a
+                // value typed and then restored exactly is not an unsaved
+                // change, and the badge/guard must not claim one.
+                metadataDirty = false;
+                for (const [input, initialVal] of initialMetaValues) {
+                    if (input.value !== initialVal) {
+                        metadataDirty = true;
+                        break;
+                    }
+                }
                 refreshUnsavedBadge();
             });
         }
@@ -298,6 +304,32 @@ document.addEventListener('DOMContentLoaded', () => {
                 submittingForm = true;
             });
         }
+        const rearmGuard = () => {
+            // A navigation the user aborts (stop button, Esc mid-load) leaves
+            // the page alive with the latch set — the guard would silently
+            // stay disarmed for every later edit. Any continued interaction
+            // proves the navigation did not complete; re-arm.
+            submittingForm = false;
+        };
+        globalThis.addEventListener('pageshow', (event) => {
+            if (event.persisted) rearmGuard();
+        });
+        if (editorForm) {
+            editorForm.addEventListener('input', rearmGuard);
+        }
+        // Ctrl+S must reach the form from every editor-associated control —
+        // the textarea keydown never fires when a metadata input has focus.
+        document.addEventListener('keydown', (e) => {
+            if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
+                const target = e.target;
+                const inEditor = target === editor || (target && target.closest && target.closest('[form="editor-form"]'));
+                if (inEditor) {
+                    e.preventDefault();
+                    const form = document.getElementById('editor-form');
+                    if (form) form.requestSubmit();
+                }
+            }
+        });
         globalThis.addEventListener('beforeunload', (e) => {
             if (isDirty()) {
                 e.preventDefault();
