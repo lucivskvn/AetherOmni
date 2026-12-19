@@ -102,7 +102,10 @@ class TemplateIntegrityTestCase(TestCase):
         )
 
     def test_service_unavailable_icon_uses_high_contrast_dark_surface(self):
-        content = (self.templates_dir / "extractor" / "service_unavailable.html").read_text(encoding="utf-8")
+        # The pin follows the code, not the template shell: the style-element
+        # extraction moved these rules into the static stylesheet — the
+        # accessibility contract (high-contrast icon surface) is unchanged.
+        content = (self.static_dir / "css" / "pages" / "error503.css").read_text(encoding="utf-8")
         icon_block = re.search(r"\.error-icon-wrapper\s*\{(?P<body>.*?)\}", content, re.DOTALL)
         self.assertIsNotNone(icon_block)
         self.assertIn("background-color: #172033;", icon_block.group("body"))
