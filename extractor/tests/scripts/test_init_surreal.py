@@ -208,3 +208,35 @@ class InitSurrealTestCase(TestCase):
         # TESTING-only elevation to ERROR matches the suite noise discipline.
         self.assertNotEqual(entry["level"], "WARNING")
         self.assertNotEqual(handlers["init_console"]["level"], "WARNING")
+
+    def test_schema_bootstrap_runs_before_admin_provisioning(self):
+        """OPS-2: deployment-critical schema adoption must not serialize behind
+        the Django-dependent provisioning path (cold provisioning took 41s in
+        production; a hang there previously gated schema adoption silently)."""
+        calls = []
+        with (
+            patch("scripts.ops.init_surreal._run_schema_bootstrap", side_effect=lambda: calls.append("schema")),
+            patch("scripts.ops.init_surreal.init_django_admin", side_effect=lambda: calls.append("admin")),
+            patch.dict(os.environ, {"SURREALDB_OFFLINE": "false"}),
+        ):
+            init_surreal.main()
+        self.assertEqual(calls, ["schema", "admin"])
+
+    def test_schema_failure_cannot_gate_admin_provisioning(self):
+        with (
+            patch("scripts.ops.init_surreal._run_schema_bootstrap", side_effect=RuntimeError("engine down")),
+            patch("scripts.ops.init_surreal.init_django_admin") as mock_admin,
+            patch.dict(os.environ, {"SURREALDB_OFFLINE": "false"}),
+        ):
+            init_surreal.main()
+        mock_admin.assert_called_once()
+
+    def test_offline_mode_skips_schema_but_still_provisions_admin(self):
+        with (
+            patch("scripts.ops.init_surreal._run_schema_bootstrap") as mock_schema,
+            patch("scripts.ops.init_surreal.init_django_admin") as mock_admin,
+            patch.dict(os.environ, {"SURREALDB_OFFLINE": "true"}),
+        ):
+            init_surreal.main()
+        mock_schema.assert_not_called()
+        mock_admin.assert_called_once()
