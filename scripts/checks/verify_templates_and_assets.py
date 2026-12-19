@@ -331,29 +331,44 @@ def iter_inline_script_blocks(content: str):
     lowered = content.translate(_ASCII_LOWER_TABLE)
     pos = 0
     while True:
+        after_name, pos = _locate_script_open(content, lowered, pos)
+        if after_name is None:
+            return
+        tag_end, open_tag = _scan_open_tag(content, after_name)
+        is_external = _SRC_ATTRIBUTE_PATTERN.search(open_tag) is not None
+        if tag_end is None:
+            # Unterminated open tag: the rest of the document is markup inside a
+            # broken tag — not script content — but a browser error-corrects in
+            # ways a gate cannot model, so fail closed by treating the remainder
+            # as one inline block when the tag is not obviously external.
+            if not is_external:
+                yield content[after_name:]
+            return
+        body, pos = _scan_script_body(content, lowered, tag_end + 1)
+        if not is_external:
+            yield body
+
+
+def _locate_script_open(content: str, lowered: str, pos: int) -> tuple[int | None, int]:
+    """Advance to the next valid script open, skipping comment regions.
+
+    Returns (after_name_offset, resume_pos) or (None, pos) when no further
+    script opens exist. Opens inside HTML comments are invisible because the
+    comment is consumed first; opens whose tag name continues (``<scriptx``)
+    are skipped one byte-class at a time.
+    """
+    while True:
         open_idx = lowered.find(_SCRIPT_OPEN_PREFIX, pos)
         comment_idx = lowered.find(_COMMENT_OPEN, pos)
         if comment_idx != -1 and (open_idx == -1 or comment_idx < open_idx):
             pos = _skip_html_comment(content, lowered, comment_idx)
             continue
         if open_idx == -1:
-            return
+            return None, pos
         after_name = open_idx + len(_SCRIPT_OPEN_PREFIX)
-        if not _tag_name_boundary(content, after_name):
-            pos = after_name
-            continue
-        tag_end, open_tag = _scan_open_tag(content, after_name)
-        if tag_end is None:
-            # Unterminated open tag: the rest of the document is markup inside a
-            # broken tag — not script content — but a browser error-corrects in
-            # ways a gate cannot model, so fail closed by treating the remainder
-            # as one inline block when the tag is not obviously external.
-            if _SRC_ATTRIBUTE_PATTERN.search(open_tag) is None:
-                yield content[after_name:]
-            return
-        body, pos = _scan_script_body(content, lowered, tag_end + 1)
-        if _SRC_ATTRIBUTE_PATTERN.search(open_tag) is None:
-            yield body
+        if _tag_name_boundary(content, after_name):
+            return after_name, after_name
+        pos = after_name
 
 
 def _scan_script_body(content: str, lowered: str, start: int) -> tuple[str, int]:

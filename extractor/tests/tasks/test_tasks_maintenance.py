@@ -737,8 +737,11 @@ class AssertRlsPostureTestCase(TestCase):
             mock_conn.cursor.side_effect = Exception("catalog unreachable")
             with patch("extractor.tasks.tasks_maintenance.logger") as mock_logger:
                 _assert_rls_posture()
-        mock_logger.error.assert_called_once()
-        self.assertIn("could not complete", mock_logger.error.call_args.args[0])
+        # logger.exception is error-level plus traceback capture; the contract
+        # pinned here is reportability of the indeterminate posture, not the
+        # specific logging method.
+        mock_logger.exception.assert_called_once()
+        self.assertIn("could not complete", mock_logger.exception.call_args.args[0])
 
     def test_probe_includes_partitioned_table_parents(self):
         from extractor.tasks.tasks_maintenance import _assert_rls_posture
