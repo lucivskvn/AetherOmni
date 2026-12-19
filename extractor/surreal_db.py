@@ -284,76 +284,6 @@ def _get_surreal_auth() -> SurrealAuthCredentials:
     }  # NOSONAR python:S2068 -- Dynamic auth credentials dictionary parameter mapping
 
 
-def _extract_namespaces(root_info_res: Any) -> list[str]:
-    namespaces = []
-    if root_info_res and isinstance(root_info_res, list):
-        first_el = root_info_res[0]
-        if isinstance(first_el, dict):
-            if "result" in first_el and isinstance(first_el["result"], dict):
-                namespaces = list(first_el["result"].get("namespaces", {}).keys())
-            else:
-                namespaces = list(first_el.get("namespaces", {}).keys())
-    elif isinstance(root_info_res, dict):
-        namespaces = list(root_info_res.get("namespaces", {}).keys())
-    return namespaces
-
-
-def _extract_doc_count_from_dict(d: dict[str, Any]) -> int:
-    res = d.get("result")
-    if isinstance(res, list) and res:
-        return int(res[0].get("count", 0))
-    return int(d.get("count", 0))
-
-
-def _extract_doc_count(count_res: Any) -> int:
-    if not isinstance(count_res, list) or not count_res:
-        return 0
-    first_el = count_res[0]
-    if isinstance(first_el, dict):
-        return _extract_doc_count_from_dict(first_el)
-    if isinstance(first_el, list) and first_el:
-        return int(first_el[0].get("count", 0))
-    return 0
-
-
-async def _probe_namespaces(db: _SurrealConnection, namespaces: list[str], db_name: str) -> str | None:
-    for ns in namespaces:
-        try:
-            await db.use(ns, db_name)
-            count_res = await db.query("SELECT count() FROM documents GROUP ALL;")
-            count = _extract_doc_count(count_res)
-            if count > 0:
-                logger.info(
-                    "[SurrealDB] Dynamic auto-detection selected active namespace '%s' with %d documents.",
-                    ns,
-                    count,
-                )
-                return ns
-        except Exception as ns_err:
-            logger.debug("[SurrealDB] Namespace '%s' probe failed: %s", ns, ns_err)
-            continue
-    return None
-
-
-def _prioritize_namespaces(namespaces: list[str]) -> list[str]:
-    pref = ["korda", "aetheromni", "omnirag"]
-    res = list(namespaces)
-    for p in reversed(pref):
-        if p in res:
-            res.remove(p)
-            res.insert(0, p)
-    return res
-
-
-async def _perform_ns_detection(db: _SurrealConnection, db_name: str, fallback_ns: str) -> str:
-    root_info_res = await db.query("INFO FOR ROOT;")
-    namespaces = _prioritize_namespaces(_extract_namespaces(root_info_res))
-    if not namespaces:
-        return fallback_ns
-    probed_ns = await _probe_namespaces(db, namespaces, db_name)
-    return probed_ns or namespaces[0]
-
-
 async def _detect_active_namespace(url: str, auth: SurrealAuthCredentials, db_name: str) -> str:
     global _detected_ns, _detected_ns_key
     env_ns = os.getenv("SURREAL_NS") or getattr(settings, "SURREAL_NS", None)
@@ -370,42 +300,17 @@ async def _detect_active_namespace(url: str, auth: SurrealAuthCredentials, db_na
         logger.info("[SurrealDB] Using explicitly configured namespace: '%s'", _detected_ns)
         return _detected_ns
 
-    fallback_ns = "korda"
-
-    _max_attempts = 3
-    for attempt in range(_max_attempts):
-        try:
-            # Namespace probing issues USE per candidate on the connection. It
-            # must run on a dedicated probe session so it cannot mutate the
-            # shared connection's session namespace while concurrent queries
-            # are in flight.
-            async with AsyncSurreal(url) as probe_db:
-                await probe_db.signin(cast(dict[str, Any], auth))
-                _detected_ns = await _perform_ns_detection(probe_db, db_name, fallback_ns)
-            _detected_ns_key = ns_key
-            return _detected_ns
-        except Exception as e:
-            if attempt < _max_attempts - 1:
-                wait_secs = 2**attempt
-                logger.warning(
-                    "[SurrealDB] Namespace detection attempt %d/%d failed (%s). Retrying in %ds...",
-                    attempt + 1,
-                    _max_attempts,
-                    e,
-                    wait_secs,
-                )
-                await asyncio.sleep(wait_secs)
-            else:
-                logger.exception(
-                    "[SurrealDB] Failed to auto-detect namespaces after %d attempts, falling back to '%s': %s",
-                    _max_attempts,
-                    fallback_ns,
-                    e,
-                )
-                _detected_ns = fallback_ns
-                _detected_ns_key = ns_key
-                return _detected_ns
-    raise AssertionError("unreachable: namespace detection loop always returns")
+    # settings.SURREAL_NS defaults to "korda" even when the env var is unset,
+    # so this point is unreachable in every deployment shape — and that is the
+    # contract: the namespace is always explicit. The former auto-detection
+    # machinery (probe-every-namespace, fall back to "korda" on failure) was
+    # dead code whose only reachable-by-misconfiguration outcome was silently
+    # binding whichever namespace happened to hold rows first; explicit-config
+    # discipline removes that misconfiguration class entirely (audit6 L-2).
+    raise ImproperlyConfigured(
+        "[SurrealDB] SURREAL_NS is unset in both environment and settings. "
+        "Namespace auto-detection was removed: configure the namespace explicitly."
+    )
 
 
 def _get_surreal_ns_db() -> tuple[str, str]:
@@ -548,7 +453,12 @@ async def _ensure_shared_db(url: str, auth: SurrealAuthCredentials) -> _SurrealC
         try:
             await db.connect(url)
             await db.signin(cast(dict[str, Any], auth))
-        except Exception:
+        except Exception, asyncio.CancelledError:
+            # asyncio.CancelledError is a BaseException, not an Exception: a
+            # timeout-cancelled RPC future.cancel() landing mid-connect/signin
+            # would otherwise skip this cleanup entirely and leak the
+            # half-open socket — in exactly the degraded-network conditions
+            # where file descriptors are scarcest (audit5 lens-M, L-4).
             try:
                 await db.close()
             except Exception as close_err:
@@ -695,6 +605,22 @@ def permanent_owner_mismatch(message: str) -> Iterator[None]:
         raise
 
 
+def is_transient_write_conflict(exc: Exception) -> bool:
+    """True for SurrealDB retryable snapshot/write-conflict error shapes.
+
+    The engine emits two distinct vocabularies for the same transient class:
+    statement-time invalidation surfaces as "query was not executed due to a
+    failed transaction", while the commit-time write-write conflict surfaces
+    as "Transaction conflict: Write conflict, retry the transaction" — the
+    latter carries no "failed transaction" substring, so a matcher keyed on
+    the first shape alone never retries commit-time conflicts and silently
+    defeats every conflict-driven design built on this helper (audit6 T-1).
+    Both shapes are the engine's explicit retryability signal.
+    """
+    msg = str(exc).lower()
+    return "failed transaction" in msg or "write conflict" in msg
+
+
 def execute_write_transaction(sql: str, params: dict[str, Any], attempts: int = 5) -> list[dict[str, Any]]:
     """Run an idempotent write transaction, retrying snapshot commit conflicts."""
     for attempt in range(attempts):
@@ -703,7 +629,7 @@ def execute_write_transaction(sql: str, params: dict[str, Any], attempts: int = 
             check_surreal_error(res)
             return res
         except RuntimeError as exc:
-            conflict = "failed transaction" in str(exc).lower()
+            conflict = is_transient_write_conflict(exc)
             if not conflict or attempt == attempts - 1:
                 raise
             # Full jitter decorrelates contending writers: fixed exponential

@@ -424,3 +424,53 @@ class QuizApiClientTests(TestCase):
     def test_compile_markdown_rate_limited_returns_429(self):
         response = _get(self.client, "compile_markdown", rate_limited=True)
         self.assertEqual(response.status_code, 429)
+
+
+class QuizStudioDegradedStateTests(TestCase):
+    """Q-F4 pins: a store outage must surface as degradation, never as an empty bank."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="quiz_degraded_user", password="Password123!")
+        self.client.force_login(self.user)
+
+    def test_store_outage_sets_degraded_context_and_copy(self):
+        with (
+            patch("extractor.views.view_quiz.surreal_db.list_exam_items", side_effect=RuntimeError("store down")),
+            patch(
+                "extractor.views.view_quiz.surreal_db.list_crystals_for_user", side_effect=RuntimeError("store down")
+            ),
+        ):
+            resp = self.client.get(reverse("quiz_studio"))
+        self.assertEqual(resp.status_code, 200)
+        # The degraded copy must replace the empty-bank invitation — the
+        # empty-state copy is what invites paid duplicate regeneration.
+        self.assertTrue(resp.context["store_unavailable"])
+        self.assertContains(resp, "temporarily unavailable")
+        self.assertNotContains(resp, "No due exam items found yet")
+
+    def test_healthy_store_renders_normal_empty_state(self):
+        with (
+            patch("extractor.views.view_quiz.surreal_db.list_exam_items", return_value=[]),
+            patch("extractor.views.view_quiz.surreal_db.list_crystals_for_user", return_value=[]),
+        ):
+            resp = self.client.get(reverse("quiz_studio"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.context["store_unavailable"])
+        self.assertContains(resp, "No due exam items found yet")
+        self.assertNotContains(resp, "temporarily unavailable")
+
+    def test_generate_button_disabled_only_when_degraded(self):
+        with (
+            patch("extractor.views.view_quiz.surreal_db.list_exam_items", side_effect=RuntimeError("store down")),
+            patch(
+                "extractor.views.view_quiz.surreal_db.list_crystals_for_user", side_effect=RuntimeError("store down")
+            ),
+        ):
+            degraded = self.client.get(reverse("quiz_studio"))
+        self.assertContains(degraded, 'id="btn-generate-quiz" class="btn btn-primary" disabled')
+        with (
+            patch("extractor.views.view_quiz.surreal_db.list_exam_items", return_value=[]),
+            patch("extractor.views.view_quiz.surreal_db.list_crystals_for_user", return_value=[]),
+        ):
+            healthy = self.client.get(reverse("quiz_studio"))
+        self.assertNotContains(healthy, 'id="btn-generate-quiz" class="btn btn-primary" disabled')

@@ -127,6 +127,11 @@ class QuizStudioView(LoginRequiredMixin, _TemplateView):
 
         ctx: dict[str, Any] = super().get_context_data(**kwargs)
         actor_id = view_common.get_request_actor_id(self.request)
+        # Degradation honesty (Q-F4): a store outage must never masquerade as
+        # an empty bank — the empty-state copy invites the user to pay LLM cost
+        # regenerating items they already own. Any load failure flips the page
+        # into its degraded state instead.
+        store_unavailable = False
         try:
             items = surreal_db.list_exam_items(actor_id, due_only=True, limit=30)
             crystals = surreal_db.list_crystals_for_user(actor_id, limit=50)
@@ -134,14 +139,17 @@ class QuizStudioView(LoginRequiredMixin, _TemplateView):
             logger.warning("[QuizStudio] Failed to load items/crystals for actor=%s: %s", actor_id, exc)
             items = []
             crystals = []
+            store_unavailable = True
         try:
             bank_probe = surreal_db.list_exam_items(actor_id, due_only=False, limit=1)
         except Exception:
             bank_probe = []
+            store_unavailable = True
         ctx["exam_session"] = quiz_studio.build_mock_exam_session(items)
         ctx["item_count"] = len(items)
         ctx["has_bank_items"] = bool(bank_probe)
         ctx["crystals"] = crystals
+        ctx["store_unavailable"] = store_unavailable
         return ctx
 
 

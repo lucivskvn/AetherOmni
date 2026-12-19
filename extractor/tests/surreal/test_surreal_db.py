@@ -866,3 +866,83 @@ class HybridFusionIsolationTests(SimpleTestCase):
 
         self.assertEqual([r["anchor_id"] for r in rows], ["a-bm25"])
         self.assertFalse(hnsw_attempted)
+
+
+class TransientWriteConflictRetryTests(SimpleTestCase):
+    """T-1 (audit6): the retry helper must cover BOTH engine conflict vocabularies.
+
+    Statement-time invalidation reads "query was not executed due to a failed
+    transaction"; the commit-time write-write conflict reads "Transaction
+    conflict: Write conflict, retry the transaction" — and carries no
+    "failed transaction" substring. The crystal write-skew design
+    (touch-write manufacturing commit-time conflicts) depends on the second
+    shape retrying: it is the detection mechanism, not noise.
+    """
+
+    def test_classifier_matches_statement_time_shape(self):
+        from extractor.surreal_db import is_transient_write_conflict
+
+        exc = RuntimeError("SurrealDB query failed: The query was not executed due to a failed transaction")
+        assert is_transient_write_conflict(exc)
+
+    def test_classifier_matches_commit_time_shape(self):
+        from extractor.surreal_db import is_transient_write_conflict
+
+        exc = RuntimeError(
+            "SurrealDB query failed: There was a problem with the key-value store: "
+            "Transaction conflict: Write conflict, retry the transaction. This transaction can be retried"
+        )
+        assert is_transient_write_conflict(exc)
+
+    def test_classifier_rejects_permanent_errors(self):
+        from extractor.surreal_db import is_transient_write_conflict
+
+        assert not is_transient_write_conflict(RuntimeError("SurrealDB query failed: permission denied"))
+        assert not is_transient_write_conflict(RuntimeError("connection reset by peer"))
+
+    def test_execute_write_transaction_retries_commit_time_conflict(self):
+        from extractor import surreal_db
+
+        # Engine-reported conflicts arrive inside the response envelope; the
+        # transport-level raise path deliberately does not retry because the
+        # commit state would be ambiguous (a timed-out write may have landed).
+        conflict_envelope = [
+            {
+                "status": "ERR",
+                "detail": "There was a problem with the key-value store: "
+                "Transaction conflict: Write conflict, retry the transaction. This transaction can be retried",
+            }
+        ]
+        calls = {"n": 0}
+
+        def flaky_run(sql, params=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return conflict_envelope
+            return [{"result": "ok"}]
+
+        with (
+            patch("extractor.surreal_db.run", side_effect=flaky_run),
+            patch("extractor.surreal_db.time.sleep"),
+        ):
+            res = surreal_db.execute_write_transaction("CREATE x SET a = 1;", {})
+        assert calls["n"] == 2, f"commit-time conflict was not retried (ran {calls['n']}x)"
+        assert res == [{"result": "ok"}]
+
+    def test_execute_write_transaction_does_not_retry_permanent(self):
+        from extractor import surreal_db
+
+        permanent_envelope = [{"status": "ERR", "detail": "permission denied for table"}]
+        calls = {"n": 0}
+
+        def failing_run(sql, params=None):
+            calls["n"] += 1
+            return permanent_envelope
+
+        with (
+            patch("extractor.surreal_db.run", side_effect=failing_run),
+            patch("extractor.surreal_db.time.sleep"),
+            self.assertRaises(RuntimeError),
+        ):
+            surreal_db.execute_write_transaction("CREATE x SET a = 1;", {})
+        assert calls["n"] == 1, f"permanent error must not retry (ran {calls['n']}x)"
