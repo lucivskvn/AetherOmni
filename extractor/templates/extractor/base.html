@@ -36,21 +36,8 @@
     <!-- Centralized Stylesheet -->
     {% static 'css/main.css' as main_css_url %}
     <link rel="stylesheet" href="{{ main_css_url|cache_bust }}">
-    <style>
-        /* Center Turnstile widget within form groups to align with inputs */
-        .cf-turnstile-widget {
-            display: flex;
-            justify-content: center;
-            align-items: center;
-            margin: 8px 0;
-            width: 100%;
-        }
-        /* Ensure the widget does not push layout on small screens */
-        .cf-turnstile-widget .cf-turnstile {
-            display: inline-block;
-            max-width: 100%;
-        }
-    </style>
+    {% static 'css/base-turnstile.css' as base_turnstile_css_url %}
+    <link rel="stylesheet" href="{{ base_turnstile_css_url|cache_bust }}">
 
     <!-- Conditionally load Supabase Realtime client if credentials exist -->
     {% if SUPABASE_URL and SUPABASE_PUBLIC_KEY %}
@@ -67,34 +54,8 @@
     <script defer src="{{ main_js_url|cache_bust }}"></script>
 
     {% block extra_css %}{% endblock %}
-    <style>
-        .skip-to-main {
-            position: absolute;
-            top: -100px;
-            left: 20px;
-            background: var(--primary) !important;
-            color: white !important;
-            padding: 12px 24px;
-            border-radius: 8px;
-            z-index: 9999;
-            font-weight: 700;
-            text-decoration: none;
-            box-shadow: 0 4px 20px rgba(99, 102, 241, 0.35);
-            transition: top 0.3s cubic-bezier(0.16, 1, 0.3, 1);
-        }
-
-        .skip-to-main:focus {
-            top: 20px;
-            outline: 2px solid white;
-            outline-offset: 2px;
-        }
-
-        @media (prefers-reduced-motion: reduce) {
-            .skip-to-main {
-                transition: none;
-            }
-        }
-    </style>
+    {% static 'css/base-skip-link.css' as base_skip_link_css_url %}
+    <link rel="stylesheet" href="{{ base_skip_link_css_url|cache_bust }}">
 </head>
 <body data-supabase-url="{{ SUPABASE_URL|default:'' }}" data-supabase-key="{{ SUPABASE_PUBLIC_KEY|default:'' }}" data-supabase-user-id="{{ request.session.supabase_user_id|default:'' }}">
     <a href="#main-content" class="skip-to-main">Skip to main content</a>

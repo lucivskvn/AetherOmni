@@ -52,10 +52,28 @@ class ContentSecurityPolicyTests(SimpleTestCase):
         script_directive = next(d for d in policy.split("; ") if d.startswith("script-src "))
         self.assertNotIn("'unsafe-inline'", script_directive)
         self.assertIn("'sha256-", script_directive)
-        # style-src legitimately keeps unsafe-inline: inline style attributes
-        # remain pervasive and their migration is a separate frontier.
+        # style-src legitimately keeps unsafe-inline as the legacy fallback:
+        # inline style attributes remain pervasive and their migration is a
+        # separate frontier. CSP3 browsers ignore it entirely once the split
+        # directives below are present.
         style_directive = next(d for d in policy.split("; ") if d.startswith("style-src "))
         self.assertIn("'unsafe-inline'", style_directive)
+
+    def test_style_src_elem_is_strict_and_attr_transitional(self):
+        policy = build_content_security_policy(debug=False)
+
+        # Style elements are fully extracted into static stylesheets — the
+        # inventory gate fails any template <style> block — so elements strict.
+        elem_directive = next(d for d in policy.split("; ") if d.startswith("style-src-elem "))
+        self.assertNotIn("'unsafe-inline'", elem_directive)
+        self.assertIn("'self'", elem_directive)
+        self.assertIn("https://fonts.googleapis.com", elem_directive)
+        # Attributes stay loose transitionally: the 200-odd inline style
+        # attributes are the migration long tail. Unsafe-hashes was rejected:
+        # it requires enumerating every attribute value's hash, and the
+        # churn-rate of display-toggle attributes makes that catalog fictional.
+        attr_directive = next(d for d in policy.split("; ") if d.startswith("style-src-attr "))
+        self.assertIn("'unsafe-inline'", attr_directive)
 
     def test_script_src_hash_matches_the_template_bootstrap_bytes(self):
         import base64
