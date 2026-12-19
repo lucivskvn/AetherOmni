@@ -393,7 +393,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         )
 
     @patch("extractor.tasks.cloud_tasks.enqueue_document_task")
-    @patch("extractor.surreal_db.update_document_lifecycle_if_status")
+    @patch("extractor.surreal_db.update_document_cas")
     def test_reap_single_stale_doc_treats_none_retry_count_as_zero(self, mock_update, mock_enqueue):
         """Rows predating the schema field carry retry_count=NONE; the reaper
         must coerce it to 0 instead of raising TypeError on `None < 3`."""
@@ -406,12 +406,22 @@ class CleanupExpiredDocumentsTestCase(TestCase):
             "retry_count": None,
             "cancel_requested": False,
             "original_filename": "legacy.pdf",
+            "cloud_task_name": "tasks/legacy-identity",
         }
         reaped = _reap_single_stale_doc(doc)
         self.assertTrue(reaped)
         payload = mock_update.call_args[0][1]
         self.assertEqual(payload["retry_count"], 1)
+        # Atomic rotation contract (P2-3): the identity rides the requeue CAS
+        # and the write is fenced on the observed prior identity, so a racing
+        # producer's rotation voids this requeue instead of double-dispatching.
+        self.assertTrue(payload["cloud_task_name"])
+        self.assertNotEqual(payload["cloud_task_name"], "tasks/legacy-identity")
+        self.assertEqual(mock_update.call_args.kwargs["allowed_cloud_task_names"], ["tasks/legacy-identity"])
         mock_enqueue.assert_called_once()
+        # The dispatched delivery must carry the same identity the CAS wrote —
+        # a mismatch reopens the claim window the rotation exists to close.
+        self.assertEqual(mock_enqueue.call_args.kwargs["preassigned_task_name"], payload["cloud_task_name"])
 
     @patch("extractor.tasks.tasks_maintenance.log_audit_event")
     @patch("extractor.documents.document_teardown.purge_document_blob", return_value=True)

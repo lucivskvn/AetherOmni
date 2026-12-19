@@ -134,7 +134,9 @@ class UploadViewTestCase(TestCase):
             new_doc = SourceDocument.objects.filter(file_hash="mock-hash-fresh-upload").first()
             self.assertIsNotNone(new_doc)
             self.assertEqual(new_doc.status, "PENDING")
-            mock_enqueue.assert_called_once_with("process_document", {"document_id": new_doc.id}, countdown=0)
+            mock_enqueue.assert_called_once_with(
+                "process_document", {"document_id": new_doc.id}, countdown=0, preassigned_task_name=None
+            )
 
     @patch("extractor.views.view_common.consume_distributed_rate_limit_slot")
     @patch("extractor.views.view_common.is_budget_exceeded", return_value=True)
@@ -174,4 +176,6 @@ class UploadViewTestCase(TestCase):
 
         # A private completed corpus must never be reused by a different tenant.
         mock_clone_chunks.assert_not_called()
-        mock_enqueue.assert_called_once_with("process_document", {"document_id": copy_doc.id}, countdown=0)
+        mock_enqueue.assert_called_once_with(
+            "process_document", {"document_id": copy_doc.id}, countdown=0, preassigned_task_name=None
+        )

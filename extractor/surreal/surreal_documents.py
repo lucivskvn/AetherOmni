@@ -433,6 +433,21 @@ def _surreal_pending_ops_condition(
     )
 
 
+def _surreal_task_names_condition(allowed_cloud_task_names: Sequence[str] | None, params: dict[str, Any]) -> str | None:
+    """``cloud_task_name`` guard fragment for producer-side identity rotation:
+    the requeue CAS must fail when a concurrent producer already rotated the
+    identity, or both producers dispatch and the document double-spends the
+    pipeline. Mirrors the pending-ops legacy-NONE carve-out so rows predating
+    task-identity enforcement remain requeueable when the caller observed
+    them as blank."""
+    if allowed_cloud_task_names is None:
+        return None
+    params["allowed_cloud_task_names"] = list(allowed_cloud_task_names)
+    return (
+        "(cloud_task_name IN $allowed_cloud_task_names OR (cloud_task_name = NONE AND '' IN $allowed_cloud_task_names))"
+    )
+
+
 def _update_document_surreal(doc_uuid, data: DocumentWritePayload) -> DocumentRecord | None:
     from extractor import surreal_db
 
@@ -609,6 +624,7 @@ def _cas_update_document_offline(
     data: DocumentWritePayload,
     allowed_statuses: Sequence[DocumentStatusValue],
     allowed_pending_operations: Sequence[PendingOperationValue] | None = None,
+    allowed_cloud_task_names: Sequence[str] | None = None,
 ) -> DocumentRecord | None:
     """Offline counterpart of ``_cas_update_document_surreal``: single-statement
     UPDATE guarded by status so the check-and-write cannot interleave."""
@@ -637,6 +653,8 @@ def _cas_update_document_offline(
     qs = SourceDocument.objects.filter(**lookup, status__in=list(allowed_statuses))
     if allowed_pending_operations is not None:
         qs = qs.filter(pending_operation__in=list(allowed_pending_operations))
+    if allowed_cloud_task_names is not None:
+        qs = qs.filter(cloud_task_name__in=list(allowed_cloud_task_names))
     if task_name := surreal_db.document_task_name.get():
         # Mirror the Surreal leg's task fence: a superseded worker must not write
         # a document now claimed by the replacement task, and a cancelled
@@ -656,6 +674,7 @@ def _cas_update_document_surreal(
     data: DocumentWritePayload,
     allowed_statuses: Sequence[DocumentStatusValue],
     allowed_pending_operations: Sequence[PendingOperationValue] | None = None,
+    allowed_cloud_task_names: Sequence[str] | None = None,
 ) -> DocumentRecord | None:
     """Full-payload CAS: same field handling as ``_update_document_surreal`` but
     the WHERE clause additionally requires status IN allowed_statuses. Worker
@@ -674,11 +693,51 @@ def _cas_update_document_surreal(
     conditions = [_DOC_UUID_CONDITION, "status IN $allowed_statuses"]
     if pending := _surreal_pending_ops_condition(allowed_pending_operations, params):
         conditions.append(pending)
+    if task_names := _surreal_task_names_condition(allowed_cloud_task_names, params):
+        conditions.append(task_names)
     if fence := _surreal_task_fence(params):
         conditions.append(fence)
     sql = f"UPDATE documents SET {', '.join(set_parts)} WHERE {' AND '.join(conditions)} RETURN AFTER;"  # nosec B608 # noqa: S608
     rows = surreal_db.first_result(surreal_db.run(sql, params))
     return cast(DocumentRecord, rows[0]) if rows else None
+
+
+def persist_document_task_identity(doc_uuid: str, task_identity: str) -> bool:
+    """Conditionally stamp a dispatch identity onto the document — the write
+    applies only while the row's identity is blank/legacy-NONE or already the
+    same value. Returns True when the row carries the identity afterwards,
+    False when a different non-empty identity owns it (a concurrent rotation
+    superseded this dispatch, so persisting would clobber the owner and
+    re-open the orphaned-claim window of P2-3).
+
+    Producer-side counterpart of the rotation fence: every dispatch path —
+    rotating or not — is safe by construction because the persist can never
+    rotate an identity backwards.
+    """
+    doc_uuid = str(doc_uuid)
+
+    if is_offline():
+        from django.db.models import Q
+
+        from extractor.models import SourceDocument
+
+        try:
+            lookup = offline_document_lookup_kwargs(doc_uuid)
+        except TypeError, ValueError:
+            return False
+        matched: int = (
+            SourceDocument.objects.filter(**lookup)
+            .filter(Q(cloud_task_name="") | Q(cloud_task_name=task_identity))
+            .update(cloud_task_name=task_identity)
+        )
+        return matched == 1
+
+    from extractor import surreal_db
+
+    params: dict[str, Any] = {"doc_uuid": doc_uuid, "task_identity": task_identity}
+    sql = f"UPDATE documents SET cloud_task_name = $task_identity, updated_at = time::now() WHERE {_DOC_UUID_CONDITION} AND (cloud_task_name IN ['', $task_identity] OR cloud_task_name = NONE) RETURN AFTER;"  # nosec B608 # noqa: S608
+    rows = surreal_db.first_result(surreal_db.run(sql, params))
+    return bool(rows)
 
 
 def update_document_cas(
@@ -687,6 +746,7 @@ def update_document_cas(
     *,
     allowed_statuses: Sequence[DocumentStatusValue],
     allowed_pending_operations: Sequence[PendingOperationValue] | None = None,
+    allowed_cloud_task_names: Sequence[str] | None = None,
 ) -> DocumentRecord | None:
     """Update a document only while its status remains in ``allowed_statuses``.
 
@@ -699,8 +759,12 @@ def update_document_cas(
     doc_uuid = str(doc_uuid)
 
     if is_offline():
-        return _cas_update_document_offline(doc_uuid, data, allowed_statuses, allowed_pending_operations)
-    return _cas_update_document_surreal(doc_uuid, data, allowed_statuses, allowed_pending_operations)
+        return _cas_update_document_offline(
+            doc_uuid, data, allowed_statuses, allowed_pending_operations, allowed_cloud_task_names
+        )
+    return _cas_update_document_surreal(
+        doc_uuid, data, allowed_statuses, allowed_pending_operations, allowed_cloud_task_names
+    )
 
 
 def claim_document_for_processing(doc_uuid: str) -> DocumentRecord | None:

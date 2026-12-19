@@ -388,16 +388,27 @@ def _reap_auto_retry(doc: DocumentRecord, doc_uuid: str, task_name: str, retry_c
     # after the scan clears pending_operation while status stays COMPLETED, so
     # pin the observed marker too or the write would resurrect a finished doc.
     marker_guard: list[PendingOperationValue] = [doc.get(PENDING_OPERATION) or ""]
-    claimed = surreal_db.update_document_lifecycle_if_status(
+    # Atomic identity rotation (P2-3): the minted identity rides the same
+    # mutation as the status flip, closing the window where a superseded
+    # delivery could claim between the two writes and orphan the document with
+    # a live-looking claim. The full-payload CAS is required because the
+    # lifecycle variant whitelists cloud_task_name out of its write set.
+    task_identity = cloud_tasks.mint_document_task_identity()
+    claimed = surreal_db.update_document_cas(
         doc_uuid,
         {
             "status": DocumentStatus.PENDING,
             "retry_count": retry_count + 1,
             "error_message": "",
             CANCEL_REQUESTED: False,
+            CLOUD_TASK_NAME: task_identity,
         },
         allowed_statuses=_reap_allowed_statuses(doc, current_status),
         allowed_pending_operations=marker_guard,
+        # A concurrent producer (user retry, editor save, a second reaper pass
+        # racing this one) rotates the identity first; this write must then
+        # fail rather than double-dispatch the pipeline.
+        allowed_cloud_task_names=[doc.get(CLOUD_TASK_NAME) or ""],
     )
     if claimed is None:
         logger.info(
@@ -407,7 +418,9 @@ def _reap_auto_retry(doc: DocumentRecord, doc_uuid: str, task_name: str, retry_c
         )
         return False
     try:
-        cloud_tasks.enqueue_document_task(task_name, offline_doc=doc, surreal_uuid=doc_uuid)
+        cloud_tasks.enqueue_document_task(
+            task_name, offline_doc=doc, surreal_uuid=doc_uuid, preassigned_task_name=task_identity
+        )
         try:
             broadcast_status_change(str(doc_uuid), DocumentStatus.PENDING, owner_id=doc.get("uploaded_by_id"))
         except Exception as bcast_err:
