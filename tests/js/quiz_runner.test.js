@@ -431,6 +431,45 @@ describe('full exam submit flow', () => {
     vi.unstubAllGlobals();
   });
 
+  it('stall-bounds the submission and releases the retry path on timeout', async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    document.body.innerHTML = `
+      <div id="exam-container" data-submit-url="/submit/" data-rate-url="/rate/"></div>
+      <span id="exam-timer"></span><span id="exam-timer-status"></span>
+      <button id="btn-submit-exam">Submit</button>
+      <span id="exam-submit-status"></span>`;
+    // A connection that never emits bytes: the promise only settles when the
+    // caller's abort signal fires — the exact production stall shape.
+    const stalledFetch = vi.fn().mockImplementation((url, init) => new Promise((resolve, reject) => {
+      init.signal.addEventListener('abort', () => {
+        const err = new Error('The operation was aborted');
+        err.name = 'AbortError';
+        reject(err);
+      });
+    }));
+    vi.stubGlobal('fetch', stalledFetch);
+    const mod = await import('../../static/js/quiz_runner.js');
+    mod.renderSessionQuestions({
+      session_id: 'sess-stall',
+      questions: [{ item_id: 'q1', index: 1, item_format: 'MCQ', stem: 'Q', choices: ['alpha'] }],
+    });
+    document.getElementById('mock-exam-form').dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => expect(stalledFetch).toHaveBeenCalled());
+    const [, init] = stalledFetch.mock.calls[0];
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    // Before the bound: no timeout messaging, submission still in flight.
+    await vi.advanceTimersByTimeAsync(44000);
+    expect(document.getElementById('exam-submit-status').textContent).not.toContain('timed out');
+    // Crossing the bound: abort fires, the timeout copy surfaces, and the
+    // retry path releases (button no longer latched busy).
+    await vi.advanceTimersByTimeAsync(2000);
+    await vi.waitFor(() => expect(document.getElementById('exam-submit-status').textContent).toContain('timed out'));
+    await vi.waitFor(() => expect(document.getElementById('btn-submit-exam').disabled).toBe(false));
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
   it('surfaces server-side grading failures in the submit status', async () => {
     vi.resetModules();
     document.body.innerHTML = `
