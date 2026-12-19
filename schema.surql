@@ -65,6 +65,19 @@ DEFINE FIELD IF NOT EXISTS expires_at        ON documents TYPE option<datetime>;
 DEFINE FIELD IF NOT EXISTS created_at        ON documents TYPE datetime DEFAULT time::now();
 DEFINE FIELD IF NOT EXISTS updated_at        ON documents TYPE datetime DEFAULT time::now();
 
+-- dedupe_key is the engine-computed upload-dedupe identity (P2-6): same-owner
+-- same-bytes concurrent inserts collide exactly once here, closing the
+-- check-then-act race the application-level hash lookup cannot see. The VALUE
+-- expression computes from sibling fields at write time (probe-verified on
+-- v3.3.x): owned rows key on hash+owner so different owners may hold identical
+-- bytes independently, while ownerless (NONE) and empty-owner rows fall back
+-- to the unique doc_uuid and never cross-collide — the degraded actor-less
+-- namespace keeps its no-dedupe semantics. The separator is unit-separator
+-- (\u001f), unreachable in hex sha256 digests or Supabase subjects.
+DEFINE FIELD IF NOT EXISTS dedupe_key        ON documents TYPE string
+  VALUE IF uploaded_by_id != NONE AND uploaded_by_id != "" THEN file_hash + "\u001f" + uploaded_by_id ELSE doc_uuid END;
+DEFINE INDEX IF NOT EXISTS idx_documents_dedupe ON documents FIELDS dedupe_key UNIQUE;
+
 DEFINE INDEX IF NOT EXISTS idx_documents_uuid ON documents FIELDS doc_uuid UNIQUE;
 DEFINE INDEX IF NOT EXISTS idx_documents_hash ON documents FIELDS file_hash;
 DEFINE INDEX IF NOT EXISTS idx_documents_status ON documents FIELDS status;

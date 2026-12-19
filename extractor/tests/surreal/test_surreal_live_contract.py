@@ -1299,18 +1299,24 @@ class SurrealLiveContractTests(SimpleTestCase):
 
     def test_path_keyed_refcounts_group_by_storage_path(self) -> None:
         """Dedup refcounting keys on `file` (the storage path), not file_hash:
-        clones share a path while same-hash uploads at other paths must not
-        pin the blob."""
+        rows sharing a path pin the blob for each other while same-hash rows
+        at other paths must not. The application can no longer create
+        path-sharing rows itself — the P2-6 dedupe index rejects the
+        same-owner same-hash clones that were the only producer — but the
+        refcount invariant remains defensive depth against rows restored or
+        repaired by operator surgery, so this fixture synthesises sharing
+        with distinct hashes. other_tenant is genuinely foreign-owned: the
+        index correctly permits same-hash rows across owners."""
         shared_path = f"uploads/{uuid.uuid4().hex[:8]}/shared.pdf"
         other_path = f"uploads/{uuid.uuid4().hex[:8]}/other.pdf"
         third_path = f"uploads/{uuid.uuid4().hex[:8]}/third.pdf"
         clone_a, clone_b, other_tenant, unrelated = (str(uuid.uuid4()) for _ in range(4))
 
-        for doc_uuid, path, file_hash in (
-            (clone_a, shared_path, "hash-a"),
-            (clone_b, shared_path, "hash-a"),
-            (other_tenant, other_path, "hash-a"),
-            (unrelated, third_path, "hash-b"),
+        for doc_uuid, path, file_hash, owner in (
+            (clone_a, shared_path, "hash-a", self.owner_a),
+            (clone_b, shared_path, "hash-b", self.owner_a),
+            (other_tenant, other_path, "hash-a", self.owner_b),
+            (unrelated, third_path, "hash-c", self.owner_a),
         ):
             sdb.create_document(
                 {
@@ -1319,7 +1325,7 @@ class SurrealLiveContractTests(SimpleTestCase):
                     "file_hash": file_hash,
                     "original_filename": f"{doc_uuid}.pdf",
                     "status": "COMPLETED",
-                    "uploaded_by_id": self.owner_a,
+                    "uploaded_by_id": owner,
                 }
             )
 
@@ -1572,6 +1578,77 @@ class SurrealLiveContractTests(SimpleTestCase):
             self.assertIsNone(sdb.claim_document_for_processing(doc_uuid))
         finally:
             sdb.document_task_name.set("")
+
+    # ── P2-6: upload dedupe index (composite computed key) ──────────────
+
+    @staticmethod
+    def _hash_rows(file_hash: str) -> list:
+        return sdb.first_result(sdb.run("SELECT id FROM documents WHERE file_hash = $h;", {"h": file_hash}))
+
+    def _insert_upload_doc(self, doc_uuid: str, file_hash: str, owner_id: str) -> None:
+        from extractor.document_record import DocumentWritePayload
+
+        payload: DocumentWritePayload = {
+            "doc_uuid": doc_uuid,
+            "file": f"uploads/{doc_uuid}.pdf",
+            "file_hash": file_hash,
+            "original_filename": f"{doc_uuid}.pdf",
+            "status": "PENDING",
+            "uploaded_by_id": owner_id,
+        }
+        sdb.create_document(payload)
+
+    def test_dedupe_index_rejects_second_same_owner_same_hash_insert(self) -> None:
+        """P2-6 engine proof: the composite dedupe key collides exactly when
+        owner and bytes match, and the violation carries the index name the
+        upload view's race-resolution catch path matches on — renaming the
+        index without updating the view must fail this pin."""
+        file_hash = f"hash-{uuid.uuid4().hex[:12]}"
+        self._insert_upload_doc(str(uuid.uuid4()), file_hash, self.owner_a)
+        with self.assertRaises(RuntimeError) as ctx:
+            self._insert_upload_doc(str(uuid.uuid4()), file_hash, self.owner_a)
+        self.assertIn("idx_documents_dedupe", str(ctx.exception))
+
+    def test_dedupe_index_allows_cross_owner_same_hash(self) -> None:
+        """Distinct owners may hold identical bytes independently — the key
+        embeds the owner so cross-tenant inserts must never collide."""
+        file_hash = f"hash-{uuid.uuid4().hex[:12]}"
+        self._insert_upload_doc(str(uuid.uuid4()), file_hash, self.owner_a)
+        self._insert_upload_doc(str(uuid.uuid4()), file_hash, self.owner_b)
+        rows = self._hash_rows(file_hash)
+        self.assertEqual(len(rows), 2)
+
+    def test_dedupe_index_never_collides_ownerless_rows(self) -> None:
+        """Empty-owner rows fall back to the unique doc_uuid key, preserving
+        the actor-less namespace's no-dedupe semantics — two degraded-session
+        users uploading identical bytes must never block each other."""
+        file_hash = f"hash-{uuid.uuid4().hex[:12]}"
+        self._insert_upload_doc(str(uuid.uuid4()), file_hash, "")
+        self._insert_upload_doc(str(uuid.uuid4()), file_hash, "")
+        rows = self._hash_rows(file_hash)
+        self.assertEqual(len(rows), 2)
+
+    def test_concurrent_same_owner_inserts_converge_to_exactly_one_row(self) -> None:
+        """The race closure itself: N concurrent same-owner same-bytes inserts
+        produce exactly one committed row and N-1 violations — no executor
+        interleaving may double-commit the duplicate the pre-check missed."""
+        file_hash = f"hash-{uuid.uuid4().hex[:12]}"
+
+        def insert_one(_: int) -> str:
+            try:
+                self._insert_upload_doc(str(uuid.uuid4()), file_hash, self.owner_a)
+                return "ok"
+            except RuntimeError as exc:
+                if "idx_documents_dedupe" in str(exc):
+                    return "conflict"
+                raise
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            outcomes = list(pool.map(insert_one, range(6)))
+        self.assertEqual(outcomes.count("ok"), 1)
+        self.assertEqual(outcomes.count("conflict"), 5)
+        rows = self._hash_rows(file_hash)
+        self.assertEqual(len(rows), 1)
 
 
 if __name__ == "__main__":

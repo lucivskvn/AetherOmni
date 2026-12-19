@@ -123,6 +123,91 @@ class UploadViewTestCase(TestCase):
         self.assertNotIn(secret_detail, result["error"])
         self.assertIn("could not be processed", result["error"])
 
+    def _race_loss_violation(self) -> RuntimeError:
+        # Exact engine shape probed on v3.3.x; the view catch path keys on the
+        # index name token — renaming the index without the view must fail pins.
+        return RuntimeError(
+            "SurrealDB query failed: Database index `idx_documents_dedupe` already contains "
+            "'race-hash\u001fowner', with record `documents:xyz`"
+        )
+
+    def _race_request(self):
+        request = RequestFactory().post(reverse("upload_document"))
+        request.user = self.user
+        return request
+
+    def test_race_loser_resolves_completed_winner_as_cached(self):
+        """P2-6: a same-bytes upload losing the insert race to a completed
+        winner must resolve to the cached outcome, not a spurious failure."""
+        from extractor.views.view_upload import _create_fresh_uploaded_doc
+
+        SourceDocument.objects.create(
+            original_filename="winner.txt",
+            file_hash="race-hash-completed",
+            title="Winner",
+            status="COMPLETED",
+            uploaded_by=self.user,
+        )
+        uploaded_file = SimpleUploadedFile("loser.txt", b"same bytes")
+        with (
+            patch("extractor.surreal_db.create_document", side_effect=self._race_loss_violation()),
+            patch("django.core.files.storage.default_storage.delete") as mock_delete,
+        ):
+            result = _create_fresh_uploaded_doc(self._race_request(), uploaded_file, "race-hash-completed")
+
+        self.assertEqual(result["status"], "cached")
+        mock_delete.assert_called_once()
+
+    def test_race_loser_resolves_inflight_winner_as_conflict(self):
+        """P2-6: losing the race to a still-processing winner must report the
+        in-flight conflict the pre-check would have produced."""
+        from extractor.views.view_upload import _create_fresh_uploaded_doc
+
+        SourceDocument.objects.create(
+            original_filename="winner.txt",
+            file_hash="race-hash-inflight",
+            title="Winner",
+            status="PENDING",
+            uploaded_by=self.user,
+        )
+        uploaded_file = SimpleUploadedFile("loser.txt", b"same bytes")
+        with (
+            patch("extractor.surreal_db.create_document", side_effect=self._race_loss_violation()),
+            patch("django.core.files.storage.default_storage.delete"),
+        ):
+            result = _create_fresh_uploaded_doc(self._race_request(), uploaded_file, "race-hash-inflight")
+
+        self.assertEqual(result["status"], "error")
+        self.assertIn("already being processed", result["error"])
+
+    def test_race_loser_with_vanished_winner_reports_retryable_conflict(self):
+        """P2-6: if the winner row disappears inside the race window the user
+        must get an honest retryable error — the index no longer blocks."""
+        from extractor.views.view_upload import _create_fresh_uploaded_doc
+
+        uploaded_file = SimpleUploadedFile("loser.txt", b"same bytes")
+        with (
+            patch("extractor.surreal_db.create_document", side_effect=self._race_loss_violation()),
+            patch("django.core.files.storage.default_storage.delete"),
+        ):
+            result = _create_fresh_uploaded_doc(self._race_request(), uploaded_file, "race-hash-vanished")
+
+        self.assertEqual(result["status"], "error")
+        self.assertIn("changed state during upload", result["error"])
+
+    def test_non_dedupe_insert_failure_still_propagates(self):
+        """The race catch must only swallow dedupe-index violations — every
+        other insert failure keeps the original propagate-and-cleanup path."""
+        from extractor.views.view_upload import _create_fresh_uploaded_doc
+
+        uploaded_file = SimpleUploadedFile("loser.txt", b"same bytes")
+        with (
+            patch("extractor.surreal_db.create_document", side_effect=RuntimeError("connection reset")),
+            patch("django.core.files.storage.default_storage.delete"),
+            self.assertRaises(RuntimeError),
+        ):
+            _create_fresh_uploaded_doc(self._race_request(), uploaded_file, "race-hash-other")
+
     @patch("extractor.views.view_upload.calculate_file_sha256")
     @patch("extractor.tasks.cloud_tasks.enqueue")
     def test_upload_view_post_success(self, mock_enqueue, mock_sha256):
