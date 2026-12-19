@@ -267,12 +267,18 @@ class CleanupExpiredDocumentsTestCase(TestCase):
             mock_run.return_value = [{"anchor_id": "a1", "quote": "q1"}]
             count = tasks_maintenance.backfill_pending_anchor_embeddings()
 
-        scan_sql = mock_run.call_args_list[0].args[0]
+        # The legacy-adoption write runs first: pre-marker-era rows (field
+        # absent, i.e. NONE — schemafull defaults never retro-materialize)
+        # are invisible to `embedding_pending = true` without it.
+        adopt_sql = mock_run.call_args_list[0].args[0]
+        self.assertIn("embedding_pending = NONE", adopt_sql)
+        self.assertIn("embedding = NONE", adopt_sql)
+        scan_sql = mock_run.call_args_list[1].args[0]
         self.assertIn("embedding_pending = true", scan_sql)
         self.assertIn("status = 'active'", scan_sql)
         self.assertEqual(count, 1)
         # The update CASes on the pending marker so a concurrent re-ingest is never overwritten.
-        update_sql = mock_run.call_args_list[1].args[0]
+        update_sql = mock_run.call_args_list[2].args[0]
         self.assertIn("embedding_pending = true", update_sql)
 
     @override_settings(SURREALDB_OFFLINE=False)
