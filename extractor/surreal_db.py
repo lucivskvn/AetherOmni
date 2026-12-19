@@ -599,6 +599,22 @@ def permanent_owner_mismatch(message: str) -> Iterator[None]:
         raise
 
 
+def is_transient_write_conflict(exc: Exception) -> bool:
+    """True for SurrealDB retryable snapshot/write-conflict error shapes.
+
+    The engine emits two distinct vocabularies for the same transient class:
+    statement-time invalidation surfaces as "query was not executed due to a
+    failed transaction", while the commit-time write-write conflict surfaces
+    as "Transaction conflict: Write conflict, retry the transaction" — the
+    latter carries no "failed transaction" substring, so a matcher keyed on
+    the first shape alone never retries commit-time conflicts and silently
+    defeats every conflict-driven design built on this helper (audit6 T-1).
+    Both shapes are the engine's explicit retryability signal.
+    """
+    msg = str(exc).lower()
+    return "failed transaction" in msg or "write conflict" in msg
+
+
 def execute_write_transaction(sql: str, params: dict[str, Any], attempts: int = 5) -> list[dict[str, Any]]:
     """Run an idempotent write transaction, retrying snapshot commit conflicts."""
     for attempt in range(attempts):
@@ -607,7 +623,7 @@ def execute_write_transaction(sql: str, params: dict[str, Any], attempts: int = 
             check_surreal_error(res)
             return res
         except RuntimeError as exc:
-            conflict = "failed transaction" in str(exc).lower()
+            conflict = is_transient_write_conflict(exc)
             if not conflict or attempt == attempts - 1:
                 raise
             # Full jitter decorrelates contending writers: fixed exponential

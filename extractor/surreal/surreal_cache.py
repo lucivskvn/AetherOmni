@@ -169,7 +169,7 @@ def purge_expired_table(table: str, *, reap_null_expires_at: bool = False) -> in
         try:
             surreal_db.check_surreal_error(res)
         except RuntimeError as exc:
-            if "failed transaction" in str(exc) and _attempt == 0:
+            if surreal_db.is_transient_write_conflict(exc) and _attempt == 0:
                 continue
             raise
         found = _find_purge_count(res)

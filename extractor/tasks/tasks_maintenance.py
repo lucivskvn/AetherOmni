@@ -653,12 +653,10 @@ def backfill_pending_anchor_embeddings(_payload: TaskPayload | None = None) -> i
             # deterministic (created_at ASC), so skipping without clearing
             # would reselect the same dead rows every pass and starve every
             # valid anchor behind them. Retryable failures keep their marker.
-            surreal_db.check_surreal_error(
-                surreal_db.run(
-                    "UPDATE anchor SET embedding_pending = false"
-                    " WHERE anchor_id = $anchor_id AND embedding_pending = true AND quote = $selected_quote;",
-                    {"anchor_id": anchor_id, "selected_quote": str(row.get("quote") or "")},
-                )
+            surreal_db.execute_write_transaction(
+                "UPDATE anchor SET embedding_pending = false"
+                " WHERE anchor_id = $anchor_id AND embedding_pending = true AND quote = $selected_quote;",
+                {"anchor_id": anchor_id, "selected_quote": str(row.get("quote") or "")},
             )
             continue
         try:
@@ -672,12 +670,10 @@ def backfill_pending_anchor_embeddings(_payload: TaskPayload | None = None) -> i
         # CAS on the pending marker: a concurrent re-ingest that already wrote
         # an embedding must not be overwritten, and a cleared marker means the
         # row was resolved elsewhere.
-        surreal_db.check_surreal_error(
-            surreal_db.run(
-                "UPDATE anchor SET embedding = $emb, embedding_pending = false"
-                " WHERE anchor_id = $anchor_id AND embedding_pending = true AND embedding = NONE;",
-                {"emb": emb, "anchor_id": anchor_id},
-            )
+        surreal_db.execute_write_transaction(
+            "UPDATE anchor SET embedding = $emb, embedding_pending = false"
+            " WHERE anchor_id = $anchor_id AND embedding_pending = true AND embedding = NONE;",
+            {"emb": emb, "anchor_id": anchor_id},
         )
         embedded += 1
     if embedded:
