@@ -1062,6 +1062,83 @@ class SurrealLiveContractTests(SimpleTestCase):
         self.assertIsNotNone(rows[0].get("embedding"))
         self.assertGreaterEqual(count, 1)
 
+    def test_chunk_embed_backfill_live_repairs_sentinel_and_fences_cas(self) -> None:
+        """P2-5 live pin: a NULL-sentinel chunk on a quiescent document is
+        re-embedded in place with the current model stamp; the embedding=NONE
+        compare-and-swap must no-op on the second pass so a concurrent
+        recreation can never be overwritten by stale sweep output."""
+        from unittest.mock import patch as _patch
+
+        from extractor.tasks import tasks_maintenance
+
+        doc_uuid = str(uuid.uuid4())
+        self._insert(
+            "documents",
+            {
+                "doc_uuid": doc_uuid,
+                "uploaded_by_id": self.owner_a,
+                "file": f"uploads/{doc_uuid}.pdf",
+                "original_filename": "sweep.pdf",
+                "file_hash": uuid.uuid4().hex,
+                "status": "COMPLETED",
+                "pending_operation": "",
+            },
+        )
+        sdb.run(
+            "CREATE chunks SET doc_uuid = $d, chunk_index = 0, content = 'sentinel content',"
+            " token_count = 3, embedding = NONE, embedding_model = '';",
+            {"d": doc_uuid},
+        )
+        sdb.run(
+            "CREATE chunks SET doc_uuid = $d, chunk_index = 1, content = '',"
+            " token_count = 0, embedding = NONE, embedding_model = '';",
+            {"d": doc_uuid},
+        )
+
+        with (
+            _patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[0.1] * 768),
+            _patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
+        ):
+            count = tasks_maintenance.backfill_null_chunk_embeddings()
+
+        self.assertEqual(count, 1)
+        rows = sdb.first_result(
+            sdb.run(
+                "SELECT chunk_index, embedding, embedding_model FROM chunks WHERE doc_uuid = $d ORDER BY chunk_index ASC;",
+                {"d": doc_uuid},
+            )
+        )
+        self.assertIsNotNone(rows[0].get("embedding"))
+        self.assertNotEqual(rows[0].get("embedding_model"), "")
+        # Empty-content rows are never selected — no starvation, no wasted spend.
+        self.assertIsNone(rows[1].get("embedding"))
+
+        # Second pass: nothing left to repair — the CAS leaves no retry churn.
+        with (
+            _patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[0.1] * 768),
+            _patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
+        ):
+            count2 = tasks_maintenance.backfill_null_chunk_embeddings()
+        self.assertEqual(count2, 0)
+
+        # Active-pipeline fence: a re-embed marker must skip the document.
+        sdb.run(
+            "UPDATE documents SET pending_operation = 'reembed' WHERE doc_uuid = $d;",
+            {"d": doc_uuid},
+        )
+        sdb.run(
+            "CREATE chunks SET doc_uuid = $d, chunk_index = 2, content = 'racy content',"
+            " token_count = 2, embedding = NONE, embedding_model = '';",
+            {"d": doc_uuid},
+        )
+        with (
+            _patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[0.2] * 768) as embed_mock,
+            _patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
+        ):
+            count3 = tasks_maintenance.backfill_null_chunk_embeddings()
+        self.assertEqual(count3, 0)
+        embed_mock.assert_not_called()
+
     def test_attempt_create_increments_fsrs_reps_once_and_rating_update_does_not(self) -> None:
         item_id = f"item-{uuid.uuid4().hex[:8]}"
         session_id = f"sess-{uuid.uuid4().hex[:8]}"

@@ -179,3 +179,17 @@ class ExtractorConfig(AppConfig):
             error_label="backfill_pending_anchor_embeddings",
             started_message="Anchor embedding backfill thread started (interval: 60 min).",
         )
+
+        def _chunk_embed_backfill() -> None:
+            from extractor.tasks.tasks_maintenance import backfill_null_chunk_embeddings
+
+            backfill_null_chunk_embeddings()
+
+        self._start_periodic_thread(
+            name="chunk-embed-backfill",
+            initial_delay=240,
+            interval=3600,
+            run_once=_chunk_embed_backfill,
+            error_label="backfill_null_chunk_embeddings",
+            started_message="Chunk embedding backfill thread started (interval: 60 min).",
+        )

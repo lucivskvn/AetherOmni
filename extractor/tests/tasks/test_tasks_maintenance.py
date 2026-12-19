@@ -488,6 +488,134 @@ class CleanupExpiredDocumentsTestCase(TestCase):
             self.assertEqual(mock_first_res.call_count, 2)
 
 
+class ChunkEmbedBackfillTestCase(TestCase):
+    """P2-5: sentinel NULL-embedding chunks must be repaired by the sweep."""
+
+    def setUp(self):
+        from extractor.surreal import surreal_offline_store
+
+        surreal_offline_store.offline_chunks.clear()
+
+    def tearDown(self):
+        from extractor.surreal import surreal_offline_store
+
+        surreal_offline_store.offline_chunks.clear()
+
+    def _make_doc(self, status="COMPLETED", pending_operation=""):
+        return SourceDocument.objects.create(
+            original_filename="chunk-doc.pdf",
+            file_hash="chunkhash",
+            status=status,
+            pending_operation=pending_operation,
+        )
+
+    def _seed_chunks(self, doc_uuid, rows):
+        from extractor.surreal import surreal_offline_store
+
+        surreal_offline_store.offline_chunks[doc_uuid] = rows
+
+    def test_sentinel_chunks_embed_on_quiescent_document(self):
+        from extractor.surreal import surreal_offline_store
+        from extractor.tasks.tasks_maintenance import backfill_null_chunk_embeddings
+
+        doc = self._make_doc()
+        rows = [
+            {"content": "alpha content", "embedding": None},
+            {"content": "beta content", "embedding": [0.9] * 768},
+        ]
+        self._seed_chunks(str(doc.uuid), rows)
+
+        with patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[0.1] * 768):
+            count = backfill_null_chunk_embeddings()
+
+        self.assertEqual(count, 1)
+        mutated = surreal_offline_store.offline_chunks[str(doc.uuid)]
+        self.assertEqual(mutated[0]["embedding"], [0.1] * 768)
+        # Already-embedded rows untouched.
+        self.assertEqual(mutated[1]["embedding"], [0.9] * 768)
+
+    def test_active_pipeline_document_is_skipped(self):
+        """A re-embed recreates chunks wholesale — embedding rows that are
+        about to be deleted burns paid calls for discarded output."""
+        from extractor.surreal import surreal_offline_store
+        from extractor.tasks.tasks_maintenance import backfill_null_chunk_embeddings
+
+        doc = self._make_doc(status="COMPLETED", pending_operation="reembed")
+        self._seed_chunks(str(doc.uuid), [{"content": "alpha", "embedding": None}])
+
+        with patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[0.1] * 768) as embed_mock:
+            count = backfill_null_chunk_embeddings()
+
+        self.assertEqual(count, 0)
+        embed_mock.assert_not_called()
+        self.assertIsNone(surreal_offline_store.offline_chunks[str(doc.uuid)][0]["embedding"])
+
+    def test_processing_document_is_skipped(self):
+        from extractor.tasks.tasks_maintenance import backfill_null_chunk_embeddings
+
+        doc = self._make_doc(status="EXTRACTING")
+        self._seed_chunks(str(doc.uuid), [{"content": "alpha", "embedding": None}])
+
+        with patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[0.1] * 768) as embed_mock:
+            count = backfill_null_chunk_embeddings()
+
+        self.assertEqual(count, 0)
+        embed_mock.assert_not_called()
+
+    def test_deleted_document_chunks_are_skipped(self):
+        from extractor.tasks.tasks_maintenance import backfill_null_chunk_embeddings
+
+        # No SourceDocument row at all — orphaned chunks are never embedded.
+        self._seed_chunks("ghost-doc-uuid", [{"content": "alpha", "embedding": None}])
+
+        with patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[0.1] * 768) as embed_mock:
+            count = backfill_null_chunk_embeddings()
+
+        self.assertEqual(count, 0)
+        embed_mock.assert_not_called()
+
+    def test_failed_document_is_quiescent_and_embeds(self):
+        """FAILED is terminal: no pipeline will recreate the chunks, so the
+        repair is safe and the vector becomes retrievable."""
+        from extractor.surreal import surreal_offline_store
+        from extractor.tasks.tasks_maintenance import backfill_null_chunk_embeddings
+
+        doc = self._make_doc(status="FAILED")
+        self._seed_chunks(str(doc.uuid), [{"content": "alpha", "embedding": None}])
+
+        with patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[0.1] * 768):
+            count = backfill_null_chunk_embeddings()
+
+        self.assertEqual(count, 1)
+        self.assertEqual(surreal_offline_store.offline_chunks[str(doc.uuid)][0]["embedding"], [0.1] * 768)
+
+    def test_embedding_failure_leaves_sentinel_for_next_pass(self):
+        from extractor.surreal import surreal_offline_store
+        from extractor.tasks.tasks_maintenance import backfill_null_chunk_embeddings
+
+        doc = self._make_doc()
+        self._seed_chunks(str(doc.uuid), [{"content": "alpha", "embedding": None}])
+
+        # Transport failure — the helper returns empty by contract.
+        with patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[]):
+            count = backfill_null_chunk_embeddings()
+
+        self.assertEqual(count, 0)
+        self.assertIsNone(surreal_offline_store.offline_chunks[str(doc.uuid)][0]["embedding"])
+
+    def test_batch_limit_bounds_pass_work(self):
+        from extractor.tasks.tasks_maintenance import _CHUNK_EMBED_BACKFILL_BATCH, backfill_null_chunk_embeddings
+
+        doc = self._make_doc()
+        rows = [{"content": f"chunk {i}", "embedding": None} for i in range(_CHUNK_EMBED_BACKFILL_BATCH + 5)]
+        self._seed_chunks(str(doc.uuid), rows)
+
+        with patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[0.1] * 768):
+            count = backfill_null_chunk_embeddings()
+
+        self.assertEqual(count, _CHUNK_EMBED_BACKFILL_BATCH)
+
+
 class BackfillChainingTestCase(TestCase):
     """The scheduler-triggered cleanup is the backfill sweep's only production
     activation path — in-process periodic threads are disabled in deployment."""
@@ -505,11 +633,19 @@ class BackfillChainingTestCase(TestCase):
         and the cleanup request answers to Cloud Scheduler's 3-minute default
         deadline — an inline sweep can push the response past it and cause
         retries of the already-durable cleanup."""
-        from extractor.task_state import BACKFILL_ANCHOR_EMBEDDINGS_TASK
+        from extractor.task_state import BACKFILL_ANCHOR_EMBEDDINGS_TASK, BACKFILL_CHUNK_EMBEDDINGS_TASK
         from extractor.tasks.tasks_maintenance import cleanup_expired_documents_task
 
         cleanup_expired_documents_task()
-        mock_enqueue.assert_called_once_with(BACKFILL_ANCHOR_EMBEDDINGS_TASK, {})
+        # Both sweeps dispatch as their own tasks: the anchor lane (pre-existing)
+        # and the chunk sentinel repair lane (P2-5). Neither may run inline —
+        # provider backoff would push the cleanup past the Scheduler deadline.
+        from unittest.mock import call
+
+        self.assertEqual(
+            mock_enqueue.call_args_list,
+            [call(BACKFILL_ANCHOR_EMBEDDINGS_TASK, {}), call(BACKFILL_CHUNK_EMBEDDINGS_TASK, {})],
+        )
 
     @patch("extractor.tasks.tasks_maintenance._reconcile_source_assets")
     @patch(
@@ -528,11 +664,14 @@ class BackfillChainingTestCase(TestCase):
         cleanup_expired_documents_task()
 
     def test_registry_exposes_backfill_task(self):
-        from extractor.task_state import BACKFILL_ANCHOR_EMBEDDINGS_TASK
+        from extractor.task_state import BACKFILL_ANCHOR_EMBEDDINGS_TASK, BACKFILL_CHUNK_EMBEDDINGS_TASK
         from extractor.tasks.task_handlers import ensure_task_registry
 
         registry = ensure_task_registry()
         self.assertIn(BACKFILL_ANCHOR_EMBEDDINGS_TASK, registry)
+        # The chunk sentinel sweep must be dispatch-addressable or it is dead
+        # code in production — in-process threads are disabled in deployment.
+        self.assertIn(BACKFILL_CHUNK_EMBEDDINGS_TASK, registry)
 
 
 class AssertRlsPostureTestCase(TestCase):
