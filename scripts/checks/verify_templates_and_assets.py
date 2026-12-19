@@ -37,6 +37,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 TEMPLATES_DIR = ROOT / "extractor" / "templates"
+# CSP inventory scans cover every template tree the deployment renders —
+# including the root overrides tree (templates/admin/login.html customizes
+# the stock admin login). Asset/SRI reference checks stay scoped to
+# TEMPLATES_DIR because admin templates reference Django's own package
+# statics, which this repo neither owns nor ships.
+TEMPLATE_INVENTORY_DIRS = (TEMPLATES_DIR, ROOT / "templates")
 STATIC_DIR = ROOT / "static"
 HTML_SUFFIX = ".html"
 
@@ -349,26 +355,58 @@ def iter_inline_script_blocks(content: str):
             yield body
 
 
+_ASCII_LETTERS = frozenset("abcdefghijklmnopqrstuvwxyz")
+
+
+def _advance_past_markup_unit(content: str, lowered: str, lt: int) -> int:
+    """Classify the ``<`` at ``lt`` and return the resume offset past it.
+
+    Open and end tags are consumed quote-aware: attribute values are data, so
+    a ``<style`` or ``<!--`` sequence inside them is never markup — the naive
+    substring walk both missed real elements hidden behind quoted decoys and
+    reported phantoms inside attribute text. An unterminated tag consumes the
+    remainder, because the HTML tokenizer drops it as a parse error and no
+    later byte becomes element markup either. A ``<`` not followed by a tag
+    letter (or ``/``+letter) is literal text per the tokenizer; the walk
+    resumes one byte later. RCDATA elements (title/textarea) are not special-
+    cased: templates do not carry markup-looking text inside them in practice,
+    and the over-detection direction fails safe.
+    """
+    nxt = lt + 1
+    if nxt >= len(content):
+        return nxt
+    is_open = lowered[nxt] in _ASCII_LETTERS
+    is_end = lowered[nxt] == "/" and nxt + 1 < len(content) and lowered[nxt + 1] in _ASCII_LETTERS
+    if not (is_open or is_end):
+        return nxt
+    # Scanning from inside the tag name is equivalent to scanning past it:
+    # names contain neither quotes nor '>', so quote/tag-end states coincide.
+    tag_end, _blanked = _scan_open_tag(content, nxt)
+    return len(content) if tag_end is None else tag_end + 1
+
+
 def _locate_tag_open(content: str, lowered: str, pos: int, prefix: str) -> tuple[int | None, int]:
-    """Advance to the next valid tag open for ``prefix``, skipping comment regions.
+    """Advance to the next valid tag open for ``prefix``, tokenizer-aligned.
 
     Returns (after_name_offset, resume_pos) or (None, pos) when no further
-    opens exist. Opens inside HTML comments are invisible because the
-    comment is consumed first; opens whose tag name continues (``<scriptx``)
-    are skipped one byte-class at a time.
+    opens exist. The walk classifies every ``<`` rather than substring-searching
+    the prefix: comment regions are consumed wholesale, foreign tags are
+    consumed quote-aware so their attribute text can neither hide real opens
+    behind comment decoys nor counterfeit phantom opens, and non-tag ``<``
+    bytes are literal text. Opens whose tag name continues (``<scriptx``)
+    fall through to foreign-tag consumption, which is what they are.
     """
     while True:
-        open_idx = lowered.find(prefix, pos)
-        comment_idx = lowered.find(_COMMENT_OPEN, pos)
-        if comment_idx != -1 and (open_idx == -1 or comment_idx < open_idx):
-            pos = _skip_html_comment(content, lowered, comment_idx)
-            continue
-        if open_idx == -1:
+        lt = lowered.find("<", pos)
+        if lt == -1:
             return None, pos
-        after_name = open_idx + len(prefix)
-        if _tag_name_boundary(content, after_name):
+        if lowered.startswith(_COMMENT_OPEN, lt):
+            pos = _skip_html_comment(content, lowered, lt)
+            continue
+        after_name = lt + len(prefix)
+        if lowered.startswith(prefix, lt) and _tag_name_boundary(content, after_name):
             return after_name, after_name
-        pos = after_name
+        pos = _advance_past_markup_unit(content, lowered, lt)
 
 
 def _locate_script_open(content: str, lowered: str, pos: int) -> tuple[int | None, int]:
@@ -401,15 +439,16 @@ def _scan_script_body(content: str, lowered: str, start: int) -> tuple[str, int]
 def _collect_inline_script_blocks() -> list[tuple[Path, str]]:
     """Scan every template for non-empty inline script blocks."""
     inline_blocks: list[tuple[Path, str]] = []
-    for root, _dirs, files in os.walk(TEMPLATES_DIR):
-        for file in files:
-            if not file.endswith(HTML_SUFFIX):
-                continue
-            path = Path(root) / file
-            content = path.read_text(encoding="utf-8")
-            for body in iter_inline_script_blocks(content):
-                if body.strip():
-                    inline_blocks.append((path, body))
+    for inventory_dir in TEMPLATE_INVENTORY_DIRS:
+        for root, _dirs, files in os.walk(inventory_dir):
+            for file in files:
+                if not file.endswith(HTML_SUFFIX):
+                    continue
+                path = Path(root) / file
+                content = path.read_text(encoding="utf-8")
+                for body in iter_inline_script_blocks(content):
+                    if body.strip():
+                        inline_blocks.append((path, body))
     return inline_blocks
 
 
@@ -447,18 +486,19 @@ def verify_no_style_elements() -> list[str]:
     serve one request later.
     """
     errors: list[str] = []
-    for root, _dirs, files in os.walk(TEMPLATES_DIR):
-        for file in files:
-            if not file.endswith(HTML_SUFFIX):
-                continue
-            path = Path(root) / file
-            content = path.read_text(encoding="utf-8")
-            for offset in iter_style_element_opens(content):
-                line = content.count("\n", 0, offset) + 1
-                errors.append(
-                    f"{path.relative_to(ROOT)}:{line}: inline <style> element forbidden — "
-                    "extract the rules into static/css so style-src-elem stays strict"
-                )
+    for inventory_dir in TEMPLATE_INVENTORY_DIRS:
+        for root, _dirs, files in os.walk(inventory_dir):
+            for file in files:
+                if not file.endswith(HTML_SUFFIX):
+                    continue
+                path = Path(root) / file
+                content = path.read_text(encoding="utf-8")
+                for offset in iter_style_element_opens(content):
+                    line = content.count("\n", 0, offset) + 1
+                    errors.append(
+                        f"{path.relative_to(ROOT)}:{line}: inline <style> element forbidden — "
+                        "extract the rules into static/css so style-src-elem stays strict"
+                    )
     return errors
 
 

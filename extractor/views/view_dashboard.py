@@ -293,7 +293,9 @@ class DocumentStatusAPIView(LoginRequiredMixin, View):
             stats = _get_dashboard_stats(request)
         except RuntimeError:
             logger.warning("[StatusAPI] Knowledge store unreachable; returning 503.")
-            return JsonResponse({"error": "knowledge_base_unavailable"}, status=503)
+            return JsonResponse(
+                {"error": "The knowledge base is temporarily unavailable. Please try again shortly."}, status=503
+            )
         docs = stats["docs"]
 
         # This is a complete, user-scoped snapshot. Clients use absence as deletion.
