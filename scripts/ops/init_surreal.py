@@ -316,17 +316,10 @@ def init_django_admin() -> None:
         logger.exception("Failed to initialize Django superuser")
 
 
-def main() -> None:
-    # Covers only the pre-django.setup() window: once settings import applies
-    # LOGGING, the dedicated init_console handler owns this script's output
-    # (OPS-1 — a root-only basicConfig is reassigned mid-script otherwise).
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
-    init_django_admin()
-    # If SURREALDB_OFFLINE is set, skip initialization
-    if os.getenv("SURREALDB_OFFLINE", "False").lower() in ("true", "1", "yes"):
-        logger.info("SURREALDB_OFFLINE is True. Skipping initialization.")
-        return
-
+def _run_schema_bootstrap() -> None:
+    """Apply the schema with bounded retries. Django-independent by design:
+    this phase is deployment-critical while admin provisioning is not, so it
+    must neither depend on nor be gated by the Django ORM path."""
     config = _load_config()
     try:
         http_url = _rest_endpoint(config.url, debug=config.debug)
@@ -367,6 +360,26 @@ def main() -> None:
                 else:
                     logger.exception("SurrealDB initialization round %d/%d failed", round_num, max_rounds)
         logger.error("Failed to connect to SurrealDB. Initialization aborted.")
+
+
+def main() -> None:
+    # Covers only the pre-django.setup() window: once settings import applies
+    # LOGGING, the dedicated init_console handler owns this script's output
+    # (OPS-1 — a root-only basicConfig is reassigned mid-script otherwise).
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+    # Schema bootstrap runs BEFORE admin provisioning: it is the
+    # deployment-critical phase and needs no Django ORM, while provisioning is
+    # best-effort. The prior ordering let any provisioning hang or failure
+    # silently gate schema adoption (OPS-2); the phases are now independent
+    # and a schema failure can never block provisioning either.
+    if os.getenv("SURREALDB_OFFLINE", "False").lower() in ("true", "1", "yes"):
+        logger.info("SURREALDB_OFFLINE is True. Skipping initialization.")
+    else:
+        try:
+            _run_schema_bootstrap()
+        except Exception:
+            logger.exception("SurrealDB schema bootstrap failed; continuing with admin provisioning.")
+    init_django_admin()
 
 
 if __name__ == "__main__":
