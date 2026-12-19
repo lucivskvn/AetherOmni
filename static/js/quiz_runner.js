@@ -529,10 +529,21 @@
 
             const sessionId = examForm.dataset.sessionId || '';
             const rateUrl = examContainer?.dataset?.rateUrl || '';
+            // Stall-bound the submission: a connection that stops emitting bytes
+            // without closing would otherwise latch isSubmitting until the
+            // browser-level timeout (minutes), with the user staring at a
+            // spinner and no retry path. 45s is generous for server-side answer
+            // matching; the retry is safe even when the server did finish
+            // grading because attempt persistence dedups on
+            // (session_id, item_id, owner) — a re-submit converges rather than
+            // double-counting.
+            const submitAbort = new AbortController();
+            const submitTimeout = setTimeout(() => submitAbort.abort(), 45000);
             try {
                 const resp = await fetch(examForm.dataset.submitUrl, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrfToken(examForm) },
+                    signal: submitAbort.signal,
                     body: JSON.stringify({
                         session_id: sessionId,
                         item_ids: itemIds,
@@ -556,8 +567,13 @@
                 renderExamResults(data, sessionId, rateUrl);
             } catch (err) {
                 console.error('Failed to submit exam:', err);
-                if (submitStatus) submitStatus.textContent = 'Network error while submitting exam. Your answers are preserved; please retry.';
+                if (submitStatus) {
+                    submitStatus.textContent = err.name === 'AbortError'
+                        ? 'Exam submission timed out. Your answers are preserved; please retry.'
+                        : 'Network error while submitting exam. Your answers are preserved; please retry.';
+                }
             } finally {
+                clearTimeout(submitTimeout);
                 isSubmitting = false;
                 restoreSubmitButton(submitBtn, isCompleted);
             }
