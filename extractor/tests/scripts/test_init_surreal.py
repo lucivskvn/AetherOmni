@@ -190,3 +190,21 @@ class InitSurrealTestCase(TestCase):
     def test_django_project_root_repo_layout(self):
         with patch.object(init_surreal, "__file__", "/home/dev/repo/scripts/ops/init_surreal.py"):
             self.assertEqual(init_surreal._django_project_root(), "/home/dev/repo")
+
+    def test_init_logging_config_keeps_bootstrap_evidence_visible(self):
+        """OPS-1: the init_surreal logger must route through a dedicated handler
+        whose level admits INFO outside testing — root/console sit at WARNING in
+        production, and sharing them re-silences schema-bootstrap evidence."""
+        from django.conf import settings
+
+        loggers = settings.LOGGING["loggers"]
+        handlers = settings.LOGGING["handlers"]
+        entry = loggers.get("init_surreal")
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry["handlers"], ["init_console"])
+        self.assertFalse(entry["propagate"])
+        self.assertIn("init_console", handlers)
+        # The pinned levels must admit INFO whenever tests are not running;
+        # TESTING-only elevation to ERROR matches the suite noise discipline.
+        self.assertNotEqual(entry["level"], "WARNING")
+        self.assertNotEqual(handlers["init_console"]["level"], "WARNING")
