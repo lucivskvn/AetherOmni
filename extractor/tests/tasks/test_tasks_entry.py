@@ -50,6 +50,38 @@ class ReembeddingTestCase(TestCase):
         event = mock_log_audit.call_args[0][0]
         self.assertEqual(event.action, "DOCUMENT_EDITED")
 
+    @patch("extractor.tasks.tasks_entry.log_audit_event")
+    @patch("extractor.tasks.tasks_entry.generate_surreal_embeddings")
+    @patch("extractor.surreal_db.recreate_chunks")
+    @patch("extractor.surreal_db.invalidate_document_rag_caches")
+    def test_reembed_completion_reinvalidates_rag_caches(
+        self, mock_invalidate, mock_recreate, mock_embeddings, mock_log_audit
+    ):
+        """Regression pin: the completion write must purge window-straddler cache entries.
+
+        Answers generated between the save-time purge and the re-embed completion
+        were grounded in pre-edit chunks yet cite the document — without a second
+        invalidation once fresh chunks are authoritative they serve stale content
+        for the 7-day semantic TTL.
+        """
+        doc = SourceDocument.objects.create(
+            original_filename="sample.txt",
+            file_hash="sample-hash-2",
+            title="Title",
+            status="COMPLETED",
+            refined_markdown="Edited paragraph one.\n\nEdited paragraph two.",
+            pending_operation="reembed",
+        )
+        mock_embeddings.return_value = [[0.1] * 768]
+
+        from extractor.tasks import reembed_edited_document_task
+
+        reembed_edited_document_task({"document_id": doc.id})
+
+        doc.refresh_from_db()
+        self.assertEqual(doc.status, "COMPLETED")
+        mock_invalidate.assert_called_once_with(str(doc.id))
+
     @patch("extractor.tasks.tasks_entry.enforce_monthly_budget")
     @patch("extractor.surreal_db.recreate_chunks")
     def test_reembed_edited_document_budget_exceeded(self, mock_recreate, mock_budget):

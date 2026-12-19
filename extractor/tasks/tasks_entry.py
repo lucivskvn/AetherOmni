@@ -792,6 +792,14 @@ def _record_reembed_completion(doc_uuid: str, doc: DocumentRecord, final_page_co
         )
     )
     broadcast_status_change(doc_uuid, DocumentStatus.COMPLETED, owner_id=doc.get("uploaded_by_id"))
+    # Answers generated during the re-embed window were grounded in pre-edit
+    # chunks (or in the purge/rebuild gap, no chunks at all), yet their cache
+    # entries cite this document and would otherwise serve for the 7-day TTL —
+    # the save-time purge cannot reach entries written after it. Purging again
+    # now that fresh chunks are authoritative closes the staleness window; the
+    # residual straddle is bounded by one generation latency rather than the
+    # full queue-plus-task duration. Failure-isolated inside the helper.
+    surreal_db.invalidate_document_rag_caches(doc_uuid)
     return True
 
 
