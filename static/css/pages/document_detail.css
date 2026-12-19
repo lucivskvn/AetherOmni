@@ -3,8 +3,8 @@
 #doc-title-input { font-family: var(--font-display); font-size: 20px; font-weight: 700; background: var(--surface-subtle); border: 1px solid var(--border-glass); border-radius: 8px; padding: 6px 12px; color: var(--text-main); max-width: 600px; outline: none; transition: border-color 0.2s; margin-bottom: 4px; }
 #doc-language-input { background: var(--surface-subtle); border: 1px solid var(--border-glass); border-radius: 6px; padding: 4px 8px; color: var(--text-main); width: 100%; max-width: 180px; font-size: 13px; font-family: inherit; font-weight: 500; outline: none; margin-top: 2px; }
 #doc-author-input { background: var(--surface-subtle); border: 1px solid var(--border-glass); border-radius: 6px; padding: 4px 8px; color: var(--text-main); width: 100%; max-width: 280px; font-size: 13px; font-family: inherit; font-weight: 500; outline: none; margin-top: 2px; }
-#btn-preview-sft { display: inline-flex; align-items: center; gap: 6px; padding: 0.5rem 1rem; border-radius: 8px; font-size: 0.8rem; font-weight: 600; cursor: pointer; border: 1px solid var(--border-glass); background: rgba(99, 102, 241, 0.1); color: var(--accent); transition: all 0.2s; }
-#btn-copy-sft { display: inline-flex; align-items: center; gap: 6px; padding: 0.5rem 1rem; border-radius: 8px; font-size: 0.8rem; font-weight: 600; cursor: pointer; border: 1px solid var(--border-glass); background: rgba(255,255,255,0.05); color: var(--text-main); transition: all 0.2s; }
+#btn-preview-sft { display: inline-flex; align-items: center; gap: 6px; padding: 0.5rem 1rem; border-radius: 8px; font-size: 0.8rem; font-weight: 600; cursor: pointer; border: 1px solid var(--border-glass); background: rgba(99, 102, 241, 0.1); color: var(--accent); transition: background-color 0.2s, color 0.2s, border-color 0.2s; }
+#btn-copy-sft { display: inline-flex; align-items: center; gap: 6px; padding: 0.5rem 1rem; border-radius: 8px; font-size: 0.8rem; font-weight: 600; cursor: pointer; border: 1px solid var(--border-glass); background: rgba(255,255,255,0.05); color: var(--text-main); transition: background-color 0.2s, color 0.2s, border-color 0.2s; }
 #saved-badge { font-size: 11px; color: #10b981; font-weight: 600; display: inline-flex; align-items: center; gap: 4px; margin-right: 8px; }
 #unsaved-badge { display: none; font-size: 11px; color: #f43f5e; font-weight: 700; align-items: center; gap: 4px; margin-right: 8px; }
 #sync-scroll-toggle { cursor: pointer; width: 14px; height: 14px; margin: 0; }
@@ -24,7 +24,7 @@
 .dd-qa-title { margin: 0; display: flex; align-items: center; gap: 8px; }
 .dd-qa-controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .dd-inline-form { display: inline; }
-.dd-jsonl-btn { display: inline-flex; align-items: center; gap: 6px; padding: 0.5rem 1rem; border-radius: 8px; font-size: 0.8rem; font-weight: 600; cursor: pointer; border: 1px solid var(--border-glass); background: rgba(255,255,255,0.05); color: var(--text-main); transition: all 0.2s; }
+.dd-jsonl-btn { display: inline-flex; align-items: center; gap: 6px; padding: 0.5rem 1rem; border-radius: 8px; font-size: 0.8rem; font-weight: 600; cursor: pointer; border: 1px solid var(--border-glass); background: rgba(255,255,255,0.05); color: var(--text-main); transition: background-color 0.2s, color 0.2s, border-color 0.2s; }
 .dd-qa-desc-override { margin-bottom: 16px; font-size: 0.90rem; color: var(--text-muted); }
 .dd-pane-slim { padding: 10px 16px; }
 .dd-save-cluster { display: flex; align-items: center; gap: 8px; }
@@ -40,8 +40,8 @@
 .dd-empty-preview { text-align: center; padding: 24px; color: var(--text-muted); }
 .dd-accent-icon { color: var(--accent); }
 .ic-mr4 { margin-right: 4px; }
-.dd-pill-danger { display: inline-flex; align-items: center; gap: 6px; padding: 0.65rem 1.1rem; border-radius: 8px; font-weight: 600; font-size: 0.85rem; border: 1px solid rgba(239, 68, 68, 0.4); background: rgba(239, 68, 68, 0.1); color: var(--danger, #ef4444); cursor: pointer; transition: all 0.2s; }
-.dd-pill-neutral { display: inline-flex; align-items: center; gap: 6px; padding: 0.65rem 1.1rem; border-radius: 8px; font-weight: 600; font-size: 0.85rem; border: 1px solid var(--border-glass); background: rgba(255,255,255,0.05); color: var(--text-main); cursor: pointer; transition: all 0.2s; }
+.dd-pill-danger { display: inline-flex; align-items: center; gap: 6px; padding: 0.65rem 1.1rem; border-radius: 8px; font-weight: 600; font-size: 0.85rem; border: 1px solid rgba(239, 68, 68, 0.4); background: rgba(239, 68, 68, 0.1); color: var(--danger, #ef4444); cursor: pointer; transition: background-color 0.2s, color 0.2s, border-color 0.2s; }
+.dd-pill-neutral { display: inline-flex; align-items: center; gap: 6px; padding: 0.65rem 1.1rem; border-radius: 8px; font-weight: 600; font-size: 0.85rem; border: 1px solid var(--border-glass); background: rgba(255,255,255,0.05); color: var(--text-main); cursor: pointer; transition: background-color 0.2s, color 0.2s, border-color 0.2s; }
 
 /* JS-built Q&A pair cards — migrated from cssText assignments in document_detail.js */
 .dd-pair-card { background: var(--surface-subtle); border: 1px solid var(--border-glass); border-radius: 8px; padding: 12px; margin-bottom: 8px; }

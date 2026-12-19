@@ -474,7 +474,7 @@ def iter_style_element_opens(content: str):
         yield after_name
 
 
-_STYLE_ATTR_RE = re.compile(r"(?:^|[^a-zA-Z0-9_-])style\s*=", re.IGNORECASE)
+_STYLE_ATTR_RE = re.compile(r"(?:^|[^a-z0-9_-])style\s*=", re.IGNORECASE)
 
 
 def iter_all_tag_spans(content: str):
@@ -510,6 +510,25 @@ def iter_all_tag_spans(content: str):
         pos = tag_end + 1
 
 
+def _scan_file_for_style_attributes(path: Path) -> list[str]:
+    """Convict every inline style attribute in one template file.
+
+    Quote-blanked tag text means attribute *values* cannot counterfeit the
+    attribute, while conditional-attribute template constructs still convict
+    because the attribute name itself is never inside quotes.
+    """
+    errors: list[str] = []
+    content = path.read_text(encoding="utf-8")
+    for tag_start, _tag_end, blanked in iter_all_tag_spans(content):
+        if _STYLE_ATTR_RE.search(blanked):
+            line = content.count("\n", 0, tag_start) + 1
+            errors.append(
+                f"{path.relative_to(ROOT)}:{line}: inline style attribute forbidden — "
+                "migrate the declarations to a class in static/css so style-src-attr can be 'none'"
+            )
+    return errors
+
+
 def verify_no_style_attributes() -> list[str]:
     """Fail any inline style attribute so style-src-attr can be 'none'.
 
@@ -530,16 +549,7 @@ def verify_no_style_attributes() -> list[str]:
             for file in files:
                 if not file.endswith(HTML_SUFFIX):
                     continue
-                path = Path(root) / file
-                content = path.read_text(encoding="utf-8")
-                for tag_start, _tag_end, blanked in iter_all_tag_spans(content):
-                    match = _STYLE_ATTR_RE.search(blanked)
-                    if match:
-                        line = content.count("\n", 0, tag_start) + 1
-                        errors.append(
-                            f"{path.relative_to(ROOT)}:{line}: inline style attribute forbidden — "
-                            "migrate the declarations to a class in static/css so style-src-attr can be 'none'"
-                        )
+                errors.extend(_scan_file_for_style_attributes(Path(root) / file))
     return errors
 
 
