@@ -1,0 +1,32 @@
+
+/* Migrated inline-style rules (style-src-attr hardening) — element-id selectors */
+#sort-select { padding: 6px 12px; font-size: 13px; height: auto; cursor: pointer; border-radius: var(--border-radius-sm); }
+#crystal-synth-dialog { max-width: 540px; width: 92%; margin: auto; border-radius: 12px; border: 1px solid var(--border-subtle); background: var(--dialog-bg); color: var(--text-main); padding: 1.25rem; }
+#crystal-dialog-title { margin: 0; font-size: 1.05rem; }
+#crystal-title { width: 100%; margin-top: 0.25rem; }
+#crystal-doc-slug { width: 100%; margin-top: 0.25rem; }
+#crystal-summary { width: 100%; margin-top: 0.25rem; }
+#crystal-anchor-ids { width: 100%; margin-top: 0.25rem; }
+#crystal-tags { width: 100%; margin-top: 0.25rem; }
+#crystal-synth-status { display: block; margin: 0; font-size: 0.85rem; }
+#export-format { padding: 6px 10px; font-size: 13px; cursor: pointer; border-radius: var(--border-radius-sm); height: auto; }
+
+/* Dashboard page styles — migrated from inline style attributes (style-src-attr hardening).
+   Loaded after main.css, so scoped overrides win ties against shared utility rules. */
+.db-filter-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.table-filter-wrapper { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-muted); position: relative; }
+.db-filter-icon { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--text-muted); }
+.sort-select-wrapper { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-muted); }
+.db-sort-label { display: flex; align-items: center; gap: 4px; }
+.db-cap-note { margin: 8px 0; }
+.db-empty-lead { margin-bottom: 12px; }
+.db-upload-icon { display: inline-block; margin-right: 6px; }
+.db-rag-controls { margin-top: 0.5rem; display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; font-size: 13px; }
+.db-strict-label { display: inline-flex; align-items: center; gap: 0.4rem; cursor: pointer; }
+.db-rag-actions { display: inline-flex; gap: 0.5rem; flex-wrap: wrap; }
+.db-dialog-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem; }
+.db-dialog-grid { display: grid; gap: 0.75rem; }
+.db-dialog-actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
+.db-export-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.export-format-selector { display: flex; align-items: center; gap: 6px; }
+.db-cancel-btn { color: var(--danger, #ef4444); }

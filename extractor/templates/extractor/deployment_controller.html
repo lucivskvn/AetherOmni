@@ -31,17 +31,17 @@
                 <i data-lucide="activity"></i> System Environment
             </h3>
             
-            <table class="simple-info-table" style="width: 100%; border-collapse: collapse;">
-                <thead style="position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); border: 0;">
+            <table class="simple-info-table">
+                <thead class="visually-hidden">
                     <tr>
                         <th scope="col">System Variable</th>
                         <th scope="col">Status/Value</th>
                     </tr>
                 </thead>
                 <tbody>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                        <td style="padding: 10px 0; color: var(--text-muted); font-size: 13px;">SurrealDB Status</td>
-                        <td style="padding: 10px 0; text-align: right;">
+                    <tr>
+                        <td>SurrealDB Status</td>
+                        <td>
                             {% if surreal_health == 'ONLINE' %}
                             <span class="status-badge status-online">
                                 <i data-lucide="check-circle-2"></i> {{ surreal_health }}
@@ -53,9 +53,9 @@
                             {% endif %}
                         </td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                        <td style="padding: 10px 0; color: var(--text-muted); font-size: 13px;">Supabase Auth Status</td>
-                        <td style="padding: 10px 0; text-align: right;">
+                    <tr>
+                        <td>Supabase Auth Status</td>
+                        <td>
                             {% if supabase_health == 'ONLINE' %}
                             <span class="status-badge status-online">
                                 <i data-lucide="check-circle-2"></i> {{ supabase_health }}
@@ -67,27 +67,27 @@
                             {% endif %}
                         </td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                        <td style="padding: 10px 0; color: var(--text-muted); font-size: 13px;">GCP Project ID</td>
-                        <td style="padding: 10px 0; text-align: right; font-family: monospace; font-size: 13px; color: var(--text-main);">
+                    <tr>
+                        <td>GCP Project ID</td>
+                        <td class="dc-val dc-mono">
                             {{ project_id|default:"Local Emulator (No Project)" }}
                         </td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                        <td style="padding: 10px 0; color: var(--text-muted); font-size: 13px;">GCP Region</td>
-                        <td style="padding: 10px 0; text-align: right; font-family: monospace; font-size: 13px; color: var(--text-main);">
+                    <tr>
+                        <td>GCP Region</td>
+                        <td class="dc-val dc-mono">
                             {{ region }}
                         </td>
                     </tr>
-                    <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                        <td style="padding: 10px 0; color: var(--text-muted); font-size: 13px;">Knative Scale (Worker)</td>
-                        <td style="padding: 10px 0; text-align: right; font-size: 13px; color: var(--text-main);">
+                    <tr>
+                        <td>Knative Scale (Worker)</td>
+                        <td class="dc-val">
                             Min: <strong>{{ worker_min }}</strong> / Max: <strong>{{ worker_max }}</strong>
                         </td>
                     </tr>
                     <tr>
-                        <td style="padding: 10px 0; color: var(--text-muted); font-size: 13px;">Knative Scale (Web)</td>
-                        <td style="padding: 10px 0; text-align: right; font-size: 13px; color: var(--text-main);">
+                        <td>Knative Scale (Web)</td>
+                        <td class="dc-val">
                             Min: <strong>{{ web_min }}</strong> / Max: <strong>{{ web_max }}</strong>
                         </td>
                     </tr>

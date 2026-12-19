@@ -87,3 +87,80 @@ class StyleScannerMatrixTests(SimpleTestCase):
 
     def test_style_text_inside_attribute_is_not_an_element(self):
         self.assert_count('<div title="<style>">x</div>', 0)
+
+
+class StyleAttributeScannerTests(SimpleTestCase):
+    """Mutation pins for the inline style attribute gate.
+
+    The gate scans quote-blanked tag text: attribute *values* are spaces, so
+    only genuine attribute-name positions can convict. Both directions are
+    pinned because the failure modes differ in kind — a false negative lets
+    the strict directive silently break rendering, while a false positive
+    blocks legitimate templates at check time.
+    """
+
+    def convicts(self, template):
+        from scripts.checks.verify_templates_and_assets import _STYLE_ATTR_RE, iter_all_tag_spans
+
+        return any(_STYLE_ATTR_RE.search(blanked) for _start, _end, blanked in iter_all_tag_spans(template))
+
+    def test_real_attributes_convict(self):
+        self.assertTrue(self.convicts('<div style="display: none;">x</div>'))
+        self.assertTrue(self.convicts('<div class="a" style="color: red">x</div>'))
+        self.assertTrue(self.convicts('<div STYLE="color:red">x</div>'))
+        self.assertTrue(self.convicts("<div style = 'color:red'>x</div>"))
+
+    def test_conditional_template_attributes_convict(self):
+        # The migration's own exam-timer pattern: the attribute name sits
+        # outside quotes even when the whole attribute is conditional.
+        self.assertTrue(self.convicts('<span {% if x %}style="display:none"{% endif %}>x</span>'))
+        self.assertTrue(self.convicts('<span class="a" {% if x %} style="display:none" {% endif %}>x</span>'))
+
+    def test_attribute_values_do_not_convict(self):
+        self.assertFalse(self.convicts('<div title="use style=x here">x</div>'))
+        self.assertFalse(self.convicts('<div title="style">x</div>'))
+        self.assertFalse(self.convicts("<div data-tip='style=inline'>x</div>"))
+
+    def test_similar_attribute_names_do_not_convict(self):
+        self.assertFalse(self.convicts('<div data-style="component">x</div>'))
+        self.assertFalse(self.convicts('<div xstyle="component">x</div>'))
+        self.assertFalse(self.convicts('<div data-stylesheet="x">x</div>'))
+
+    def test_comments_and_text_do_not_convict(self):
+        self.assertFalse(self.convicts('<!-- <div style="x"> --><p>ok</p>'))
+        self.assertFalse(self.convicts("<p>use style=x inline</p>"))
+
+    def test_js_style_write_detection(self):
+        from scripts.checks.verify_templates_and_assets import _JS_CSS_TEXT_RE, _JS_SET_ATTRIBUTE_STYLE_RE
+
+        self.assertTrue(_JS_CSS_TEXT_RE.search("el.style.cssText = 'x';"))
+        self.assertTrue(_JS_CSS_TEXT_RE.search("card.style.cssText ='x'"))
+        self.assertTrue(_JS_SET_ATTRIBUTE_STYLE_RE.search("el.setAttribute('style', 'x')"))
+        self.assertTrue(_JS_SET_ATTRIBUTE_STYLE_RE.search('el.setAttribute("style", x)'))
+        # property-level CSSOM is the spec-exempt channel and must stay free
+        self.assertFalse(_JS_CSS_TEXT_RE.search("el.style.display = 'none';"))
+        self.assertFalse(_JS_SET_ATTRIBUTE_STYLE_RE.search("el.style.display = 'none';"))
+
+    def test_django_comparison_operators_do_not_truncate_tag_scan(self):
+        # Regression: {% if count > 0 %} inside a tag carries a bare '>' that
+        # must not end the open-tag walk — a style attribute hidden behind the
+        # comparison would otherwise evade the gate.
+        self.assertTrue(self.convicts('<div {% if count > 0 %}style="display:none"{% endif %}>x</div>'))
+        self.assertTrue(self.convicts('<div {% if a >= b %}class="c"{% endif %} style="x: y">z</div>'))
+        # and the same constructs without a style attribute must scan clean
+        self.assertFalse(self.convicts('<div {% if count > 0 %}class="a"{% endif %}>x</div>'))
+        self.assertFalse(self.convicts('<div {{ widget_style }}class="a">x</div>'))
+
+    def test_js_markup_string_attributes_convict(self):
+        from scripts.checks.verify_templates_and_assets import _JS_MARKUP_STYLE_ATTR_RE
+
+        # innerHTML-injected inline styles are refused at runtime under the
+        # strict directive — the gate convicts them in generated markup.
+        self.assertTrue(_JS_MARKUP_STYLE_ATTR_RE.search("el.innerHTML = '<div style=\"display:none\">'"))
+        self.assertTrue(_JS_MARKUP_STYLE_ATTR_RE.search('const s = `<svg style="width:12px">`;'))
+        self.assertTrue(_JS_MARKUP_STYLE_ATTR_RE.search("const s = `<x style='y'`"))
+        # lookalikes must not convict: data-prefixed, suffixed, or spaced
+        self.assertFalse(_JS_MARKUP_STYLE_ATTR_RE.search('const s = "data-style="x"";'))
+        self.assertFalse(_JS_MARKUP_STYLE_ATTR_RE.search('const s = "xstyle="x"";'))
+        # property-level writes never carry the attribute shape
+        self.assertFalse(_JS_MARKUP_STYLE_ATTR_RE.search("el.style.display = 'none';"))

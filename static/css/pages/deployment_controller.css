@@ -164,3 +164,12 @@
     outline: 2px solid var(--primary, #6366f1);
     outline-offset: 2px;
 }
+
+/* Migrated inline-style rules (style-src-attr hardening) — deployment info table */
+.simple-info-table { width: 100%; border-collapse: collapse; }
+.simple-info-table tbody tr:not(:last-child) { border-bottom: 1px solid rgba(255,255,255,0.05); }
+.simple-info-table td { padding: 10px 0; }
+.simple-info-table td:first-child { color: var(--text-muted); font-size: 13px; }
+.simple-info-table td:last-child { text-align: right; }
+.dc-val { font-size: 13px; color: var(--text-main); }
+.dc-mono { font-family: monospace; }

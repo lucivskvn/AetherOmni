@@ -642,7 +642,7 @@ describe('initializeEditorDirtyGuard', () => {
       <form id="editor-form"></form>
       <textarea id="markdown-input">original content</textarea>
       <input form="editor-form" id="meta-title" value="Original Title" />
-      <div id="unsaved-badge" style="display: none;"></div>
+      <div id="unsaved-badge"></div>
     `;
     editor = document.getElementById('markdown-input');
     form = document.getElementById('editor-form');
@@ -670,7 +670,7 @@ describe('initializeEditorDirtyGuard', () => {
     const refresh = initializeEditorDirtyGuard(editor);
     editor.value = 'changed content';
     refresh();
-    expect(badge.style.display).toBe('');
+    expect(badge.style.display).toBe('inline');
   });
 
   it('hides the badge when content matches initial', () => {
@@ -683,7 +683,7 @@ describe('initializeEditorDirtyGuard', () => {
     const refresh = initializeEditorDirtyGuard(editor);
     metaInput.value = 'Changed Title';
     fireInput(metaInput);
-    expect(badge.style.display).toBe('');
+    expect(badge.style.display).toBe('inline');
     metaInput.value = 'Original Title';
     fireInput(metaInput);
     expect(badge.style.display).toBe('none');
@@ -728,7 +728,7 @@ describe('initializeEditorDirtyGuard', () => {
     editor.value = 'another edit';
     fireInput(editor);
     refresh();
-    expect(badge.style.display).toBe('');
+    expect(badge.style.display).toBe('inline');
   });
 
   it('returns null without an editor element', () => {

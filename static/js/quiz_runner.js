@@ -164,7 +164,7 @@
         activeEndTime = Date.now() + duration * 1000;
         activeOnExpire = onExpire;
         announcedOneMin = false;
-        timerEl.style.display = '';
+        timerEl.classList.remove('hidden');
         examTick();
         timerInterval = setInterval(examTick, 1000);
     }
@@ -227,10 +227,9 @@
             article.className = 'glass-card quiz-question-card';
             article.dataset.itemId = String(q.item_id || '');
             article.dataset.format = String(q.item_format || 'MCQ');
-            article.style.cssText = 'padding: 1.25rem; margin-bottom: 1rem; border: 1px solid var(--border-subtle);';
 
             const top = document.createElement('div');
-            top.style.cssText = 'display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.5rem;';
+            top.className = 'qr-qmeta';
             const strong = document.createElement('strong');
             strong.textContent = 'Question ' + q.index + ' · ' + (q.topic || 'General');
             const meta = document.createElement('span');
@@ -249,18 +248,18 @@
             const choices = Array.isArray(q.choices) ? q.choices : [];
             if (choices.length) {
                 const fs = document.createElement('fieldset');
-                fs.style.cssText = 'border: 0; padding: 0; margin: 0 0 0.75rem;';
+                fs.className = 'qr-choices';
                 const leg = document.createElement('legend');
                 leg.className = 'visually-hidden';
                 leg.textContent = 'Question ' + q.index + ': ' + (q.stem || '');
                 fs.appendChild(leg);
                 const ul = document.createElement('ul');
-                ul.style.cssText = 'list-style: none; padding: 0; margin: 0;';
+                ul.className = 'qr-choices-list';
                 choices.forEach((choice) => {
                     const li = document.createElement('li');
                     li.style.marginBottom = '0.4rem';
                     const lbl = document.createElement('label');
-                    lbl.style.cssText = 'display: flex; align-items: center; gap: 0.5rem; cursor: pointer;';
+                    lbl.className = 'qr-choice-label';
                     const inp = document.createElement('input');
                     inp.type = q.item_format === 'Multi-Select' ? 'checkbox' : 'radio';
                     inp.name = 'q_' + q.item_id;
@@ -287,7 +286,7 @@
                 inp.name = 'q_' + q.item_id;
                 inp.className = 'search-input';
                 inp.setAttribute('aria-describedby', 'stem-' + q.item_id);
-                inp.style.cssText = 'width: 100%; margin-bottom: 0.75rem;';
+                inp.classList.add('qr-answer-input');
                 inp.placeholder = q.item_format === 'Short Answer' ? 'Type your concise answer...' : 'Type your answer...';
                 article.appendChild(inp);
             }
@@ -310,7 +309,7 @@
         });
 
         const footer = document.createElement('div');
-        footer.style.cssText = 'display: flex; align-items: center; gap: 1rem;';
+        footer.className = 'qr-submit-row';
         const btn = document.createElement('button');
         btn.type = 'submit';
         btn.id = 'btn-submit-exam';
@@ -335,7 +334,7 @@
         const bar = document.createElement('div');
         bar.setAttribute('role', 'group');
         bar.setAttribute('aria-label', 'FSRS confidence rating');
-        bar.style.cssText = 'display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-top: 0.65rem;';
+        bar.className = 'qr-fsrs-bar';
         const label = document.createElement('span');
         label.className = 'text-muted';
         label.style.fontSize = '0.85rem';

@@ -23,7 +23,7 @@ function showMissingTokenError(errorDiv, form, forgotUrl) {
     errorDiv.appendChild(document.createTextNode('Recovery session token is missing or expired. '));
     const link = document.createElement('a');
     link.setAttribute('href', forgotUrl);
-    link.style.cssText = 'color: #6366f1; text-decoration: underline; font-weight: 600;';
+    link.className = 'rpc-recovery-link';
     link.textContent = 'Request a new recovery link';
     errorDiv.appendChild(link);
     errorDiv.appendChild(document.createTextNode('.'));

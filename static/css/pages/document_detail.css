@@ -1,0 +1,51 @@
+
+/* Migrated inline-style rules (style-src-attr hardening) — element-id selectors */
+#doc-title-input { font-family: var(--font-display); font-size: 20px; font-weight: 700; background: var(--surface-subtle); border: 1px solid var(--border-glass); border-radius: 8px; padding: 6px 12px; color: var(--text-main); max-width: 600px; outline: none; transition: border-color 0.2s; margin-bottom: 4px; }
+#doc-language-input { background: var(--surface-subtle); border: 1px solid var(--border-glass); border-radius: 6px; padding: 4px 8px; color: var(--text-main); width: 100%; max-width: 180px; font-size: 13px; font-family: inherit; font-weight: 500; outline: none; margin-top: 2px; }
+#doc-author-input { background: var(--surface-subtle); border: 1px solid var(--border-glass); border-radius: 6px; padding: 4px 8px; color: var(--text-main); width: 100%; max-width: 280px; font-size: 13px; font-family: inherit; font-weight: 500; outline: none; margin-top: 2px; }
+#btn-preview-sft { display: inline-flex; align-items: center; gap: 6px; padding: 0.5rem 1rem; border-radius: 8px; font-size: 0.8rem; font-weight: 600; cursor: pointer; border: 1px solid var(--border-glass); background: rgba(99, 102, 241, 0.1); color: var(--accent); transition: background-color 0.2s, color 0.2s, border-color 0.2s; }
+#btn-copy-sft { display: inline-flex; align-items: center; gap: 6px; padding: 0.5rem 1rem; border-radius: 8px; font-size: 0.8rem; font-weight: 600; cursor: pointer; border: 1px solid var(--border-glass); background: rgba(255,255,255,0.05); color: var(--text-main); transition: background-color 0.2s, color 0.2s, border-color 0.2s; }
+#saved-badge { font-size: 11px; color: #10b981; font-weight: 600; display: inline-flex; align-items: center; gap: 4px; margin-right: 8px; }
+#unsaved-badge { display: none; font-size: 11px; color: #f43f5e; font-weight: 700; align-items: center; gap: 4px; margin-right: 8px; }
+#sync-scroll-toggle { cursor: pointer; width: 14px; height: 14px; margin: 0; }
+#sft-preview-modal { border: 1px solid var(--border-glass); border-radius: 12px; background: var(--dialog-bg); color: var(--text-main); max-width: 760px; width: 90%; max-height: 85vh; padding: 24px; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7); backdrop-filter: blur(16px); margin: auto; }
+#sft-preview-title { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 1.1rem; }
+#btn-close-sft-modal { background: none; border: none; color: var(--text-muted); cursor: pointer; padding: 4px; font-size: 18px; line-height: 1; }
+#sft-modal-body { max-height: 60vh; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+
+/* Class-selector rules — migrated from inline style attributes (exact declarations). */
+.dd-title-col { display: flex; flex-direction: column; gap: 6px; width: 100%; margin-top: 12px; }
+.dd-title-label { font-size: 11px; font-weight: 600; text-transform: uppercase; color: var(--text-muted); letter-spacing: 0.05em; }
+.dd-header-actions-override { display: flex; gap: 12px; align-items: center; }
+.dd-doi-link { color: var(--accent-light); }
+.dd-source-link { color: var(--primary); text-decoration: underline; font-weight: 500; }
+.dd-qa-section { margin-bottom: 24px; }
+.dd-qa-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 12px; border-bottom: 1px solid var(--border-glass); padding-bottom: 12px; }
+.dd-qa-title { margin: 0; display: flex; align-items: center; gap: 8px; }
+.dd-qa-controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.dd-inline-form { display: inline; }
+.dd-jsonl-btn { display: inline-flex; align-items: center; gap: 6px; padding: 0.5rem 1rem; border-radius: 8px; font-size: 0.8rem; font-weight: 600; cursor: pointer; border: 1px solid var(--border-glass); background: rgba(255,255,255,0.05); color: var(--text-main); transition: background-color 0.2s, color 0.2s, border-color 0.2s; }
+.dd-qa-desc-override { margin-bottom: 16px; font-size: 0.90rem; color: var(--text-muted); }
+.dd-pane-slim { padding: 10px 16px; }
+.dd-save-cluster { display: flex; align-items: center; gap: 8px; }
+.saved-dot { width: 6px; height: 6px; background-color: #10b981; border-radius: 50%; display: inline-block; }
+.unsaved-dot { width: 6px; height: 6px; background-color: #f43f5e; border-radius: 50%; display: inline-block; animation: pulse 1s infinite; }
+.dd-toolbar-override { display: flex; justify-content: space-between; align-items: center; padding: 6px 12px; background: var(--surface-subtle); border-bottom: 1px solid var(--border-glass); }
+.dd-toolbar-left { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+.tb-separator { width: 1px; height: 16px; background: var(--border-glass); margin: 0 4px; }
+.dd-toolbar-right { display: flex; align-items: center; gap: 12px; }
+.dd-autosave-label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 11px; font-weight: 600; color: var(--text-muted); margin: 0; user-select: none; }
+.dd-statusbar-override { padding: 6px 16px; background: var(--surface-editor); border-top: 1px solid var(--border-glass); display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--text-muted); font-weight: 500; font-family: var(--font-body); pointer-events: none; }
+.dd-preview-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; border-bottom: 1px solid var(--border-glass); padding-bottom: 12px; }
+.dd-empty-preview { text-align: center; padding: 24px; color: var(--text-muted); }
+.dd-accent-icon { color: var(--accent); }
+.ic-mr4 { margin-right: 4px; }
+.dd-pill-danger { display: inline-flex; align-items: center; gap: 6px; padding: 0.65rem 1.1rem; border-radius: 8px; font-weight: 600; font-size: 0.85rem; border: 1px solid rgba(239, 68, 68, 0.4); background: rgba(239, 68, 68, 0.1); color: var(--danger, #ef4444); cursor: pointer; transition: background-color 0.2s, color 0.2s, border-color 0.2s; }
+.dd-pill-neutral { display: inline-flex; align-items: center; gap: 6px; padding: 0.65rem 1.1rem; border-radius: 8px; font-weight: 600; font-size: 0.85rem; border: 1px solid var(--border-glass); background: rgba(255,255,255,0.05); color: var(--text-main); cursor: pointer; transition: background-color 0.2s, color 0.2s, border-color 0.2s; }
+
+/* JS-built Q&A pair cards — migrated from cssText assignments in document_detail.js */
+.dd-pair-card { background: var(--surface-subtle); border: 1px solid var(--border-glass); border-radius: 8px; padding: 12px; margin-bottom: 8px; }
+.dd-pair-head { font-size: 11px; color: var(--accent); font-weight: 700; margin-bottom: 4px; display: flex; justify-content: space-between; }
+.dd-pair-anchor { color: var(--text-muted); font-family: monospace; }
+.dd-pair-q { font-size: 13px; font-weight: 600; color: var(--text-main); margin-bottom: 6px; white-space: pre-wrap; }
+.dd-pair-a { font-size: 12px; color: var(--text-muted); background: var(--surface-editor); padding: 8px; border-radius: 6px; white-space: pre-wrap; }

@@ -29,9 +29,9 @@
         <form method="get" class="filter-form">
             <div class="form-group">
                 <label for="search-input">Search audit records</label>
-                <div class="search-input-container" style="position: relative; width: 100%;">
-                    <input type="search" id="search-input" name="q" value="{{ search_query }}" placeholder="Details, IP address, or document…" class="filter-input" style="padding-right: 40px;" aria-describedby="audit-search-hint">
-                    <kbd class="search-shortcut-hint" id="audit-search-hint" aria-label="Shortcut: forward slash" style="position: absolute; right: 12px; top: 50%; transform: translateY(-50%); font-family: var(--font-mono, monospace); font-size: 11px; background: rgba(255,255,255,0.08); border: 1px solid var(--border-glass); border-radius: 4px; padding: 2px 6px; color: var(--text-muted); pointer-events: none; transition: opacity 0.25s ease, visibility 0.25s ease;">/</kbd>
+                <div class="search-input-container">
+                    <input type="search" id="search-input" name="q" value="{{ search_query }}" placeholder="Details, IP address, or document…" class="filter-input" aria-describedby="audit-search-hint">
+                    <kbd class="search-shortcut-hint" id="audit-search-hint" aria-label="Shortcut: forward slash">/</kbd>
                 </div>
             </div>
 
@@ -71,10 +71,10 @@
             <table class="audit-table">
                 <thead>
                     <tr>
-                        <th style="width: 190px;">Local timestamp</th>
-                        <th style="width: 140px;">User</th>
-                        <th style="width: 180px;">Action</th>
-                        <th style="width: 130px;">IP Address</th>
+                        <th>Local timestamp</th>
+                        <th>User</th>
+                        <th>Action</th>
+                        <th>IP Address</th>
                         <th>Target File</th>
                         <th>Transaction Details</th>
                     </tr>
@@ -98,23 +98,23 @@
                             <td>
                                 <span class="action-pill {{ log.action|lower }}">
                                     {% if log.action == 'LOGIN' %}
-                                        <i data-lucide="log-in" style="width: 12px; height: 12px;"></i>
+                                        <i data-lucide="log-in" class="ic-12"></i>
                                     {% elif log.action == 'LOGOUT' %}
-                                        <i data-lucide="log-out" style="width: 12px; height: 12px;"></i>
+                                        <i data-lucide="log-out" class="ic-12"></i>
                                     {% elif log.action == 'UPLOAD' or log.action == 'UPLOAD_CACHED' %}
-                                        <i data-lucide="upload-cloud" style="width: 12px; height: 12px;"></i>
+                                        <i data-lucide="upload-cloud" class="ic-12"></i>
                                     {% elif log.action == 'EXTRACTION_START' or log.action == 'DOCUMENT_REQUEUED' %}
-                                        <i data-lucide="play" style="width: 12px; height: 12px;"></i>
+                                        <i data-lucide="play" class="ic-12"></i>
                                     {% elif log.action == 'EXTRACTION_COMPLETED' %}
-                                        <i data-lucide="check-circle-2" style="width: 12px; height: 12px;"></i>
+                                        <i data-lucide="check-circle-2" class="ic-12"></i>
                                     {% elif log.action == 'EXTRACTION_FAILED' %}
-                                        <i data-lucide="alert-circle" style="width: 12px; height: 12px;"></i>
+                                        <i data-lucide="alert-circle" class="ic-12"></i>
                                     {% elif log.action == 'DELETE' or log.action == 'PURGE_ALL' %}
-                                        <i data-lucide="trash-2" style="width: 12px; height: 12px;"></i>
+                                        <i data-lucide="trash-2" class="ic-12"></i>
                                     {% elif log.action == 'DOCUMENT_EDITED' %}
-                                        <i data-lucide="edit-3" style="width: 12px; height: 12px;"></i>
+                                        <i data-lucide="edit-3" class="ic-12"></i>
                                     {% elif log.action == 'SYSTEM_CONTROL' %}
-                                        <i data-lucide="settings" style="width: 12px; height: 12px;"></i>
+                                        <i data-lucide="settings" class="ic-12"></i>
                                     {% endif %}
                                     {{ log.get_action_display|default:log.action|replace_underscore }}
                                 </span>
@@ -142,9 +142,9 @@
                                 <i data-lucide="shield-alert"></i>
                                 <p>No audit trail matches the selected filter parameters.</p>
                                 {% if search_query or selected_action or selected_user %}
-                                <div style="margin-top: 16px;">
+                                <div class="al-clear-wrap">
                                     <a href="{% url 'audit_logs' %}" class="btn btn-secondary" aria-label="Clear Filters and reset search">
-                                        <i data-lucide="rotate-ccw" style="width: 14px; height: 14px;"></i> Clear Filters
+                                        <i data-lucide="rotate-ccw" class="ic-14"></i> Clear Filters
                                     </a>
                                 </div>
                                 {% endif %}

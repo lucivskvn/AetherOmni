@@ -476,8 +476,10 @@ dialog.settings-dialog::backdrop {
 
 dialog.settings-dialog .dialog-header {
     display: flex;
+    flex-direction: column;
     justify-content: space-between;
-    align-items: center;
+    align-items: flex-start;
+    gap: 4px;
     margin-bottom: 20px;
     border-bottom: 1px solid var(--border-glass);
     padding-bottom: 12px;
@@ -1403,7 +1405,15 @@ tr:hover td {
 }
 
 .tb-btn {
-    transition: background-color 0.2s ease-in-out, color 0.2s ease-in-out, border-color 0.2s ease-in-out;
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    cursor: pointer;
+    padding: 6px;
+    border-radius: 4px;
+    display: inline-flex;
+    align-items: center;
+    transition: background-color 0.2s, color 0.2s, border-color 0.2s;
 }
 
 .tb-btn:focus-visible {
@@ -2394,6 +2404,11 @@ dialog.settings-dialog .dialog-footer button i {
 }
 
 .sort-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: inherit;
+    text-decoration: none;
     transition: var(--transition-smooth);
 }
 .sort-link:hover {
@@ -2661,3 +2676,66 @@ header, footer { background: var(--surface-raised); }
 .doc-title-cell, .doc-subtitle-text { max-width: clamp(180px, 24vw, 380px); }
 @media (max-width: 720px) { main { padding: 18px; }.dashboard-intro { align-items: flex-start; flex-direction: column; }.dashboard-upload-action { width: 100%; }.release-badge { display: none; }.nav-container { padding-inline: 18px; }.nav-actions { gap: 6px; }.nav-link { padding: 8px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; } }
+
+/* Icon sizing utilities — migrated from inline style attributes (CSP style-src-attr hardening).
+   lucide copies element attributes onto the generated svg, so these classes size icons
+   whether applied to <i data-lucide> placeholders or inline <svg> elements. */
+.ic-12 { width: 12px; height: 12px; }
+.ic-14 { width: 14px; height: 14px; }
+.ic-15 { width: 15px; height: 15px; }
+.ic-16 { width: 16px; height: 16px; }
+.ic-36 { width: 36px; height: 36px; }
+
+/* Migrated inline-style rules (style-src-attr hardening) — element-id selectors */
+#theme-sun-icon { display: none; }
+#theme-moon-icon { display: none; }
+#settings-modal-title { margin: 0; font-size: 20px; font-weight: 700; color: var(--text-main); }
+#settings-modal-desc { margin: 0; font-size: 13px; color: var(--text-muted); line-height: 1.4; }
+#selected_model { width: 100%; padding: 0.65rem; border-radius: 8px; background-color: var(--surface-input); border: 1px solid var(--border-subtle); color: var(--text-main); font-size: 0.95rem; font-family: inherit; font-weight: 500; cursor: pointer; transition: border-color 0.2s ease, box-shadow 0.2s ease; margin-top: 0.25rem; }
+#currency { width: 100%; padding: 0.65rem; border-radius: 8px; background-color: var(--surface-input); border: 1px solid var(--border-subtle); color: var(--text-main); font-size: 0.95rem; font-family: inherit; font-weight: 500; cursor: pointer; transition: border-color 0.2s ease, box-shadow 0.2s ease; margin-top: 0.25rem; }
+#csrf_trusted_origins { width: 100%; min-height: 80px; padding: 0.65rem; border-radius: 8px; background-color: var(--surface-input); border: 1px solid var(--border-subtle); color: var(--text-main); font-size: 0.95rem; font-family: inherit; font-weight: 500; transition: border-color 0.2s ease, box-shadow 0.2s ease; margin-top: 0.25rem; resize: vertical; }
+
+/* Migrated inline-style rules (style-src-attr hardening) — base shell */
+.logout-form { display: inline-block; margin: 0; }
+dialog.settings-dialog .dialog-header-row { display: flex; justify-content: space-between; align-items: center; width: 100%; }
+
+
+/* RAG evidence source picker rows — migrated from JS cssText */
+.rag-source-label { display: flex; align-items: flex-start; gap: 0.45rem; cursor: pointer; }
+
+/* JS-generated markup utilities — migrated from innerHTML-string inline styles
+   (CSP style-src-attr blocks attribute-bearing markup injected via innerHTML).
+   Appended at end-of-file so they win specificity ties, matching the
+   inline-style-wins cascade semantics they replace. */
+.mr-4 { margin-right: 4px; }
+.mr-8 { margin-right: 8px; }
+.va-middle { vertical-align: middle; }
+.svg-inline { display: inline-block; vertical-align: middle; }
+.text-primary { color: var(--primary); }
+.pulse-anim { animation: pulse 1.5s infinite ease-in-out; }
+.js-empty-state { text-align: center; padding: 24px; color: var(--text-muted); }
+.js-empty-state-lg { text-align: center; padding: 32px 16px; }
+.md-image { max-width: 100%; border-radius: 6px; margin: 8px 0; }
+.js-form-caption { margin: 0 0 12px 0; font-size: 13px; color: var(--text-muted); font-weight: 500; }
+.js-detail-label { font-weight: 600; color: var(--text-muted); text-transform: uppercase; width: 120px; flex-shrink: 0; }
+.js-flexrow-sm { display: flex; gap: 8px; font-size: 12px; margin-bottom: 4px; font-family: sans-serif; }
+.js-sectionhead { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; color: var(--text-glow); margin-bottom: 8px; font-family: sans-serif; }
+.js-muted-block { color: var(--text-muted); margin-bottom: 12px; display: inline-block; }
+.js-strong-main { color: var(--text-main); font-weight: 500; }
+.js-hint-box { padding: 12px 16px; margin-bottom: 16px; background: rgba(255,255,255,0.01); border: 1px dashed var(--border-glass); border-radius: 8px; }
+
+/* ic-* sizing re-asserted inside empty-state cells: the .empty-table-cell i/svg
+   illustration rule (0,1,1) otherwise overrides the utilities (0,1,0), whereas
+   the pre-migration inline declarations won by inline-style cascade semantics.
+   Same reasoning for .db-upload-icon's display/margin, which were inline too. */
+.empty-table-cell .ic-12 { width: 12px; height: 12px; }
+.empty-table-cell .ic-14 { width: 14px; height: 14px; }
+.empty-table-cell .ic-15 { width: 15px; height: 15px; }
+.empty-table-cell .ic-16 { width: 16px; height: 16px; }
+.empty-table-cell .ic-36 { width: 36px; height: 36px; }
+.empty-table-cell .db-upload-icon { display: inline-block; margin-right: 6px; }
+
+/* Visibility utility — replaces conditional inline display:none attributes.
+   Appended at end-of-file so it wins specificity ties against component rules,
+   matching the inline-style-wins cascade semantics it replaces. */
+.hidden { display: none; }

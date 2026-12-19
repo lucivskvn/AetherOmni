@@ -2,16 +2,20 @@
 {% load static %}
 {% load extractor_filters %}
 {% block title %}KORDA Quiz Studio &amp; Mock Exam Runner{% endblock %}
+{% block extra_css %}
+{% static 'css/pages/quiz_runner.css' as quiz_runner_css_url %}
+<link rel="stylesheet" href="{{ quiz_runner_css_url|cache_bust }}">
+{% endblock %}
 {% block content %}
-<section class="quiz-studio-shell" style="max-width: 960px; margin: 1.5rem auto; padding: 0 1rem;">
-    <header style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 1.5rem;">
+<section class="quiz-studio-shell">
+    <header class="quiz-shell-header">
         <div>
             <p class="eyebrow">Lane 2 &middot; Active Mastery Engine</p>
-            <h1 style="margin: 0;">Quiz Studio &amp; Mock Exam Runner</h1>
-            <p class="text-muted" style="margin: 0.25rem 0 0;">Persistent FSRS exam bank with zero-LLM retakes and cited evidence review.</p>
+            <h1 class="qr-title">Quiz Studio &amp; Mock Exam Runner</h1>
+            <p class="text-muted qr-tagline">Persistent FSRS exam bank with zero-LLM retakes and cited evidence review.</p>
         </div>
-        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem;">
-            <span id="exam-timer" class="badge badge-pending" role="timer" aria-live="off" data-duration="{{ exam_session.duration_seconds|default:900 }}" aria-label="Remaining exam time" {% if not exam_session.questions %}style="display: none;"{% endif %}>15:00</span>
+        <div class="quiz-shell-actions">
+            <span id="exam-timer" class="badge badge-pending{% if not exam_session.questions %} hidden{% endif %}" role="timer" aria-live="off" data-duration="{{ exam_session.duration_seconds|default:900 }}" aria-label="Remaining exam time">15:00</span>
             <span id="exam-timer-status" class="visually-hidden" aria-live="polite"></span>
             {% if has_bank_items %}
             <a href="{% url 'quiz_export_markdown' %}?answers=1" class="btn btn-secondary">Export w/ Key (.md)</a>
@@ -21,33 +25,33 @@
     </header>
 
     {% if store_unavailable %}
-    <div class="alert-error" role="alert" style="border-radius: 8px; padding: 0.9rem 1.25rem; margin-bottom: 1.25rem;">
+    <div class="alert-error qr-store-alert" role="alert">
         <strong>Question bank temporarily unavailable.</strong>
         Your exam items and crystals are safe — the knowledge store is unreachable right now.
         Reload in a few minutes; quiz generation is paused so you cannot accidentally pay to regenerate items you already own.
     </div>
     {% endif %}
 
-    <details id="quiz-generator-details" class="glass-card" style="padding: 1.25rem; margin-bottom: 1.5rem;">
-        <summary style="cursor: pointer; font-weight: 600;">Generate New Quiz from Verified Crystals</summary>
-        <form id="quiz-generate-form" data-generate-url="{% url "quiz_generate" %}" style="margin-top: 1rem; display: grid; gap: 0.75rem;">
+    <details id="quiz-generator-details" class="glass-card">
+        <summary class="qr-gen-summary">Generate New Quiz from Verified Crystals</summary>
+        <form id="quiz-generate-form" data-generate-url="{% url "quiz_generate" %}">
             {% csrf_token %}
-            <div style="display: flex; flex-wrap: wrap; gap: 1rem;">
-                <label style="flex: 1; min-width: 160px;">
+            <div class="qr-config-row">
+                <label class="qr-field">
                     Difficulty
-                    <select id="gen-difficulty" name="difficulty" class="search-input" style="width: 100%; margin-top: 0.25rem;">
+                    <select id="gen-difficulty" name="difficulty" class="search-input">
                         <option value="Easy">Easy</option>
                         <option value="Medium" selected>Medium</option>
                         <option value="Hard">Hard</option>
                     </select>
                 </label>
-                <label style="flex: 1; min-width: 120px;">
+                <label class="qr-field qr-field-narrow">
                     Count
-                    <input id="gen-count" type="number" min="1" max="30" value="5" class="search-input" style="width: 100%; margin-top: 0.25rem;">
+                    <input id="gen-count" type="number" min="1" max="30" value="5" class="search-input">
                 </label>
-                <label style="flex: 2; min-width: 200px;">
+                <label class="qr-field qr-field-wide">
                     Topic / Doc Slug Scope (optional)
-                    <input id="gen-doc-slug" type="text" list="doc-slug-options" placeholder="e.g. cloud-run-guide" class="search-input" style="width: 100%; margin-top: 0.25rem;">
+                    <input id="gen-doc-slug" type="text" list="doc-slug-options" placeholder="e.g. cloud-run-guide" class="search-input">
                     <datalist id="doc-slug-options">
                         {% for c in crystals %}
                         {% if c.doc_slug %}<option value="{{ c.doc_slug }}">{{ c.title|default:c.doc_slug }}</option>{% endif %}
@@ -55,24 +59,24 @@
                     </datalist>
                 </label>
             </div>
-            <fieldset style="border: 1px solid var(--border-subtle); border-radius: 8px; padding: 0.75rem;">
+            <fieldset class="qr-fieldset">
                 <legend>Formats</legend>
-                <label style="margin-right: 1rem;"><input type="checkbox" name="gen_format" value="MCQ" checked> MCQ</label>
-                <label style="margin-right: 1rem;"><input type="checkbox" name="gen_format" value="Multi-Select"> Multi-Select</label>
-                <label style="margin-right: 1rem;"><input type="checkbox" name="gen_format" value="Short Answer"> Short Answer</label>
+                <label class="qr-radio-label"><input type="checkbox" name="gen_format" value="MCQ" checked> MCQ</label>
+                <label class="qr-radio-label"><input type="checkbox" name="gen_format" value="Multi-Select"> Multi-Select</label>
+                <label class="qr-radio-label"><input type="checkbox" name="gen_format" value="Short Answer"> Short Answer</label>
                 <label><input type="checkbox" name="gen_format" value="Fill-in-the-Blank"> Fill-in-the-Blank</label>
             </fieldset>
             <label>
                 Focus Prompt (optional)
-                <input id="gen-focus" type="text" placeholder="e.g. Focus on IAM least privilege and failure modes" class="search-input" style="width: 100%; margin-top: 0.25rem;">
+                <input id="gen-focus" type="text" placeholder="e.g. Focus on IAM least privilege and failure modes" class="search-input">
             </label>
             <label>
                 Blueprint Weighting JSON (optional)
-                <input id="gen-weights" type="text" placeholder='{"Security": 0.6, "Storage": 0.4}' class="search-input" style="width: 100%; margin-top: 0.25rem;">
+                <input id="gen-weights" type="text" placeholder='{"Security": 0.6, "Storage": 0.4}' class="search-input">
             </label>
             <div>
                 <button type="submit" id="btn-generate-quiz" class="btn btn-primary"{% if store_unavailable %} disabled aria-disabled="true" title="Paused while the question bank is unreachable"{% endif %}>Generate &amp; Start Quiz</button>
-                <span id="gen-status" class="text-muted" style="margin-left: 0.75rem;" aria-live="polite"></span>
+                <span id="gen-status" class="text-muted" aria-live="polite"></span>
             </div>
         </form>
     </details>
@@ -82,19 +86,19 @@
         <form id="mock-exam-form" method="post" data-session-id="{{ exam_session.session_id }}" data-submit-url="{% url 'quiz_submit' %}">
             {% csrf_token %}
             {% for q in exam_session.questions %}
-            <article class="glass-card quiz-question-card" data-item-id="{{ q.item_id }}" data-format="{{ q.item_format }}" style="padding: 1.25rem; margin-bottom: 1rem; border: 1px solid var(--border-subtle);">
-                <div style="display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.5rem;">
+            <article class="glass-card quiz-question-card" data-item-id="{{ q.item_id }}" data-format="{{ q.item_format }}">
+                <div class="qr-qmeta">
                     <strong>Question {{ q.index }} &middot; {{ q.topic|default:"General" }}</strong>
                     <span class="text-muted">{{ q.difficulty }} &middot; {{ q.item_format }}</span>
                 </div>
-                <p id="stem-{{ q.item_id }}" style="margin-bottom: 0.75rem;">{{ q.stem }}</p>
+                <p id="stem-{{ q.item_id }}" class="qr-stem">{{ q.stem }}</p>
                 {% if q.choices %}
-                <fieldset style="border: 0; padding: 0; margin: 0 0 0.75rem;">
+                <fieldset class="qr-choices">
                     <legend class="visually-hidden">Question {{ q.index }}: {{ q.stem }}</legend>
-                    <ul style="list-style: none; padding: 0; margin: 0;">
+                    <ul class="qr-choices-list">
                         {% for choice in q.choices %}
-                        <li style="margin-bottom: 0.4rem;">
-                            <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer;">
+                        <li class="qr-choice-item">
+                            <label class="qr-choice-label">
                                 {% if q.item_format == "Multi-Select" %}
                                 <input type="checkbox" name="q_{{ q.item_id }}" value="{{ choice }}">
                                 {% else %}
@@ -108,26 +112,26 @@
                 </fieldset>
                 {% elif q.item_format == "Short Answer" %}
                 <label class="visually-hidden" for="input-{{ q.item_id }}">Answer for Question {{ q.index }}</label>
-                <textarea id="input-{{ q.item_id }}" name="q_{{ q.item_id }}" rows="3" aria-describedby="stem-{{ q.item_id }}" class="search-input" style="width: 100%; margin-bottom: 0.75rem;" placeholder="Type your concise answer..."></textarea>
+                <textarea id="input-{{ q.item_id }}" name="q_{{ q.item_id }}" rows="3" aria-describedby="stem-{{ q.item_id }}" class="search-input qr-answer-input" placeholder="Type your concise answer..."></textarea>
                 {% else %}
                 <label class="visually-hidden" for="input-{{ q.item_id }}">Answer for Question {{ q.index }}</label>
-                <input id="input-{{ q.item_id }}" type="text" name="q_{{ q.item_id }}" aria-describedby="stem-{{ q.item_id }}" class="search-input" style="width: 100%; margin-bottom: 0.75rem;" placeholder="Type your answer...">
+                <input id="input-{{ q.item_id }}" type="text" name="q_{{ q.item_id }}" aria-describedby="stem-{{ q.item_id }}" class="search-input qr-answer-input" placeholder="Type your answer...">
                 {% endif %}
                 {% if q.hint %}
-                <details style="margin-top: 0.5rem;">
-                    <summary style="cursor: pointer;">Show Zero-LLM Hint</summary>
-                    <p style="margin-top: 0.5rem;" class="text-muted">{{ q.hint }}</p>
+                <details class="qr-hint">
+                    <summary class="qr-hint-summary">Show Zero-LLM Hint</summary>
+                    <p class="text-muted qr-hint-text">{{ q.hint }}</p>
                 </details>
                 {% endif %}
             </article>
             {% endfor %}
-            <div style="display: flex; align-items: center; gap: 1rem;">
+            <div class="qr-submit-row">
                 <button type="submit" id="btn-submit-exam" class="btn btn-primary">Submit Mock Exam</button>
                 <output id="exam-submit-status" class="text-muted" for="mock-exam-form"></output>
             </div>
         </form>
         {% else %}
-        <div class="glass-card" style="padding: 2rem; text-align: center;">
+        <div class="glass-card qr-empty-card">
             {% if store_unavailable %}
             <p>Exam items cannot be loaded while the knowledge store is unreachable. Nothing is lost — retry shortly.</p>
             {% else %}
@@ -137,9 +141,9 @@
         {% endif %}
     </div>
 
-    <section id="exam-results-section" class="glass-card" style="display: none; padding: 1.5rem; margin-top: 1.5rem;">
-        <h2 id="exam-score-heading" tabindex="-1" style="margin-top: 0;">Exam Results</h2>
-        <div id="exam-results-list" style="display: grid; gap: 1rem;"></div>
+    <section id="exam-results-section" class="glass-card">
+        <h2 id="exam-score-heading" tabindex="-1">Exam Results</h2>
+        <div id="exam-results-list"></div>
     </section>
 </section>
 
