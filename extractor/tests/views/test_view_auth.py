@@ -198,8 +198,16 @@ class SecurityAuthTestCase(TestCase):
         with self.settings(CF_TURNSTILE_SITE_KEY="test-site-key"):
             response = self.client.get(reverse("login"))
 
-        self.assertContains(response, "showTurnstileValidationError")
-        self.assertContains(response, "e.defaultPrevented")
+        # The guard wiring ships in the extracted static module; the response
+        # pins the reference, and the behavior contract pins the module source.
+        self.assertContains(response, "js/base.js")
+        from pathlib import Path
+
+        from django.conf import settings as dj_settings
+
+        base_js = (Path(dj_settings.BASE_DIR) / "static" / "js" / "base.js").read_text(encoding="utf-8")
+        self.assertIn("showTurnstileValidationError", base_js)
+        self.assertIn("e.defaultPrevented", base_js)
         self.assertNotContains(response, "Please complete the CAPTCHA verification before submitting.")
 
     def test_register_view_rejects_reserved_emails(self):
