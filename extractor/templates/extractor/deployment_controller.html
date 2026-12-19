@@ -148,7 +148,7 @@
             </h3>
             <div class="log-panel" data-log-panel aria-label="Cloud Run worker logs">
                 {% if not can_view_logs %}
-                    <div class="text-slate-400">Container logs are restricted to superusers.</div>
+                    <div class="text-muted">Container logs are restricted to superusers.</div>
                 {% elif worker_logs %}
                     {% for entry in worker_logs %}
                     <div class="log-entry">
@@ -157,7 +157,7 @@
                     </div>
                     {% endfor %}
                 {% else %}
-                    <div class="text-slate-400">No worker log entries available.</div>
+                    <div class="text-muted">No worker log entries available.</div>
                 {% endif %}
             </div>
         </div>
@@ -169,7 +169,7 @@
             </h3>
             <div class="log-panel" data-log-panel aria-label="Cloud Run web logs">
                 {% if not can_view_logs %}
-                    <div class="text-slate-400">Container logs are restricted to superusers.</div>
+                    <div class="text-muted">Container logs are restricted to superusers.</div>
                 {% elif web_logs %}
                     {% for entry in web_logs %}
                     <div class="log-entry">
@@ -178,7 +178,7 @@
                     </div>
                     {% endfor %}
                 {% else %}
-                    <div class="text-slate-400">No web log entries available.</div>
+                    <div class="text-muted">No web log entries available.</div>
                 {% endif %}
             </div>
         </div>
