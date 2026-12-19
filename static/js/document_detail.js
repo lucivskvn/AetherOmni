@@ -8,9 +8,9 @@
  * never enters an HTML parsing context at all.
  */
 
-const MODAL_PROMPT_HTML = '<div style="text-align: center; padding: 24px; color: var(--text-muted);">Click "Inspect Dataset Pairs" to load prompt-completion pairs.</div>';
-const MODAL_LOADING_HTML = '<div style="text-align:center; padding:24px; color:var(--text-muted);">Loading dataset pairs...</div>';
-const MODAL_EMPTY_HTML = '<div style="text-align:center; padding:24px; color:var(--text-muted);">No dataset pairs generated yet for this document.</div>';
+const MODAL_PROMPT_HTML = '<div class="js-empty-state">Click "Inspect Dataset Pairs" to load prompt-completion pairs.</div>';
+const MODAL_LOADING_HTML = '<div class="js-empty-state">Loading dataset pairs...</div>';
+const MODAL_EMPTY_HTML = '<div class="js-empty-state">No dataset pairs generated yet for this document.</div>';
 
 function extractPairText(p) {
     const rawQ = p.prompt || (p.messages && p.messages[1] ? p.messages[1].content : 'Question');

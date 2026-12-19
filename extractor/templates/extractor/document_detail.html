@@ -227,7 +227,7 @@
             <form action="{% url 'export_sft_jsonl' %}" method="post" class="dd-inline-form">
                 {% csrf_token %}
                 <input type="hidden" name="selected_documents" value="{{ document.uuid }}">
-                <button type="submit" class="btn btn-secondary" aria-label="Download JSONL" class="dd-jsonl-btn">
+                <button type="submit" class="btn btn-secondary dd-jsonl-btn" aria-label="Download JSONL">
                     <i data-lucide="download" class="ic-14"></i> Download JSONL
                 </button>
             </form>

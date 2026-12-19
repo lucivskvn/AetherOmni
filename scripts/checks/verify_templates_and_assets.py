@@ -286,9 +286,18 @@ def _scan_open_tag(content: str, start: int) -> tuple[int, str] | tuple[None, st
     inside quotes is data, not the tag end. Quoted content is blanked to spaces
     in the returned text so attribute tests cannot be fooled by ``src`` tokens
     inside attribute *values*. (None, partial) when the tag never terminates.
+
+    Django template constructs (``{% ... %}``/``{{ ... }}``) inside a tag are
+    walked through rather than truncated at: comparisons like ``{% if count > 0 %}``
+    carry a bare ``>`` that is template syntax, not the tag boundary, and
+    attribute tests must still see what the conditional renders — a
+    ``{% if x %}style="display:none"{% endif %}`` construct convicts exactly
+    like a literal attribute because the attribute name itself is unquoted
+    markup when the condition holds.
     """
     out: list[str] = []
     in_quote = ""
+    template_close = ""
     i = start
     while i < len(content):
         ch = content[i]
@@ -296,9 +305,23 @@ def _scan_open_tag(content: str, start: int) -> tuple[int, str] | tuple[None, st
             out.append(" ")
             if ch == in_quote:
                 in_quote = ""
-        elif ch in "\"'":
+            i += 1
+            continue
+        if template_close:
+            out.append(ch)
+            if content.startswith(template_close, i):
+                out.append(template_close[-1])
+                i += len(template_close)
+                template_close = ""
+            else:
+                i += 1
+            continue
+        if ch in "\"'":
             in_quote = ch
             out.append(" ")
+        elif ch == "{" and content[i + 1 : i + 2] in ("%", "{"):
+            template_close = "%}" if content[i + 1 : i + 2] == "%" else "}}"
+            out.append(ch)
         elif ch == ">":
             return i, "".join(out)
         else:
@@ -555,6 +578,7 @@ def verify_no_style_attributes() -> list[str]:
 
 _JS_CSS_TEXT_RE = re.compile(r"\.cssText\s*=")
 _JS_SET_ATTRIBUTE_STYLE_RE = re.compile(r"setAttribute\(\s*[\'\"]style[\'\"]")
+_JS_MARKUP_STYLE_ATTR_RE = re.compile(r"""(?<![a-zA-Z0-9_-])style=["']""")
 
 
 def verify_no_js_style_attribute_writes() -> list[str]:
@@ -573,20 +597,36 @@ def verify_no_js_style_attribute_writes() -> list[str]:
         return errors
     for path in sorted(js_root.rglob("*.js")):
         content = path.read_text(encoding="utf-8")
-        for lineno, line in enumerate(content.splitlines(), start=1):
-            stripped = line.strip()
-            if stripped.startswith("//"):
-                continue
-            if _JS_CSS_TEXT_RE.search(line):
-                errors.append(
-                    f"{path.relative_to(ROOT)}:{lineno}: cssText assignment is blocked by style-src-attr 'none' — "
-                    "use property-level CSSOM (el.style.x = ...) or a class instead"
-                )
-            if _JS_SET_ATTRIBUTE_STYLE_RE.search(line):
-                errors.append(
-                    f"{path.relative_to(ROOT)}:{lineno}: setAttribute('style') is blocked by style-src-attr 'none' — "
-                    "use property-level CSSOM (el.style.x = ...) or a class instead"
-                )
+        lines = content.splitlines()
+        code_lines: list[str] = []
+        for line in lines:
+            # Full-line comments carry no executable markup; trailing-comment
+            # noise is accepted (matches the pre-hardening gate behavior).
+            code_lines.append("" if line.strip().startswith("//") else line)
+        code = "\n".join(code_lines)
+        rel = path.relative_to(ROOT)
+
+        def lineno_of(offset: int, src: str = code) -> int:
+            return src.count("\n", 0, offset) + 1
+
+        # Whole-content scans: statements may wrap across lines, so a
+        # line-at-a-time walk misses `setAttribute(\n  'style', …)` and
+        # multi-line template-literal markup.
+        for m in _JS_CSS_TEXT_RE.finditer(code):
+            errors.append(
+                f"{rel}:{lineno_of(m.start())}: cssText assignment is blocked by style-src-attr 'none' — "
+                "use property-level CSSOM (el.style.x = ...) or a class instead"
+            )
+        for m in _JS_SET_ATTRIBUTE_STYLE_RE.finditer(code):
+            errors.append(
+                f"{rel}:{lineno_of(m.start())}: setAttribute('style') is blocked by style-src-attr 'none' — "
+                "use property-level CSSOM (el.style.x = ...) or a class instead"
+            )
+        for m in _JS_MARKUP_STYLE_ATTR_RE.finditer(code):
+            errors.append(
+                f"{rel}:{lineno_of(m.start())}: style attribute in generated markup is blocked by style-src-attr 'none' — "
+                "innerHTML-inserted inline styles are refused at runtime; move the declarations to a class"
+            )
     return errors
 
 

@@ -270,8 +270,8 @@ function initializeAuditSearch() {
 }
 
 const PASSWORD_MATCH_SVGS = {
-    match: `<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="display: inline-block; vertical-align: middle;"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>`,
-    mismatch: `<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="display: inline-block; vertical-align: middle;"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>`
+    match: `<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="svg-inline"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>`,
+    mismatch: `<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="svg-inline"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>`
 };
 
 function createPasswordFeedbackElement(confirmInput) {
@@ -313,7 +313,7 @@ function updatePasswordMatchStatus(feedback, pVal, cVal) {
     feedback.style.border = isMatch ? '1px solid rgba(16, 185, 129, 0.25)' : '1px solid rgba(239, 68, 68, 0.25)';
     feedback.innerHTML = `
         ${isMatch ? PASSWORD_MATCH_SVGS.match : PASSWORD_MATCH_SVGS.mismatch}
-        <span style="vertical-align: middle;">${isMatch ? 'Passwords match' : 'Passwords do not match'}</span>
+        <span class="va-middle">${isMatch ? 'Passwords match' : 'Passwords do not match'}</span>
     `;
 }
 
@@ -540,8 +540,8 @@ function initializeCapsLockDetector() {
         warning.setAttribute('role', 'status');
         warning.setAttribute('aria-live', 'polite');
         warning.innerHTML = `
-            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 4px; display: inline-block; vertical-align: middle;"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
-            <span style="vertical-align: middle;">Caps Lock is active</span>
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="svg-inline mr-4"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+            <span class="va-middle">Caps Lock is active</span>
         `;
 
         // If the password input has been wrapped, insert the warning after the wrapper.
@@ -601,7 +601,7 @@ function setFormSubmitLoadingState(form) {
 
     btn.dataset.originalHtml = btn.innerHTML;
     btn.dataset.originalDisabled = btn.disabled ? 'true' : 'false';
-    const spinnerSvg = `<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="spinner" style="margin-right: 8px;"><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"/><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"/><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"/></svg>`;
+    const spinnerSvg = `<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="spinner mr-8"><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"/><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"/><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"/></svg>`;
 
     btn.innerHTML = `${spinnerSvg} ${text}`;
     btn.setAttribute('aria-disabled', 'true');
@@ -860,11 +860,11 @@ function initializeDragAndDrop() {
 
 
         // Show immediate loading state inside dropZone & prevent double submissions
-        const loaderSvg = `<svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-loader spinner" style="color: var(--primary);"><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"/><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"/><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"/></svg>`;
+        const loaderSvg = `<svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-loader spinner text-primary"><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"/><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"/><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"/></svg>`;
         dropZone.innerHTML = `
             ${loaderSvg}
             <div class="upload-title">Ingesting ${validFiles.length} File${validFiles.length > 1 ? 's' : ''}...</div>
-            <div class="upload-subtitle" style="animation: pulse 1.5s infinite ease-in-out;">Uploading to security scan and curation workspace. Please wait.</div>
+            <div class="upload-subtitle pulse-anim">Uploading to security scan and curation workspace. Please wait.</div>
         `;
         dropZone.setAttribute('aria-disabled', 'true');
         dropZone.style.pointerEvents = 'none';
@@ -969,7 +969,7 @@ function initializeExportActions() {
         });
     }
 
-    const spinnerSvg = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="spinner" style="margin-right: 8px;"><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"/><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"/><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"/></svg>`;
+    const spinnerSvg = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="spinner mr-8"><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"/><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"/><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"/></svg>`;
 
     if (bulkRestartBtn && exportForm) {
         bulkRestartBtn.addEventListener('click', () => {
@@ -1214,9 +1214,9 @@ function applyLibraryFilter(filterValue) {
             emptyStateRow = document.createElement('tr');
             emptyStateRow.id = 'table-filter-empty-row';
             emptyStateRow.innerHTML = `
-                <td colspan="6" class="empty-table-cell" style="text-align: center; padding: 32px 16px;">
-                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--text-muted); margin-bottom: 12px; display: inline-block;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/><path d="M8 11h6"/></svg>
-                    <p id="table-filter-empty-text" style="margin: 0 0 12px 0; font-size: 13px; color: var(--text-muted); font-weight: 500;"></p>
+                <td colspan="6" class="empty-table-cell js-empty-state-lg">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="js-muted-block"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/><path d="M8 11h6"/></svg>
+                    <p id="table-filter-empty-text" class="js-form-caption"></p>
                     <button type="button" class="btn btn-secondary" id="table-filter-empty-clear-btn" title="Clear Filter">Clear Filter</button>
                 </td>
             `;
@@ -1991,7 +1991,7 @@ function _updateDetailMetaFields(currentDoc, currentStatus) {
     if (detailLang) {
         if (currentStatus === 'FAILED') detailLang.innerHTML = '<span class="text-danger">Failed</span>';
         else if (currentStatus === 'PENDING') detailLang.innerHTML = '<span class="text-muted">Queued...</span>';
-        else if (currentDoc.language === 'Unknown') detailLang.innerHTML = '<span class="detecting-pulse"><i data-lucide="loader" class="spinner" style="width:12px; height:12px;"></i> Detecting...</span>';
+        else if (currentDoc.language === 'Unknown') detailLang.innerHTML = '<span class="detecting-pulse"><i data-lucide="loader" class="spinner ic-12"></i> Detecting...</span>';
         else detailLang.textContent = currentDoc.language;
     }
 
@@ -1999,7 +1999,7 @@ function _updateDetailMetaFields(currentDoc, currentStatus) {
     if (detailAuthor) {
         if (currentStatus === 'FAILED') detailAuthor.innerHTML = '<span class="text-danger">Failed</span>';
         else if (currentStatus === 'PENDING') detailAuthor.innerHTML = '<span class="text-muted">Queued...</span>';
-        else if (currentDoc.author === 'Unknown') detailAuthor.innerHTML = '<span class="detecting-pulse"><i data-lucide="loader" class="spinner" style="width:12px; height:12px;"></i> Detecting...</span>';
+        else if (currentDoc.author === 'Unknown') detailAuthor.innerHTML = '<span class="detecting-pulse"><i data-lucide="loader" class="spinner ic-12"></i> Detecting...</span>';
         else detailAuthor.textContent = currentDoc.author;
     }
 }
@@ -2054,8 +2054,8 @@ function updateDocumentDetailScreen(data) {
 function _renderTimelineStepNode(stepEl, node, state) {
     if (!node) return;
     const icons = {
-        completed: '<i data-lucide="check" style="width:14px; height:14px;"></i>',
-        active: '<i data-lucide="loader" class="spinner" style="width:14px; height:14px;"></i>'
+        completed: '<i data-lucide="check" class="ic-14"></i>',
+        active: '<i data-lucide="loader" class="spinner ic-14"></i>'
     };
     if (icons[state]) {
         node.innerHTML = icons[state];
@@ -2086,16 +2086,16 @@ function getStatusBadgeHTML(status, display) {
     label.textContent = String(display ?? '');
     const safeDisplay = label.innerHTML;
     if (status === 'COMPLETED') {
-        return `<span class="badge badge-completed"><i data-lucide="check-circle-2" style="width:12px; height:12px;"></i> ${safeDisplay}</span>`;
+        return `<span class="badge badge-completed"><i data-lucide="check-circle-2" class="ic-12"></i> ${safeDisplay}</span>`;
     }
     if (status === 'FAILED') {
-        return `<span class="badge badge-failed"><i data-lucide="x-circle" style="width:12px; height:12px;"></i> Failed</span>`;
+        return `<span class="badge badge-failed"><i data-lucide="x-circle" class="ic-12"></i> Failed</span>`;
     }
     if (status === 'PENDING') {
-        return `<span class="badge badge-pending"><i data-lucide="clock" style="width:12px; height:12px;"></i> ${safeDisplay}</span>`;
+        return `<span class="badge badge-pending"><i data-lucide="clock" class="ic-12"></i> ${safeDisplay}</span>`;
     }
     // Processing status (EXTRACTING, REFINING, EMBEDDING)
-    return `<span class="badge badge-processing"><i data-lucide="loader" class="spinner" style="width:12px; height:12px;"></i> ${safeDisplay}</span>`;
+    return `<span class="badge badge-processing"><i data-lucide="loader" class="spinner ic-12"></i> ${safeDisplay}</span>`;
 }
 
 

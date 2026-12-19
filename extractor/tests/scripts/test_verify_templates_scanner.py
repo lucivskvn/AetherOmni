@@ -140,3 +140,27 @@ class StyleAttributeScannerTests(SimpleTestCase):
         # property-level CSSOM is the spec-exempt channel and must stay free
         self.assertFalse(_JS_CSS_TEXT_RE.search("el.style.display = 'none';"))
         self.assertFalse(_JS_SET_ATTRIBUTE_STYLE_RE.search("el.style.display = 'none';"))
+
+    def test_django_comparison_operators_do_not_truncate_tag_scan(self):
+        # Regression: {% if count > 0 %} inside a tag carries a bare '>' that
+        # must not end the open-tag walk — a style attribute hidden behind the
+        # comparison would otherwise evade the gate.
+        self.assertTrue(self.convicts('<div {% if count > 0 %}style="display:none"{% endif %}>x</div>'))
+        self.assertTrue(self.convicts('<div {% if a >= b %}class="c"{% endif %} style="x: y">z</div>'))
+        # and the same constructs without a style attribute must scan clean
+        self.assertFalse(self.convicts('<div {% if count > 0 %}class="a"{% endif %}>x</div>'))
+        self.assertFalse(self.convicts('<div {{ widget_style }}class="a">x</div>'))
+
+    def test_js_markup_string_attributes_convict(self):
+        from scripts.checks.verify_templates_and_assets import _JS_MARKUP_STYLE_ATTR_RE
+
+        # innerHTML-injected inline styles are refused at runtime under the
+        # strict directive — the gate convicts them in generated markup.
+        self.assertTrue(_JS_MARKUP_STYLE_ATTR_RE.search("el.innerHTML = '<div style=\"display:none\">'"))
+        self.assertTrue(_JS_MARKUP_STYLE_ATTR_RE.search('const s = `<svg style="width:12px">`;'))
+        self.assertTrue(_JS_MARKUP_STYLE_ATTR_RE.search("const s = `<x style='y'`"))
+        # lookalikes must not convict: data-prefixed, suffixed, or spaced
+        self.assertFalse(_JS_MARKUP_STYLE_ATTR_RE.search('const s = "data-style="x"";'))
+        self.assertFalse(_JS_MARKUP_STYLE_ATTR_RE.search('const s = "xstyle="x"";'))
+        # property-level writes never carry the attribute shape
+        self.assertFalse(_JS_MARKUP_STYLE_ATTR_RE.search("el.style.display = 'none';"))

@@ -44,7 +44,7 @@ function _transformNonCodeSegment(seg) {
         if (!cleanSrc || !isSafePreviewUrl(cleanSrc)) {
             return '';
         }
-        return `<img src="${escapeHtmlAttribute(cleanSrc)}" alt="${escapeHtmlAttribute(_decodeHtmlEntities(alt))}" style="max-width:100%;border-radius:6px;margin:8px 0;">`;
+        return `<img src="${escapeHtmlAttribute(cleanSrc)}" alt="${escapeHtmlAttribute(_decodeHtmlEntities(alt))}" class="md-image">`;
     });
 
     // Link: [text](href)
@@ -736,18 +736,18 @@ function _parseYamlFrontmatter(escaped) {
                     const val = line.substring(colonIdx + 1).trim();
                     if (key && val) {
                         rowsHtml += `
-                            <div style="display: flex; gap: 8px; font-size: 12px; margin-bottom: 4px; font-family: sans-serif;">
-                                <span style="font-weight: 600; color: var(--text-muted); text-transform: uppercase; width: 120px; flex-shrink: 0;">${key}:</span>
-                                <span style="color: var(--text-main); font-weight: 500;">${val}</span>
+                            <div class="js-flexrow-sm">
+                                <span class="js-detail-label">${key}:</span>
+                                <span class="js-strong-main">${val}</span>
                             </div>`;
                     }
                 }
             });
             if (rowsHtml) {
                 yamlHtml = `
-                    <div class="glass-card" style="padding: 12px 16px; margin-bottom: 16px; background: rgba(255,255,255,0.01); border: 1px dashed var(--border-glass); border-radius: 8px;">
-                        <div style="display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; color: var(--text-glow); margin-bottom: 8px; font-family: sans-serif;">
-                            <i data-lucide="file-text" style="width: 14px; height: 14px;"></i> Document Frontmatter (YAML)
+                    <div class="glass-card js-hint-box">
+                        <div class="js-sectionhead">
+                            <i data-lucide="file-text" class="ic-14"></i> Document Frontmatter (YAML)
                         </div>
                         ${rowsHtml}
                     </div>`;
