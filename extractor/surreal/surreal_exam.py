@@ -81,6 +81,21 @@ def _normalize_exam_item_payload(item: ExamItemRecord) -> ExamItemRecord:
     return normalized
 
 
+def _offline_attributed_crystal_ids(owner_id: str, unique_crystal_ids: list[str], item_anchors: set[str]) -> list[str]:
+    """Evidence-derived attribution for the offline mirror: an item links only
+    to owned crystals whose anchor set intersects the item's own anchor_ids —
+    parity with the Surreal leg's intersection semantics."""
+    attributed: list[str] = []
+    for cid in unique_crystal_ids:
+        crow = surreal_offline_store.offline_korda_crystals.get(cid) or {}
+        if str(crow.get("owner_id") or "") != str(owner_id):
+            continue
+        crystal_anchors = {str(a) for a in (crow.get("anchor_ids") or []) if a}
+        if crystal_anchors & item_anchors:
+            attributed.append(cid)
+    return attributed
+
+
 def save_exam_items(owner_id: str, items: list[ExamItemRecord], *, crystal_ids: list[str] | None = None) -> int:
     """Persist generated exam_item records and RELATE tests->crystal edges in a single transaction."""
     from extractor import surreal_db
@@ -96,22 +111,30 @@ def save_exam_items(owner_id: str, items: list[ExamItemRecord], *, crystal_ids: 
     if is_offline():
         for entry in normalized:
             existing = surreal_offline_store.offline_korda_exam_items.get(str(entry["item_id"])) or {}
+            item_anchors = {str(a) for a in (entry.get("anchor_ids") or []) if a}
+            attributed = _offline_attributed_crystal_ids(str(owner_id), unique_crystal_ids, item_anchors)
             surreal_offline_store.offline_korda_exam_items[str(entry["item_id"])] = cast(
                 ExamItemRecord,
                 {
                     **existing,
                     **entry,
                     "owner_id": str(owner_id),
-                    "crystal_ids": unique_crystal_ids,
+                    "crystal_ids": attributed,
                     "fsrs_stability": float(cast(float, existing.get("fsrs_stability")) or 1.0),
                     "fsrs_difficulty": float(cast(float, existing.get(FIELD_FSRS_DIFFICULTY)) or 5.0),
                 },
             )
         return len(normalized)
 
+    # Attribution semantics: an item tests exactly the crystals whose evidence
+    # base intersects the item's own anchor_ids. The prior cartesian RELATE
+    # linked every item to every input crystal — corrupted attribution for any
+    # consumer of the tests edge — and the per-crystal DELETE could never
+    # clear edges to crystals absent from the current generation, so stale
+    # edges accumulated permanently.
     sql = """
     BEGIN TRANSACTION;
-    LET $owned_crystals = (SELECT VALUE crystal_id FROM crystal WHERE owner_id = $owner_id AND crystal_id INSIDE $crystal_ids);
+    LET $owned_crystals = (SELECT crystal_id, ->grounded_in->anchor.anchor_id AS anchor_ids FROM crystal WHERE owner_id = $owner_id AND crystal_id INSIDE $crystal_ids);
     FOR $it IN $items {
         LET $e = type::record("exam_item", $it.item_id);
         UPSERT $e MERGE {
@@ -127,10 +150,12 @@ def save_exam_items(owner_id: str, items: list[ExamItemRecord], *, crystal_ids: 
             distractor_rationales: $it.distractor_rationales,
             anchor_ids: $it.anchor_ids
         };
-        FOR $cid IN $owned_crystals {
-            LET $c = type::record("crystal", $cid);
-            DELETE tests WHERE in = $e AND out = $c;
-            RELATE $e->tests->$c;
+        DELETE tests WHERE in = $e;
+        FOR $crow IN $owned_crystals {
+            IF array::len(array::intersect($it.anchor_ids, $crow.anchor_ids)) > 0 {
+                LET $c = type::record("crystal", $crow.crystal_id);
+                RELATE $e->tests->$c;
+            };
         };
     };
     COMMIT TRANSACTION;
