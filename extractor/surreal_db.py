@@ -859,6 +859,7 @@ from extractor.surreal.surreal_documents import (  # noqa: F401
     list_expired_documents,
     list_stale_documents,
     offline_document_lookup_kwargs,
+    persist_document_task_identity,
     retry_sqlite_lock,
     touch_document,
     update_document,

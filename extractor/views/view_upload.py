@@ -117,12 +117,16 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
     # CAS on FAILED only: a concurrent retry/reaper/cancel between the dedup
     # read and this write must not be clobbered back to PENDING, and a doc
     # that reached COMPLETED concurrently must not be bounced backwards.
+    # Mint before the CAS: the identity rotates atomically with the status
+    # flip, closing the window a superseded delivery could claim in (P2-3).
+    task_identity = cloud_tasks.mint_document_task_identity()
     outcome = document_lifecycle.requeue_document_for_reprocessing(
         doc_uuid,
         existing_doc,
         retry_count=retry_cnt,
         is_restart=False,
         allowed_statuses=[DocumentStatus.FAILED],
+        new_cloud_task_name=task_identity,
     )
     if outcome is None:
         return {
@@ -142,7 +146,9 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
     )
 
     task_name = REEMBED_DOCUMENT_TASK if pending_reembed else PROCESS_DOCUMENT_TASK
-    cloud_tasks.enqueue_document_task(task_name, offline_doc=doc_ref, surreal_uuid=doc_uuid)
+    cloud_tasks.enqueue_document_task(
+        task_name, offline_doc=doc_ref, surreal_uuid=doc_uuid, preassigned_task_name=task_identity
+    )
 
     # Reprocessing may change derived content; drop cached answers built on it.
     view_common.invalidate_doc_rag_caches(doc_uuid, actor_id, shared_corpus=bool(doc_ref.get("is_public")))

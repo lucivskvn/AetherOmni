@@ -30,8 +30,14 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-from extractor.document_record import DocumentRecord
-from extractor.task_state import CANCEL_REQUESTED, PENDING_OP_REEMBED, PENDING_OPERATION, DocumentStatusValue
+from extractor.document_record import DocumentRecord, DocumentWritePayload
+from extractor.task_state import (
+    CANCEL_REQUESTED,
+    CLOUD_TASK_NAME,
+    PENDING_OP_REEMBED,
+    PENDING_OPERATION,
+    DocumentStatusValue,
+)
 
 
 class RequeueOutcome(NamedTuple):
@@ -52,6 +58,7 @@ def requeue_document_for_reprocessing(
     retry_count: int,
     is_restart: bool,
     allowed_statuses: list[DocumentStatusValue] | None = None,
+    new_cloud_task_name: str | None = None,
 ) -> RequeueOutcome | None:
     """CAS a document back to PENDING, preserving a pending re-embed marker.
 
@@ -74,16 +81,24 @@ def requeue_document_for_reprocessing(
 
     pending_reembed = (raw_doc.get(PENDING_OPERATION) or "") == PENDING_OP_REEMBED
 
+    write_payload: DocumentWritePayload = {
+        "status": DocumentStatus.PENDING,
+        PENDING_OPERATION: PENDING_OP_REEMBED if pending_reembed else "",
+        "error_message": "",
+        "retry_count": 0 if is_restart else retry_count + 1,
+        CANCEL_REQUESTED: False,
+        "updated_at": format_datetime(timezone.now()),
+    }
+    if new_cloud_task_name is not None:
+        # Atomic identity rotation (P2-3): the task identity rides the same
+        # mutation as the status CAS, so no interleaving exists in which a
+        # superseded delivery claims the document after the status flip but
+        # before the identity write — the window that stranded documents with
+        # a live-looking claim and burned retry budget to a false FAILED.
+        write_payload[CLOUD_TASK_NAME] = new_cloud_task_name
     doc_ref = surreal_db.update_document_cas(
         doc_uuid,
-        {
-            "status": DocumentStatus.PENDING,
-            PENDING_OPERATION: PENDING_OP_REEMBED if pending_reembed else "",
-            "error_message": "",
-            "retry_count": 0 if is_restart else retry_count + 1,
-            CANCEL_REQUESTED: False,
-            "updated_at": format_datetime(timezone.now()),
-        },
+        write_payload,
         allowed_statuses=(
             allowed_statuses
             if allowed_statuses is not None
@@ -94,6 +109,10 @@ def requeue_document_for_reprocessing(
         # would clobber that marker and queue full re-extraction over the
         # user's edits. Require the marker to be unchanged too.
         allowed_pending_operations=[raw_doc.get(PENDING_OPERATION) or ""],
+        # Double-producer fencing: two concurrent requeues both observe the
+        # same identity; the loser's CAS must fail once the winner rotates it
+        # or both dispatch and the document double-spends the pipeline.
+        allowed_cloud_task_names=([raw_doc.get(CLOUD_TASK_NAME) or ""] if new_cloud_task_name is not None else None),
     )
     if doc_ref is None:
         return None

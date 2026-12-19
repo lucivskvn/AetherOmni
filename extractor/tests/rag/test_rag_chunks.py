@@ -169,10 +169,23 @@ class RegenerateChunksDecisionTreeTestCase(TestCase):
         sdb = self._sdb()
         _regenerate_chunks_for_doc(self._doc(), self.DOC_UUID, sdb)
 
-        sdb.update_document_cas.assert_called_once_with(
-            self.DOC_UUID, {PENDING_OPERATION: "reembed"}, allowed_statuses=[DocumentStatus.COMPLETED]
-        )
-        mock_enqueue.assert_called_once_with(REEMBED_DOCUMENT_TASK, {"document_uuid": self.DOC_UUID})
+        cas_call = sdb.update_document_cas.call_args
+        assert cas_call.args[0] == self.DOC_UUID
+        assert cas_call.kwargs["allowed_statuses"] == [DocumentStatus.COMPLETED]
+        # P2-3: the minted dispatch identity rotates inside the same mutation
+        # as the reembed marker — the row carries it before dispatch, so the
+        # fenced persist cannot mistake this re-dispatch for a superseded one
+        # (a COMPLETED doc still wears its original run's identity).
+        marker_payload = cas_call.args[1]
+        assert marker_payload[PENDING_OPERATION] == "reembed"
+        rotated_identity = marker_payload["cloud_task_name"]
+        assert rotated_identity
+        enqueue_call = mock_enqueue.call_args
+        assert enqueue_call.args[0] == REEMBED_DOCUMENT_TASK
+        assert enqueue_call.args[1] == {"document_uuid": self.DOC_UUID}
+        # The dispatched delivery must carry the same identity the CAS wrote —
+        # a mismatch reopens the claim window the rotation exists to close.
+        assert enqueue_call.kwargs["preassigned_task_name"] == rotated_identity
         # Claim-first design: the atomic kv_cache_add IS the marker — no
         # redundant post-enqueue kv_cache_set (the pre-fix double-write let
         # concurrent queries both pass the get-check and double-enqueue).
@@ -192,7 +205,12 @@ class RegenerateChunksDecisionTreeTestCase(TestCase):
 
         self.assertEqual(sdb.update_document_cas.call_count, 2)
         rollback = sdb.update_document_cas.call_args_list[1]
-        self.assertEqual(rollback.args[1], {PENDING_OPERATION: ""})
+        # The rollback clears marker and identity together, fenced on the
+        # identity this flow wrote — a concurrent rotation that already
+        # overwrote it owns the document and must not be clobbered.
+        self.assertEqual(rollback.args[1], {PENDING_OPERATION: "", "cloud_task_name": ""})
         self.assertEqual(rollback.kwargs["allowed_statuses"], [DocumentStatus.COMPLETED])
+        forward_payload = sdb.update_document_cas.call_args_list[0].args[1]
+        self.assertEqual(rollback.kwargs["allowed_cloud_task_names"], [forward_payload["cloud_task_name"]])
         sdb.kv_cache_set.assert_not_called()
         sdb.kv_cache_delete.assert_called_once()

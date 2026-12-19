@@ -70,11 +70,15 @@ class DocumentRetryView(LoginRequiredMixin, View):
 
         return None, None, is_restart, retry_cnt
 
-    def _requeue_document_task(self, doc_wrapped, doc_uuid, request, *, reembed_only: bool = False):
+    def _requeue_document_task(
+        self, doc_wrapped, doc_uuid, request, *, reembed_only: bool = False, task_identity: str | None = None
+    ):
         import extractor.tasks.cloud_tasks as cloud_tasks
 
         task_name = REEMBED_DOCUMENT_TASK if reembed_only else PROCESS_DOCUMENT_TASK
-        cloud_tasks.enqueue_document_task(task_name, offline_doc=doc_wrapped, surreal_uuid=str(doc_uuid))
+        cloud_tasks.enqueue_document_task(
+            task_name, offline_doc=doc_wrapped, surreal_uuid=str(doc_uuid), preassigned_task_name=task_identity
+        )
         view_common.record_view_audit(
             request,
             AuditAction.DOCUMENT_REQUEUED,
@@ -137,8 +141,20 @@ class DocumentRetryView(LoginRequiredMixin, View):
         # live in document_lifecycle so the bulk restart path cannot diverge
         # (AUD-355/AUD-433). Spend fields are not reset (AUD-311).
         raw_doc = authorized.raw_doc
+        # Mint before the CAS: the identity rotates inside the same mutation as
+        # the status flip, so a superseded delivery can never claim in between
+        # (P2-3). An unused mint on CAS failure is harmless.
+        import extractor.tasks.cloud_tasks as cloud_tasks
+
+        task_identity = cloud_tasks.mint_document_task_identity()
         outcome = (
-            requeue_document_for_reprocessing(doc_uuid, raw_doc, retry_count=retry_cnt, is_restart=bool(is_restart))
+            requeue_document_for_reprocessing(
+                doc_uuid,
+                raw_doc,
+                retry_count=retry_cnt,
+                is_restart=bool(is_restart),
+                new_cloud_task_name=task_identity,
+            )
             if raw_doc is not None
             else None
         )
@@ -149,7 +165,9 @@ class DocumentRetryView(LoginRequiredMixin, View):
         doc_ref = outcome.doc_ref
         doc_wrapped = view_common.wrap_surreal_doc(doc_ref, authorized.users_map)
 
-        self._requeue_document_task(doc_wrapped, doc_uuid, request, reembed_only=outcome.reembed_only)
+        self._requeue_document_task(
+            doc_wrapped, doc_uuid, request, reembed_only=outcome.reembed_only, task_identity=task_identity
+        )
         broadcast_status_change(str(doc_uuid), DocumentStatus.PENDING, owner_id=view_common.doc_owner_id(doc_ref))
 
         if is_ajax:
