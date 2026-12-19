@@ -49,6 +49,7 @@ export default [
         HTMLFormElement: "readonly",
         bootstrap: "readonly",
         lucide: "readonly",
+        setFormSubmitLoadingState: "readonly",
         Chart: "readonly",
         supabase: "readonly",
         DataTransfer: "readonly",
