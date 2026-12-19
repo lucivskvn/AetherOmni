@@ -400,7 +400,10 @@
         examForm.querySelectorAll('.quiz-question-card').forEach((card) => {
             if (card.dataset.itemId) ids.push(String(card.dataset.itemId));
         });
-        ids.sort();
+        ids.sort((a, b) => {
+            if (a === b) return 0;
+            return a < b ? -1 : 1;
+        });
         // FNV-1a compaction keeps the key short; a collision could only
         // restore item-keyed answers that genuinely match the rendered exam.
         let hash = 0x811c9dc5;
@@ -421,7 +424,13 @@
             } else {
                 const radio = card.querySelector('input[type="radio"]:checked');
                 const text = card.querySelector('input[type="text"], textarea');
-                answers[itemId] = radio ? radio.value : (text ? text.value : '');
+                let answerValue = '';
+                if (radio) {
+                    answerValue = radio.value;
+                } else if (text) {
+                    answerValue = text.value;
+                }
+                answers[itemId] = answerValue;
             }
         });
         return answers;
@@ -476,7 +485,7 @@
         let isCompleted = false;
 
         examForm.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT' && e.target.type === 'text') {
+            if (e.key === 'Enter' && e.target?.tagName === 'INPUT' && e.target.type === 'text') {
                 e.preventDefault();
             }
         });

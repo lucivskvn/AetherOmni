@@ -75,7 +75,7 @@ describe('isSafeSignedGcsUrl', () => {
   });
 
   it('rejects non-https schemes', () => {
-    expect(isSafeSignedGcsUrl('http://storage.googleapis.com/b/o')).toBe(false);
+    expect(isSafeSignedGcsUrl('http://storage.googleapis.com/b/o')).toBe(false); // NOSONAR S5332 -- intentional insecure-scheme input verifying rejection.
   });
 
   it('rejects lookalike hosts', () => {
