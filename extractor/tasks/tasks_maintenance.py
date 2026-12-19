@@ -47,6 +47,7 @@ from extractor.provenance_state import ANCHOR_EMBEDDING_PENDING_KEY
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import (
     BACKFILL_ANCHOR_EMBEDDINGS_TASK,
+    BACKFILL_CHUNK_EMBEDDINGS_TASK,
     CANCEL_REQUESTED,
     CLOUD_TASK_NAME,
     IN_FLIGHT_STATUSES,
@@ -159,6 +160,30 @@ def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict[str, int]
     return True
 
 
+def _chain_dispatch_backfill_sweeps() -> None:
+    """Dispatch the embedding backfill sweeps as their own tasks — never inline.
+
+    This is the sweeps' only production activation path: in-process periodic
+    threads are disabled in deployment (the worker scales to zero), and the
+    sweeps must never run inline because provider 429 backoff inside a sweep
+    can individually burn minutes against Cloud Scheduler's 3-minute default
+    deadline, pushing the cleanup response past it and causing retries of the
+    already-durable cleanup."""
+    try:
+        import extractor.tasks.cloud_tasks as cloud_tasks
+
+        cloud_tasks.enqueue(BACKFILL_ANCHOR_EMBEDDINGS_TASK, {})
+    except Exception as exc:
+        logger.warning("[Cron] Anchor embedding backfill dispatch failed: %s", exc)
+
+    try:
+        import extractor.tasks.cloud_tasks as cloud_tasks
+
+        cloud_tasks.enqueue(BACKFILL_CHUNK_EMBEDDINGS_TASK, {})
+    except Exception as exc:
+        logger.warning("[Cron] Chunk embedding backfill dispatch failed: %s", exc)
+
+
 def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:
     """
     Reference-counted document garbage disposal.
@@ -229,12 +254,7 @@ def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:
     # would then retry the entire (already durable) cleanup. Dispatching as its
     # own task gives the sweep its own request deadline and the queue retry
     # policy; offline/self-hosted runtimes fall back to a daemon thread.
-    try:
-        import extractor.tasks.cloud_tasks as cloud_tasks
-
-        cloud_tasks.enqueue(BACKFILL_ANCHOR_EMBEDDINGS_TASK, {})
-    except Exception as exc:
-        logger.warning("[Cron] Anchor embedding backfill dispatch failed: %s", exc)
+    _chain_dispatch_backfill_sweeps()
 
     logger.info("[Cron] Cleanup finished. Deleted %s expired records.", purged_count)
 
@@ -719,3 +739,170 @@ def _backfill_pending_anchor_embeddings_offline(llm_stages) -> int:
             row["embedding_pending"] = False
             embedded += 1
     return embedded
+
+
+_CHUNK_EMBED_BACKFILL_BATCH = 20
+
+
+def backfill_null_chunk_embeddings(_payload: TaskPayload | None = None) -> int:
+    """Re-embed document chunks whose embedding persisted as the NULL sentinel,
+    in small budget-fenced batches. Returns the number embedded this pass.
+
+    The sentinel paths — circuit-breaker fallback, mid-pass budget exhaustion,
+    dimension rejection — persist rows that satisfy schema (embedding is
+    option<array<float>>) yet are invisible to vector retrieval forever:
+    completion accounting does not count them and the pipeline never revisits
+    them. Unlike the anchor lane (which carries an explicit pending marker),
+    the chunk lane's sentinel is the absence of the vector itself.
+
+    Selection is created_at-ordered and budget-exhaustion breaks the pass
+    early, so remaining rows are retried on the next hourly run. Rows are
+    skipped — not repaired — while their document has an active pipeline or a
+    pending operation: a re-embed recreates chunks wholesale, so embedding the
+    about-to-be-deleted rows would burn paid calls for output discarded on
+    recreation. Row existence plus the embedding=NONE compare-and-swap is the
+    write fence: a concurrent recreation deletes the row outright, so the
+    conditional update matches nothing rather than resurrecting stale vectors.
+    """
+    from extractor import surreal_db
+    from extractor.llm import llm_stages
+    from extractor.llm.llm_gateway import BudgetExceededException, enforce_monthly_budget
+
+    if is_offline():
+        return _backfill_null_chunk_embeddings_offline(llm_stages)
+
+    rows = surreal_db.first_result(
+        surreal_db.run(
+            "SELECT id, doc_uuid, content FROM chunks"
+            " WHERE embedding = NONE AND content != ''"
+            " ORDER BY created_at ASC LIMIT $batch;",
+            {"batch": _CHUNK_EMBED_BACKFILL_BATCH},
+        )
+    )
+    if not rows:
+        return 0
+
+    embedded = 0
+    doc_state_cache: dict[str, bool] = {}
+    for row in rows:
+        if not _chunk_backfill_row_viable(row, doc_state_cache):
+            continue
+        try:
+            enforce_monthly_budget()
+        except BudgetExceededException:
+            logger.info(
+                "[ChunkEmbedBackfill] Budget exhausted after %d chunks; remainder stay sentinel.",
+                embedded,
+            )
+            break
+        if _chunk_backfill_embed_row(row, llm_stages):
+            embedded += 1
+    return embedded
+
+
+def _chunk_backfill_row_viable(row: dict, doc_state_cache: dict) -> bool:
+    """Selection predicate: well-formed row on a quiescent document. Document
+    state is cached per pass — the alternative (re-reading per row) multiplies
+    wire traffic for multi-chunk documents."""
+    if row.get("id") is None:
+        return False
+    doc_uuid = str(row.get("doc_uuid") or "")
+    if not doc_uuid or not str(row.get("content") or "").strip():
+        return False
+    if doc_uuid not in doc_state_cache:
+        doc_state_cache[doc_uuid] = _chunk_backfill_doc_is_quiescent(doc_uuid)
+    return bool(doc_state_cache[doc_uuid])
+
+
+def _chunk_backfill_embed_row(row: dict, llm_stages) -> bool:
+    """Embed one chunk and CAS-write the vector. False means retryable failure —
+    the sentinel stays for a future pass."""
+    from extractor import surreal_db
+
+    content = str(row.get("content") or "").strip()
+    emb = llm_stages.generate_query_embedding(content)
+    if not emb:
+        # Retryable failure (transport, circuit breaker, dimension drift).
+        return False
+    result = surreal_db.run(
+        "UPDATE $record_id SET embedding = $vec, embedding_model = $model WHERE embedding = NONE;",
+        {
+            "record_id": row.get("id"),
+            "vec": emb,
+            "model": settings.GEMINI_EMBEDDING_MODEL or "",
+        },
+    )
+    surreal_db.check_surreal_error(result)
+    return bool(surreal_db.first_result(result))
+
+
+def _chunk_backfill_doc_is_quiescent(doc_uuid: str) -> bool:
+    """True when the document has no active pipeline or pending operation —
+    the states in which a chunk rewrite would race an in-flight recreation.
+    Single-query snapshot: split reads could observe a re-embed claim landing
+    between them and misread the document as quiescent."""
+    from extractor import surreal_db
+
+    # Whole-row select: field-name literals in SQL text count against the
+    # literal-dedupe gate while Python-side access uses the shared constant.
+    rows = surreal_db.first_result(
+        surreal_db.run(
+            "SELECT * FROM documents WHERE doc_uuid = $doc_uuid LIMIT 1;",
+            {"doc_uuid": doc_uuid},
+        )
+    )
+    if not rows or not isinstance(rows[0], dict):
+        # Deleted document: orphan chunks are the cleanup sweep's domain, not
+        # worth paid embedding calls either way.
+        return False
+    status = str(rows[0].get("status") or "")
+    if status not in (DocumentStatus.COMPLETED, DocumentStatus.FAILED):
+        return False
+    return not str(rows[0].get(PENDING_OPERATION) or "")
+
+
+def _backfill_null_chunk_embeddings_offline(llm_stages) -> int:
+    from extractor.surreal import surreal_offline_store
+
+    embedded = 0
+    for doc_uuid, chunk_rows in sorted(surreal_offline_store.offline_chunks.items()):
+        if embedded >= _CHUNK_EMBED_BACKFILL_BATCH:
+            break
+        if not _offline_doc_is_quiescent(doc_uuid):
+            continue
+        embedded += _offline_embed_chunk_rows(chunk_rows, llm_stages, _CHUNK_EMBED_BACKFILL_BATCH - embedded)
+    return embedded
+
+
+def _offline_embed_chunk_rows(chunk_rows: list, llm_stages, budget: int) -> int:
+    embedded = 0
+    for row in chunk_rows:
+        if embedded >= budget:
+            break
+        if row.get("embedding") or not str(row.get("content") or "").strip():
+            continue
+        emb = llm_stages.generate_query_embedding(str(row.get("content")))
+        if emb:
+            row["embedding"] = emb
+            embedded += 1
+    return embedded
+
+
+def _offline_doc_is_quiescent(doc_uuid: str) -> bool:
+    # Offline documents live in the Django ORM mirror, not a dict store.
+    import uuid as uuid_module
+
+    from extractor.models import SourceDocument
+
+    try:
+        uuid_module.UUID(str(doc_uuid))
+    except ValueError:
+        return False
+    try:
+        doc = SourceDocument.objects.get(uuid=doc_uuid)
+    except SourceDocument.DoesNotExist:
+        return False
+    status = str(getattr(doc, "status", "") or "")
+    if status not in (DocumentStatus.COMPLETED, DocumentStatus.FAILED):
+        return False
+    return not str(getattr(doc, PENDING_OPERATION, "") or "")

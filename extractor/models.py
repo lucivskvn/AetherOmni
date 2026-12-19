@@ -135,6 +135,10 @@ class SourceDocument(models.Model):
     refined_markdown = models.TextField(blank=True)  # Stage 2 editorial output (editor edits this)
     yaml_metadata = models.TextField(blank=True)  # Extracted YAML metadata block
     qa_dataset = JSONField(default=list, blank=True)  # Extracted Q&A dataset pairs for SFT
+    # Tri-state mirror of the SurrealDB option<bool> field: None = rows
+    # predating the field (era-complete), False = budget/liveness-halted
+    # refinement whose tail is raw-filled — the reuse gate must re-run it.
+    refinement_complete = models.BooleanField(null=True, blank=True, default=None)
 
     # Operational metrics & budget auditing
     input_tokens = models.IntegerField(default=0)

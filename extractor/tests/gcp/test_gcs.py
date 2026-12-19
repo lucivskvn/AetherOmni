@@ -23,6 +23,50 @@ class GenerateSignedUrlTests(SimpleTestCase):
         self.assertEqual(kwargs["method"], "GET")
 
 
+class GenerateSignedUrlStrictTests(SimpleTestCase):
+    """strict=True must classify failures by type so consumers can choose
+    retry semantics deliberately instead of looping a generic RuntimeError."""
+
+    def test_malformed_uri_raises_value_error(self):
+        with self.assertRaises(ValueError):
+            gcs.generate_v4_signed_url("not-a-gs-uri", strict=True)
+        with self.assertRaises(ValueError):
+            gcs.generate_v4_signed_url("gs://bucketonly", strict=True)
+
+    def test_malformed_uri_returns_none_without_strict(self):
+        self.assertIsNone(gcs.generate_v4_signed_url("not-a-gs-uri"))
+        self.assertIsNone(gcs.generate_v4_signed_url("gs://bucketonly"))
+
+    def test_forbidden_raises_signing_configuration_error(self):
+        from google.api_core.exceptions import Forbidden
+
+        mock_client = MagicMock()
+        mock_blob = mock_client.bucket.return_value.blob.return_value
+        mock_blob.generate_signed_url.side_effect = Forbidden("signBlob denied")
+        with (
+            patch.object(gcs, "get_storage_client", return_value=mock_client),
+            self.assertRaises(gcs.SigningConfigurationError),
+        ):
+            gcs.generate_v4_signed_url("gs://bucket/path/object.pdf", generation=1, strict=True)
+
+    def test_transient_raises_signing_unavailable_error(self):
+        mock_client = MagicMock()
+        mock_blob = mock_client.bucket.return_value.blob.return_value
+        mock_blob.generate_signed_url.side_effect = ConnectionError("network unreachable")
+        with (
+            patch.object(gcs, "get_storage_client", return_value=mock_client),
+            self.assertRaises(gcs.SigningUnavailableError),
+        ):
+            gcs.generate_v4_signed_url("gs://bucket/path/object.pdf", generation=1, strict=True)
+
+    def test_non_strict_still_returns_none_on_failure(self):
+        mock_client = MagicMock()
+        mock_blob = mock_client.bucket.return_value.blob.return_value
+        mock_blob.generate_signed_url.side_effect = ConnectionError("network unreachable")
+        with patch.object(gcs, "get_storage_client", return_value=mock_client):
+            self.assertIsNone(gcs.generate_v4_signed_url("gs://bucket/path/object.pdf", generation=1))
+
+
 class _MetadataLikeCreds:
     """Stand-in for Cloud Run metadata credentials: token-bearing, no private-key signer."""
 

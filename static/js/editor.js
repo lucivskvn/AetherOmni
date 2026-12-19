@@ -260,6 +260,36 @@ function initializeEditorDirtyGuard(editor) {
     return refreshUnsavedBadge;
 }
 
+/**
+ * Debounced preview renderer for the markdown editor. compileMarkdown is
+ * O(document) — on a large refined document a per-keystroke full parse janks
+ * typing — so the compile+render is trailing-debounced while cheap feedback
+ * stays immediate. flush() forces any pending render synchronously; callers
+ * wire it to blur so preview consumers (scroll sync, toolbar) never read
+ * stale output. Named export for jsdom testability, mirroring
+ * initializeEditorDirtyGuard.
+ */
+function createDebouncedRenderer(editor, preview, delayMs) {
+    const wait = typeof delayMs === 'number' ? delayMs : 250;
+    let compileTimer = null;
+    const render = () => {
+        compileTimer = null;
+        preview.innerHTML = compileMarkdown(editor.value);
+        applyPostRenderFeatures(preview);
+    };
+    const schedule = () => {
+        if (compileTimer !== null) clearTimeout(compileTimer);
+        compileTimer = setTimeout(render, wait);
+    };
+    const flush = () => {
+        if (compileTimer !== null) {
+            clearTimeout(compileTimer);
+            render();
+        }
+    };
+    return { schedule, flush };
+}
+
 document.addEventListener('DOMContentLoaded', () => {
 
     const editor  = document.getElementById('markdown-input');
@@ -352,12 +382,16 @@ document.addEventListener('DOMContentLoaded', () => {
         // edits, and only server-initiated reloads were previously guarded.
         const refreshUnsavedBadge = initializeEditorDirtyGuard(editor) || (() => {});
 
-        // Live recompile as user types
+        // Live recompile as user types: debounced compile+render, immediate
+        // cheap feedback. See createDebouncedRenderer for the rationale.
+        const renderer = createDebouncedRenderer(editor, preview);
         editor.addEventListener('input', () => {
-            preview.innerHTML = compileMarkdown(editor.value);
-            applyPostRenderFeatures(preview);
+            renderer.schedule();
             updateCounts();
             refreshUnsavedBadge();
+        });
+        editor.addEventListener('blur', () => {
+            renderer.flush();
         });
 
         // Bi-directional proportional scroll synchronisation
@@ -876,6 +910,7 @@ if (typeof module !== 'undefined' && module.exports) {
         initDeepLinkScroll,
         setupScrollSync,
         copyTextToClipboard,
-        initializeEditorDirtyGuard
+        initializeEditorDirtyGuard,
+        createDebouncedRenderer
     };
 }
