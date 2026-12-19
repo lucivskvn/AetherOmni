@@ -203,6 +203,40 @@ def _write_provenance_raw_object(saved_path: str, orig_name: str, title: str, fi
         )
 
 
+def _resolve_dedupe_race_loss(
+    request, saved_path: str, orig_name: str, file_hash: str, actor_id: str
+) -> dict[str, str]:
+    """Resolve a lost same-bytes upload race (P2-6) through dedupe semantics.
+
+    A concurrent same-owner upload committed between our hash pre-check and
+    the insert, and the unique dedupe index rejected our row. The winner's
+    row is committed and visible, so resolve exactly as the pre-check would
+    have instead of reporting a spurious failure. Collision implies a
+    non-empty owner key — ownerless rows key on doc_uuid and can never
+    collide — so the tenant-scoped re-fetch is always in-scope here.
+    """
+    from django.core.files.storage import default_storage
+
+    try:
+        default_storage.delete(saved_path)
+    except Exception as cleanup_exc:
+        logger.warning("[Upload] Failed to clean up race-loser file %s: %s", saved_path, cleanup_exc)
+    winner = _find_existing_doc_by_hash(file_hash, actor_id)
+    if winner is not None:
+        resolution = _resolve_existing_doc_match(request, winner, orig_name, file_hash, actor_id)
+        if resolution is not None:
+            return resolution
+    # Winner vanished or changed shape inside the microsecond window (e.g.
+    # concurrently deleted) — the index no longer blocks, so a fresh attempt
+    # succeeds; report an honest retryable conflict.
+    logger.info("[Upload] Race-loser resolution incomplete for hash %s; reporting retryable conflict", file_hash)
+    return {
+        "status": "error",
+        "name": orig_name,
+        "error": f"File '{orig_name}' changed state during upload; please try again.",
+    }
+
+
 def _create_fresh_uploaded_doc(request, uploaded_file, file_hash: str) -> dict[str, str]:
 
     from django.core.files.storage import default_storage
@@ -253,7 +287,9 @@ def _create_fresh_uploaded_doc(request, uploaded_file, file_hash: str) -> dict[s
         # Best-effort provenance dual-write: failure is logged inside the
         # helper and never affects the upload outcome.
         _write_provenance_raw_object(saved_path, orig_name, title_guess, file_hash, str(data["uploaded_by_id"]))
-    except Exception:
+    except Exception as exc:
+        if not doc_created and "idx_documents_dedupe" in str(exc):
+            return _resolve_dedupe_race_loss(request, saved_path, orig_name, file_hash, str(data["uploaded_by_id"]))
         if doc_created:
             # Remove the Surreal record too — otherwise the reaper picks up a
             # PENDING doc whose backing file was just deleted and burns a
