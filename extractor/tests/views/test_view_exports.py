@@ -123,7 +123,24 @@ class ExportViewsTestCase(TestCase):
         response = self.client.get(reverse("sft_dataset_preview", args=[self.doc.uuid]))
         self.assertEqual(response.status_code, 503)
         data = response.json()
-        self.assertEqual(data["error"], "Service temporarily unavailable.")
+        # Shape consistent with every sibling response in this view; internal
+        # ValueError detail never reaches the client.
+        self.assertEqual(data["status"], "error")
+        self.assertEqual(data["message"], "Service temporarily unavailable.")
+
+    @patch("extractor.views.view_exports.generate_sft_dataset_pairs")
+    def test_sft_dataset_preview_curated_value_error_is_client_error(self, mock_pairs):
+        """A deterministic contract ValueError (document not COMPLETED) is a
+        client-side condition — a 4xx with the consistent error shape, never a
+        retryable 503 outage signal."""
+        from extractor.documents.export_generators import NO_COMPLETED_DOCS_MSG
+
+        mock_pairs.side_effect = ValueError(NO_COMPLETED_DOCS_MSG)
+        response = self.client.get(reverse("sft_dataset_preview", args=[self.doc.uuid]))
+        self.assertEqual(response.status_code, 400)
+        data = response.json()
+        self.assertEqual(data["status"], "error")
+        self.assertEqual(data["message"], NO_COMPLETED_DOCS_MSG)
 
     def test_sft_dataset_preview_permission_denied(self):
         other_user = User.objects.create_user(username="other_sft_user", password="Password123!")

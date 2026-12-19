@@ -48,3 +48,7 @@ class Stage2Result(NamedTuple):
     cost_usd: Decimal
     input_tokens: int
     output_tokens: int
+    # False when a budget/liveness halt or per-chunk failure left raw-filled
+    # chunks in the output. Cached refinements are complete by construction
+    # (partial results are never cached), so the default is correct there.
+    all_refined: bool = True

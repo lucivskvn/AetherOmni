@@ -143,33 +143,52 @@
         }
     }
 
+    let activeEndTime = null;
+    let activeOnExpire = null;
+    let announcedOneMin = false;
+
+    function examTick() {
+        if (activeEndTime === null || !timerEl) return;
+        const remaining = Math.max(0, Math.ceil((activeEndTime - Date.now()) / 1000));
+        const mins = String(Math.floor(remaining / 60)).padStart(2, '0');
+        const secs = String(remaining % 60).padStart(2, '0');
+        timerEl.textContent = mins + ':' + secs;
+        if (remaining <= 60 && remaining > 0 && !announcedOneMin) {
+            announcedOneMin = true;
+            if (timerStatusEl) timerStatusEl.textContent = '1 minute remaining.';
+        }
+        if (remaining <= 0) {
+            stopTimer();
+            activeEndTime = null;
+            if (timerStatusEl) timerStatusEl.textContent = 'Time expired. Submitting exam.';
+            if (typeof activeOnExpire === 'function') activeOnExpire();
+        }
+    }
+
     function startTimer(durationSeconds, onExpire) {
         stopTimer();
         if (!timerEl) return;
         const duration = Math.max(60, Number.parseInt(String(durationSeconds || 900), 10) || 900);
-        const endTime = Date.now() + duration * 1000;
-        let announcedOneMin = false;
+        activeEndTime = Date.now() + duration * 1000;
+        activeOnExpire = onExpire;
+        announcedOneMin = false;
         timerEl.style.display = '';
-        const tick = () => {
-            const remaining = Math.max(0, Math.ceil((endTime - Date.now()) / 1000));
-            const mins = String(Math.floor(remaining / 60)).padStart(2, '0');
-            const secs = String(remaining % 60).padStart(2, '0');
-            timerEl.textContent = mins + ':' + secs;
-            if (remaining <= 60 && remaining > 0 && !announcedOneMin) {
-                announcedOneMin = true;
-                if (timerStatusEl) timerStatusEl.textContent = '1 minute remaining.';
-            }
-            if (remaining <= 0) {
-                stopTimer();
-                if (timerStatusEl) timerStatusEl.textContent = 'Time expired. Submitting exam.';
-                if (typeof onExpire === 'function') onExpire();
-            }
-        };
-        tick();
-        timerInterval = setInterval(tick, 1000);
+        examTick();
+        timerInterval = setInterval(examTick, 1000);
     }
 
     globalThis.addEventListener('pagehide', stopTimer);
+    // bfcache restore: the heap (closures, the live exam form, endTime) survives
+    // but the interval is dead — restart it against the SAME absolute endTime so
+    // wall-clock time spent cached counts down correctly and auto-submit can fire.
+    globalThis.addEventListener('pageshow', (event) => {
+        if (event.persisted && activeEndTime !== null && !timerInterval) {
+            examTick();
+            if (activeEndTime !== null && activeEndTime > Date.now()) {
+                timerInterval = setInterval(examTick, 1000);
+            }
+        }
+    });
 
     function getCsrfToken(root) {
         const input = (root || document).querySelector('input[name="csrfmiddlewaretoken"]');
@@ -379,6 +398,86 @@
         return bar;
     }
 
+    function draftKey(examForm) {
+        // Keyed by exam content, not the session nonce: the server mints a
+        // fresh session_id per GET, so a session-keyed draft is unreachable
+        // after refresh — the persistence would be dead end-to-end. Answers
+        // restore strictly by item_id and inputs carry choice-text values, so
+        // question/choice reshuffles across rebuilds cannot misplace them.
+        const ids = [];
+        examForm.querySelectorAll('.quiz-question-card').forEach((card) => {
+            if (card.dataset.itemId) ids.push(String(card.dataset.itemId));
+        });
+        ids.sort();
+        // FNV-1a compaction keeps the key short; a collision could only
+        // restore item-keyed answers that genuinely match the rendered exam.
+        let hash = 0x811c9dc5;
+        const joined = ids.join('|');
+        for (let i = 0; i < joined.length; i++) {
+            hash ^= joined.charCodeAt(i);
+            hash = (hash * 0x01000193) >>> 0;
+        }
+        return 'quiz_draft:' + ids.length + ':' + hash.toString(16);
+    }
+
+    function collectAnswers(examForm) {
+        const answers = {};
+        examForm.querySelectorAll('.quiz-question-card').forEach((card) => {
+            const itemId = card.dataset.itemId;
+            if (card.dataset.format === 'Multi-Select') {
+                answers[itemId] = Array.from(card.querySelectorAll('input[type="checkbox"]:checked')).map((el) => el.value);
+            } else {
+                const radio = card.querySelector('input[type="radio"]:checked');
+                const text = card.querySelector('input[type="text"], textarea');
+                answers[itemId] = radio ? radio.value : (text ? text.value : '');
+            }
+        });
+        return answers;
+    }
+
+    function saveDraft(examForm) {
+        // Draft persistence is best-effort: storage may be disabled or full,
+        // and a failed save must never interrupt the exam itself.
+        try {
+            sessionStorage.setItem(draftKey(examForm), JSON.stringify({
+                answers: collectAnswers(examForm),
+                endTime: activeEndTime
+            }));
+        } catch (err) { /* best-effort */ }
+    }
+
+    function restoreDraft(examForm) {
+        let saved = null;
+        try {
+            saved = JSON.parse(sessionStorage.getItem(draftKey(examForm)) || 'null');
+        } catch (err) {
+            saved = null;
+        }
+        if (!saved || typeof saved !== 'object' || !saved.answers) return null;
+        examForm.querySelectorAll('.quiz-question-card').forEach((card) => {
+            const val = saved.answers[card.dataset.itemId];
+            if (val === undefined || val === null) return;
+            if (card.dataset.format === 'Multi-Select' && Array.isArray(val)) {
+                card.querySelectorAll('input[type="checkbox"]').forEach((el) => { el.checked = val.includes(el.value); });
+            } else {
+                const text = card.querySelector('input[type="text"], textarea');
+                const radios = card.querySelectorAll('input[type="radio"]');
+                if (text && typeof val === 'string') {
+                    text.value = val;
+                } else if (radios.length) {
+                    radios.forEach((el) => { el.checked = el.value === val; });
+                }
+            }
+        });
+        return typeof saved.endTime === 'number' ? saved.endTime : null;
+    }
+
+    function clearDraft(examForm) {
+        try {
+            sessionStorage.removeItem(draftKey(examForm));
+        } catch (err) { /* best-effort */ }
+    }
+
     function bindExamForm(examForm, durationSeconds) {
         if (!examForm) return;
         let isSubmitting = false;
@@ -393,6 +492,22 @@
         startTimer(durationSeconds, () => {
             if (!isSubmitting && !isCompleted) examForm.requestSubmit();
         });
+
+        // Refresh survival: restore draft answers and the original endTime so a
+        // reload mid-exam loses neither work nor wall-clock time. The endTime
+        // override must follow startTimer, which recomputes a fresh deadline.
+        const savedEndTime = restoreDraft(examForm);
+        if (savedEndTime && savedEndTime > Date.now()) {
+            activeEndTime = savedEndTime;
+        }
+        // Persist immediately: until the first edit no input/change event has
+        // fired, and without this write the deadline would only exist in the
+        // heap — time spent reading before the first answer would silently
+        // reset on refresh. Best-effort like every other draft write.
+        saveDraft(examForm);
+        const persistDraft = () => { if (!isCompleted) saveDraft(examForm); };
+        examForm.addEventListener('input', persistDraft);
+        examForm.addEventListener('change', persistDraft);
 
         examForm.addEventListener('submit', async (e) => {
             e.preventDefault();
@@ -447,6 +562,11 @@
                 }
                 isCompleted = true;
                 stopTimer();
+                // A completed exam must never re-arm: clearing the deadline
+                // keeps a bfcache restore from restarting the countdown and
+                // announcing a spurious expiry over the graded results.
+                activeEndTime = null;
+                clearDraft(examForm);
                 if (submitStatus) submitStatus.textContent = 'Exam graded.';
 
                 const section = document.getElementById('exam-results-section');

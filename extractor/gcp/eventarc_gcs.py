@@ -420,7 +420,15 @@ def _digitalize_gcs_object(payload: dict[str, Any], bucket_name: str, object_nam
 
     from extractor.gcp import gcs as gcs_helpers
 
-    access_uri = gcs_helpers.generate_v4_signed_url(meta["gcs_uri"], generation=meta["gcs_generation"])
+    # Strict mode classifies signing failures deliberately. A malformed URI
+    # raises ValueError — already terminal under the webhook's permanent-
+    # outcome contract. IAM-authority failures raise the distinct
+    # SigningConfigurationError: retrying remains correct (redelivery
+    # converges once ops repairs permissions) but the loop is now a
+    # classified, operator-alertable signal rather than a generic
+    # RuntimeError indistinguishable from transient flakes — which raise
+    # SigningUnavailableError and keep ordinary retry semantics.
+    access_uri = gcs_helpers.generate_v4_signed_url(meta["gcs_uri"], generation=meta["gcs_generation"], strict=True)
     if not access_uri:
         raise RuntimeError("Could not sign generation-pinned GCS object URI")
     try:

@@ -194,6 +194,29 @@ class HybridRAGTestCase(TestCase):
         self.assertEqual(len(result[1]), 768)
         mock_embed.assert_called_once()
 
+    @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")
+    def test_halt_check_aborts_batch_loop_before_paid_calls(self, mock_embed):
+        """A halt predicate firing mid-pass must raise EmbeddingPassHalted
+        rather than minting sentinels: halting abandons the pass because the
+        persistence fence would discard the outcome either way — every batch
+        purchased after the halt is pure spend waste."""
+        from extractor.rag.rag_embeddings import EmbeddingPassHalted, _fetch_missing_embeddings
+
+        missing_indices = list(range(40))  # two batches of 20
+        missing_texts = [f"chunk {i}" for i in range(40)]
+
+        mock_embed.return_value.embeddings = [type("E", (), {"values": [0.1] * 768})() for _ in range(20)]
+
+        calls = {"n": 0}
+
+        def halt_after_first_batch():
+            calls["n"] += 1
+            return calls["n"] > 1  # first check passes, second fires
+
+        with self.assertRaises(EmbeddingPassHalted):
+            _fetch_missing_embeddings(missing_indices, missing_texts, "text-embedding-004", halt_after_first_batch)
+        mock_embed.assert_called_once()  # only the first batch was purchased
+
     @override_settings(SURREALDB_OFFLINE=False)
     @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback", side_effect=RuntimeError("API Error"))
     def test_fill_missing_fallbacks_sentinel_online(self, mock_embed):

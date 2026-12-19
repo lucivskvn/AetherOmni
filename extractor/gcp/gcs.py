@@ -149,16 +149,40 @@ def _iam_signing_kwargs(client: Any) -> dict[str, str]:
         return {}
 
 
+class SigningConfigurationError(RuntimeError):
+    """The signing identity lacks the authority to sign — a platform-level
+    misconfiguration (missing signBlob/iam signing permission, wrong service
+    account), not a per-object condition. Distinct from transient failures so
+    consumers can classify: retrying is correct (redelivery converges once
+    ops repairs IAM) but the loop must be observable rather than generic."""
+
+
+class SigningUnavailableError(RuntimeError):
+    """Transient signing failure — network blip, IAM API unavailability."""
+
+
 def generate_v4_signed_url(
-    gcs_uri: str, *, generation: int | str | None = None, expiration_minutes: int = 15
+    gcs_uri: str, *, generation: int | str | None = None, expiration_minutes: int = 15, strict: bool = False
 ) -> str | None:
-    """Generate a short-lived GCS V4 signed URL, optionally pinned to an object generation."""
+    """Generate a short-lived GCS V4 signed URL, optionally pinned to an object generation.
+
+    Default mode preserves the historical contract: malformed URIs and every
+    signing failure collapse to ``None``. ``strict=True`` instead raises —
+    ``ValueError`` for malformed URIs (permanent, per-input), and
+    ``SigningConfigurationError``/``SigningUnavailableError`` for signing
+    failures — so callers whose retry semantics differ by failure class can
+    classify deliberately instead of looping a generic RuntimeError.
+    """
     if not gcs_uri or not gcs_uri.startswith("gs://"):
+        if strict:
+            raise ValueError(f"Not a gs:// URI: {gcs_uri!r}")
+        return None
+    bucket_name, _, blob_name = gcs_uri[5:].partition("/")
+    if not bucket_name or not blob_name:
+        if strict:
+            raise ValueError(f"Malformed gs:// URI: {gcs_uri!r}")
         return None
     try:
-        bucket_name, _, blob_name = gcs_uri[5:].partition("/")
-        if not bucket_name or not blob_name:
-            return None
         client = get_storage_client()
         blob = client.bucket(bucket_name).blob(blob_name)
         kwargs: dict[str, Any] = {
@@ -172,5 +196,28 @@ def generate_v4_signed_url(
         kwargs.update(signing)
         return cast(str | None, blob.generate_signed_url(**kwargs))
     except Exception as exc:
+        if strict:
+            if _is_signing_authority_failure(exc):
+                raise SigningConfigurationError(f"Signing identity cannot sign {gcs_uri}: {exc}") from exc
+            raise SigningUnavailableError(f"Transient signing failure for {gcs_uri}: {exc}") from exc
         logger.warning("[GCS] Failed to sign V4 URL for %s: %s", gcs_uri, exc)
         return None
+
+
+def _is_signing_authority_failure(exc: Exception) -> bool:
+    """Distinguish permanent IAM-authority failures from transient ones.
+
+    google-cloud signing failures surface as Forbidden/Unauthorized when the
+    signBlob call or credential lacks permission; transport-level and 5xx
+    outcomes are transient. Falls back to message inspection for credentials
+    library errors that do not carry API status codes.
+    """
+    try:
+        from google.api_core.exceptions import Forbidden, Unauthorized
+
+        if isinstance(exc, (Forbidden, Unauthorized)):
+            return True
+    except ImportError:  # pragma: no cover - google api core is a hard dependency
+        pass
+    message = str(exc).lower()
+    return ("permission" in message and "signblob" in message) or ("iamcredentials" in message and "denied" in message)

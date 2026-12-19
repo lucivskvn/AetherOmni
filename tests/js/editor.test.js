@@ -6,8 +6,9 @@
  * Vitest's ESM interop); production pages still load it as a plain
  * <script> tag.
  */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
+  createDebouncedRenderer,
   initializeEditorDirtyGuard,
   escapeHtml,
   escapeHtmlAttribute,
@@ -732,5 +733,75 @@ describe('initializeEditorDirtyGuard', () => {
 
   it('returns null without an editor element', () => {
     expect(initializeEditorDirtyGuard(null)).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// createDebouncedRenderer — trailing-debounce preview compilation
+// ---------------------------------------------------------------------------
+describe('createDebouncedRenderer', () => {
+  let editor;
+  let preview;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    document.body.innerHTML = `
+      <textarea id="markdown-input"># hello</textarea>
+      <div id="html-preview"></div>
+    `;
+    editor = document.getElementById('markdown-input');
+    preview = document.getElementById('html-preview');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('renders only after the debounce window elapses', () => {
+    const r = createDebouncedRenderer(editor, preview, 250);
+    editor.value = '# typed';
+    r.schedule();
+    expect(preview.innerHTML).toBe('');
+    vi.advanceTimersByTime(250);
+    expect(preview.innerHTML).toContain('typed');
+  });
+
+  it('collapses rapid scheduling into a single trailing render', () => {
+    const r = createDebouncedRenderer(editor, preview, 250);
+    editor.value = 'one';
+    r.schedule();
+    vi.advanceTimersByTime(100);
+    editor.value = 'onetwo';
+    r.schedule();
+    vi.advanceTimersByTime(100);
+    expect(preview.innerHTML).toBe('');
+    // The second schedule restarted the window at t=100 — the trailing
+    // render lands at t=350, not the original t=250.
+    vi.advanceTimersByTime(150);
+    expect(preview.innerHTML).toContain('onetwo');
+  });
+
+  it('flush renders synchronously before the window', () => {
+    const r = createDebouncedRenderer(editor, preview, 250);
+    editor.value = '# flushed';
+    r.schedule();
+    r.flush();
+    expect(preview.innerHTML).toContain('flushed');
+  });
+
+  it('flush without a pending render is a no-op', () => {
+    const r = createDebouncedRenderer(editor, preview, 250);
+    expect(() => r.flush()).not.toThrow();
+    expect(preview.innerHTML).toBe('');
+  });
+
+  it('uses the default delay when none is given', () => {
+    const r = createDebouncedRenderer(editor, preview);
+    editor.value = 'x';
+    r.schedule();
+    vi.advanceTimersByTime(249);
+    expect(preview.innerHTML).toBe('');
+    vi.advanceTimersByTime(1);
+    expect(preview.innerHTML).not.toBe('');
   });
 });

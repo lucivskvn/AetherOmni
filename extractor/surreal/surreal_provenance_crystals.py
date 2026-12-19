@@ -209,11 +209,18 @@ def list_crystals_for_user(
     doc_slug: str | None = None,
     status: CrystalStatus = CRYSTAL_STATUS_VERIFIED,
     limit: int = 100,
+    crystal_ids: list[str] | None = None,
 ) -> list[CrystalRecord]:
-    """Fetch user-owned crystals along with their grounded anchor_ids."""
+    """Fetch user-owned crystals along with their grounded anchor_ids.
+
+    ``crystal_ids`` targets an explicit id set instead of the recency window:
+    the top-N scan + intersect pattern dropped valid selected crystals that
+    aged past the window, producing false empty-selection failures.
+    """
     from extractor import surreal_db
 
     k_limit = max(1, min(int(limit), 500))
+    id_set = [str(c) for c in crystal_ids if c] if crystal_ids else None
     if is_offline():
         rows = [
             c
@@ -221,6 +228,7 @@ def list_crystals_for_user(
             if c.get("owner_id") == str(owner_id)
             and c.get("status") == status
             and (not doc_slug or c.get("doc_slug") == doc_slug)
+            and (id_set is None or str(c.get("crystal_id") or "") in id_set)
         ]
         return rows[:k_limit]
     params: dict[str, Any] = {
@@ -232,9 +240,13 @@ def list_crystals_for_user(
     if doc_slug:
         slug_clause = " AND doc_slug = $doc_slug"
         params["doc_slug"] = doc_slug
+    ids_clause = ""
+    if id_set is not None:
+        ids_clause = " AND crystal_id INSIDE $crystal_ids"
+        params["crystal_ids"] = id_set
     sql = (
         f"SELECT *, ->grounded_in->anchor.anchor_id AS anchor_ids "  # nosec B608 # noqa: S608 -- static clause
-        f"FROM crystal WHERE owner_id = $owner_id AND status = $status{slug_clause} "
+        f"FROM crystal WHERE owner_id = $owner_id AND status = $status{slug_clause}{ids_clause} "
         "ORDER BY updated_at DESC LIMIT $limit;"
     )
     return cast(list[CrystalRecord], surreal_db.first_result(surreal_db.run(sql, params)))

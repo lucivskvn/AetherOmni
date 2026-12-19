@@ -100,6 +100,32 @@ class ReembeddingTestCase(TestCase):
         mock_recreate.assert_called_once()
         self.assertEqual(mock_recreate.call_args[0][1], [])
 
+    @patch("extractor.tasks.tasks_entry.log_audit_event")
+    @patch("extractor.tasks.tasks_entry.broadcast_status_change")
+    @patch("extractor.tasks.tasks_entry.generate_surreal_embeddings")
+    def test_reembed_transient_failure_preserves_pending_marker(self, mock_embeddings, _mock_broadcast, _mock_audit):
+        """A transient failure before any chunk write restores COMPLETED but
+        MUST keep pending_operation='reembed': the reaper's COMPLETED+reembed
+        scan leg is the designed recovery path, and clearing the marker
+        strands the edit permanently — RAG keeps serving pre-edit vectors
+        with no signal while the user was told re-indexing succeeded."""
+        doc = SourceDocument.objects.create(
+            original_filename="transient.txt",
+            file_hash="transient-hash",
+            status="COMPLETED",
+            refined_markdown="Paragraph one.\n\nParagraph two.",
+            pending_operation="reembed",
+        )
+        mock_embeddings.side_effect = RuntimeError("spend snapshot hiccup")
+
+        from extractor.tasks import reembed_edited_document_task
+
+        reembed_edited_document_task({"document_id": doc.id})
+
+        doc.refresh_from_db()
+        self.assertEqual(doc.status, "COMPLETED")
+        self.assertEqual(doc.pending_operation, "reembed")
+
     @patch("extractor.tasks.tasks_entry.broadcast_status_change")
     @patch("extractor.tasks.tasks_entry.generate_surreal_embeddings")
     def test_reembed_failure_does_not_restore_cancelled_document(self, mock_embeddings, mock_broadcast):
