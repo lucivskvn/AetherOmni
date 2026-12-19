@@ -18,6 +18,14 @@
         </div>
     </header>
 
+    {% if store_unavailable %}
+    <div class="alert-error" role="alert" style="border-radius: 8px; padding: 0.9rem 1.25rem; margin-bottom: 1.25rem;">
+        <strong>Question bank temporarily unavailable.</strong>
+        Your exam items and crystals are safe — the knowledge store is unreachable right now.
+        Reload in a few minutes; quiz generation is paused so you cannot accidentally pay to regenerate items you already own.
+    </div>
+    {% endif %}
+
     <details id="quiz-generator-details" class="glass-card" style="padding: 1.25rem; margin-bottom: 1.5rem;">
         <summary style="cursor: pointer; font-weight: 600;">Generate New Quiz from Verified Crystals</summary>
         <form id="quiz-generate-form" style="margin-top: 1rem; display: grid; gap: 0.75rem;">
@@ -61,7 +69,7 @@
                 <input id="gen-weights" type="text" placeholder='{"Security": 0.6, "Storage": 0.4}' class="search-input" style="width: 100%; margin-top: 0.25rem;">
             </label>
             <div>
-                <button type="submit" id="btn-generate-quiz" class="btn btn-primary">Generate &amp; Start Quiz</button>
+                <button type="submit" id="btn-generate-quiz" class="btn btn-primary"{% if store_unavailable %} disabled aria-disabled="true" title="Paused while the question bank is unreachable"{% endif %}>Generate &amp; Start Quiz</button>
                 <span id="gen-status" class="text-muted" style="margin-left: 0.75rem;" aria-live="polite"></span>
             </div>
         </form>
@@ -118,7 +126,11 @@
         </form>
         {% else %}
         <div class="glass-card" style="padding: 2rem; text-align: center;">
+            {% if store_unavailable %}
+            <p>Exam items cannot be loaded while the knowledge store is unreachable. Nothing is lost — retry shortly.</p>
+            {% else %}
             <p>No due exam items found yet. Expand <strong>Generate New Quiz from Verified Crystals</strong> above to create a persistent quiz.</p>
+            {% endif %}
         </div>
         {% endif %}
     </div>
