@@ -53,9 +53,12 @@ document.addEventListener('DOMContentLoaded', () => {
     // 14. Caps Lock active warning detector for password entries
     initializeCapsLockDetector();
 
-    // 15. Real-time form submission loading spinners
-    initializeFormSubmitSpinners();
+    // 15. Real-time form submission loading spinners. The delete confirmation
+    // must register FIRST: listeners run in registration order, and the
+    // spinner engaging before the confirm dialog means a cancelled delete
+    // leaves the button disabled with no restore path until reload.
     initializeDeleteDocumentConfirm();
+    initializeFormSubmitSpinners();
 
     // 16. Real-time password matching feedback for credential forms
     initializePasswordMatchFeedback();

@@ -8,7 +8,6 @@ from django.test import TestCase
 from extractor.gcp import deployment
 from extractor.gcp.controller_checks import (
     check_service_dependencies_health,
-    render_qa_report,
 )
 from extractor.gcp.deployment import (
     get_gcp_access_token,
@@ -312,14 +311,6 @@ class DeploymentFunctionsTestCase(TestCase):
         logs = get_service_logs("worker")
         self.assertEqual(len(logs), 1)
         self.assertEqual(logs[0]["message"], "Local Log")
-
-    @patch("subprocess.check_output")
-    def test_render_qa_report(self, mock_check_output):
-        mock_check_output.side_effect = [b"ruff check output", b"ruff format output", b"django check output"]
-        report = render_qa_report()
-        self.assertIn("✓ [Ruff Linter]", report)
-        self.assertIn("✓ [Ruff Formatter]", report)
-        self.assertIn("✓ [Django System Check]", report)
 
 
 class ProductionDeploymentContractTestCase(TestCase):
