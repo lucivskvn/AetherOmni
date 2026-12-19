@@ -451,7 +451,10 @@ class QuizStudioTests(SimpleTestCase):
         with patch("extractor.surreal_db.list_crystals_for_user", return_value=crystals) as mock_list:
             selected = view_quiz._load_quiz_crystals("u1", {"crystal_ids": ["cry-b", "missing"]})
         self.assertEqual([c["crystal_id"] for c in selected], ["cry-b"])
-        self.assertEqual(mock_list.call_args.kwargs["limit"], 500)
+        # The explicit id set must reach the accessor directly: a recency
+        # scan + intersect drops valid selections that aged past the window.
+        self.assertEqual(mock_list.call_args.kwargs["crystal_ids"], ["cry-b", "missing"])
+        self.assertNotIn("limit", mock_list.call_args.kwargs)
 
         with patch("extractor.surreal_db.list_crystals_for_user", return_value=crystals):
             self.assertEqual(view_quiz._load_quiz_crystals("u1", {"crystal_ids": ["missing"]}), [])
