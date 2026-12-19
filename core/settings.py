@@ -516,20 +516,25 @@ for host in ALLOWED_HOSTS:
         continue
     CSRF_TRUSTED_ORIGINS.append(candidate_origin)
 
-# 4. Trust localhost and loopback — always needed for gcloud Run proxy / health checks
-local_origins = [
-    "http://localhost:8080",  # NOSONAR python:S5332 -- Local development origin allowlist
-    "http://127.0.0.1:8080",  # NOSONAR python:S5332 -- Local development origin allowlist
-    "http://localhost",  # NOSONAR python:S5332 -- Local development origin allowlist
-    "http://127.0.0.1",  # NOSONAR python:S5332 -- Local development origin allowlist
-    "https://localhost:8080",
-    "https://127.0.0.1:8080",
-    "https://localhost",
-    "https://127.0.0.1",
-]
-for origin in local_origins:
-    if origin not in CSRF_TRUSTED_ORIGINS:
-        CSRF_TRUSTED_ORIGINS.append(origin)
+# 4. In DEBUG mode only: trust localhost and loopback. The former justification
+#    ("needed for health checks") was never true — /livez is a GET and CSRF
+#    trusted origins only gate unsafe methods. In production these entries
+#    were pure attack surface: any page a victim serves on a loopback origin
+#    passes the CSRF origin check against the real deployment.
+if DEBUG:
+    local_origins = [
+        "http://localhost:8080",  # NOSONAR python:S5332 -- Local development origin allowlist
+        "http://127.0.0.1:8080",  # NOSONAR python:S5332 -- Local development origin allowlist
+        "http://localhost",  # NOSONAR python:S5332 -- Local development origin allowlist
+        "http://127.0.0.1",  # NOSONAR python:S5332 -- Local development origin allowlist
+        "https://localhost:8080",
+        "https://127.0.0.1:8080",
+        "https://localhost",
+        "https://127.0.0.1",
+    ]
+    for origin in local_origins:
+        if origin not in CSRF_TRUSTED_ORIGINS:
+            CSRF_TRUSTED_ORIGINS.append(origin)
 
 # 5. In DEBUG mode only: trust common local tunnel services (ngrok, Cloudflare Tunnel, etc.)
 #    These are NOT added in production to limit the CSRF attack surface.

@@ -156,6 +156,9 @@ class RegenerateChunksDecisionTreeTestCase(TestCase):
         _regenerate_chunks_for_doc(self._doc(), self.DOC_UUID, sdb)
         mock_enqueue.assert_not_called()
         sdb.kv_cache_set.assert_not_called()
+        # The pre-side-effect claim must be released or the marker blocks
+        # regeneration for the full 900s TTL.
+        sdb.kv_cache_delete.assert_called_once()
 
     @patch("extractor.tasks.cloud_tasks.enqueue")
     def test_success_marks_enqueues_then_sets_marker(self, mock_enqueue):
@@ -170,7 +173,12 @@ class RegenerateChunksDecisionTreeTestCase(TestCase):
             self.DOC_UUID, {PENDING_OPERATION: "reembed"}, allowed_statuses=[DocumentStatus.COMPLETED]
         )
         mock_enqueue.assert_called_once_with(REEMBED_DOCUMENT_TASK, {"document_uuid": self.DOC_UUID})
-        sdb.kv_cache_set.assert_called_once_with(_regen_marker_key(self.DOC_UUID), True, ttl_seconds=900)
+        # Claim-first design: the atomic kv_cache_add IS the marker — no
+        # redundant post-enqueue kv_cache_set (the pre-fix double-write let
+        # concurrent queries both pass the get-check and double-enqueue).
+        sdb.kv_cache_add.assert_called_once_with(_regen_marker_key(self.DOC_UUID), True, ttl_seconds=900)
+        sdb.kv_cache_set.assert_not_called()
+        sdb.kv_cache_delete.assert_not_called()
 
     @patch("extractor.tasks.cloud_tasks.enqueue", side_effect=RuntimeError("queue down"))
     def test_enqueue_failure_rolls_back_pending_marker(self, _mock_enqueue):
@@ -187,3 +195,4 @@ class RegenerateChunksDecisionTreeTestCase(TestCase):
         self.assertEqual(rollback.args[1], {PENDING_OPERATION: ""})
         self.assertEqual(rollback.kwargs["allowed_statuses"], [DocumentStatus.COMPLETED])
         sdb.kv_cache_set.assert_not_called()
+        sdb.kv_cache_delete.assert_called_once()

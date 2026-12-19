@@ -295,9 +295,12 @@ class SecurityAuthTestCase(TestCase):
     def test_forgot_password_credential_error_remains_enumeration_safe(self, mock_request):
         mock_request.side_effect = status_error(400, body='{"message":"user not found"}')
         with self.settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="mock-public-key"):
-            response = self.client.post(reverse("forgot_password"), {"email": "test@example.com"})
+            response = self.client.post(reverse("forgot_password"), {"email": "test@example.com"}, follow=True)
 
-        self.assertEqual(response.status_code, 200)
+        # Enumeration safety covers the response SHAPE, not just the copy: a
+        # non-transient failure must mirror the success chrome exactly —
+        # redirect to login carrying the same neutral message.
+        self.assertRedirects(response, reverse("login"))
         self.assertContains(response, "If an account exists for that address")
         self.assertNotContains(response, "user not found")
 
@@ -307,10 +310,11 @@ class SecurityAuthTestCase(TestCase):
         with self.settings(
             SUPABASE_URL="http://insecure-supabase.co", SUPABASE_PUBLIC_KEY="mock-public-key", DEBUG=False
         ):
-            response = self.client.post(reverse("forgot_password"), {"email": "test@example.com"})
-            self.assertEqual(response.status_code, 200)
+            response = self.client.post(reverse("forgot_password"), {"email": "test@example.com"}, follow=True)
             # Provider errors are collapsed to a generic message to prevent
-            # account enumeration (AUD-276).
+            # account enumeration (AUD-276), and non-transient failures mirror
+            # the success chrome exactly (redirect included).
+            self.assertRedirects(response, reverse("login"))
             self.assertContains(response, "If an account exists for that address")
 
     def test_login_page_renders_turnstile_widget_when_configured(self):
