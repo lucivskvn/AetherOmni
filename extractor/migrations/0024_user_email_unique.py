@@ -35,9 +35,31 @@ def _iter_user_fk_fields(apps, user_model):
                 yield model, field.attname
 
 
+def _other_fk_attname(model, user_attname):
+    """Return the non-user FK attname of an M2M through table, if exactly one exists."""
+    others = [
+        f.attname
+        for f in model._meta.local_fields
+        if f.is_relation and f.many_to_one and f.concrete and not f.primary_key and f.attname != user_attname
+    ]
+    return others[0] if len(others) == 1 else None
+
+
 def _reassign_user_references(apps, dup, canonical) -> None:
     user_model = canonical.__class__
     for model, attname in _iter_user_fk_fields(apps, user_model):
+        if model._meta.auto_created:
+            # M2M through rows carry unique_together on (user, target): when
+            # dup and canonical share any group/permission, the bulk update
+            # collides on the canonical row and the IntegrityError aborts the
+            # whole migration — deploy-blocking. Drop the dup's colliding
+            # membership first; the canonical row already represents it.
+            other_attname = _other_fk_attname(model, attname)
+            if other_attname is not None:
+                canonical_targets = model.objects.filter(**{attname: canonical.pk}).values_list(
+                    other_attname, flat=True
+                )
+                model.objects.filter(**{attname: dup.pk, f"{other_attname}__in": list(canonical_targets)}).delete()
         model.objects.filter(**{attname: dup.pk}).update(**{attname: canonical.pk})
 
 

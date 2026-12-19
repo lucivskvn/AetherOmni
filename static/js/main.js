@@ -53,15 +53,23 @@ document.addEventListener('DOMContentLoaded', () => {
     // 14. Caps Lock active warning detector for password entries
     initializeCapsLockDetector();
 
-    // 15. Real-time form submission loading spinners
-    initializeFormSubmitSpinners();
+    // 15. Real-time form submission loading spinners. The delete confirmation
+    // must register FIRST: listeners run in registration order, and the
+    // spinner engaging before the confirm dialog means a cancelled delete
+    // leaves the button disabled with no restore path until reload.
     initializeDeleteDocumentConfirm();
+    initializeFormSubmitSpinners();
 
     // 16. Real-time password matching feedback for credential forms
     initializePasswordMatchFeedback();
 
     // 17. Enables keyboard shortcuts and instant clearing for the Audit Logs search input
     initializeAuditSearch();
+
+    // 18. Restore library filter/selection preserved across a status-transition
+    // reload — deliberately LAST: the filter and checkbox listeners must be
+    // bound before the restore dispatches events into them.
+    _restoreLibraryStateAfterReload();
 });
 
 const MAX_UPLOAD_FILE_SIZE = 30 * 1024 * 1024;
@@ -121,9 +129,30 @@ async function executeRagFetch(url) {
     return data;
 }
 
+function translateRagTransportError(err) {
+    // Raw DOMException/TypeError text ("The operation was aborted.", "Failed
+    // to fetch") is meaningless to end users — map transport-class failures
+    // to curated copy and leave server-authored messages untouched.
+    if (err && err.name === 'AbortError') return new Error('Search timed out — please retry.');
+    if (err instanceof TypeError && String(err.message || '').includes('fetch')) {
+        return new Error('Network unavailable — check your connection and retry.');
+    }
+    return err;
+}
+
 class RagStreamUnavailableError extends Error {}
 
+function ragStreamSupported() {
+    // Capability probe that must run BEFORE the request: discovering missing
+    // stream support from the response object means the server already
+    // consumed a generation rate-limit slot and started the provider stream.
+    return typeof globalThis.TextDecoder === 'function' && typeof ReadableStream === 'function';
+}
+
 async function executeRagStream(url, onEvent) {
+    if (!ragStreamSupported()) {
+        throw new RagStreamUnavailableError('Streaming is unavailable in this browser.');
+    }
     const response = await fetch(url, { headers: { Accept: 'text/event-stream', 'X-Requested-With': 'fetch' } });
     if (!response.ok) {
         let data = null;
@@ -1476,6 +1505,11 @@ function initializeRAGSearch() {
         let sawDoneEvent = false;
         try {
             await executeRagStream(buildRagUrl(query, true), event => {
+                // First live event means output is rendering in the results
+                // pane — keeping the "running vector search" loader visible
+                // alongside it contradicts the stream. The busy state
+                // (disabled button) persists until completion regardless.
+                ragLoader.style.display = 'none';
                 if (event.error) {
                     // Clear partial tokens before surfacing the error: leftover
                     // fragments read as a complete short answer otherwise.
@@ -1489,13 +1523,22 @@ function initializeRAGSearch() {
                 }
                 if (event.token) ragAnswer.textContent += event.token;
             });
-            if (!sawDoneEvent && ragAnswer.textContent) {
-                ragAnswer.textContent += '\n\n[This answer may be incomplete — the response stream ended early. Please retry if needed.]';
+            if (!sawDoneEvent) {
+                // The terminal done sentinel is the only clean-termination
+                // signal; its absence means truncation regardless of how much
+                // text arrived — including none (a cut after the sources frame
+                // would otherwise show a bare source list with no error sign).
+                const truncationNote = '[This answer may be incomplete — the response stream ended early. Please retry if needed.]';
+                ragAnswer.textContent = ragAnswer.textContent ? `${ragAnswer.textContent}\n\n${truncationNote}` : truncationNote;
             }
             _announceRagAnswerComplete();
         } catch (streamError) {
             if (!(streamError instanceof RagStreamUnavailableError)) throw streamError;
+            // The fallback is a silent up-to-30s fetch — restore the loader
+            // for its duration so the user is not staring at a static pane.
+            ragLoader.style.display = 'block';
             const data = await executeRagFetch(buildRagUrl(query));
+            ragLoader.style.display = 'none';
             _renderFallbackRagAnswer(data);
         } finally {
             if (hadPolite) liveRegion.setAttribute('aria-live', 'polite');
@@ -1536,7 +1579,8 @@ function initializeRAGSearch() {
             }
             ragResults.style.display = 'block';
         } catch (err) {
-            showClientSideAlert(err.message || 'An error occurred during vector search.');
+            const translated = translateRagTransportError(err);
+            showClientSideAlert(translated.message || 'An error occurred during vector search.');
             console.error(err);
         } finally {
             ragSearchInFlight = false;
@@ -1881,6 +1925,11 @@ function updateDocumentsTable(documents, complete = false, visibleIds = []) {
         row.dataset.status = doc.status;
 
         if (previousStatus && previousStatus !== doc.status && (doc.status === 'COMPLETED' || doc.status === 'FAILED')) {
+            // A background transition hard-reloads the page to refresh the
+            // row's available actions — preserve filter text and checkbox
+            // selections first or the user's export/RAG scoping work is
+            // silently destroyed (recurring on busy pipelines).
+            _preservelibraryStateAcrossReload();
             globalThis.location.reload();
             return;
         }
@@ -1904,6 +1953,7 @@ function updateDocumentsTable(documents, complete = false, visibleIds = []) {
     // BUG-06: Prune rows for documents no longer returned by the status API.
     if (newVisibleDocument && !globalThis._reloadTriggered) {
         globalThis._reloadTriggered = true;
+        _preservelibraryStateAcrossReload();
         globalThis.location.reload();
     }
     // Previously, deleted documents stayed visible until a hard page reload.
@@ -2075,6 +2125,51 @@ function _setButtonLoading(btn, isLoading) {
     }
     if (btn) {
         btn.disabled = isLoading;
+    }
+}
+
+function _preservelibraryStateAcrossReload() {
+    // The status-transition reload is unavoidable (row actions differ per
+    // terminal state), but losing the user's filter text and checkbox
+    // selections is not. sessionStorage survives exactly the reload and no
+    // longer — no stale state haunts later visits.
+    try {
+        const filterInput = document.getElementById('table-filter');
+        const checked = [...document.querySelectorAll('.doc-selector:checked')].map(cb => cb.value);
+        sessionStorage.setItem('libraryReloadState', JSON.stringify({
+            filter: filterInput ? filterInput.value : '',
+            checked,
+        }));
+    } catch {
+        // Storage unavailable (private mode quota) — the reload still works,
+        // just without state restoration.
+    }
+}
+
+function _restoreLibraryStateAfterReload() {
+    let state = null;
+    try {
+        const raw = sessionStorage.getItem('libraryReloadState');
+        if (raw) {
+            sessionStorage.removeItem('libraryReloadState');
+            state = JSON.parse(raw);
+        }
+    } catch {
+        return;
+    }
+    if (!state) return;
+    const filterInput = document.getElementById('table-filter');
+    if (filterInput && state.filter) {
+        filterInput.value = state.filter;
+        filterInput.dispatchEvent(new Event('input'));
+    }
+    if (Array.isArray(state.checked)) {
+        for (const cb of document.querySelectorAll('.doc-selector')) {
+            if (state.checked.includes(cb.value)) {
+                cb.checked = true;
+                cb.dispatchEvent(new Event('change'));
+            }
+        }
     }
 }
 

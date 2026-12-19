@@ -127,23 +127,60 @@ def _embed_one_anchor(anc: dict[str, Any], llm_stages, embedded_so_far: int) -> 
     emb = llm_stages.generate_query_embedding(str(anc["quote"]))
     if emb:
         anc["embedding"] = emb
+    else:
+        # generate_query_embedding swallows provider/transport failures and
+        # returns [] — without the pending marker an outage silently strands
+        # every anchor BM25-only forever, because the hourly backfill sweep
+        # only heals rows carrying the marker. The cap/budget marking path
+        # never fires on the failure leg because the pass does not stop early.
+        anc[ANCHOR_EMBEDDING_PENDING_KEY] = True
     return True
 
 
-def _attach_anchor_embeddings(anchors: list[dict[str, Any]], llm_stages) -> None:
+def _embedding_pass_outcome(anc, consecutive_failures):
+    """Classify one processed anchor for the circuit-breaker.
+
+    A sustained outage would otherwise burn a failing API call on every
+    remaining anchor in the batch (up to ~500). Three consecutive failures is
+    outage evidence, not per-quote noise — stop the pass and let the backfill
+    sweep heal in bounded batches.
+    """
+    if anc.get("embedding") or not anc.get(ANCHOR_EMBEDDING_PENDING_KEY):
+        return 0, False
+    failures = consecutive_failures + 1
+    if failures >= 3:
+        logger.warning(
+            "[Eventarc] Embedding pass circuit-broken after %d consecutive failures; remaining anchors marked for backfill.",
+            failures,
+        )
+        return failures, True
+    return failures, False
+
+
+def _run_embedding_pass(anchors: list[dict[str, Any]], llm_stages) -> bool:
+    """Embed embeddable anchors in order; True means the pass stopped early.
+
+    Early stops: the success cap, a budget-exhausted stop signal, or the
+    consecutive-failure circuit-breaker. Pre-filtering to embeddable anchors
+    keeps the loop flat — quoteless or pre-embedded entries never enter it.
+    """
     embedded = 0
-    stopped_early = False
-    for anc in anchors:
+    consecutive_failures = 0
+    for anc in (a for a in anchors if _embeddable(a)):
         if embedded >= MAX_ANCHOR_EMBEDDINGS:
-            stopped_early = True
-            break
-        if not _embeddable(anc):
-            continue
+            return True
         if not _embed_one_anchor(anc, llm_stages, embedded):
-            stopped_early = True
-            break
+            return True
         if anc.get("embedding"):
             embedded += 1
+        consecutive_failures, circuit_broken = _embedding_pass_outcome(anc, consecutive_failures)
+        if circuit_broken:
+            return True
+    return False
+
+
+def _attach_anchor_embeddings(anchors: list[dict[str, Any]], llm_stages) -> None:
+    stopped_early = _run_embedding_pass(anchors, llm_stages)
     if stopped_early:
         # The cap/budget ceiling is a deferral, not permanent vector-invisibility:
         # mark every skipped embeddable anchor so the hourly backfill sweep
@@ -311,6 +348,61 @@ def _pinned_generation_missing(gcs_helpers, meta: GcsEventMeta, bucket_name: str
         return False
 
 
+def _adjudicate_anchor_rejection(meta: GcsEventMeta, persisted_version: int, extracted_count: int) -> None:
+    """Decide whether a zero-acceptance anchor batch is permanent or transient.
+
+    Rejection causes split into permanent (the source was superseded or
+    tombstoned — this delivery's content is genuinely stale and acking is
+    correct) and transient (the version counter moved under a concurrent
+    same-slug ingestion, or lock contention — redelivery converges onto the
+    idempotent write). Acking a transient rejection means Eventarc never
+    redelivers and the document's provenance silently never materializes
+    despite the extraction spend already being burned — so the transient leg
+    must answer retryable and let Pub/Sub redeliver.
+    """
+    from extractor import surreal_db
+
+    post_source = surreal_db.get_source(meta["source_id"])
+    # The writer rejects whenever the owner/slug version counter has moved past
+    # persisted_version — so the transient predicate must mirror that condition
+    # exactly, reading the SAME source_version counter row the writer compares
+    # against. Reconstructing from max(source.version) is wrong: the counter is
+    # monotonic and survives a sibling source moving to another slug, while the
+    # row-max regresses — a replayed old version would then look same-counter
+    # and retry paid extraction forever (CodeRabbit review thread on #481).
+    # When the counter has moved, the rejection is permanent by design either
+    # way — superseded by newer content, or the concurrent twin already
+    # persisted the anchors (idempotent convergence). An indeterminate counter
+    # read treats the rejection as transient: retry converges idempotently,
+    # while acking a possibly-transient rejection loses provenance forever.
+    counter_version = surreal_db.get_source_version_counter(meta["owner_id"], meta["doc_slug"])
+    counter_moved = counter_version is not None and counter_version > persisted_version
+    rejection_is_transient = bool(
+        post_source is not None
+        and int(post_source.get("version") or 0) == persisted_version
+        and post_source.get("status") == "active"
+        and not counter_moved
+    )
+    if rejection_is_transient:
+        logger.warning(
+            "[EventarcGCSRaw] Anchor batch rejected transiently for %s v%d (contention); "
+            "answering retryable so redelivery converges.",
+            meta["gcs_uri"],
+            persisted_version,
+        )
+        raise RuntimeError(
+            f"Anchor batch rejected under write contention for {meta['source_id']} v{persisted_version}; "
+            "redelivery is required to converge provenance."
+        )
+    logger.warning(
+        "[EventarcGCSRaw] Anchor batch rejected permanently for %s v%d: %d extracted anchors persisted none for owner=%s",
+        meta["gcs_uri"],
+        persisted_version,
+        extracted_count,
+        meta["owner_id"],
+    )
+
+
 def _digitalize_gcs_object(payload: dict[str, Any], bucket_name: str, object_name: str) -> DigitalizeResult:
     """Upsert source metadata and extract verbatim anchors from a raw/ GCS object."""
     from extractor import surreal_db
@@ -388,18 +480,7 @@ def _digitalize_gcs_object(payload: dict[str, Any], bucket_name: str, object_nam
         )
 
     if anchors and anchors_created == 0:
-        # Extraction produced anchors but the transactional write accepted
-        # none — the batch was rejected (stale version counter, superseded
-        # source state, or lock contention). Without this signal a rejection
-        # is indistinguishable from an object that legitimately extracted zero
-        # anchors, and provenance silently never materializes.
-        logger.warning(
-            "[EventarcGCSRaw] Anchor batch rejected for %s v%d: %d extracted anchors persisted none for owner=%s",
-            meta["gcs_uri"],
-            persisted_version,
-            len(anchors),
-            meta["owner_id"],
-        )
+        _adjudicate_anchor_rejection(meta, persisted_version, len(anchors))
     logger.info(
         "[EventarcGCSRaw] Digitalized %s v%d (%d anchors) for owner=%s",
         meta["gcs_uri"],
