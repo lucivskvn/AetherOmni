@@ -344,6 +344,12 @@
                 globalThis.history.replaceState(null, null, globalThis.location.pathname);
                 globalThis.location.href = `{% url 'reset_password_confirm' %}#${params.toString()}`;
             } else if (accessToken) {
+                // Strip the live JWT from the address bar BEFORE the async
+                // exchange: on failure paths (rate limit, IdP outage) the
+                // token otherwise stays visible in the URL — leakable via
+                // screenshot, copy-paste, or history inspection until expiry.
+                // The token value is already held in the closure variable.
+                globalThis.history.replaceState(null, null, globalThis.location.pathname);
                 const csrfInput = document.querySelector('[name=csrfmiddlewaretoken]');
                 const csrfToken = csrfInput ? csrfInput.value : '';
                 fetch("{% url 'supabase_session_exchange' %}", {

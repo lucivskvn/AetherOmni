@@ -770,15 +770,111 @@ class ProvenanceIngestTests(TestCase):
                     "usage": {"input_tokens": 100, "output_tokens": 20, "cost_usd": 0.001},
                 },
             ),
-            # The transactional write rejects the batch (stale version counter,
-            # superseded source, lock contention) — extraction produced anchors
-            # but none persisted. That must surface as a warning, not silently
-            # read as a zero-anchor object.
+            # The transactional write rejects the batch and the post-write
+            # state shows the source superseded by a newer version — a
+            # PERMANENT rejection: acking is correct because redelivery of
+            # this content can never win. That must surface as a warning, not
+            # silently read as a zero-anchor object.
             patch("extractor.surreal_db.create_anchors_with_provenance", return_value=0),
+            patch(
+                "extractor.surreal_db.get_source",
+                return_value={"source_id": "u99:spec", "version": 99, "status": "active"},
+            ),
             self.assertLogs("extractor.gcp.eventarc_gcs", level="WARNING") as captured,
         ):
             eventarc_gcs._digitalize_gcs_object(payload, "test-bucket", "raw/latest/u99/spec/doc.pdf")
-        self.assertTrue(any("Anchor batch rejected" in line for line in captured.output), captured.output)
+        self.assertTrue(any("Anchor batch rejected permanently" in line for line in captured.output), captured.output)
+
+    def test_eventarc_transient_anchor_rejection_raises_retryable(self):
+        """A rejection while the source row still shows THIS version active is
+        contention, not supersession — the webhook must answer retryable so
+        Eventarc redelivers onto the idempotent write; acking would permanently
+        strand the document's provenance despite the extraction spend."""
+        from django.test import override_settings
+
+        surreal_offline_store.clear_all()
+        payload = {
+            "bucket": "test-bucket",
+            "name": "raw/latest/u99/spec/doc.pdf",
+            "contentType": "application/pdf",
+            "generation": "101",
+            "metadata": {"sha256": "sha-v1"},
+        }
+        with (
+            override_settings(SURREALDB_OFFLINE=True),
+            patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
+            patch("extractor.gcp.eventarc_gcs._record_eventarc_spend"),
+            patch("extractor.gcp.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"),
+            patch(
+                "extractor.llm.llm_stages.extract_anchors_from_gcs_uri",
+                return_value={
+                    "anchors": [{"quote": "v1", "page_num": 1}],
+                    "usage": {"input_tokens": 100, "output_tokens": 20, "cost_usd": 0.001},
+                },
+            ),
+            patch("extractor.surreal_db.create_anchors_with_provenance", return_value=0),
+            # Offline leg: the post-write state genuinely shows this version
+            # active (the upsert just wrote it) — the transient branch must raise.
+            self.assertRaises(RuntimeError),
+        ):
+            eventarc_gcs._digitalize_gcs_object(payload, "test-bucket", "raw/latest/u99/spec/doc.pdf")
+
+    def test_adjudicate_counter_moved_rejection_is_permanent(self):
+        """The writer rejects whenever the owner/slug version counter has
+        moved past the persisted version — and a same-generation redelivery
+        converges back onto the same version, so treating that rejection as
+        transient retries until the subscription expires (CodeRabbit review
+        on #481). With a sibling version present, the rejection is permanent
+        by design either way: superseded by newer content, or the twin
+        already persisted the anchors."""
+        from django.test import override_settings
+
+        from extractor import surreal_db
+
+        surreal_offline_store.clear_all()
+        with override_settings(SURREALDB_OFFLINE=True):
+            for sid, ver in (("u99:spec", 1), ("u99:spec-sibling", 2)):
+                surreal_db.upsert_source(
+                    surreal_db.SourceUpsert(
+                        source_id=sid,
+                        doc_slug="spec",
+                        owner_id="u99",
+                        title="Doc",
+                        mime_type="application/pdf",
+                        gcs_uri="gs://b/raw/latest/u99/spec/doc.pdf",
+                        sha256=f"sha-v{ver}",
+                        gcs_generation=100 + ver,
+                        version=ver,
+                    )
+                )
+            meta = {"source_id": "u99:spec", "owner_id": "u99", "doc_slug": "spec", "gcs_uri": "gs://b/x"}
+            # Counter at 2, persisted v1 — permanent: must not raise.
+            eventarc_gcs._adjudicate_anchor_rejection(meta, 1, 3)
+
+    def test_adjudicate_same_counter_rejection_is_transient(self):
+        """Mirror image: the counter unmoved means genuine contention."""
+        from django.test import override_settings
+
+        from extractor import surreal_db
+
+        surreal_offline_store.clear_all()
+        with override_settings(SURREALDB_OFFLINE=True):
+            surreal_db.upsert_source(
+                surreal_db.SourceUpsert(
+                    source_id="u99:spec",
+                    doc_slug="spec",
+                    owner_id="u99",
+                    title="Doc",
+                    mime_type="application/pdf",
+                    gcs_uri="gs://b/raw/latest/u99/spec/doc.pdf",
+                    sha256="sha-v1",
+                    gcs_generation=101,
+                    version=1,
+                )
+            )
+            meta = {"source_id": "u99:spec", "owner_id": "u99", "doc_slug": "spec", "gcs_uri": "gs://b/x"}
+            with self.assertRaises(RuntimeError):
+                eventarc_gcs._adjudicate_anchor_rejection(meta, 1, 3)
 
     def test_eventarc_stale_generation_is_acknowledged_without_anchor_writes(self):
         from django.test import override_settings
