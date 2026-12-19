@@ -1,0 +1,281 @@
+/**
+ * Final extraction slice coverage: base.js (turnstile + theme),
+ * document_detail.js (SFT preview modal), reset_password_confirm.js.
+ */
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+
+import {
+  onTurnstileSuccess,
+  onTurnstileExpired,
+  onTurnstileSuccessRegister,
+  onTurnstileSuccessForgot,
+  clearTurnstileToken,
+  showTurnstileValidationError,
+  clearTurnstileValidationError,
+  initTurnstileFormWiring,
+  initThemeToggle,
+} from '../../static/js/base.js';
+
+import {
+  extractPairText,
+  buildPairCard,
+  showModalError,
+  loadPairsIntoModal,
+} from '../../static/js/document_detail.js';
+
+import {
+  captureRecoveryToken,
+  showMissingTokenError,
+  showError,
+  updatePasswordWithToken,
+} from '../../static/js/reset_password_confirm.js';
+
+describe('base.js turnstile callbacks', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('onTurnstileSuccess copies the token into the login hidden input', () => {
+    document.body.innerHTML = '<input type="hidden" id="cf-turnstile-response">';
+    onTurnstileSuccess('tok-1');
+    expect(document.getElementById('cf-turnstile-response').value).toBe('tok-1');
+  });
+
+  it('onTurnstileSuccessRegister/Forgot target their own fields', () => {
+    document.body.innerHTML = `
+      <input type="hidden" id="cf-turnstile-response-register">
+      <input type="hidden" id="cf-turnstile-response-forgot">`;
+    onTurnstileSuccessRegister('tok-r');
+    onTurnstileSuccessForgot('tok-f');
+    expect(document.getElementById('cf-turnstile-response-register').value).toBe('tok-r');
+    expect(document.getElementById('cf-turnstile-response-forgot').value).toBe('tok-f');
+  });
+
+  it('onTurnstileExpired clears the login token', () => {
+    document.body.innerHTML = '<input type="hidden" id="cf-turnstile-response" value="x">';
+    onTurnstileExpired();
+    expect(document.getElementById('cf-turnstile-response').value).toBe('');
+  });
+
+  it('clearTurnstileToken tolerates missing fields', () => {
+    expect(() => clearTurnstileToken('nonexistent')).not.toThrow();
+  });
+
+  it('showTurnstileValidationError renders an assertive error once', () => {
+    document.body.innerHTML = '<form><div class="cf-turnstile-widget"></div></form>';
+    const form = document.querySelector('form');
+    const widget = form.querySelector('.cf-turnstile-widget');
+    globalThis.HTMLElement.prototype.scrollIntoView = vi.fn();
+    showTurnstileValidationError(form, widget);
+    const err = form.querySelector('[data-turnstile-error]');
+    expect(err).not.toBeNull();
+    expect(err.getAttribute('role')).toBe('alert');
+    expect(err.textContent).toContain('CAPTCHA verification is required');
+  });
+
+  it('clearTurnstileValidationError removes the rendered error', () => {
+    document.body.innerHTML = '<form><input type="hidden" id="cf"><div data-turnstile-error="true">x</div></form>';
+    clearTurnstileValidationError(document.getElementById('cf'));
+    expect(document.querySelector('[data-turnstile-error]')).toBeNull();
+  });
+});
+
+describe('document_detail pair extraction', () => {
+  it('extractPairText prefers prompt/completion fields', () => {
+    const { rawQ, rawA } = extractPairText({ prompt: 'P', completion: 'C' });
+    expect(rawQ).toBe('P');
+    expect(rawA).toBe('C');
+  });
+
+  it('extractPairText falls back to the messages array', () => {
+    const { rawQ, rawA } = extractPairText({ messages: [{}, { content: 'mq' }, { content: 'ma' }] });
+    expect(rawQ).toBe('mq');
+    expect(rawA).toBe('ma');
+  });
+
+  it('buildPairCard escapes nothing because textContent never parses HTML', () => {
+    const card = buildPairCard({ prompt: '<script>alert(1)</script>', completion: '<b>x</b>', metadata: { page_number: 2, anchor_id: 'a&b' } }, 0);
+    expect(card.querySelector('script')).toBeNull();
+    expect(card.textContent).toContain('<script>alert(1)</script>');
+    expect(card.textContent).toContain('PAIR #1 (Page 2)');
+    expect(card.textContent).toContain('#a&b');
+  });
+
+  it('buildPairCard falls back to page-derived anchor for empty anchor ids', () => {
+    const card = buildPairCard({ prompt: 'q', completion: 'a', metadata: { page_number: 4, anchor_id: '' } }, 0);
+    expect(card.textContent).toContain('#page-4');
+  });
+
+  it('showModalError renders message via textContent with error styling', () => {
+    document.body.innerHTML = '<div id="m"></div>';
+    const body = document.getElementById('m');
+    showModalError(body, new Error('boom'));
+    expect(body.textContent).toContain('boom');
+    expect(body.style.color).toBeTruthy();
+  });
+
+  it('loadPairsIntoModal renders fetched pairs as cards', async () => {
+    document.body.innerHTML = '<button id="b" data-preview-url="/p/"></button><div id="m"></div>';
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ pairs: [{ prompt: 'q1', completion: 'a1', metadata: {} }] }),
+    }));
+    await loadPairsIntoModal(document.getElementById('b'), document.getElementById('m'));
+    expect(document.getElementById('m').textContent).toContain('q1');
+    vi.unstubAllGlobals();
+  });
+
+  it('loadPairsIntoModal surfaces server errors', async () => {
+    document.body.innerHTML = '<button id="b" data-preview-url="/p/"></button><div id="m"></div>';
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 500,
+      json: async () => ({ error: 'generation unavailable' }),
+    }));
+    await loadPairsIntoModal(document.getElementById('b'), document.getElementById('m'));
+    expect(document.getElementById('m').textContent).toContain('generation unavailable');
+    vi.unstubAllGlobals();
+  });
+
+  it('loadPairsIntoModal handles non-JSON responses', async () => {
+    document.body.innerHTML = '<button id="b" data-preview-url="/p/"></button><div id="m"></div>';
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => { throw new Error('not json'); },
+    }));
+    await loadPairsIntoModal(document.getElementById('b'), document.getElementById('m'));
+    expect(document.getElementById('m').textContent).toContain('HTTP 200');
+    vi.unstubAllGlobals();
+  });
+
+  it('loadPairsIntoModal shows the empty state for zero pairs', async () => {
+    document.body.innerHTML = '<button id="b" data-preview-url="/p/"></button><div id="m"></div>';
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ pairs: [] }) }));
+    await loadPairsIntoModal(document.getElementById('b'), document.getElementById('m'));
+    expect(document.getElementById('m').textContent).toContain('No dataset pairs');
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('reset_password_confirm', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    globalThis.history.replaceState(null, '', '/reset/');
+  });
+
+  it('captureRecoveryToken returns null without a hash', () => {
+    expect(captureRecoveryToken()).toBeNull();
+  });
+
+  it('captureRecoveryToken accepts recovery-typed tokens', () => {
+    globalThis.history.replaceState(null, '', '/reset/#access_token=tok&type=recovery');
+    expect(captureRecoveryToken()).toBe('tok');
+  });
+
+  it('captureRecoveryToken rejects non-recovery types', () => {
+    globalThis.history.replaceState(null, '', '/reset/#access_token=tok&type=signup');
+    expect(captureRecoveryToken()).toBeNull();
+  });
+
+  it('showMissingTokenError disables the form and links to forgot', () => {
+    document.body.innerHTML = `
+      <div id="err"></div>
+      <form id="f"><input type="password"><button>go</button></form>`;
+    showMissingTokenError(document.getElementById('err'), document.getElementById('f'), '/forgot/');
+    expect(document.getElementById('err').querySelector('a').getAttribute('href')).toBe('/forgot/');
+    expect(document.querySelector('input').disabled).toBe(true);
+    expect(document.querySelector('button').disabled).toBe(true);
+  });
+
+  it('showError displays the message', () => {
+    document.body.innerHTML = '<div id="err"></div>';
+    showError(document.getElementById('err'), 'nope');
+    expect(document.getElementById('err').textContent).toBe('nope');
+    expect(document.getElementById('err').style.display).toBe('block');
+  });
+
+  it('updatePasswordWithToken posts to the supabase user endpoint', async () => {
+    const fetchSpy = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ id: 'u' }) });
+    vi.stubGlobal('fetch', fetchSpy);
+    await updatePasswordWithToken('https://x.supabase.co/', 'anon', 'tok', 'newpass123');
+    const [url, init] = fetchSpy.mock.calls[0];
+    expect(url).toBe('https://x.supabase.co/auth/v1/user');
+    expect(init.method).toBe('PUT');
+    expect(init.headers.Authorization).toBe('Bearer tok');
+    expect(JSON.parse(init.body).password).toBe('newpass123');
+    vi.unstubAllGlobals();
+  });
+
+  it('updatePasswordWithToken rejects with the server error message', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      json: async () => ({ msg: 'weak password' }),
+    }));
+    await expect(updatePasswordWithToken('https://x.co', 'k', 't', 'p')).rejects.toThrow('weak password');
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('base.js wiring (direct init invocation)', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    document.documentElement.dataset.theme = 'dark';
+    localStorage.clear();
+  });
+
+  it('blocks CAPTCHA-incomplete form submission with a validation error', () => {
+    document.body.innerHTML = `
+      <form id="login-form">
+        <input type="hidden" id="cf-turnstile-response" value="">
+        <div class="cf-turnstile-widget"></div>
+        <button type="submit">go</button>
+      </form>`;
+    globalThis.HTMLElement.prototype.scrollIntoView = vi.fn();
+    initTurnstileFormWiring();
+    const form = document.getElementById('login-form');
+    const submitEvent = new Event('submit', { cancelable: true });
+    form.dispatchEvent(submitEvent);
+    expect(submitEvent.defaultPrevented).toBe(true);
+    expect(form.querySelector('[data-turnstile-error]')).not.toBeNull();
+  });
+
+  it('allows submission when the token is present', () => {
+    document.body.innerHTML = `
+      <form id="login-form">
+        <input type="hidden" id="cf-turnstile-response" value="tok">
+        <div class="cf-turnstile-widget"></div>
+        <button type="submit">go</button>
+      </form>`;
+    initTurnstileFormWiring();
+    const submitEvent = new Event('submit', { cancelable: true });
+    document.getElementById('login-form').dispatchEvent(submitEvent);
+    expect(submitEvent.defaultPrevented).toBe(false);
+  });
+
+  it('theme toggle flips the dataset theme and persists it', () => {
+    document.documentElement.dataset.theme = 'dark';
+    document.body.innerHTML = `
+      <button id="theme-toggle-btn"></button>
+      <span id="theme-sun-icon"></span><span id="theme-moon-icon"></span>`;
+    initThemeToggle();
+    document.getElementById('theme-toggle-btn').click();
+    expect(document.documentElement.dataset.theme).toBe('light');
+    expect(localStorage.getItem('theme')).toBe('light');
+    const btn = document.getElementById('theme-toggle-btn');
+    expect(btn.getAttribute('aria-pressed')).toBe('false');
+    document.getElementById('theme-toggle-btn').click();
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(btn.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('theme init renders dark-mode icon state', () => {
+    document.documentElement.dataset.theme = 'dark';
+    document.body.innerHTML = `
+      <button id="theme-toggle-btn"></button>
+      <span id="theme-sun-icon"></span><span id="theme-moon-icon"></span>`;
+    initThemeToggle();
+    expect(document.getElementById('theme-sun-icon').style.display).toBe('inline-block');
+    expect(document.getElementById('theme-moon-icon').style.display).toBe('none');
+  });
+});
