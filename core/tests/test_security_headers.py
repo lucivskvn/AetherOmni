@@ -60,17 +60,20 @@ class ContentSecurityPolicyTests(SimpleTestCase):
     def test_script_src_hash_matches_the_template_bootstrap_bytes(self):
         import base64
         import hashlib
-        import re
         from pathlib import Path
 
         from django.conf import settings
 
+        from scripts.checks.verify_templates_and_assets import iter_inline_script_blocks
+
         template = (Path(settings.BASE_DIR) / "extractor" / "templates" / "extractor" / "base.html").read_text(
             encoding="utf-8"
         )
-        match = re.search(r"<script\b(?![^>]*\ssrc\s*=)[^>]*>(.*?)</script[^>]*>", template, re.DOTALL | re.IGNORECASE)
-        self.assertIsNotNone(match)
-        digest = "sha256-" + base64.b64encode(hashlib.sha256(match.group(1).encode("utf-8")).digest()).decode()
+        # Single extraction implementation shared with the inventory gate: the
+        # linear scanner cannot silently diverge from what the gate counts.
+        blocks = list(iter_inline_script_blocks(template))
+        self.assertEqual(len(blocks), 1)
+        digest = "sha256-" + base64.b64encode(hashlib.sha256(blocks[0].encode("utf-8")).digest()).decode()
         policy = build_content_security_policy(debug=False)
         self.assertIn(f"'{digest}'", policy)
 
