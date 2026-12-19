@@ -164,3 +164,46 @@ class StyleAttributeScannerTests(SimpleTestCase):
         self.assertFalse(_JS_MARKUP_STYLE_ATTR_RE.search('const s = "xstyle="x"";'))
         # property-level writes never carry the attribute shape
         self.assertFalse(_JS_MARKUP_STYLE_ATTR_RE.search("el.style.display = 'none';"))
+
+
+class ScanByteExactnessTests(SimpleTestCase):
+    """Golden-output pins for the open-tag scan text itself.
+
+    Conviction-only tests are blind to scan-text corruption: a scanner that
+    mis-consumes Django construct terminators can emit phantom characters or
+    drop real ones while the verdicts stay accidentally correct. These pins
+    assert the exact blanked text so any structural drift convicts loudly.
+    """
+
+    def scan(self, content: str):
+        from scripts.checks.verify_templates_and_assets import _scan_open_tag
+
+        return _scan_open_tag(content, 1)
+
+    def test_construct_terminator_consumed_exactly(self):
+        end, text = self.scan('<div {% if x %}aria-current="step"{% endif %}>tail')
+        # construct open/close delimiters copy verbatim; quoted content blanks
+        self.assertEqual(text, "div {% if x %}aria-current=      {% endif %}")
+        self.assertEqual(end, len('<div {% if x %}aria-current="step"{% endif %}'))
+
+    def test_quoted_content_blanks_but_construct_text_visible(self):
+        _end, text = self.scan('<a href="/x" {% if c %}style="display:none"{% endif %} class="y">')
+        self.assertIn("style=", text)
+        self.assertNotIn("display:none", text)  # declaration itself is quoted content — blanked
+        self.assertEqual(text.count("{%"), 2)
+        self.assertEqual(text.count("%}"), 2)
+
+    def test_construct_inside_quotes_stays_quoted(self):
+        # A {% inside a quoted attribute value is data, not a construct — the
+        # scanner must not switch state mid-quote or the tag boundary corrupts.
+        _end, text = self.scan('<div title="{% raw %}" class="x">tail')
+        self.assertEqual(text, "div title=            class=   ")
+
+    def test_unterminated_tag_consumes_remainder(self):
+        end, text = self.scan('<div class="unclosed')
+        self.assertIsNone(end)
+        self.assertEqual(text, "div class=         ")
+
+    def test_comparison_operators_copy_verbatim(self):
+        _end, text = self.scan("<div {% if count > 0 %}x{% endif %}>")
+        self.assertIn("count > 0", text)

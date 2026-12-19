@@ -279,6 +279,61 @@ def _tag_name_boundary(content: str, idx: int) -> bool:
     return content[idx] in _TAG_NAME_DELIMITERS
 
 
+def _consume_quoted_char(ch: str, in_quote: str, out: list[str]) -> str:
+    """Blank one quoted character into the scan text; close the quote on match."""
+    out.append(" ")
+    return "" if ch == in_quote else in_quote
+
+
+def _consume_construct_char(content: str, i: int, template_close: str, out: list[str]) -> tuple[int, str]:
+    """Copy one character inside a Django template construct.
+
+    The construct terminator is consumed whole and reported by the returned
+    offset; everything else is copied verbatim so attribute names carried by
+    conditional template logic remain visible to the scanner. Returns the
+    resume offset and the still-active close delimiter (empty when closed).
+    """
+    out.append(content[i])
+    if content.startswith(template_close, i):
+        out.append(template_close[-1])
+        return i + len(template_close), ""
+    return i + 1, template_close
+
+
+def _template_close_at(content: str, i: int) -> str:
+    """Close delimiter for a Django construct opening at ``i``, or empty."""
+    if content[i] != "{":
+        return ""
+    if content[i + 1 : i + 2] == "%":
+        return "%}"
+    if content[i + 1 : i + 2] == "{":
+        return "}}"
+    return ""
+
+
+def _step_bare_tag_char(content: str, i: int, out: list[str]) -> tuple[str, str, int]:
+    """Classify and copy one character in bare (unquoted) tag state.
+
+    Returns (kind, payload, end_index): ``end`` carries the tag-close offset;
+    ``quote`` and ``construct`` carry the opening quote character or the
+    construct close delimiter as payload; ``plain`` carries neither. Quote
+    characters themselves are blanked like their content so attribute-value
+    text never counterfeits markup in the scan.
+    """
+    ch = content[i]
+    if ch in "\"'":
+        out.append(" ")
+        return "quote", ch, 0
+    close = _template_close_at(content, i)
+    if close:
+        out.append(ch)
+        return "construct", close, 0
+    if ch == ">":
+        return "end", "", i
+    out.append(ch)
+    return "plain", "", 0
+
+
 def _scan_open_tag(content: str, start: int) -> tuple[int, str] | tuple[None, str]:
     """Walk one open tag quote-aware; return (end_index, quote-stripped text).
 
@@ -300,32 +355,18 @@ def _scan_open_tag(content: str, start: int) -> tuple[int, str] | tuple[None, st
     template_close = ""
     i = start
     while i < len(content):
-        ch = content[i]
         if in_quote:
-            out.append(" ")
-            if ch == in_quote:
-                in_quote = ""
+            in_quote = _consume_quoted_char(content[i], in_quote, out)
             i += 1
             continue
         if template_close:
-            out.append(ch)
-            if content.startswith(template_close, i):
-                out.append(template_close[-1])
-                i += len(template_close)
-                template_close = ""
-            else:
-                i += 1
+            i, template_close = _consume_construct_char(content, i, template_close, out)
             continue
-        if ch in "\"'":
-            in_quote = ch
-            out.append(" ")
-        elif ch == "{" and content[i + 1 : i + 2] in ("%", "{"):
-            template_close = "%}" if content[i + 1 : i + 2] == "%" else "}}"
-            out.append(ch)
-        elif ch == ">":
-            return i, "".join(out)
-        else:
-            out.append(ch)
+        kind, payload, end_at = _step_bare_tag_char(content, i, out)
+        if kind == "end":
+            return end_at, "".join(out)
+        in_quote = payload if kind == "quote" else ""
+        template_close = payload if kind == "construct" else ""
         i += 1
     return None, "".join(out)
 
@@ -459,19 +500,26 @@ def _scan_script_body(content: str, lowered: str, start: int) -> tuple[str, int]
     return content[start:], len(content)
 
 
-def _collect_inline_script_blocks() -> list[tuple[Path, str]]:
-    """Scan every template for non-empty inline script blocks."""
-    inline_blocks: list[tuple[Path, str]] = []
+def _iter_inventory_template_files():
+    """Yield every HTML template path across the inventory directories."""
     for inventory_dir in TEMPLATE_INVENTORY_DIRS:
         for root, _dirs, files in os.walk(inventory_dir):
             for file in files:
-                if not file.endswith(HTML_SUFFIX):
-                    continue
-                path = Path(root) / file
-                content = path.read_text(encoding="utf-8")
-                for body in iter_inline_script_blocks(content):
-                    if body.strip():
-                        inline_blocks.append((path, body))
+                if file.endswith(HTML_SUFFIX):
+                    yield Path(root) / file
+
+
+def _collect_file_script_blocks(path: Path) -> list[tuple[Path, str]]:
+    """Collect non-empty inline script blocks from one template file."""
+    content = path.read_text(encoding="utf-8")
+    return [(path, body) for body in iter_inline_script_blocks(content) if body.strip()]
+
+
+def _collect_inline_script_blocks() -> list[tuple[Path, str]]:
+    """Scan every template for non-empty inline script blocks."""
+    inline_blocks: list[tuple[Path, str]] = []
+    for path in _iter_inventory_template_files():
+        inline_blocks.extend(_collect_file_script_blocks(path))
     return inline_blocks
 
 
