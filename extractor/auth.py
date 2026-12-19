@@ -219,7 +219,7 @@ class SupabaseAuthBackend(ModelBackend):
 
         def _fallback_local_auth() -> User | None:
             if is_email:
-                user = User.objects.filter(email=target_email).first()
+                user = User.objects.filter(email__iexact=target_email).first()
                 if user:
                     return super(SupabaseAuthBackend, self).authenticate(
                         request, username=user.username, password=password, **kwargs

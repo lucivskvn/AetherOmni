@@ -335,6 +335,50 @@ class SurrealLiveContractTests(SimpleTestCase):
             1,
         )
 
+    def test_version_counter_survives_source_moving_to_another_slug(self) -> None:
+        """The writer's acceptance predicate compares against the monotonic
+        source_version counter — which must NOT regress when a sibling source
+        moves to a different slug, even though max(source.version) at the old
+        slug does. Adjudicating rejections off the row-max reconstruction
+        instead of this counter re-classifies permanent rejections as
+        transient and retries paid extraction until subscription expiry
+        (CodeRabbit review thread on #481)."""
+        slug_s = f"doc-{uuid.uuid4().hex[:8]}"
+        slug_t = f"doc-{uuid.uuid4().hex[:8]}"
+
+        def upsert(source_id: str, slug: str, generation: int, sha256: str, version: int):
+            return sdb.upsert_source(
+                sdb.SourceUpsert(
+                    source_id=source_id,
+                    doc_slug=slug,
+                    owner_id=self.owner_a,
+                    title="Doc",
+                    mime_type="application/pdf",
+                    gcs_uri=f"gs://bucket/{source_id}.pdf",
+                    sha256=sha256,
+                    gcs_generation=generation,
+                    version=version,
+                )
+            )
+
+        a = upsert(f"{self.owner_a}:mv-a", slug_s, 100, "sha-a1", 1)
+        b = upsert(f"{self.owner_a}:mv-b", slug_s, 101, "sha-b1", 2)
+        self.assertEqual((a["version"], b["version"]), (1, 2))
+        self.assertEqual(sdb.get_source_version_counter(self.owner_a, slug_s), 2)
+
+        # Move B to a different slug: the old slug's row-max regresses to 1,
+        # but the writer counter must retain 2 — a v1 replay is permanent.
+        upsert(f"{self.owner_a}:mv-b", slug_t, 102, "sha-b2", 3)
+        self.assertEqual(
+            sdb.get_source_version_counter(self.owner_a, slug_s),
+            2,
+            "counter regressed when the sibling moved slugs — adjudication would loop",
+        )
+        # The reconstruction this replaces really does diverge: pin the contrast.
+        self.assertEqual(sdb.get_next_source_version(self.owner_a, slug_s), 2)
+        # get_next is max+1 == 2 here, which a persisted_v1 equality check would
+        # misread as 'counter unmoved'; the authoritative counter says moved.
+
     def test_concurrent_shared_doc_slug_sources_allocate_unique_versions(self) -> None:
         slug = f"doc-{uuid.uuid4().hex[:8]}"
 
