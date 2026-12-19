@@ -197,9 +197,7 @@ def _restart_single_document(doc: DocumentRecord, request: HttpRequest, cloud_ta
     )
     # Reprocessing may change refined content; drop cached answers derived
     # from the previous pipeline output for this document's owner.
-    view_common.invalidate_doc_rag_caches(
-        str(doc_uuid), doc.get("uploaded_by_id"), shared_corpus=bool(doc.get("is_public"))
-    )
+    view_common.invalidate_doc_rag_caches(str(doc_uuid))
     doc_title = doc.get("title") or doc.get("original_filename") or doc_uuid
     view_common.record_view_audit(
         request,

@@ -245,11 +245,7 @@ def _finalize_document_save(request, doc_uuid, doc_wrapped, task_identity: str |
     import extractor.tasks.cloud_tasks as cloud_tasks
 
     # Invalidate cached RAG answers derived from the pre-edit content.
-    view_common.invalidate_doc_rag_caches(
-        str(doc_uuid),
-        view_common.get_request_actor_id(request),
-        shared_corpus=bool(getattr(doc_wrapped, "is_public", False)),
-    )
+    view_common.invalidate_doc_rag_caches(str(doc_uuid))
 
     # Re-embed after edit to keep SurrealDB HNSW memory in sync with editor changes
     cloud_tasks.enqueue_document_task(

@@ -210,19 +210,20 @@ def delete_rag_cache_for_document(doc_uuid: str) -> None:
     surreal_db.check_surreal_error(res)
 
 
-def invalidate_document_rag_caches(
-    doc_uuid: str,
-    *,
-    actor_id: str | None = None,
-    shared_corpus: bool = False,
-) -> None:
+def invalidate_document_rag_caches(doc_uuid: str) -> None:
     """Purge every cached RAG answer derived from a document's prior content.
 
-    Deletes the document-scoped ``rag_cache`` rows, then invalidates the KV
-    search prefix. The prefix is actor-scoped for private documents but the
-    global prefix when the document feeds the shared corpus (``is_public``)
-    or has no owner, because every tenant's ``{actor}:{scope}:{hash}`` keys
-    can hold answers derived from it.
+    Deletes the document-scoped ``rag_cache`` rows, then invalidates the
+    global KV search prefix. The KV purge is deliberately global for every
+    document class: exact-match keys are namespaced per actor, and private
+    documents are still visible to unrestricted staff scopes, so an
+    actor-scoped purge strands other actors' entries citing the edited or
+    deleted document for up to the 24h TTL — and any mutator other than the
+    owner purges the wrong namespace entirely. Over-invalidation is cheap:
+    exact-match misses fall through to the semantic tier, which is purged
+    per document above, so unaffected documents' cached answers still serve
+    without regeneration. The bulk-delete paths already purge the same
+    global prefix; this keeps every mutation path consistent.
 
     Each leg is failure-isolated: a purge error is logged, never raised into
     the caller. ``delete_rag_cache_for_document`` self-guards offline mode;
@@ -234,12 +235,7 @@ def invalidate_document_rag_caches(
         surreal_db.delete_rag_cache_for_document(str(doc_uuid))
     except Exception as exc:
         logger.warning("[RAGCache] Document cache purge failed for %s: %s", doc_uuid, exc)
-    prefix = (
-        surreal_db.RAG_SEARCH_CACHE_PREFIX
-        if (shared_corpus or not actor_id)
-        else f"{surreal_db.RAG_SEARCH_CACHE_PREFIX}{actor_id}:"
-    )
     try:
-        surreal_db.kv_cache_delete_pattern(prefix)
+        surreal_db.kv_cache_delete_pattern(surreal_db.RAG_SEARCH_CACHE_PREFIX)
     except Exception as exc:
-        logger.warning("[RAGCache] KV cache purge failed for prefix %r: %s", prefix, exc)
+        logger.warning("[RAGCache] KV cache purge failed for document %s: %s", doc_uuid, exc)

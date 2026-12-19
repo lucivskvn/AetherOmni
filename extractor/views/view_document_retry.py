@@ -88,11 +88,7 @@ class DocumentRetryView(LoginRequiredMixin, View):
 
         # Reprocessing may produce different refined content; drop cached
         # answers derived from the previous pipeline output.
-        view_common.invalidate_doc_rag_caches(
-            str(doc_uuid),
-            getattr(doc_wrapped, "uploaded_by_id", None) or view_common.get_request_actor_id(request),
-            shared_corpus=bool(getattr(doc_wrapped, "is_public", False)),
-        )
+        view_common.invalidate_doc_rag_caches(str(doc_uuid))
 
     @staticmethod
     def _requeue_spend_gate(request, is_ajax):
