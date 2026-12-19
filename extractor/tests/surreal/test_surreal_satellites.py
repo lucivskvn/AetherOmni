@@ -242,17 +242,38 @@ class OfflineExamStoreTests(SimpleTestCase):
     @override_settings(SURREALDB_OFFLINE=True)
     def test_save_exam_items_offline_merges_existing(self):
         items = [
-            {"item_id": "i-1", "stem": "first", "difficulty": "Easy"},
-            {"item_id": "i-2", "stem": "second", "difficulty": "Hard"},
+            {"item_id": "i-1", "stem": "first", "difficulty": "Easy", "anchor_ids": ["anc-1"]},
+            {"item_id": "i-2", "stem": "second", "difficulty": "Hard", "anchor_ids": ["anc-9"]},
         ]
         surreal_offline_store.offline_korda_exam_items["i-1"] = {"owner_id": "u1", "fsrs_stability": 2.5}
+        surreal_offline_store.offline_korda_crystals["c-1"] = {
+            "crystal_id": "c-1",
+            "owner_id": "u1",
+            "anchor_ids": ["anc-1", "anc-2"],
+        }
         saved = surreal_exam.save_exam_items("u1", items, crystal_ids=["c-1"])
         self.assertEqual(saved, 2)
         row = surreal_offline_store.offline_korda_exam_items["i-1"]
         self.assertEqual(row["stem"], "first")
         self.assertEqual(row["fsrs_stability"], 2.5)
         self.assertEqual(row["owner_id"], "u1")
+        # Attribution semantics: i-1 shares anc-1 with the crystal — linked.
         self.assertEqual(row["crystal_ids"], ["c-1"])
+        # i-2's evidence (anc-9) never overlaps the crystal's — no edge.
+        row2 = surreal_offline_store.offline_korda_exam_items["i-2"]
+        self.assertEqual(row2["crystal_ids"], [])
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_save_exam_items_no_shared_evidence_attributes_nothing(self):
+        items = [{"item_id": "i-1", "stem": "first", "difficulty": "Easy", "anchor_ids": ["anc-1"]}]
+        surreal_offline_store.offline_korda_crystals["c-1"] = {
+            "crystal_id": "c-1",
+            "owner_id": "u1",
+            "anchor_ids": ["anc-5"],
+        }
+        surreal_exam.save_exam_items("u1", items, crystal_ids=["c-1"])
+        row = surreal_offline_store.offline_korda_exam_items["i-1"]
+        self.assertEqual(row["crystal_ids"], [])
 
     @override_settings(SURREALDB_OFFLINE=True)
     def test_save_exam_items_empty_returns_zero(self):
