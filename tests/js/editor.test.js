@@ -8,6 +8,7 @@
  */
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
+  initializeEditorDirtyGuard,
   escapeHtml,
   escapeHtmlAttribute,
   _slugifyHeading,
@@ -623,5 +624,113 @@ describe('compileMarkdown pre-escaped pipeline regressions', () => {
     const linkified = compileMarkdown('`[x](https://example.com)`');
     expect(linkified).not.toContain('<a href');
     expect(linkified).toContain('inline-code');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// initializeEditorDirtyGuard — unsaved-changes badge, Ctrl+S scope, latch re-arm
+// ---------------------------------------------------------------------------
+describe('initializeEditorDirtyGuard', () => {
+  let editor;
+  let form;
+  let badge;
+  let metaInput;
+
+  beforeEach(() => {
+    document.body.innerHTML = `
+      <form id="editor-form"></form>
+      <textarea id="markdown-input">original content</textarea>
+      <input form="editor-form" id="meta-title" value="Original Title" />
+      <div id="unsaved-badge" style="display: none;"></div>
+    `;
+    editor = document.getElementById('markdown-input');
+    form = document.getElementById('editor-form');
+    badge = document.getElementById('unsaved-badge');
+    metaInput = document.getElementById('meta-title');
+  });
+
+  const fireInput = (el) => el.dispatchEvent(new Event('input', { bubbles: true }));
+
+  // NOTE: must run first in this describe — guard listeners attach to
+  // globalThis and accumulate across tests; later tests leave dirty captures
+  // that would preventUnload regardless of this test's own editor state.
+  it('beforeunload is prevented while dirty and ignored when clean', () => {
+    initializeEditorDirtyGuard(editor);
+    const cleanEvt = new Event('beforeunload', { cancelable: true });
+    globalThis.dispatchEvent(cleanEvt);
+    expect(cleanEvt.defaultPrevented).toBe(false);
+    editor.value = 'dirty now';
+    const dirtyEvt = new Event('beforeunload', { cancelable: true });
+    globalThis.dispatchEvent(dirtyEvt);
+    expect(dirtyEvt.defaultPrevented).toBe(true);
+  });
+
+  it('shows the badge when editor content diverges', () => {
+    const refresh = initializeEditorDirtyGuard(editor);
+    editor.value = 'changed content';
+    refresh();
+    expect(badge.style.display).toBe('');
+  });
+
+  it('hides the badge when content matches initial', () => {
+    const refresh = initializeEditorDirtyGuard(editor);
+    refresh();
+    expect(badge.style.display).toBe('none');
+  });
+
+  it('restoring a metadata value exactly clears the dirty state', () => {
+    const refresh = initializeEditorDirtyGuard(editor);
+    metaInput.value = 'Changed Title';
+    fireInput(metaInput);
+    expect(badge.style.display).toBe('');
+    metaInput.value = 'Original Title';
+    fireInput(metaInput);
+    expect(badge.style.display).toBe('none');
+  });
+
+  it('Ctrl+S on a metadata input requests form submission', () => {
+    initializeEditorDirtyGuard(editor);
+    let submitted = false;
+    form.requestSubmit = () => { submitted = true; };
+    const evt = new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true });
+    metaInput.dispatchEvent(evt);
+    expect(submitted).toBe(true);
+    expect(evt.defaultPrevented).toBe(true);
+  });
+
+  it('Ctrl+S on the textarea requests form submission', () => {
+    initializeEditorDirtyGuard(editor);
+    let submitted = false;
+    form.requestSubmit = () => { submitted = true; };
+    editor.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true }));
+    expect(submitted).toBe(true);
+  });
+
+  it('Ctrl+S outside editor controls is ignored', () => {
+    initializeEditorDirtyGuard(editor);
+    let submitted = false;
+    form.requestSubmit = () => { submitted = true; };
+    const outsider = document.createElement('div');
+    document.body.appendChild(outsider);
+    outsider.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true }));
+    expect(submitted).toBe(false);
+  });
+
+  it('submit latches the guard off and continued input re-arms it', () => {
+    const refresh = initializeEditorDirtyGuard(editor);
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    editor.value = 'post-submit edit';
+    refresh();
+    // Latch engaged: dirty reads false even with diverging content
+    expect(badge.style.display).toBe('none');
+    // Continued interaction proves the navigation never completed — re-arm
+    editor.value = 'another edit';
+    fireInput(editor);
+    refresh();
+    expect(badge.style.display).toBe('');
+  });
+
+  it('returns null without an editor element', () => {
+    expect(initializeEditorDirtyGuard(null)).toBeNull();
   });
 });
