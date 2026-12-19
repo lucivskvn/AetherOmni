@@ -264,8 +264,12 @@ def _run_document_export_post(request: HttpRequest, spec: _ExportSpec) -> HttpRe
         # raised deeper in the generation path carries internal detail
         # (schema fields, sizes, row identifiers) that must not reach the
         # page — same treatment as an unexpected failure.
-        if str(exc) in _CURATED_EXPORT_ERROR_MESSAGES:
-            messages.error(request, str(exc))
+        curated = next((m for m in _CURATED_EXPORT_ERROR_MESSAGES if m == str(exc)), None)
+        if curated is not None:
+            # Render the canonical constant, never the exception object —
+            # same treatment as the sibling dataset-preview site: the page
+            # copy is provably a module-level literal.
+            messages.error(request, curated)
         else:
             logger.warning("[Export] %s failed with internal ValueError: %s", spec.log_tag, exc)
             messages.error(request, EXPORT_FAILURE_MSG)
