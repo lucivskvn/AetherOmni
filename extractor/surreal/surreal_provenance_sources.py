@@ -119,6 +119,48 @@ def get_next_source_version(owner_id: str, doc_slug: str) -> int:
     return 1
 
 
+def get_source_version_counter(owner_id: str, doc_slug: str) -> int | None:
+    """Read the writer's authoritative owner/slug version counter, or None.
+
+    The ``source_version`` counter row is monotonic and survives source rows
+    moving to other slugs — unlike ``max(source.version)``, which can regress.
+    The anchor writer's acceptance predicate compares against THIS counter, so
+    rejection adjudication must read the same value rather than reconstructing
+    it from source rows (CodeRabbit thread on #481). ``None`` means the read
+    was indeterminate; callers choose their own fail direction.
+
+    Offline mode cannot express counter divergence (it reconstructs versions
+    from source rows), so the offline leg mirrors that reconstruction — the
+    test double stays faithful to what the offline engine can represent.
+    """
+    from extractor import surreal_db
+
+    if is_offline():
+        versions = [
+            int(src.get("version") or 1)
+            for src in surreal_offline_store.offline_korda_sources.values()
+            if src.get("owner_id") == str(owner_id) and src.get("doc_slug") == doc_slug
+        ]
+        return max(versions) if versions else 0
+    try:
+        key = _source_version_key(owner_id, doc_slug)
+        rows = surreal_db.first_result(
+            surreal_db.run(
+                "SELECT version FROM source_version WHERE id = type::record('source_version', $key) LIMIT 1;",
+                {"key": key},
+            )
+        )
+    except Exception:
+        return None
+    if rows and isinstance(rows[0], dict):
+        ver = rows[0].get("version")
+        if isinstance(ver, int) and not isinstance(ver, bool):
+            return ver
+        if isinstance(ver, float) and ver.is_integer():
+            return int(ver)
+    return 0
+
+
 def get_source(source_id: str) -> SourceRecord | None:
     """Fetch one provenance source row by its stable source_id."""
     from extractor import surreal_db

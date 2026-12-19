@@ -903,6 +903,7 @@ from extractor.surreal.surreal_provenance_sources import (  # noqa: F401
     SourceUpsert,
     get_next_source_version,
     get_source,
+    get_source_version_counter,
     get_source_version_state,
     list_active_gcs_sources,
     tombstone_source,
