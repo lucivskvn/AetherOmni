@@ -37,6 +37,14 @@ def _regen_marker_key(doc_uuid_str: str) -> str:
     return f"regen_enqueued:{doc_uuid_str}"
 
 
+def _release_regen_claim(doc_uuid_str: str, surreal_db: Any) -> None:
+    """Best-effort release of the pre-enqueue claim so a later query can retry."""
+    try:
+        surreal_db.kv_cache_delete(_regen_marker_key(doc_uuid_str))
+    except Exception:
+        logger.debug("[Surreal Sync] Regen claim release failed for %s", doc_uuid_str)
+
+
 def _regenerate_chunks_for_doc(doc: DocumentRecord, doc_uuid_str: str, surreal_db: Any) -> None:
     """Queue chunk+embedding regeneration for a COMPLETED document missing chunks.
 
@@ -61,6 +69,22 @@ def _regenerate_chunks_for_doc(doc: DocumentRecord, doc_uuid_str: str, surreal_d
     try:
         import extractor.tasks.cloud_tasks as cloud_tasks
 
+        # Claim the enqueue right BEFORE any side effect: the KV unique-index
+        # INSERT is atomic cross-instance, while the pending_operation CAS only
+        # guards document status — without the claim, concurrent queries on a
+        # chunk-missing doc all pass both checks and each dispatches its own
+        # REEMBED task, duplicating embedding spend for every chunk.
+        try:
+            claimed = surreal_db.kv_cache_add(_regen_marker_key(doc_uuid_str), True, ttl_seconds=900)
+        except Exception as exc:
+            # An indeterminate claim must not enqueue either: a false positive
+            # merely defers regeneration to a later query, a duplicated task
+            # spends real money.
+            logger.debug("[Surreal Sync] Regen claim indeterminate for %s: %s", doc_uuid_str, exc)
+            return
+        if not claimed:
+            return
+
         # Mark the doc as awaiting re-embed BEFORE dispatch so a dead run is
         # reaped as reembed (never full pipeline, which would destroy edits).
         # CAS on COMPLETED: if the doc changed state, skip the enqueue.
@@ -68,6 +92,7 @@ def _regenerate_chunks_for_doc(doc: DocumentRecord, doc_uuid_str: str, surreal_d
             doc_uuid_str, {PENDING_OPERATION: PENDING_OP_REEMBED}, allowed_statuses=[DocumentStatus.COMPLETED]
         )
         if marked is None:
+            _release_regen_claim(doc_uuid_str, surreal_db)
             return
         try:
             cloud_tasks.enqueue(REEMBED_DOCUMENT_TASK, {"document_uuid": doc_uuid_str})
@@ -81,11 +106,10 @@ def _regenerate_chunks_for_doc(doc: DocumentRecord, doc_uuid_str: str, surreal_d
                 )
             except Exception:
                 logger.debug("[Surreal Sync] Failed to clear reembed marker for %s", doc_uuid_str)
+            _release_regen_claim(doc_uuid_str, surreal_db)
             raise
-        try:
-            surreal_db.kv_cache_set(_regen_marker_key(doc_uuid_str), True, ttl_seconds=900)
-        except Exception as exc:
-            logger.debug("[Surreal Sync] Regen marker set failed for %s: %s", doc_uuid_str, exc)
+        # The pre-side-effect claim already holds the marker for the full TTL —
+        # no post-enqueue write is needed.
     except Exception as exc:
         logger.warning("[Surreal Sync] Failed to enqueue chunk regeneration for %s: %s", doc_uuid_str, exc)
 

@@ -108,6 +108,7 @@ class DocumentWritePayload(TypedDict, total=False):
     refined_markdown: Any
     yaml_metadata: Any
     qa_dataset: Any
+    refinement_complete: Any
     cost_usd: Any
     semantic_signature: Any
     retry_count: Any

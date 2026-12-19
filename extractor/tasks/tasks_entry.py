@@ -73,7 +73,7 @@ from extractor.documents.file_ingest import (
 from extractor.llm.llm_gateway import MODEL_GEMINI_FLASH_LITE, BudgetExceededException, enforce_monthly_budget
 from extractor.llm.llm_stages import run_stage1_multimodal_ocr
 from extractor.models import AuditAction, DocumentStatus, SourceDocument
-from extractor.rag.rag_embeddings import generate_surreal_embeddings
+from extractor.rag.rag_embeddings import EmbeddingPassHalted, generate_surreal_embeddings
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import (
     IN_FLIGHT_STATUSES,
@@ -741,7 +741,15 @@ def _recreate_and_embed_chunks(
         logger.info("[Worker] Document %s deleted during re-embedding, aborting.", doc_uuid)
         return None
 
-    embeddings = generate_surreal_embeddings(chunks, model_name=settings.GEMINI_EMBEDDING_MODEL)
+    try:
+        embeddings = generate_surreal_embeddings(
+            chunks,
+            model_name=settings.GEMINI_EMBEDDING_MODEL,
+            halt_check=lambda: not check_pipeline_active(doc_uuid),
+        )
+    except EmbeddingPassHalted:
+        logger.info("[Worker] Document %s halted mid re-embedding pass, aborting.", doc_uuid)
+        return None
     # Re-check after the embedding call: the document may have been deleted or
     # cancelled while provider latency elapsed. Without this guard,
     # recreate_chunks would write orphaned vector chunks for a dead document.
@@ -866,9 +874,17 @@ def _handle_reembed_failure(
         # or superseding task must not be flapped back to COMPLETED, and a
         # missing row must not emit a ghost COMPLETED broadcast.
         try:
+            # The re-embed debt must survive the restore: clearing
+            # pending_operation here strands the edit permanently — the
+            # reaper's COMPLETED+reembed scan leg is the designed recovery
+            # mechanism and it can never match a row whose marker was erased.
+            # Exactly this transient-failure case (spend-snapshot hiccup,
+            # provider flake) is the one where a re-driven retry most likely
+            # succeeds. The failure branch below keeps the marker for the
+            # same reason; the restore branch was the inconsistent one.
             restored = surreal_db.update_document_cas(
                 doc_uuid,
-                {"status": DocumentStatus.COMPLETED, "error_message": "", PENDING_OPERATION: ""},
+                {"status": DocumentStatus.COMPLETED, "error_message": ""},
                 allowed_statuses=[DocumentStatus.EMBEDDING],
             )
             if restored is not None:

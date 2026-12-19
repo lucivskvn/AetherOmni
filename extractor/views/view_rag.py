@@ -79,7 +79,11 @@ def _enforce_rag_query_limits(request: HttpRequest, actor_id: str, scope: str) -
             status=402,
         )
 
-    rl_key = f"rag_ratelimit_{actor_id}"
+    # Data namespacing requires "" for actor-less sessions (AUD-377), but
+    # rate-limit identity must not: every actor-less session sharing the
+    # single rag_ratelimit_ bucket couples their availability — one noisy
+    # session consumes the 10/min ceiling for all of them.
+    rl_key = f"rag_ratelimit_{actor_id or f'pk-{request.user.pk}'}"
     # Unified generation bucket: AUD-344 split search/stream into independent
     # 10/min buckets, but both endpoints burn generation spend, so the split
     # doubled the per-user generation ceiling to 20/min. Interleaving beyond
