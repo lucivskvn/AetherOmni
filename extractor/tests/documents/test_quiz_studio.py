@@ -343,6 +343,25 @@ class QuizStudioTests(SimpleTestCase):
         self.assertIn("## Answer Key", with_key)
         self.assertIn("Refinery", with_key)
 
+    def test_export_answer_key_multi_select_renders_joined_not_repr(self):
+        """A list-valued correct_answer must render as readable text in the
+        exported answer key — interpolating the raw list leaks the Python
+        repr (['a', 'b']) into user-facing Markdown."""
+        items = [
+            {
+                "item_id": "item-ms",
+                "stem": "Select all storage classes.",
+                "item_format": "Multi-Select",
+                "choices": ["Standard", "Nearline", "Archive"],
+                "correct_answer": ["Standard", "Nearline"],
+                "anchor_ids": [],
+            }
+        ]
+        exported = quiz_studio.export_exam_markdown(items, include_answers=True)
+        self.assertIn("Standard, Nearline", exported)
+        self.assertNotIn("['Standard'", exported)
+        self.assertNotIn("repr", exported.lower().split("## Answer Key")[-1][:200])
+
     def test_quiz_generate_api_enforces_budget_and_rate_limit(self):
         import json
         from types import SimpleNamespace
