@@ -498,9 +498,13 @@ def _bm25_surreal_params(
     if terms:
         # Match any term, then rank by coverage — whole-phrase CONTAINS misses
         # nearly every multi-word query (AUD-323).
-        clauses = " OR ".join(f"content CONTAINS $t{i}" for i in range(len(terms)))
+        # CONTAINS on strings is case-sensitive in SurrealDB while the ranker
+        # lowercases both sides — an unlowered prefilter drops mixed-case
+        # matches at the database layer before ranking ever sees them (silent
+        # recall loss, masked when the dense leg compensates via RRF).
+        clauses = " OR ".join(f"string::lowercase(content) CONTAINS $t{i}" for i in range(len(terms)))
         where = f"WHERE ({clauses})"
-        params.update({f"t{i}": t for i, t in enumerate(terms)})
+        params.update({f"t{i}": t.lower() for i, t in enumerate(terms)})
         # Over-fetch candidates for ranking; cap to keep the query bounded.
         params["limit"] = max(limit * 5, 50)
     else:
