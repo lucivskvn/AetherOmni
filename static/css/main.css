@@ -2699,10 +2699,6 @@ header, footer { background: var(--surface-raised); }
 .logout-form { display: inline-block; margin: 0; }
 dialog.settings-dialog .dialog-header-row { display: flex; justify-content: space-between; align-items: center; width: 100%; }
 
-/* Visibility utility — replaces conditional inline display:none attributes.
-   Appended at end-of-file so it wins specificity ties against component rules,
-   matching the inline-style-wins cascade semantics it replaces. */
-.hidden { display: none; }
 
 /* RAG evidence source picker rows — migrated from JS cssText */
 .rag-source-label { display: flex; align-items: flex-start; gap: 0.45rem; cursor: pointer; }
@@ -2738,3 +2734,8 @@ dialog.settings-dialog .dialog-header-row { display: flex; justify-content: spac
 .empty-table-cell .ic-16 { width: 16px; height: 16px; }
 .empty-table-cell .ic-36 { width: 36px; height: 36px; }
 .empty-table-cell .db-upload-icon { display: inline-block; margin-right: 6px; }
+
+/* Visibility utility — replaces conditional inline display:none attributes.
+   Appended at end-of-file so it wins specificity ties against component rules,
+   matching the inline-style-wins cascade semantics it replaces. */
+.hidden { display: none; }
