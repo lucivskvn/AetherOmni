@@ -46,6 +46,34 @@ class ContentSecurityPolicyTests(SimpleTestCase):
         connect_directive = next(d for d in policy.split("; ") if d.startswith("connect-src "))
         self.assertNotIn("https:", connect_directive.split()[1:])
 
+    def test_script_src_drops_unsafe_inline_for_the_hashed_bootstrap(self):
+        policy = build_content_security_policy(debug=False)
+
+        script_directive = next(d for d in policy.split("; ") if d.startswith("script-src "))
+        self.assertNotIn("'unsafe-inline'", script_directive)
+        self.assertIn("'sha256-", script_directive)
+        # style-src legitimately keeps unsafe-inline: inline style attributes
+        # remain pervasive and their migration is a separate frontier.
+        style_directive = next(d for d in policy.split("; ") if d.startswith("style-src "))
+        self.assertIn("'unsafe-inline'", style_directive)
+
+    def test_script_src_hash_matches_the_template_bootstrap_bytes(self):
+        import base64
+        import hashlib
+        import re
+        from pathlib import Path
+
+        from django.conf import settings
+
+        template = (Path(settings.BASE_DIR) / "extractor" / "templates" / "extractor" / "base.html").read_text(
+            encoding="utf-8"
+        )
+        match = re.search(r"<script\b(?![^>]*\ssrc\s*=)[^>]*>(.*?)</script[^>]*>", template, re.DOTALL | re.IGNORECASE)
+        self.assertIsNotNone(match)
+        digest = "sha256-" + base64.b64encode(hashlib.sha256(match.group(1).encode("utf-8")).digest()).decode()
+        policy = build_content_security_policy(debug=False)
+        self.assertIn(f"'{digest}'", policy)
+
     def test_policy_derives_supabase_realtime_origin(self):
         policy = build_content_security_policy("https://tenant.supabase.co/path", debug=True)
 

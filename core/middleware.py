@@ -283,13 +283,28 @@ def _load_db_origins_tuple() -> tuple[str, ...]:
         return ()
 
 
+# sha256 over the exact bytes of the pre-paint theme bootstrap in
+# extractor/templates/extractor/base.html — the one deliberate permanent inline
+# script (it must execute before first paint to prevent a theme flash, which is
+# incompatible with deferred static loading). scripts/checks/verify_templates_and_assets.py
+# recomputes the digest from the template source and fails the gate when they
+# drift, so a whitespace edit can never silently disable the theme bootstrap.
+PRE_PAINT_THEME_SCRIPT_HASH = "sha256-igEXGOhxaJucsWsshP2JZAZrHLgeNg7DfJcjN2dQ0c0="
+_THIRD_PARTY_SCRIPT_ORIGINS = (
+    "https://unpkg.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://challenges.cloudflare.com"
+)
+
+
 def build_content_security_policy(supabase_url: str = "", *, debug: bool = False) -> str:
     """Build the application CSP around the authenticated third-party surfaces.
 
-    The current UI still uses inline bootstrapping and inline event handlers, so
-    script/style execution cannot yet be nonce-strict. This policy nevertheless
-    blocks plugins, foreign framing, form reposting, and unexpected script
-    origins while explicitly scoping Supabase realtime and Cloudflare Turnstile.
+    Template inline JS is fully extracted into static modules except the
+    pre-paint theme bootstrap, so script-src is strict: same-origin plus the
+    hashed bootstrap block and the enumerated third-party origins. style-src
+    keeps 'unsafe-inline' because inline style attributes remain pervasive;
+    that migration is a separate frontier. The policy blocks plugins, foreign
+    framing, form reposting, and unexpected script origins while explicitly
+    scoping Supabase realtime and Cloudflare Turnstile.
     """
     connect_sources = ["'self'", "https://challenges.cloudflare.com"]
     parsed_supabase = urllib.parse.urlsplit(supabase_url.strip()) if supabase_url else None
@@ -300,7 +315,7 @@ def build_content_security_policy(supabase_url: str = "", *, debug: bool = False
             connect_sources.append("wss://" + parsed_supabase.netloc)
     directives = [
         "default-src 'self'",
-        "script-src 'self' 'unsafe-inline' https://unpkg.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://challenges.cloudflare.com",
+        "script-src 'self' '" + PRE_PAINT_THEME_SCRIPT_HASH + "' " + _THIRD_PARTY_SCRIPT_ORIGINS,
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
         "font-src 'self' https://fonts.gstatic.com data:",
         "img-src 'self' data: blob: https:",
