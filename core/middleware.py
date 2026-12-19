@@ -300,11 +300,17 @@ def build_content_security_policy(supabase_url: str = "", *, debug: bool = False
 
     Template inline JS is fully extracted into static modules except the
     pre-paint theme bootstrap, so script-src is strict: same-origin plus the
-    hashed bootstrap block and the enumerated third-party origins. style-src
-    keeps 'unsafe-inline' because inline style attributes remain pervasive;
-    that migration is a separate frontier. The policy blocks plugins, foreign
-    framing, form reposting, and unexpected script origins while explicitly
-    scoping Supabase realtime and Cloudflare Turnstile.
+    hashed bootstrap block and the enumerated third-party origins. Style
+    elements are fully extracted into static stylesheets, so CSP3 browsers
+    enforce style-src-elem strictly (same-origin plus the fonts stylesheet
+    origin); style attributes remain pervasive, so style-src-attr keeps
+    'unsafe-inline' transitionally while that long tail migrates. The
+    unsplit style-src fallback keeps legacy browsers on the previous
+    behavior — no regression, no improvement — because CSP3 ignores
+    style-src entirely once either split directive is present. The policy
+    blocks plugins, foreign framing, form reposting, and unexpected script
+    origins while explicitly scoping Supabase realtime and Cloudflare
+    Turnstile.
     """
     connect_sources = ["'self'", "https://challenges.cloudflare.com"]
     parsed_supabase = urllib.parse.urlsplit(supabase_url.strip()) if supabase_url else None
@@ -317,6 +323,8 @@ def build_content_security_policy(supabase_url: str = "", *, debug: bool = False
         "default-src 'self'",
         "script-src 'self' '" + PRE_PAINT_THEME_SCRIPT_HASH + "' " + _THIRD_PARTY_SCRIPT_ORIGINS,
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "style-src-elem 'self' https://fonts.googleapis.com",
+        "style-src-attr 'unsafe-inline'",
         "font-src 'self' https://fonts.gstatic.com data:",
         "img-src 'self' data: blob: https:",
         "media-src 'self' blob: https:",

@@ -1,0 +1,13 @@
+/* Center Turnstile widget within form groups to align with inputs */
+.cf-turnstile-widget {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    margin: 8px 0;
+    width: 100%;
+}
+/* Ensure the widget does not push layout on small screens */
+.cf-turnstile-widget .cf-turnstile {
+    display: inline-block;
+    max-width: 100%;
+}

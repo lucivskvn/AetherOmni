@@ -349,26 +349,31 @@ def iter_inline_script_blocks(content: str):
             yield body
 
 
-def _locate_script_open(content: str, lowered: str, pos: int) -> tuple[int | None, int]:
-    """Advance to the next valid script open, skipping comment regions.
+def _locate_tag_open(content: str, lowered: str, pos: int, prefix: str) -> tuple[int | None, int]:
+    """Advance to the next valid tag open for ``prefix``, skipping comment regions.
 
     Returns (after_name_offset, resume_pos) or (None, pos) when no further
-    script opens exist. Opens inside HTML comments are invisible because the
+    opens exist. Opens inside HTML comments are invisible because the
     comment is consumed first; opens whose tag name continues (``<scriptx``)
     are skipped one byte-class at a time.
     """
     while True:
-        open_idx = lowered.find(_SCRIPT_OPEN_PREFIX, pos)
+        open_idx = lowered.find(prefix, pos)
         comment_idx = lowered.find(_COMMENT_OPEN, pos)
         if comment_idx != -1 and (open_idx == -1 or comment_idx < open_idx):
             pos = _skip_html_comment(content, lowered, comment_idx)
             continue
         if open_idx == -1:
             return None, pos
-        after_name = open_idx + len(_SCRIPT_OPEN_PREFIX)
+        after_name = open_idx + len(prefix)
         if _tag_name_boundary(content, after_name):
             return after_name, after_name
         pos = after_name
+
+
+def _locate_script_open(content: str, lowered: str, pos: int) -> tuple[int | None, int]:
+    """Script-specialized form of ``_locate_tag_open`` — behavior unchanged."""
+    return _locate_tag_open(content, lowered, pos, _SCRIPT_OPEN_PREFIX)
 
 
 def _scan_script_body(content: str, lowered: str, start: int) -> tuple[str, int]:
@@ -406,6 +411,55 @@ def _collect_inline_script_blocks() -> list[tuple[Path, str]]:
                 if body.strip():
                     inline_blocks.append((path, body))
     return inline_blocks
+
+
+_STYLE_OPEN_PREFIX = "<style"
+
+
+def iter_style_element_opens(content: str):
+    """Yield offsets just past each inline ``<style`` open tag name.
+
+    Zero-tolerance companion to the script inventory: every style element is
+    inline content (there is no external form), so detection alone convicts.
+    Same scanner discipline as scripts — ASCII-folded matching, strict
+    tag-name boundaries, comment regions invisible — so neither ``<STYLE>``,
+    ``<stylex`` decoys, nor commented-out phantoms can tilt the gate in
+    either direction.
+    """
+    lowered = content.translate(_ASCII_LOWER_TABLE)
+    pos = 0
+    while True:
+        after_name, pos = _locate_tag_open(content, lowered, pos, _STYLE_OPEN_PREFIX)
+        if after_name is None:
+            return
+        yield after_name
+
+
+def verify_no_style_elements() -> list[str]:
+    """Fail any template style element so style-src-elem stays strict.
+
+    Template style elements are fully extracted into static stylesheets; a
+    single regression anywhere in the inventory silently re-widens what the
+    strict directive is supposed to foreclose, because CSP markup injection
+    into a style element exfiltrates data or defaces the UI without tripping
+    any script control. Zero exceptions: unlike the theme-bootstrap script
+    there is no pre-paint styling need that a same-origin stylesheet cannot
+    serve one request later.
+    """
+    errors: list[str] = []
+    for root, _dirs, files in os.walk(TEMPLATES_DIR):
+        for file in files:
+            if not file.endswith(HTML_SUFFIX):
+                continue
+            path = Path(root) / file
+            content = path.read_text(encoding="utf-8")
+            for offset in iter_style_element_opens(content):
+                line = content.count("\n", 0, offset) + 1
+                errors.append(
+                    f"{path.relative_to(ROOT)}:{line}: inline <style> element forbidden — "
+                    "extract the rules into static/css so style-src-elem stays strict"
+                )
+    return errors
 
 
 def _check_foreign_inline_blocks(inline_blocks: list[tuple[Path, str]]) -> list[str]:
@@ -456,8 +510,9 @@ def main() -> int:
     output_errors = verify_output_elements()
     handler_errors = verify_no_inline_event_handlers()
     csp_errors = verify_csp_inline_script_inventory()
+    style_errors = verify_no_style_elements()
 
-    all_errors = static_errors + url_errors + sri_errors + output_errors + handler_errors + csp_errors
+    all_errors = static_errors + url_errors + sri_errors + output_errors + handler_errors + csp_errors + style_errors
     if all_errors:
         print(f"FAILED: Found {len(all_errors)} template/asset error(s):", file=sys.stderr)
         for err in all_errors:
