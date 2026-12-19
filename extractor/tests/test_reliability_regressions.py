@@ -867,8 +867,11 @@ class CacheInvalidationTests(SimpleTestCase):
             ),
             patch("extractor.surreal_db.kv_cache_delete_pattern") as mock_kv,
         ):
-            view_common.invalidate_doc_rag_caches("doc-1", actor_id="actor-1")
-        mock_kv.assert_called_once()
+            view_common.invalidate_doc_rag_caches("doc-1")
+        # The KV purge is global for every document class: staff-visible
+        # private documents and mutator/owner divergence make actor-scoped
+        # purges strand other actors' entries for up to the 24h TTL.
+        mock_kv.assert_called_once_with(surreal_db.RAG_SEARCH_CACHE_PREFIX)
 
     def test_actor_kv_failure_does_not_propagate_or_skip_document_purge(self):
         from extractor.views import view_common
@@ -880,7 +883,7 @@ class CacheInvalidationTests(SimpleTestCase):
                 side_effect=RuntimeError("kv unavailable"),
             ),
         ):
-            view_common.invalidate_doc_rag_caches("doc-1", actor_id="actor-1")
+            view_common.invalidate_doc_rag_caches("doc-1")
         mock_doc.assert_called_once_with("doc-1")
 
 

@@ -151,7 +151,7 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
     )
 
     # Reprocessing may change derived content; drop cached answers built on it.
-    view_common.invalidate_doc_rag_caches(doc_uuid, actor_id, shared_corpus=bool(doc_ref.get("is_public")))
+    view_common.invalidate_doc_rag_caches(doc_uuid)
     broadcast_status_change(str(doc_uuid), DocumentStatus.PENDING, owner_id=actor_id)
     return {"status": "success", "name": f"{orig_name} (re-enqueued)"}
 
