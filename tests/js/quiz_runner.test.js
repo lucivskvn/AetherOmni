@@ -385,6 +385,16 @@ describe('exam timer', () => {
     const onExpire = vi.fn();
     mod.startTimer(60, onExpire);
     mod.stopTimer();
+    // Regression: initial hiding is the .hidden class (post inline-style migration);
+    // startTimer must remove it — clearing inline display cannot expose the timer.
+    document.body.innerHTML = `
+      <div id="exam-container" data-submit-url="/s/"></div>
+      <span id="exam-timer" class="badge hidden"></span><span id="exam-timer-status"></span>`;
+    vi.resetModules();
+    const mod2 = await import('../../static/js/quiz_runner.js');
+    mod2.startTimer(60, onExpire);
+    expect(document.getElementById('exam-timer').classList.contains('hidden')).toBe(false);
+    mod2.stopTimer();
     vi.advanceTimersByTime(120000);
     expect(onExpire).not.toHaveBeenCalled();
     vi.useRealTimers();

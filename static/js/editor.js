@@ -200,7 +200,7 @@ function initializeEditorDirtyGuard(editor) {
     let submittingForm = false;
     const isDirty = () => submittingForm === false && (editor.value !== initialContent || metadataDirty);
     const refreshUnsavedBadge = () => {
-        if (unsavedBadge) unsavedBadge.style.display = isDirty() ? '' : 'none';
+        if (unsavedBadge) unsavedBadge.style.display = isDirty() ? 'inline' : 'none';
     };
     for (const metaInput of document.querySelectorAll('input[form="editor-form"]')) {
         metaInput.addEventListener('input', () => {

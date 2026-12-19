@@ -164,7 +164,7 @@
         activeEndTime = Date.now() + duration * 1000;
         activeOnExpire = onExpire;
         announcedOneMin = false;
-        timerEl.style.display = '';
+        timerEl.classList.remove('hidden');
         examTick();
         timerInterval = setInterval(examTick, 1000);
     }
