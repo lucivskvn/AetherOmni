@@ -512,6 +512,32 @@ class SupabaseSubjectSessionMiddleware:
         return redirect("login")
 
 
+def _revalidate_default_password_flag(request) -> None:
+    """TTL-bound revalidation of the cached default-password session flag.
+
+    Write-once caching let a Supabase-side reset back to the sentinel slip the
+    gate for the whole session, and kept externally-reset users redirected
+    until they happened to visit the change-done path. check_password is a
+    deliberate KDF (~100ms), so windows are asymmetric: gate-active sessions
+    revalidate quickly (they are mostly redirected anyway, so request volume
+    is tiny); clear sessions revalidate hourly — the bypass window shrinks
+    from the whole session to one hour at ~2 KDF invocations per active hour.
+    """
+    import time as _time
+
+    now = int(_time.time())
+    cached = request.session.get("is_default_password") is True
+    raw_checked = request.session.get("is_default_password_checked_at")
+    # isinstance narrowing instead of a float()/int() typecast: signed-cookie
+    # sessions are client-carried, and a blind numeric cast of session data is
+    # a NaN-injection vector (semgrep python.django.security.nan-injection).
+    checked_at = raw_checked if isinstance(raw_checked, int) and not isinstance(raw_checked, bool) else 0
+    ttl = 300 if cached else 3600
+    if now - checked_at > ttl:
+        request.session["is_default_password"] = request.user.check_password(DEFAULT_ADMIN_PASSWORD)
+        request.session["is_default_password_checked_at"] = now
+
+
 class ForcePasswordChangeMiddleware:
     """
     Forces any logged-in user with the default password 'admin' to change their password
@@ -530,8 +556,7 @@ class ForcePasswordChangeMiddleware:
 
         path = request.path
         if not self._is_allowed_path(path):
-            if "is_default_password" not in request.session:
-                request.session["is_default_password"] = request.user.check_password(DEFAULT_ADMIN_PASSWORD)
+            _revalidate_default_password_flag(request)
 
             if request.session.get("is_default_password"):
                 from extractor.utils import HEADER_X_REQUESTED_WITH, VALUE_XML_HTTP_REQUEST

@@ -239,11 +239,18 @@ def _run_document_export_post(request: HttpRequest, spec: _ExportSpec) -> HttpRe
         if not _consume_export_rate_limit(request):
             messages.error(request, EXPORT_RATE_LIMIT_MSG)
             return redirect("dashboard")
-        export_data = spec.generate(document_ids, user=request.user, actor_id=view_common.get_request_actor_id(request))
+        actor_id = view_common.get_request_actor_id(request)
+        export_data = spec.generate(document_ids, user=request.user, actor_id=actor_id)
+        # Audit the emitted count, not the requested one: generation silently
+        # drops non-completed/unauthorized ids, so logging len(document_ids)
+        # let a 1000-id selection of foreign docs record a 1000-doc export.
+        from extractor.documents.export_generators import _get_export_docs
+
+        exported_count = len(_get_export_docs(document_ids, request.user, actor_id=actor_id))
         view_common.record_view_audit(
             request,
             AuditAction.EXPORT,
-            f"Exported {len(document_ids)} documents {spec.audit_summary}",
+            f"Exported {exported_count} documents {spec.audit_summary}",
         )
         response = HttpResponse(export_data, content_type=spec.content_type)
         response["Content-Disposition"] = (
@@ -365,9 +372,24 @@ class SFTDatasetPreviewView(LoginRequiredMixin, View):
                     "pairs": pairs,
                 }
             )
+        except ValueError as exc:
+            # A contract ValueError is a deterministic client-side condition
+            # (e.g. the document is not COMPLETED) — not a retryable outage —
+            # and must carry the same shape as every sibling response in this
+            # view. Only curated constants may be rendered; internal detail
+            # still maps to the generic copy.
+            curated = next((m for m in _CURATED_EXPORT_ERROR_MESSAGES if m == str(exc)), None)
+            if curated is not None:
+                # Render the canonical constant, never the exception object:
+                # the response payload is provably a module-level literal, so
+                # exception detail cannot reach the client even if a future
+                # error message accidentally shares a curated prefix.
+                return JsonResponse({"status": "error", "message": curated}, status=400)
+            logger.warning("[SFTPreview] Internal validation detail suppressed: %s", type(exc).__name__)
+            return JsonResponse({"status": "error", "message": view_common.ERR_SERVICE_UNAVAILABLE}, status=503)
         except Exception as exc:
             logger.warning("[SFTPreview] Failed to generate dataset preview: %s", exc)
-            return JsonResponse({"error": view_common.ERR_SERVICE_UNAVAILABLE}, status=503)
+            return JsonResponse({"status": "error", "message": view_common.ERR_SERVICE_UNAVAILABLE}, status=503)
 
 
 class ExportSftJsonlView(LoginRequiredMixin, View):
