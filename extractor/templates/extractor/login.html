@@ -1,4 +1,6 @@
 {% extends 'extractor/base.html' %}
+{% load static %}
+{% load extractor_filters %}
 
 {% block title %}Sign in{% endblock %}
 
@@ -252,7 +254,7 @@
 {% endblock %}
 
 {% block content %}
-<div class="login-container">
+<div class="login-container" data-reset-url="{% url 'reset_password_confirm' %}" data-exchange-url="{% url 'supabase_session_exchange' %}" data-dashboard-url="{% url 'dashboard' %}" data-login-url="{% url 'login' %}">
     <div class="login-card">
         <div class="login-header">
             <div class="login-logo-glow" aria-hidden="true">
@@ -332,84 +334,6 @@
         </p>
     </div>
 </div>
-<script>
-    document.addEventListener('DOMContentLoaded', () => {
-        const hash = globalThis.location.hash;
-        if (hash) {
-            const params = new URLSearchParams(hash.substring(1));
-            const accessToken = params.get('access_token');
-            const type = params.get('type');
-            
-            if (accessToken && type === 'recovery') {
-                globalThis.history.replaceState(null, null, globalThis.location.pathname);
-                globalThis.location.href = `{% url 'reset_password_confirm' %}#${params.toString()}`;
-            } else if (accessToken) {
-                // Strip the live JWT from the address bar BEFORE the async
-                // exchange: on failure paths (rate limit, IdP outage) the
-                // token otherwise stays visible in the URL — leakable via
-                // screenshot, copy-paste, or history inspection until expiry.
-                // The token value is already held in the closure variable.
-                globalThis.history.replaceState(null, null, globalThis.location.pathname);
-                const csrfInput = document.querySelector('[name=csrfmiddlewaretoken]');
-                const csrfToken = csrfInput ? csrfInput.value : '';
-                fetch("{% url 'supabase_session_exchange' %}", {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'X-CSRFToken': csrfToken,
-                    },
-                    body: JSON.stringify({ access_token: accessToken })
-                }).then(async res => {
-                    const data = await res.json().catch(() => ({}));
-                    if (res.ok) {
-                        globalThis.history.replaceState(null, null, globalThis.location.pathname);
-                        globalThis.location.href = "{% url 'dashboard' %}";
-                    } else if (typeof globalThis.showClientSideAlert === 'function') {
-                        globalThis.showClientSideAlert(data.error || 'OAuth authentication failed.', 'error');
-                    }
-                }).catch(err => {
-                    console.error('OAuth session exchange failed:', err);
-                });
-            }
-        }
-
-        const btnGithub = document.getElementById('btn-github-login');
-        if (btnGithub) {
-            btnGithub.addEventListener('click', async () => {
-                const supabaseUrl = '{{ SUPABASE_URL|default:""|escapejs }}';
-                const supabaseKey = '{{ SUPABASE_PUBLIC_KEY|default:""|escapejs }}';
-
-                if (!supabaseUrl || !supabaseKey) {
-                    if (typeof globalThis.showClientSideAlert === 'function') {
-                        globalThis.showClientSideAlert('Supabase integration is not configured for OAuth.', 'error');
-                    } else {
-                        alert('Supabase integration is not configured for OAuth.');
-                    }
-                    return;
-                }
-
-                const client = globalThis.supabase ? globalThis.supabase.createClient(supabaseUrl, supabaseKey) : null;
-                if (!client) {
-                    if (typeof globalThis.showClientSideAlert === 'function') {
-                        globalThis.showClientSideAlert('Supabase SDK failed to load.', 'error');
-                    } else {
-                        alert('Supabase SDK failed to load.');
-                    }
-                    return;
-                }
-
-                const { error } = await client.auth.signInWithOAuth({
-                    provider: 'github',
-                    options: {
-                        redirectTo: globalThis.location.origin + "{% url 'login' %}"
-                    }
-                });
-
-                if (error && typeof globalThis.showClientSideAlert === 'function') {
-                    globalThis.showClientSideAlert(error.message, 'error');
-                }
-            });
-        }
-    });
-</script>
+{% static 'js/login.js' as login_js_url %}
+<script defer src="{{ login_js_url|cache_bust }}"></script>
 {% endblock %}
