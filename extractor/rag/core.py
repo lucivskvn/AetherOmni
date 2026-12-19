@@ -110,20 +110,33 @@ def _corpus_state_fingerprint() -> str:
     re-completion, including the delete-one-add-one cardinality collision.
     """
     from extractor import surreal_db
+    from extractor.task_state import STATUS_COMPLETED
 
+    # The fingerprint observes the RETRIEVABLE corpus only (status=COMPLETED):
+    # the pipeline heartbeat touches updated_at every 60s on documents in
+    # flight as a worker-liveness signal for the stale-task reaper, so an
+    # unfiltered max(updated_at) would invalidate both cache tiers once a
+    # minute for the duration of every unrelated extraction — liveness noise,
+    # not a retrieval revision (CodeRabbit on #514, validated against
+    # tasks_pipeline.start_pipeline_heartbeat / surreal_documents.touch_document).
     if is_offline():
         from extractor.models import SourceDocument
 
-        newest = SourceDocument.objects.order_by("-updated_at").values_list("updated_at", flat=True).first()
-        count = SourceDocument.objects.count()
+        completed = SourceDocument.objects.filter(status=STATUS_COMPLETED)
+        newest = completed.order_by("-updated_at").values_list("updated_at", flat=True).first()
+        count = completed.count()
     else:
         # GROUP ALL is load-bearing: ungrouped count() in SurrealQL evaluates
         # per-row (engine-verified on 3.3.5), and math::max does not aggregate
         # datetimes at all — newest therefore comes from ORDER BY/LIMIT.
-        count_rows = surreal_db.first_result(surreal_db.run("SELECT count() AS n FROM documents GROUP ALL;"))
+        count_rows = surreal_db.first_result(
+            surreal_db.run('SELECT count() AS n FROM documents WHERE status = "COMPLETED" GROUP ALL;')
+        )
         count = int(count_rows[0]["n"]) if count_rows and isinstance(count_rows[0], dict) else 0
         newest_rows = surreal_db.first_result(
-            surreal_db.run("SELECT updated_at FROM documents ORDER BY updated_at DESC LIMIT 1;")
+            surreal_db.run(
+                'SELECT updated_at FROM documents WHERE status = "COMPLETED" ORDER BY updated_at DESC LIMIT 1;'
+            )
         )
         newest = newest_rows[0].get("updated_at") if newest_rows and isinstance(newest_rows[0], dict) else None
     digest = hashlib.sha256(f"{count}:{newest}".encode()).hexdigest()

@@ -10,6 +10,7 @@ documents for the remainder of their TTL.
 from unittest.mock import patch
 
 from django.test import SimpleTestCase, TestCase
+from django.utils import timezone
 
 from extractor.rag.core import rag_request_context
 
@@ -105,5 +106,43 @@ class OfflineEndToEndTests(TestCase):
         ):
             a = rag_request_context("q", None, None, actor_id="staff")
             SourceDocument.objects.create(original_filename="f.txt", file_hash="h-offline-1", status="COMPLETED")
+            b = rag_request_context("q", None, None, actor_id="staff")
+        self.assertNotEqual(a.scope_part, b.scope_part)
+
+
+class HeartbeatImmunityTests(TestCase):
+    """Regression pin for the validated CodeRabbit finding on #514: worker
+    heartbeats touch updated_at every 60s on documents in flight as a
+    liveness signal. An unfiltered fingerprint would invalidate the staff
+    cache partition once a minute for the duration of every extraction —
+    the fingerprint must observe only the retrievable (COMPLETED) corpus."""
+
+    def test_pending_document_heartbeat_does_not_repartition(self):
+        from extractor.models import SourceDocument
+
+        with (
+            patch("extractor.rag.core._get_allowed_doc_uuids", return_value=None),
+            patch("extractor.rag.core.get_selected_rag_model", return_value="m"),
+        ):
+            a = rag_request_context("q", None, None, actor_id="staff")
+            # A document in flight — heartbeats tick its updated_at repeatedly
+            pending = SourceDocument.objects.create(original_filename="p.txt", file_hash="h-pend-1", status="PENDING")
+            b = rag_request_context("q", None, None, actor_id="staff")
+            pending.refresh_from_db()
+            SourceDocument.objects.filter(pk=pending.pk).update(updated_at=timezone.now())
+            c = rag_request_context("q", None, None, actor_id="staff")
+        self.assertEqual(a.scope_part, b.scope_part)
+        self.assertEqual(b.scope_part, c.scope_part)
+
+    def test_completion_transition_does_repartition(self):
+        from extractor.models import SourceDocument
+
+        with (
+            patch("extractor.rag.core._get_allowed_doc_uuids", return_value=None),
+            patch("extractor.rag.core.get_selected_rag_model", return_value="m"),
+        ):
+            pending = SourceDocument.objects.create(original_filename="c.txt", file_hash="h-comp-1", status="PENDING")
+            a = rag_request_context("q", None, None, actor_id="staff")
+            SourceDocument.objects.filter(pk=pending.pk).update(status="COMPLETED")
             b = rag_request_context("q", None, None, actor_id="staff")
         self.assertNotEqual(a.scope_part, b.scope_part)
