@@ -35,6 +35,7 @@ import hashlib
 import json
 import logging
 import re
+import uuid
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
@@ -93,6 +94,72 @@ def _rag_scope_key(allowed_uuids: list[str] | None) -> str:
         return "all"
     digest = hashlib.sha256(",".join(sorted(str(u) for u in allowed_uuids)).encode("utf-8")).hexdigest()
     return digest[:16]
+
+
+def _corpus_state_fingerprint() -> str:
+    """Digest of corpus membership cardinality and newest mutation for the unrestricted staff scope.
+
+    Scoped users' digests hash their resolved uuid set, so corpus growth or
+    shrinkage automatically repartitions both cache tiers. The unrestricted
+    staff scope resolves no uuid set — without this fingerprint its constant
+    ``all`` digest would keep serving semantic-tier answers blind to newly
+    completed documents for the rest of their 7-day TTL (per-document
+    invalidation deletes only rows *citing* a mutated document, and nothing
+    cites a document that did not exist when those answers were generated).
+    ``count`` covers creation/deletion and ``newest`` covers in-place
+    re-completion, including the delete-one-add-one cardinality collision.
+    """
+    from extractor import surreal_db
+    from extractor.task_state import STATUS_COMPLETED
+
+    # The fingerprint observes the RETRIEVABLE corpus only (status=COMPLETED):
+    # the pipeline heartbeat touches updated_at every 60s on documents in
+    # flight as a worker-liveness signal for the stale-task reaper, so an
+    # unfiltered max(updated_at) would invalidate both cache tiers once a
+    # minute for the duration of every unrelated extraction — liveness noise,
+    # not a retrieval revision (CodeRabbit on #514, validated against
+    # tasks_pipeline.start_pipeline_heartbeat / surreal_documents.touch_document).
+    if is_offline():
+        from extractor.models import SourceDocument
+
+        completed = SourceDocument.objects.filter(status=STATUS_COMPLETED)
+        newest = completed.order_by("-updated_at").values_list("updated_at", flat=True).first()
+        count = completed.count()
+    else:
+        # GROUP ALL is load-bearing: ungrouped count() in SurrealQL evaluates
+        # per-row (engine-verified on 3.3.5), and math::max does not aggregate
+        # datetimes at all — newest therefore comes from ORDER BY/LIMIT.
+        count_rows = surreal_db.first_result(
+            surreal_db.run('SELECT count() AS n FROM documents WHERE status = "COMPLETED" GROUP ALL;')
+        )
+        count = int(count_rows[0]["n"]) if count_rows and isinstance(count_rows[0], dict) else 0
+        newest_rows = surreal_db.first_result(
+            surreal_db.run(
+                'SELECT updated_at FROM documents WHERE status = "COMPLETED" ORDER BY updated_at DESC LIMIT 1;'
+            )
+        )
+        newest = newest_rows[0].get("updated_at") if newest_rows and isinstance(newest_rows[0], dict) else None
+    digest = hashlib.sha256(f"{count}:{newest}".encode()).hexdigest()
+    return digest[:16]
+
+
+def _resolve_scope_key(allowed_uuids: list[str] | None) -> str:
+    """Scope digest for cache partitioning, corpus-aware for the unrestricted scope.
+
+    Scoped users hash their resolved uuid set: membership changes repartition
+    both cache tiers automatically. The unrestricted staff scope has no uuid
+    set, so the digest must observe corpus state directly or staff
+    semantic-cache entries never repartition as documents complete. A
+    fingerprint failure falls back to a per-request nonce — freshness is
+    preserved (every lookup misses) at regeneration cost rather than staleness
+    cost.
+    """
+    if allowed_uuids is not None:
+        return _rag_scope_key(allowed_uuids)
+    try:
+        return f"all-{_corpus_state_fingerprint()}"
+    except Exception:
+        return f"all-nonce-{uuid.uuid4().hex[:16]}"
 
 
 def lookup_semantic_cache(
@@ -370,7 +437,8 @@ def rag_request_context(
     # selected model must not serve answers the previous model produced —
     # there is no other invalidation path besides document edits.
     model_part = get_selected_rag_model()
-    scope_part = f"{user_part}:{_rag_scope_key(allowed_uuids)}:{model_part}"
+    scope_key = _resolve_scope_key(allowed_uuids)
+    scope_part = f"{user_part}:{scope_key}:{model_part}"
     cache_key = f"{surreal_db.RAG_SEARCH_CACHE_PREFIX}{scope_part}:{query_hash}"
     return RagRequestContext(query_cleaned, scope_part, cache_key, allowed_uuids)
 
