@@ -45,6 +45,11 @@ DEFINE FIELD IF NOT EXISTS license_type      ON documents TYPE option<string> DE
 DEFINE FIELD IF NOT EXISTS doi               ON documents TYPE option<string> DEFAULT "";
 DEFINE FIELD IF NOT EXISTS raw_markdown      ON documents TYPE string DEFAULT "";
 DEFINE FIELD IF NOT EXISTS refined_markdown  ON documents TYPE string DEFAULT "";
+-- Completeness of the refinement pass: budget/liveness-halted passes persist
+-- raw-filled tails with this flag false so a retry re-runs refinement instead
+-- of the reuse gate baking degraded content in permanently. option<> because
+-- rows predate the field — NONE reads as the era default (complete).
+DEFINE FIELD IF NOT EXISTS refinement_complete ON documents TYPE option<bool>;
 DEFINE FIELD IF NOT EXISTS yaml_metadata     ON documents TYPE string DEFAULT "";
 DEFINE FIELD IF NOT EXISTS qa_dataset        ON documents TYPE any  DEFAULT [];
 DEFINE FIELD IF NOT EXISTS input_tokens      ON documents TYPE int    DEFAULT 0;
@@ -245,6 +250,10 @@ DEFINE FIELD IF NOT EXISTS request_count   ON rate_limits TYPE int DEFAULT 0;
 DEFINE FIELD IF NOT EXISTS token_count     ON rate_limits TYPE int DEFAULT 0;
 DEFINE FIELD IF NOT EXISTS window_start    ON rate_limits TYPE datetime DEFAULT time::now();
 DEFINE FIELD IF NOT EXISTS expires_at      ON rate_limits TYPE datetime DEFAULT time::now() + 1h;
+-- Re-execution dedupe for ambiguous-commit transport retries: each logical
+-- request carries one uuid across the retry loop; a rid match means the
+-- increment already committed and must not double-apply.
+DEFINE FIELD IF NOT EXISTS last_request_id ON rate_limits TYPE option<string>;
 
 DEFINE INDEX IF NOT EXISTS idx_rate_limits_key ON rate_limits FIELDS key UNIQUE;
 DEFINE INDEX IF NOT EXISTS idx_rate_limits_exp ON rate_limits FIELDS expires_at;

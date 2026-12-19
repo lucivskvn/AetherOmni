@@ -34,6 +34,14 @@ from extractor.surreal.surreal_offline_store import is_offline
 logger = logging.getLogger(__name__)
 
 
+class EmbeddingPassHalted(Exception):
+    """Raised inside the embedding pass when the pipeline's halt predicate
+    fires — the document was cancelled, deleted, or superseded mid-pass.
+    Distinct from provider failures so the fallback/sentinel paths never
+    swallow it: halting abandons the pass rather than poisoning the
+    remaining chunks with sentinels the persistence fence would discard."""
+
+
 def _fallback_batch_embeddings(batch: list[str], err: Exception, is_offline: bool) -> list[Any]:
     if is_offline:
         logger.warning("[Embeddings] Batch embedding API failed, falling back to deterministic embeddings: %s", err)
@@ -47,6 +55,7 @@ def _fetch_missing_embeddings(
     missing_indices: list[int],
     missing_texts: list[str],
     model_name: str,
+    halt_check: Any = None,
 ) -> dict[int, list[float] | None]:
     """Batch-fetch embeddings for texts not found in the SurrealDB cache."""
 
@@ -57,6 +66,8 @@ def _fetch_missing_embeddings(
     batch_size = 20
     result: dict[int, list[float] | None] = {}
     for i in range(0, len(missing_texts), batch_size):
+        if halt_check is not None and halt_check():
+            raise EmbeddingPassHalted("pipeline halted mid embedding pass")
         batch = missing_texts[i : i + batch_size]
         batch_indices = missing_indices[i : i + batch_size]
         try:
@@ -209,7 +220,7 @@ def _attempt_live_embedding(idx: int, chunk_text: str, model_name: str) -> list[
         return _EMBEDDING_FAILED_SENTINEL
 
 
-def _fill_missing_fallbacks(final_embeddings, chunks_list, model_name):
+def _fill_missing_fallbacks(final_embeddings, chunks_list, model_name, halt_check=None):
 
     offline_mode = is_offline()
 
@@ -231,6 +242,9 @@ def _fill_missing_fallbacks(final_embeddings, chunks_list, model_name):
             final_embeddings[idx] = _EMBEDDING_FAILED_SENTINEL
             continue
 
+        if halt_check is not None and halt_check():
+            raise EmbeddingPassHalted("pipeline halted during fallback embedding fills")
+
         final_embeddings[idx] = _attempt_live_embedding(idx, chunks_list[idx], model_name)
         if final_embeddings[idx] is None:
             # Any sentinel outcome — provider failure, dimension rejection, or
@@ -240,7 +254,9 @@ def _fill_missing_fallbacks(final_embeddings, chunks_list, model_name):
             consecutive_failures = 0
 
 
-def generate_surreal_embeddings(chunks_list: list[str], model_name: str | None = None) -> list[list[float] | None]:
+def generate_surreal_embeddings(
+    chunks_list: list[str], model_name: str | None = None, halt_check: Any = None
+) -> list[list[float] | None]:
     """
     Fetch 768-dimension text embeddings from Google Vertex AI / AI Studio for a list of text chunks.
     Replaces the old generate_pgvector_embeddings function.
@@ -261,11 +277,11 @@ def generate_surreal_embeddings(chunks_list: list[str], model_name: str | None =
     final_embeddings, missing_indices, missing_texts = _lookup_cached_embeddings(chunks_list, surreal_db)
 
     if missing_texts:
-        fetched = _fetch_missing_embeddings(missing_indices, missing_texts, model_name)
+        fetched = _fetch_missing_embeddings(missing_indices, missing_texts, model_name, halt_check)
         for idx, emb in fetched.items():
             if idx < len(final_embeddings):
                 final_embeddings[idx] = emb
 
-    _fill_missing_fallbacks(final_embeddings, chunks_list, model_name)
+    _fill_missing_fallbacks(final_embeddings, chunks_list, model_name, halt_check)
 
     return final_embeddings

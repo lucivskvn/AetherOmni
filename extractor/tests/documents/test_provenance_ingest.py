@@ -454,7 +454,9 @@ class ProvenanceIngestTests(TestCase):
         self.assertEqual(data["anchors_created"], 1)
         self.assertEqual(len(mock_oidc.call_args[0]), 2)
         mock_upsert.assert_called_once()
-        mock_sign.assert_called_once_with("gs://korda-media/raw/ephemeral/user-1/arch-spec/doc.pdf", generation=101)
+        mock_sign.assert_called_once_with(
+            "gs://korda-media/raw/ephemeral/user-1/arch-spec/doc.pdf", generation=101, strict=True
+        )
         mock_extract.assert_called_once()
         self.assertEqual(mock_extract.call_args.kwargs["access_uri"], "https://storage.googleapis.com/signed")
         mock_create.assert_called_once()

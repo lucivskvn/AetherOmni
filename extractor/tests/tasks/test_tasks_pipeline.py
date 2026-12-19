@@ -213,6 +213,53 @@ class RefinementCacheKeyTests(SimpleTestCase):
         self.assertEqual(self._run(doc)["key"], "refine:public:h1")
 
 
+class RefinementReuseGateTests(SimpleTestCase):
+    """A halted refinement (raw-filled tail) must never satisfy the reuse
+    gate — length alone cannot distinguish degraded content, so the gate
+    consults refinement_complete. Pre-field rows (None) read as complete."""
+
+    def _run(self, doc):
+        from extractor import surreal_db
+
+        stage2_result = tp.Stage2Result("", "", [], Decimal("0.0"), 0, 0)
+        with (
+            patch.object(surreal_db, "get_document", return_value=doc),
+            patch.object(surreal_db, "get_or_create_system_settings_record", return_value={"selected_model": "auto"}),
+            patch.object(surreal_db, "kv_cache_get", return_value=None),
+            patch.object(tp, "_execute_stage2_chunks_refinement", return_value=stage2_result) as mock_exec,
+            patch.object(tp, "_persist_stage2_results", return_value=doc),
+            patch.object(tp, "parse_yaml_metadata", return_value={}),
+        ):
+            tp.run_refinement_stage("# md", "doc-1")
+        return mock_exec.called
+
+    def _doc(self, refinement_complete):
+        return {
+            "id": "documents:1",
+            "status": "REFINING",
+            "file_hash": "h1",
+            "uploaded_by_id": "owner-a",
+            "refined_markdown": "x" * 500,
+            "yaml_metadata": "title: " + "y" * 60,
+            "refinement_complete": refinement_complete,
+            "title": "t",
+            "author": "a",
+            "language": "en",
+            "document_type": "PDF",
+        }
+
+    def test_incomplete_refinement_reruns(self):
+        self.assertTrue(self._run(self._doc(False)))
+
+    def test_complete_refinement_reuses(self):
+        self.assertFalse(self._run(self._doc(True)))
+
+    def test_missing_field_reads_as_complete(self):
+        doc = self._doc(None)
+        del doc["refinement_complete"]
+        self.assertFalse(self._run(doc))
+
+
 class Stage2ChunksRefinementYamlTests(SimpleTestCase):
     """YAML metadata must come from the first SUCCESSFUL chunk, not strictly
     chunk index 1 — a failed first-chunk refinement must not discard metadata

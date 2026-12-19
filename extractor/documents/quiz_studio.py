@@ -234,6 +234,12 @@ def _normalize_generated_item(
     raw_anchor_ids = _str_list(raw.get("anchor_ids")) or fallback_anchor_ids[:1]
     if valid_anchor_ids is not None:
         anchor_ids = [a for a in raw_anchor_ids if a in valid_anchor_ids]
+        # The fallback must apply AFTER filtering: a model emitting only
+        # hallucinated anchor ids produces a non-empty pre-filter list (so the
+        # or-fallback never fires) that filters to nothing — persisting the
+        # item permanently ungrounded with empty evidence cards.
+        if not anchor_ids:
+            anchor_ids = [a for a in fallback_anchor_ids[:1] if a in valid_anchor_ids]
     else:
         anchor_ids = raw_anchor_ids
     correct_answer = _coerce_correct_answer(
@@ -600,11 +606,20 @@ def export_exam_markdown(
             lines.append("")
 
     if include_answers:
-        lines.append("## Answer Key & Citations")
-        lines.append("")
-        for idx, item in enumerate(items, 1):
-            anchors = ", ".join(item.get("anchor_ids") or [])
-            lines.append(f"- **Q{idx}:** `{item.get('correct_answer')}` (Anchors: {anchors or 'none'})")
-        lines.append("")
+        lines.extend(_exam_answer_key_lines(items))
 
     return "\n".join(lines)
+
+
+def _exam_answer_key_lines(items: Sequence[ExamItemRecord]) -> list[str]:
+    """Render the Answer Key & Citations section. Multi-Select answer keys
+    are lists; interpolating them raw renders the Python repr (['a', 'b'])
+    into user-facing Markdown, so list values join comma-separated."""
+    lines = ["## Answer Key & Citations", ""]
+    for idx, item in enumerate(items, 1):
+        anchors = ", ".join(item.get("anchor_ids") or [])
+        correct = item.get("correct_answer")
+        correct_display = ", ".join(str(c) for c in correct) if isinstance(correct, list) else str(correct or "")
+        lines.append(f"- **Q{idx}:** `{correct_display}` (Anchors: {anchors or 'none'})")
+    lines.append("")
+    return lines

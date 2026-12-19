@@ -81,14 +81,34 @@ class ComplianceBucket(pulumi.ComponentResource):
                     condition=gcp.storage.BucketLifecycleRuleConditionArgs(age=1),
                 ),
             ]
-            # staging/ holds in-flight .partial exports awaiting promotion;
-            # crashed jobs leave orphans that the age rule reclaims.
+            # staging/ holds in-flight exports awaiting promotion; crashed jobs
+            # leave orphans that the age rule reclaims. The TTL is 7 days, not 1:
+            # a FAILED PROMOTION deliberately preserves the staging object as
+            # the sole complete copy of the export for operator recovery, and a
+            # 1-day rule deleted that recovery artifact within hours of the
+            # incident it was preserved for. Orphan cost is bounded (one partial
+            # export per crash) and trivially cheap compared to a lost backup.
             lifecycle_rules.append(
                 gcp.storage.BucketLifecycleRuleArgs(
                     action=gcp.storage.BucketLifecycleRuleActionArgs(type="Delete"),
                     condition=gcp.storage.BucketLifecycleRuleConditionArgs(
                         matches_prefixes=["staging/"],
-                        age=1,
+                        age=7,
+                    ),
+                )
+            )
+            # With versioning enabled, every age-based Delete above converts
+            # the live object into a NONCURRENT version instead of freeing its
+            # bytes — and nothing ever expires noncurrent versions. Backup
+            # objects are write-once immutable artifacts that never mutate, so
+            # the only noncurrent versions that ever exist are post-expiry
+            # ones with zero recovery value: without this rule the retention
+            # policy is a facade and storage grows unbounded forever.
+            lifecycle_rules.append(
+                gcp.storage.BucketLifecycleRuleArgs(
+                    action=gcp.storage.BucketLifecycleRuleActionArgs(type="Delete"),
+                    condition=gcp.storage.BucketLifecycleRuleConditionArgs(
+                        days_since_noncurrent_time=1,
                     ),
                 )
             )

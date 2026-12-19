@@ -56,6 +56,11 @@ CLOUD_TASK_NAME: Literal["cloud_task_name"] = "cloud_task_name"
 CANCEL_REQUESTED: Literal["cancel_requested"] = "cancel_requested"
 PENDING_OPERATION: Literal["pending_operation"] = "pending_operation"
 
+# Stage-2 completeness flag: False marks a budget/liveness-halted refinement
+# whose raw-filled tail the reuse gate must never accept. Single source for
+# the write payload, the ORM projection, and the write allowlist.
+REFINEMENT_COMPLETE: Literal["refinement_complete"] = "refinement_complete"
+
 # pending_operation marker values: "reembed" is the durable re-embed-owed
 # marker; "" clears it. Single source for Python guards and embedded SurrealQL.
 PENDING_OP_REEMBED: Literal["reembed"] = "reembed"
