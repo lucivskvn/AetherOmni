@@ -39,6 +39,7 @@ from extractor.models import AuditAction, DocumentStatus
 from extractor.request_utils import get_client_ip
 from extractor.task_state import (
     CANCEL_REQUESTED,
+    CLOUD_TASK_NAME,
     IN_FLIGHT_STATUSES,
     PENDING_OP_REEMBED,
     PENDING_OPERATION,
@@ -204,8 +205,19 @@ class DocumentSaveView(LoginRequiredMixin, View):
         # document back into an active status between the read above and this
         # write; an unconditional update would clobber it back to PENDING and
         # overwrite in-flight pipeline output (AUD-433).
+        # The re-embed task identity rotates inside this same mutation (P2-3):
+        # the superseded delivery can never claim in a window between the
+        # status flip and a separate identity write, and a concurrent
+        # producer's rotation fails this CAS rather than double-dispatching.
+        import extractor.tasks.cloud_tasks as cloud_tasks
+
+        task_identity = cloud_tasks.mint_document_task_identity()
+        payload[CLOUD_TASK_NAME] = task_identity
         doc_ref = surreal_db.update_document_cas(
-            doc_uuid, payload, allowed_statuses=[DocumentStatus.COMPLETED, DocumentStatus.FAILED]
+            doc_uuid,
+            payload,
+            allowed_statuses=[DocumentStatus.COMPLETED, DocumentStatus.FAILED],
+            allowed_cloud_task_names=[raw_doc.get(CLOUD_TASK_NAME) or ""],
         )
         if doc_ref is None:
             # raw_doc is a pre-write snapshot; a stop/restart landing between
@@ -223,11 +235,11 @@ class DocumentSaveView(LoginRequiredMixin, View):
                 )
             return redirect(view_common.ROUTE_DOCUMENT_DETAIL, doc_uuid=doc_uuid)
         doc_wrapped = view_common.wrap_surreal_doc(doc_ref, authorized.users_map)
-        _finalize_document_save(request, doc_uuid, doc_wrapped)
+        _finalize_document_save(request, doc_uuid, doc_wrapped, task_identity=task_identity)
         return redirect(view_common.ROUTE_DOCUMENT_DETAIL, doc_uuid=doc_uuid)
 
 
-def _finalize_document_save(request, doc_uuid, doc_wrapped) -> None:
+def _finalize_document_save(request, doc_uuid, doc_wrapped, task_identity: str | None = None) -> None:
     """Invalidate caches, enqueue the re-embed, broadcast, audit, and confirm a save."""
 
     import extractor.tasks.cloud_tasks as cloud_tasks
@@ -240,7 +252,9 @@ def _finalize_document_save(request, doc_uuid, doc_wrapped) -> None:
     )
 
     # Re-embed after edit to keep SurrealDB HNSW memory in sync with editor changes
-    cloud_tasks.enqueue_document_task(REEMBED_DOCUMENT_TASK, offline_doc=doc_wrapped, surreal_uuid=doc_uuid)
+    cloud_tasks.enqueue_document_task(
+        REEMBED_DOCUMENT_TASK, offline_doc=doc_wrapped, surreal_uuid=doc_uuid, preassigned_task_name=task_identity
+    )
     broadcast_status_change(str(doc_uuid), DocumentStatus.PENDING, owner_id=view_common.doc_owner_id(doc_wrapped))
 
     # Audit only after the re-embed enqueue succeeds; otherwise the audit

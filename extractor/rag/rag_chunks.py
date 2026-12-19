@@ -28,7 +28,7 @@ import uuid
 from typing import Any
 
 from extractor.document_record import DocumentRecord
-from extractor.task_state import PENDING_OP_REEMBED, PENDING_OPERATION, REEMBED_DOCUMENT_TASK
+from extractor.task_state import CLOUD_TASK_NAME, PENDING_OP_REEMBED, PENDING_OPERATION, REEMBED_DOCUMENT_TASK
 
 logger = logging.getLogger(__name__)
 
@@ -88,21 +88,37 @@ def _regenerate_chunks_for_doc(doc: DocumentRecord, doc_uuid_str: str, surreal_d
         # Mark the doc as awaiting re-embed BEFORE dispatch so a dead run is
         # reaped as reembed (never full pipeline, which would destroy edits).
         # CAS on COMPLETED: if the doc changed state, skip the enqueue.
+        # The minted task identity rides the same mutation as the marker
+        # (P2-3): the row carries the dispatch identity atomically, so the
+        # fenced persist can never mistake this re-dispatch for a superseded
+        # one — a COMPLETED doc still wears the identity of its original
+        # processing run, which an unfenced rotation-free write would either
+        # clobber (re-opening the orphaned-claim window) or trip over.
+        task_identity = cloud_tasks.mint_document_task_identity()
         marked = surreal_db.update_document_cas(
-            doc_uuid_str, {PENDING_OPERATION: PENDING_OP_REEMBED}, allowed_statuses=[DocumentStatus.COMPLETED]
+            doc_uuid_str,
+            {PENDING_OPERATION: PENDING_OP_REEMBED, CLOUD_TASK_NAME: task_identity},
+            allowed_statuses=[DocumentStatus.COMPLETED],
         )
         if marked is None:
             _release_regen_claim(doc_uuid_str, surreal_db)
             return
         try:
-            cloud_tasks.enqueue(REEMBED_DOCUMENT_TASK, {"document_uuid": doc_uuid_str})
+            cloud_tasks.enqueue(
+                REEMBED_DOCUMENT_TASK, {"document_uuid": doc_uuid_str}, preassigned_task_name=task_identity
+            )
         except Exception:
             # A COMPLETED doc carrying pending_operation="reembed" is skipped
             # by this guard forever; clear the marker so a later query can
-            # retry the regeneration enqueue.
+            # retry the regeneration enqueue. The rollback is fenced on the
+            # identity this flow wrote: a concurrent rotation that already
+            # overwrote it owns the document now and must not be clobbered.
             try:
                 surreal_db.update_document_cas(
-                    doc_uuid_str, {PENDING_OPERATION: ""}, allowed_statuses=[DocumentStatus.COMPLETED]
+                    doc_uuid_str,
+                    {PENDING_OPERATION: "", CLOUD_TASK_NAME: ""},
+                    allowed_statuses=[DocumentStatus.COMPLETED],
+                    allowed_cloud_task_names=[task_identity],
                 )
             except Exception:
                 logger.debug("[Surreal Sync] Failed to clear reembed marker for %s", doc_uuid_str)

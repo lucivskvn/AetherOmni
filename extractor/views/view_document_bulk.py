@@ -151,11 +151,18 @@ class DocumentPurgeAllView(LoginRequiredMixin, UserPassesTestMixin, View):
 
 
 def _enqueue_restarted_document(
-    doc: DocumentRecord, doc_uuid: str, cloud_tasks: Any, *, reembed_only: bool = False
+    doc: DocumentRecord,
+    doc_uuid: str,
+    cloud_tasks: Any,
+    *,
+    reembed_only: bool = False,
+    task_identity: str | None = None,
 ) -> None:
 
     task_name = REEMBED_DOCUMENT_TASK if reembed_only else PROCESS_DOCUMENT_TASK
-    cloud_tasks.enqueue_document_task(task_name, offline_doc=doc, surreal_uuid=doc_uuid)
+    cloud_tasks.enqueue_document_task(
+        task_name, offline_doc=doc, surreal_uuid=doc_uuid, preassigned_task_name=task_identity
+    )
     broadcast_status_change(doc_uuid, DocumentStatus.PENDING, owner_id=doc.get("uploaded_by_id"))
 
 
@@ -176,11 +183,18 @@ def _restart_single_document(doc: DocumentRecord, request: HttpRequest, cloud_ta
     # retry view (AUD-355/AUD-433). Spend fields are not reset (AUD-311);
     # retry_count resets on a manual restart and increments on FAILED retry.
     is_restart = status in (DocumentStatus.COMPLETED, DocumentStatus.PENDING)
-    outcome = requeue_document_for_reprocessing(doc_uuid, doc, retry_count=retry_cnt, is_restart=is_restart)
+    # Mint before the CAS so the identity rotates atomically with the status
+    # flip — the interleaving that stranded documents mid-pipeline (P2-3).
+    task_identity = cloud_tasks.mint_document_task_identity()
+    outcome = requeue_document_for_reprocessing(
+        doc_uuid, doc, retry_count=retry_cnt, is_restart=is_restart, new_cloud_task_name=task_identity
+    )
     if outcome is None:
         return False
 
-    _enqueue_restarted_document(doc, doc_uuid, cloud_tasks, reembed_only=outcome.reembed_only)
+    _enqueue_restarted_document(
+        doc, doc_uuid, cloud_tasks, reembed_only=outcome.reembed_only, task_identity=task_identity
+    )
     # Reprocessing may change refined content; drop cached answers derived
     # from the previous pipeline output for this document's owner.
     view_common.invalidate_doc_rag_caches(

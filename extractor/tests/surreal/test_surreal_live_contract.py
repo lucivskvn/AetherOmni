@@ -1062,6 +1062,83 @@ class SurrealLiveContractTests(SimpleTestCase):
         self.assertIsNotNone(rows[0].get("embedding"))
         self.assertGreaterEqual(count, 1)
 
+    def test_chunk_embed_backfill_live_repairs_sentinel_and_fences_cas(self) -> None:
+        """P2-5 live pin: a NULL-sentinel chunk on a quiescent document is
+        re-embedded in place with the current model stamp; the embedding=NONE
+        compare-and-swap must no-op on the second pass so a concurrent
+        recreation can never be overwritten by stale sweep output."""
+        from unittest.mock import patch as _patch
+
+        from extractor.tasks import tasks_maintenance
+
+        doc_uuid = str(uuid.uuid4())
+        self._insert(
+            "documents",
+            {
+                "doc_uuid": doc_uuid,
+                "uploaded_by_id": self.owner_a,
+                "file": f"uploads/{doc_uuid}.pdf",
+                "original_filename": "sweep.pdf",
+                "file_hash": uuid.uuid4().hex,
+                "status": "COMPLETED",
+                "pending_operation": "",
+            },
+        )
+        sdb.run(
+            "CREATE chunks SET doc_uuid = $d, chunk_index = 0, content = 'sentinel content',"
+            " token_count = 3, embedding = NONE, embedding_model = '';",
+            {"d": doc_uuid},
+        )
+        sdb.run(
+            "CREATE chunks SET doc_uuid = $d, chunk_index = 1, content = '',"
+            " token_count = 0, embedding = NONE, embedding_model = '';",
+            {"d": doc_uuid},
+        )
+
+        with (
+            _patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[0.1] * 768),
+            _patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
+        ):
+            count = tasks_maintenance.backfill_null_chunk_embeddings()
+
+        self.assertEqual(count, 1)
+        rows = sdb.first_result(
+            sdb.run(
+                "SELECT chunk_index, embedding, embedding_model FROM chunks WHERE doc_uuid = $d ORDER BY chunk_index ASC;",
+                {"d": doc_uuid},
+            )
+        )
+        self.assertIsNotNone(rows[0].get("embedding"))
+        self.assertNotEqual(rows[0].get("embedding_model"), "")
+        # Empty-content rows are never selected — no starvation, no wasted spend.
+        self.assertIsNone(rows[1].get("embedding"))
+
+        # Second pass: nothing left to repair — the CAS leaves no retry churn.
+        with (
+            _patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[0.1] * 768),
+            _patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
+        ):
+            count2 = tasks_maintenance.backfill_null_chunk_embeddings()
+        self.assertEqual(count2, 0)
+
+        # Active-pipeline fence: a re-embed marker must skip the document.
+        sdb.run(
+            "UPDATE documents SET pending_operation = 'reembed' WHERE doc_uuid = $d;",
+            {"d": doc_uuid},
+        )
+        sdb.run(
+            "CREATE chunks SET doc_uuid = $d, chunk_index = 2, content = 'racy content',"
+            " token_count = 2, embedding = NONE, embedding_model = '';",
+            {"d": doc_uuid},
+        )
+        with (
+            _patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[0.2] * 768) as embed_mock,
+            _patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
+        ):
+            count3 = tasks_maintenance.backfill_null_chunk_embeddings()
+        self.assertEqual(count3, 0)
+        embed_mock.assert_not_called()
+
     def test_attempt_create_increments_fsrs_reps_once_and_rating_update_does_not(self) -> None:
         item_id = f"item-{uuid.uuid4().hex[:8]}"
         session_id = f"sess-{uuid.uuid4().hex[:8]}"
@@ -1372,6 +1449,129 @@ class SurrealLiveContractTests(SimpleTestCase):
         }
         self.assertNotIn(stale_q, remaining)
         self.assertIn(live_q, remaining)
+
+    def _create_identity_doc(self, doc_uuid: str, status: str = "FAILED") -> None:
+        from extractor.document_record import DocumentWritePayload
+
+        payload: DocumentWritePayload = {
+            "doc_uuid": doc_uuid,
+            "file": f"uploads/{doc_uuid}.pdf",
+            "file_hash": f"hash-{doc_uuid}",
+            "original_filename": f"{doc_uuid}.pdf",
+            "status": status,
+            "uploaded_by_id": self.owner_a,
+        }
+        sdb.create_document(payload)
+
+    def test_cas_identity_fence_rejects_rotated_row(self) -> None:
+        """P2-3 engine proof: the rotation CAS must apply exactly while the
+        row still carries the observed identity — after a concurrent rotation
+        the same write must match zero rows so the losing producer never
+        double-dispatches the pipeline."""
+        from extractor.models import DocumentStatus
+
+        doc_uuid = str(uuid.uuid4())
+        self._create_identity_doc(doc_uuid)
+        # Seed an observed identity, as a prior dispatch would have left it.
+        self.assertTrue(sdb.persist_document_task_identity(doc_uuid, "tasks/identity-a"))
+
+        winner = sdb.update_document_cas(
+            doc_uuid,
+            {"status": DocumentStatus.PENDING, "cloud_task_name": "tasks/identity-b"},
+            allowed_statuses=[DocumentStatus.FAILED],
+            allowed_cloud_task_names=["tasks/identity-a"],
+        )
+        self.assertIsNotNone(winner, "first rotation must apply while the observed identity matches")
+
+        loser = sdb.update_document_cas(
+            doc_uuid,
+            {"status": DocumentStatus.PENDING, "cloud_task_name": "tasks/identity-c"},
+            allowed_statuses=[DocumentStatus.FAILED, DocumentStatus.PENDING],
+            allowed_cloud_task_names=["tasks/identity-a"],
+        )
+        self.assertIsNone(loser, "the loser's fence observed identity-a but the row now carries identity-b")
+        row = sdb.get_document(doc_uuid)
+        self.assertIsNotNone(row)
+        assert row is not None
+        self.assertEqual(row.get("cloud_task_name"), "tasks/identity-b")
+
+    def test_cas_identity_fence_blank_matches_legacy_none_rows(self) -> None:
+        """Rows predating identity enforcement carry NONE rather than ''; a
+        producer that observed them as blank must still be able to rotate —
+        the legacy carve-out keeps them requeueable."""
+        from extractor.models import DocumentStatus
+
+        doc_uuid = str(uuid.uuid4())
+        self._create_identity_doc(doc_uuid)
+        row = sdb.get_document(doc_uuid)
+        self.assertIsNotNone(row)
+        assert row is not None
+        self.assertIn(row.get("cloud_task_name"), (None, ""), "fresh row sanity check: no identity assigned yet")
+
+        rotated = sdb.update_document_cas(
+            doc_uuid,
+            {"status": DocumentStatus.PENDING, "cloud_task_name": "tasks/minted"},
+            allowed_statuses=[DocumentStatus.FAILED],
+            allowed_cloud_task_names=[""],
+        )
+        self.assertIsNotNone(rotated, "blank fence must match a legacy NONE/missing identity")
+        after = sdb.get_document(doc_uuid)
+        assert after is not None
+        self.assertEqual(after.get("cloud_task_name"), "tasks/minted")
+
+    def test_persist_task_identity_never_clobbers_foreign_owner(self) -> None:
+        """The fenced persist writes only into blank-or-same rows: a document
+        already owned by a different live identity rejects the write instead
+        of rotating backwards and re-opening the orphaned-claim window."""
+        doc_uuid = str(uuid.uuid4())
+        self._create_identity_doc(doc_uuid)
+
+        self.assertTrue(sdb.persist_document_task_identity(doc_uuid, "tasks/first"), "blank row accepts the stamp")
+        self.assertTrue(
+            sdb.persist_document_task_identity(doc_uuid, "tasks/first"), "same-value rewrite is idempotently fine"
+        )
+        self.assertFalse(
+            sdb.persist_document_task_identity(doc_uuid, "tasks/foreign"),
+            "a different non-empty identity owns the row — the write must refuse",
+        )
+        surviving = sdb.get_document(doc_uuid)
+        assert surviving is not None
+        self.assertEqual(
+            surviving.get("cloud_task_name"),
+            "tasks/first",
+            "the owning identity survives the refused clobber attempt",
+        )
+
+    def test_requeue_rotation_is_one_atomic_mutation(self) -> None:
+        """End-to-end against the engine: the requeue flips status and rotates
+        the identity in a single CAS, so no interleaving can observe PENDING
+        with the stale identity a superseded delivery would still match."""
+        from extractor.documents import document_lifecycle
+
+        doc_uuid = str(uuid.uuid4())
+        self._create_identity_doc(doc_uuid)
+        self.assertTrue(sdb.persist_document_task_identity(doc_uuid, "tasks/superseded"))
+        raw = sdb.get_document(doc_uuid)
+        assert raw is not None
+
+        outcome = document_lifecycle.requeue_document_for_reprocessing(
+            doc_uuid, raw, retry_count=1, is_restart=False, new_cloud_task_name="tasks/replacement"
+        )
+        self.assertIsNotNone(outcome)
+        row = sdb.get_document(doc_uuid)
+        assert row is not None
+        self.assertEqual(row.get("status"), "PENDING")
+        self.assertEqual(row.get("cloud_task_name"), "tasks/replacement")
+        self.assertEqual(row.get("retry_count"), 2)
+
+        # The superseded delivery's claim fence must now miss: the row no
+        # longer carries its identity, so it can never claim the document the
+        # replacement task owns.
+        sdb.document_task_name.set("tasks/superseded")
+        try:
+            self.assertIsNone(sdb.claim_document_for_processing(doc_uuid))
+        finally:
+            sdb.document_task_name.set("")
 
 
 if __name__ == "__main__":

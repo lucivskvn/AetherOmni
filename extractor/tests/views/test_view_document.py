@@ -57,7 +57,17 @@ class DocumentViewTestCase(TestCase):
             self.assertEqual(self.doc.publication_year, "2025")
             self.assertEqual(self.doc.license_type, "MIT")
             self.assertEqual(self.doc.doi, "10.1017/cup.2025")
-            mock_enqueue.assert_called_once_with("reembed_document", {"document_id": self.doc.id}, countdown=0)
+            mock_enqueue.assert_called_once()
+            enq_args, enq_kwargs = mock_enqueue.call_args
+            assert enq_args[0] == "reembed_document"
+            assert enq_args[1] == {"document_id": self.doc.id}
+            assert enq_kwargs["countdown"] == 0
+            # Atomic rotation contract (P2-3): the editor save rotates the task
+            # identity inside the requeue CAS; the dispatched delivery must
+            # carry exactly the identity the document row now wears.
+            preassigned = enq_kwargs["preassigned_task_name"]
+            assert preassigned
+            assert self.doc.cloud_task_name == preassigned
 
     def test_document_delete_view_post_success(self):
         doc_to_delete = SourceDocument.objects.create(

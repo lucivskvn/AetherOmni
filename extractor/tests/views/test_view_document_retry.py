@@ -201,7 +201,17 @@ class DocumentRetryViewPostTests(TestCase):
         self.assertEqual(doc_refreshed.error_message, "")
         self.assertEqual(doc_refreshed.retry_count, 1)
 
-        mock_enqueue.assert_called_once_with("process_document", {"document_id": doc.id}, countdown=0)
+        mock_enqueue.assert_called_once()
+        args, kwargs = mock_enqueue.call_args
+        assert args[0] == "process_document"
+        assert args[1] == {"document_id": doc.id}
+        assert kwargs["countdown"] == 0
+        # Atomic rotation contract (P2-3): the identity dispatched to the queue
+        # is the same one the requeue CAS wrote onto the document row — a
+        # mismatch reopens the window where a superseded delivery can claim.
+        preassigned = kwargs["preassigned_task_name"]
+        assert preassigned
+        assert doc_refreshed.cloud_task_name == preassigned
 
     @patch("extractor.tasks.cloud_tasks.enqueue")
     def test_document_retry_limit_exceeded(self, mock_enqueue):

@@ -50,8 +50,8 @@ from extractor.documents.document_chunking import build_chunk_payload, chunk_doc
 from extractor.llm.llm_gateway import BudgetExceededException, enforce_monthly_budget
 from extractor.llm.llm_stages import run_stage2_editorial_refinement
 from extractor.models import DocumentStatus
-from extractor.rag.rag_embeddings import generate_surreal_embeddings
-from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, document_task_name
+from extractor.rag.rag_embeddings import EmbeddingPassHalted, generate_surreal_embeddings
+from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, REFINEMENT_COMPLETE, document_task_name
 from extractor.tasks.stage_results import Stage2Result
 from extractor.tasks.tasks_parsing import (
     UNKNOWN_PLACEHOLDER_VALUES,
@@ -244,6 +244,7 @@ def _execute_stage2_chunks_refinement(
         cost_usd=stage2_cost,
         input_tokens=stage2_input_tokens,
         output_tokens=stage2_output_tokens,
+        all_refined=all_refined,
     )
 
 
@@ -263,8 +264,15 @@ def run_refinement_stage(raw_markdown: str, doc_uuid: str) -> DocumentRecord:
     refine_key = f"refine:{ocr_cache_owner(doc)}:{file_hash}" if file_hash else ""
     cached_refine = surreal_db.kv_cache_get(refine_key) if refine_key else None
 
+    # refinement_complete False marks a budget/liveness-halted pass whose
+    # tail was filled with raw text: length alone cannot distinguish it from
+    # a healthy refinement, so the gate must consult the flag — otherwise the
+    # degraded content is baked in permanently and no retry can repair it.
+    # NONE (pre-field rows) reads as the era default: complete.
+    refinement_incomplete = doc.get(REFINEMENT_COMPLETE) is False
     if (
-        len(existing_refined.strip()) > _MIN_REUSABLE_REFINED_CHARS
+        not refinement_incomplete
+        and len(existing_refined.strip()) > _MIN_REUSABLE_REFINED_CHARS
         and len(existing_yaml.strip()) > _MIN_REUSABLE_YAML_CHARS
     ):
         logger.info("[Worker/Stage 2] Reusing existing refined_markdown for Document UUID: %s", doc_uuid)
@@ -323,6 +331,11 @@ def _persist_stage2_results(
         "refined_markdown": stage2_result.refined_markdown,
         "yaml_metadata": stage2_result.yaml_metadata,
         "qa_dataset": stage2_result.qa_dataset,
+        # A halted/failed refinement persists raw-filled tails marked
+        # incomplete — the reuse gate honors the flag so a retry re-runs the
+        # pass instead of baking degraded content in permanently. Mirrors the
+        # cache-side guard, which already refuses partial results.
+        REFINEMENT_COMPLETE: stage2_result.all_refined,
         "title": doc_ref.get("title"),
         "author": doc_ref.get("author"),
         "language": doc_ref.get("language"),
@@ -413,7 +426,18 @@ def run_chunking_stage(text_for_chunks: str, doc_uuid: str) -> DocumentRecord | 
             )
             return None
 
-        embeddings = generate_surreal_embeddings(chunks, model_name=settings.GEMINI_EMBEDDING_MODEL)
+        try:
+            embeddings = generate_surreal_embeddings(
+                chunks,
+                model_name=settings.GEMINI_EMBEDDING_MODEL,
+                halt_check=lambda: not check_pipeline_active(doc_uuid),
+            )
+        except EmbeddingPassHalted:
+            logger.warning(
+                "[Worker] Document %s halted mid embedding pass; aborting before further paid calls.",
+                doc_uuid,
+            )
+            return None
         doc_lang = doc.get("language") or ""
         chunk_payloads = [
             build_chunk_payload(i, chunk_text, emb, doc_lang)

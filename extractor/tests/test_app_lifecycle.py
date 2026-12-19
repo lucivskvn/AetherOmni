@@ -33,10 +33,12 @@ class AsgiWsgiAppConfigTest(TestCase):
             app_config.ready()
 
         self.assertTrue(mock_thread.called)
-        # Three periodic threads: the maintenance sweep, the task-identity
-        # reaper, and the hourly anchor-embedding backfill (B1). Count alone
-        # would silently pass if one were swapped for an unrelated thread, so
-        # pin the names as well.
-        self.assertEqual(mock_thread.call_count, 3)
+        # Four periodic threads: the maintenance sweep, the task-identity
+        # reaper, the hourly anchor-embedding backfill (B1), and the hourly
+        # chunk-embedding sentinel repair sweep (P2-5). Count alone would
+        # silently pass if one were swapped for an unrelated thread, so pin
+        # the names as well.
+        self.assertEqual(mock_thread.call_count, 4)
         thread_names = {call.kwargs.get("name") for call in mock_thread.call_args_list}
         self.assertIn("anchor-embed-backfill", thread_names)
+        self.assertIn("chunk-embed-backfill", thread_names)

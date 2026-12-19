@@ -52,6 +52,7 @@ from extractor.gcp.oidc import verify_oidc_token
 from extractor.request_utils import is_ip_in_networks, parse_forwarded_for
 from extractor.task_state import (
     BACKFILL_ANCHOR_EMBEDDINGS_TASK,
+    BACKFILL_CHUNK_EMBEDDINGS_TASK,
     CANCEL_REQUESTED,
     CLEANUP_EXPIRED_DOCUMENTS_TASK,
     CLOUD_TASK_NAME,
@@ -111,6 +112,7 @@ def _register() -> None:
                         REAP_STALE_TASKS_TASK: tasks_maintenance.reap_stale_tasks,
                         STORE_USER_MEMORY_TASK: tasks_maintenance.store_user_memory_task,
                         BACKFILL_ANCHOR_EMBEDDINGS_TASK: tasks_maintenance.backfill_pending_anchor_embeddings,
+                        BACKFILL_CHUNK_EMBEDDINGS_TASK: tasks_maintenance.backfill_null_chunk_embeddings,
                         DIGITALIZE_GCS_OBJECT_TASK: digitalize_gcs_object_task,
                     }
                 )

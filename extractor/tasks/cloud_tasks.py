@@ -80,7 +80,9 @@ def get_tasks_client() -> tasks_v2.CloudTasksClient:
 # ── Core dispatcher ───────────────────────────────────────────────────────────
 
 
-def enqueue(task_name: str, payload: TaskPayload, *, countdown: int = 0) -> None:
+def enqueue(
+    task_name: str, payload: TaskPayload, *, countdown: int = 0, preassigned_task_name: str | None = None
+) -> None:
     """
     Dispatch a task by name.
 
@@ -109,9 +111,37 @@ def enqueue(task_name: str, payload: TaskPayload, *, countdown: int = 0) -> None
 
     safe_countdown = max(0, min(int(countdown or 0), 86400 * 30))
     if settings.DEBUG:
-        _enqueue_local(task_name, payload)
+        _enqueue_local(task_name, payload, preassigned_task_name=preassigned_task_name)
     else:
-        _enqueue_cloud(task_name, payload, safe_countdown)
+        _enqueue_cloud(task_name, payload, safe_countdown, preassigned_task_name=preassigned_task_name)
+
+
+def _resolve_queue_path() -> str:
+    """Fully-qualified Cloud Tasks queue path shared by dispatch and producer-
+    side identity minting. Extracted so a requeue producer can mint the exact
+    resource name the dispatcher would have generated — the atomic requeue
+    CAS writes it before dispatch, closing the rotation window (P2-3)."""
+    details = get_gcp_project_details()
+    project = (details or {}).get("project_id")
+    region = (
+        getattr(settings, "GCP_QUEUE_LOCATION", None)
+        or (details or {}).get("region")
+        or getattr(settings, "GCP_REGION", "asia-southeast1")
+    )
+    queue_name = getattr(settings, "CLOUD_TASKS_QUEUE", "extractor-tasks-v2")
+    return f"projects/{project}/locations/{region}/queues/{queue_name}"
+
+
+def mint_document_task_identity() -> str:
+    """Pre-generate the backend-correct task resource identity for the atomic
+    requeue path: the producer writes it into the requeue CAS and threads it
+    into dispatch, so rotation is one mutation rather than two writes with a
+    claimable window between them (P2-3). The branch predicate mirrors
+    ``enqueue`` exactly — a mismatch would mint an identity the dispatcher
+    never uses, silently re-opening the rotation window."""
+    if settings.DEBUG:
+        return f"local-{uuid.uuid4().hex}"
+    return f"{_resolve_queue_path()}/tasks/{uuid.uuid4().hex}"
 
 
 def enqueue_document_task(
@@ -120,6 +150,7 @@ def enqueue_document_task(
     offline_doc: DocumentLike,
     surreal_uuid: str,
     countdown: int = 0,
+    preassigned_task_name: str | None = None,
 ) -> None:
     """Enqueue a document pipeline task with the backend-appropriate payload key.
 
@@ -136,16 +167,19 @@ def enqueue_document_task(
         payload: TaskPayload = {"document_id": doc_id} if doc_id is not None else {}
     else:
         payload = {"document_uuid": str(surreal_uuid)}
-    enqueue(task_name, payload, countdown=countdown)
+    enqueue(task_name, payload, countdown=countdown, preassigned_task_name=preassigned_task_name)
 
 
-def _enqueue_local(task_name: str, payload: TaskPayload) -> None:
+def _enqueue_local(task_name: str, payload: TaskPayload, preassigned_task_name: str | None = None) -> None:
     """Execute task in a daemon thread (local development fallback)."""
     logger.info("[CloudTasks/local] Spawning thread for task '%s'", task_name)
 
     if task_name in DOCUMENT_TASK_NAMES:
         payload = cast(TaskPayload, {**payload})
-        payload.setdefault(CLOUD_TASK_NAME, f"local-{uuid.uuid4().hex}")
+        # A preassigned identity means the producer already wrote it into the
+        # requeue CAS atomically; the persist below is then an idempotent
+        # same-value verification rather than the rotation itself.
+        payload.setdefault(CLOUD_TASK_NAME, preassigned_task_name or f"local-{uuid.uuid4().hex}")
         _persist_document_task(task_name, payload)
 
     from extractor.tasks.task_handlers import ensure_task_registry
@@ -173,7 +207,9 @@ def _enqueue_local(task_name: str, payload: TaskPayload) -> None:
     thread.start()
 
 
-def _enqueue_cloud(task_name: str, payload: TaskPayload, countdown: int) -> None:
+def _enqueue_cloud(
+    task_name: str, payload: TaskPayload, countdown: int, preassigned_task_name: str | None = None
+) -> None:
     """Create a Cloud Tasks HTTP target task for production delivery."""
     details = get_gcp_project_details()
     if not details or not details.get("project_id"):
@@ -182,12 +218,6 @@ def _enqueue_cloud(task_name: str, payload: TaskPayload, countdown: int) -> None
         raise RuntimeError(message)
 
     project = details.get("project_id")
-    region = (
-        getattr(settings, "GCP_QUEUE_LOCATION", None)
-        or details.get("region")
-        or getattr(settings, "GCP_REGION", "asia-southeast1")
-    )
-    queue_name = getattr(settings, "CLOUD_TASKS_QUEUE", "extractor-tasks-v2")
     service_url = getattr(settings, "WORKER_URL", "")
 
     if not project or not service_url:
@@ -202,7 +232,10 @@ def _enqueue_cloud(task_name: str, payload: TaskPayload, countdown: int) -> None
         raise RuntimeError(message)
 
     handler_url = f"{service_url.rstrip('/')}/internal/tasks/{task_name}/"
-    queue_path = f"projects/{project}/locations/{region}/queues/{queue_name}"
+    # Single home for the construction — producer-side identity minting must
+    # compose the identical resource path or the preassigned identity and the
+    # dispatched task diverge.
+    queue_path = _resolve_queue_path()
     from django.core.serializers.json import DjangoJSONEncoder
 
     class _CloudTasksEncoder(DjangoJSONEncoder):
@@ -220,7 +253,7 @@ def _enqueue_cloud(task_name: str, payload: TaskPayload, countdown: int) -> None
                 )
                 return str(obj)
 
-    task_resource_name = f"{queue_path}/tasks/{uuid.uuid4().hex}"
+    task_resource_name = preassigned_task_name or f"{queue_path}/tasks/{uuid.uuid4().hex}"
     if task_name in DOCUMENT_TASK_NAMES:
         payload = {**payload, CLOUD_TASK_NAME: task_resource_name}
     body = json.dumps(payload, cls=_CloudTasksEncoder).encode()
@@ -289,14 +322,20 @@ def document_task_still_queued(task_name: str | None) -> bool:
 
 
 def _persist_document_task(task_name: str, payload: TaskPayload) -> None:
-    """Persist the name before dispatch, so a fast worker or cancellation sees it."""
+    """Persist the name before dispatch, so a fast worker or cancellation sees it.
+
+    The write is fenced (P2-3): it applies only while the row's identity is
+    blank or already this dispatch's identity — never overwriting a different
+    non-empty identity. A superseded dispatch raises identically to a write
+    failure, aborting before a task is created for a document another
+    producer's rotation now owns; delivering it would no-op at the claim fence
+    anyway, so skipping creation is pure savings."""
 
     if task_name not in DOCUMENT_TASK_NAMES:
         return
 
     doc_uuid = payload_document_ref(payload)
-    updated = surreal_db.update_document(str(doc_uuid), {CLOUD_TASK_NAME: payload[CLOUD_TASK_NAME]})
-    if updated is None or updated.get(CLOUD_TASK_NAME) != payload[CLOUD_TASK_NAME]:
+    if not surreal_db.persist_document_task_identity(str(doc_uuid), payload[CLOUD_TASK_NAME]):
         raise RuntimeError("Could not persist the task identity; dispatch was not attempted.")
 
 

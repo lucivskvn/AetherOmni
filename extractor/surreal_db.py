@@ -57,7 +57,12 @@ _SurrealConnection = AsyncEmbeddedSurrealConnection | AsyncWsSurrealConnection |
 
 from extractor.document_record import DocumentRecord, SystemSettingsRecord
 from extractor.surreal.surreal_offline_store import is_offline
-from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, document_task_name as document_task_name
+from extractor.task_state import (
+    CANCEL_REQUESTED,
+    CLOUD_TASK_NAME,
+    REFINEMENT_COMPLETE,
+    document_task_name as document_task_name,
+)
 
 if TYPE_CHECKING:
     from extractor.models import SourceDocument, SystemSettings
@@ -133,6 +138,7 @@ def model_to_dict(doc: SourceDocument | None) -> DocumentRecord:
             "refined_markdown": doc.refined_markdown,
             "yaml_metadata": doc.yaml_metadata,
             "qa_dataset": doc.qa_dataset,
+            REFINEMENT_COMPLETE: doc.refinement_complete,
             "cost_usd": float(doc.cost_usd),
             "semantic_signature": doc.semantic_signature,
             "retry_count": doc.retry_count,
@@ -779,6 +785,7 @@ from extractor.surreal.surreal_documents import (  # noqa: F401
     list_expired_documents,
     list_stale_documents,
     offline_document_lookup_kwargs,
+    persist_document_task_identity,
     retry_sqlite_lock,
     touch_document,
     update_document,
