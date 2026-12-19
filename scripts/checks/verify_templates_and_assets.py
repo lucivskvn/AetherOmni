@@ -177,6 +177,9 @@ def verify_output_elements() -> list[str]:
 # load-bearing for the SRI checker and harmless for stripping.
 SCRIPT_CLOSE_PATTERN = re.compile(r"</script\s*>", re.IGNORECASE)
 INLINE_HANDLER_PATTERN = re.compile(r"<[a-zA-Z][^>]*?\son[a-z]+\s*=\s*[\"']", re.DOTALL)
+INLINE_SCRIPT_BLOCK_PATTERN = re.compile(
+    r"<script\b(?![^>]*\ssrc\s*=)[^>]*>(.*?)</script[^>]*>", re.DOTALL | re.IGNORECASE
+)
 
 
 def strip_script_blocks(content: str) -> str:
@@ -221,6 +224,68 @@ def verify_no_inline_event_handlers() -> list[str]:
     return errors
 
 
+def _sha256_csp_digest(text: str) -> str:
+    import base64
+    import hashlib
+
+    return "sha256-" + base64.b64encode(hashlib.sha256(text.encode("utf-8")).digest()).decode()
+
+
+def verify_csp_inline_script_inventory() -> list[str]:
+    """Pin the inline-script inventory to the CSP hash allowlist.
+
+    Template inline JS is extracted into static modules so script-src can be
+    strict; the single sanctioned exception is the pre-paint theme bootstrap in
+    base.html, allowlisted by sha256 in core/middleware.py. This gate fails when
+    any template gains an inline script outside that exception, when base.html
+    grows additional inline blocks, or when the bootstrap bytes drift from the
+    hash constant — a whitespace edit would otherwise silently disable the
+    theme bootstrap under the strict policy.
+    """
+    import re as _re
+
+    errors: list[str] = []
+    middleware_src = (ROOT / "core" / "middleware.py").read_text(encoding="utf-8")
+    hash_match = _re.search(r'PRE_PAINT_THEME_SCRIPT_HASH\s*=\s*"(sha256-[^"]+)"', middleware_src)
+    if hash_match is None:
+        return ["core/middleware.py: PRE_PAINT_THEME_SCRIPT_HASH constant missing or unparseable"]
+    expected_hash = hash_match.group(1)
+
+    inline_blocks: list[tuple[Path, str]] = []
+    for root, _dirs, files in os.walk(TEMPLATES_DIR):
+        for file in files:
+            if not file.endswith(HTML_SUFFIX):
+                continue
+            path = Path(root) / file
+            content = path.read_text(encoding="utf-8")
+            for match in INLINE_SCRIPT_BLOCK_PATTERN.finditer(content):
+                body = match.group(1)
+                if body.strip():
+                    inline_blocks.append((path, body))
+
+    base_templates = {p for p, _ in inline_blocks}
+    for path in sorted(base_templates):
+        if path.name != "base.html":
+            rel = path.relative_to(ROOT)
+            errors.append(
+                f"{rel}: inline script block outside the sanctioned base.html pre-paint exception; "
+                "extract the behavior into static/js so script-src stays strict"
+            )
+
+    base_blocks = [body for p, body in inline_blocks if p.name == "base.html"]
+    if len(base_blocks) != 1:
+        errors.append(
+            f"extractor/templates/extractor/base.html: expected exactly 1 inline pre-paint block, found {len(base_blocks)}"
+        )
+    elif _sha256_csp_digest(base_blocks[0]) != expected_hash:
+        errors.append(
+            "base.html pre-paint theme bootstrap no longer matches PRE_PAINT_THEME_SCRIPT_HASH in "
+            "core/middleware.py — recompute the sha256 over the exact script bytes and update the constant, "
+            "or the strict CSP will silently disable theme initialization"
+        )
+    return errors
+
+
 def verify_sri_attributes() -> list[str]:
     errors: list[str] = []
     allowed_unhashed = ("challenges.cloudflare.com/turnstile/v0/api.js",)
@@ -238,8 +303,9 @@ def main() -> int:
     sri_errors = verify_sri_attributes()
     output_errors = verify_output_elements()
     handler_errors = verify_no_inline_event_handlers()
+    csp_errors = verify_csp_inline_script_inventory()
 
-    all_errors = static_errors + url_errors + sri_errors + output_errors + handler_errors
+    all_errors = static_errors + url_errors + sri_errors + output_errors + handler_errors + csp_errors
     if all_errors:
         print(f"FAILED: Found {len(all_errors)} template/asset error(s):", file=sys.stderr)
         for err in all_errors:
