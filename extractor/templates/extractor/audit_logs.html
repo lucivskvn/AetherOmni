@@ -67,6 +67,9 @@
 
     <!-- Audit Logs List Card -->
     <div class="glass-card audit-logs-card animate-fade-in delay-200">
+        {% if logs_truncated %}
+        <p class="text-muted al-cap-note" role="note">Showing the {{ logs_display_limit }} most recent entries only — refine the filters above to reach older entries.</p>
+        {% endif %}
         <div class="table-container">
             <table class="audit-table">
                 <thead>

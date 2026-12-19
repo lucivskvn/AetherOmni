@@ -121,7 +121,10 @@ def _get_offline_audit_logs(request, is_staff_or_superuser, action_filter, user_
             | Q(document__doi__icontains=search_query)
         )
 
-    logs = list(logs_qs.distinct().order_by("-created_at")[:200])
+    # Parity with the Surreal path: over-fetch one past the display limit so
+    # the shared truncation slice can detect and disclose — a divergent
+    # smaller cap here truncated silently at 200 with no signal at all.
+    logs = list(logs_qs.distinct().order_by("-created_at")[: AUDIT_LOG_DISPLAY_LIMIT + 1])
     return {
         "logs": logs,
         "action_choices": AUDIT_ACTION_CHOICES,
@@ -253,7 +256,9 @@ def _get_surreal_audit_logs(request, is_staff_or_superuser, action_filter, user_
     # Action/user/search predicates are applied in Python after the fetch, so
     # widen the window when filters are active — otherwise matches beyond the
     # newest rows are silently invisible (AUD-313).
-    row_limit = 5000 if (action_filter or user_query or search_query) else 500
+    # Over-fetch by one past the display slice: an exact-limit SQL cap would
+    # make truncation structurally undetectable (len can never exceed it).
+    row_limit = 5001 if (action_filter or user_query or search_query) else AUDIT_LOG_DISPLAY_LIMIT + 1
 
     raw_logs = surreal_db.list_audit_logs(user_id=audit_user_id, limit=row_limit)
 
@@ -318,4 +323,6 @@ class AuditLogListView(LoginRequiredMixin, View):
         logs = context.get("logs")
         if isinstance(logs, list) and len(logs) > AUDIT_LOG_DISPLAY_LIMIT:
             context["logs"] = logs[:AUDIT_LOG_DISPLAY_LIMIT]
+            context["logs_truncated"] = True
+            context["logs_display_limit"] = AUDIT_LOG_DISPLAY_LIMIT
         return render(request, "extractor/audit_logs.html", context)

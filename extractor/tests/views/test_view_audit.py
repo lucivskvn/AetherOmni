@@ -42,6 +42,38 @@ class AuditLogTestCase(TestCase):
             ip_address="10.0.0.1",
         )
 
+    def test_audit_log_truncation_discloses_cap(self):
+        """Regression pin: truncation past the display limit must surface in the UI.
+
+        The hard slice at the display limit previously rendered invisibly —
+        an auditor had no signal that older entries existed, and missing rows
+        on a security-audit surface look like a clean trail.
+        """
+        AuditLog.objects.bulk_create(
+            [
+                AuditLog(
+                    user=self.staff_user,
+                    action=AuditAction.UPLOAD,
+                    document=self.doc1,
+                    details=f"bulk entry {i}",
+                    ip_address="127.0.0.1",
+                )
+                for i in range(502)
+            ]
+        )
+        self.client.force_login(self.staff_user)
+        response = self.client.get(reverse("audit_logs"))
+        self.assertEqual(response.status_code, 200)
+        self.assertLessEqual(len(response.context["logs"]), 500)
+        self.assertTrue(response.context.get("logs_truncated"))
+        self.assertContains(response, "most recent entries only")
+
+    def test_audit_log_below_cap_carries_no_truncation_flag(self):
+        self.client.force_login(self.staff_user)
+        response = self.client.get(reverse("audit_logs"))
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.context.get("logs_truncated", False))
+
     def test_audit_logs_list_normal_user_isolation(self):
         self.client.force_login(self.normal_user)
         response = self.client.get(reverse("audit_logs"))
