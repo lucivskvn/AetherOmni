@@ -53,9 +53,12 @@ document.addEventListener('DOMContentLoaded', () => {
     // 14. Caps Lock active warning detector for password entries
     initializeCapsLockDetector();
 
-    // 15. Real-time form submission loading spinners
-    initializeFormSubmitSpinners();
+    // 15. Real-time form submission loading spinners. The delete confirmation
+    // must register FIRST: listeners run in registration order, and the
+    // spinner engaging before the confirm dialog means a cancelled delete
+    // leaves the button disabled with no restore path until reload.
     initializeDeleteDocumentConfirm();
+    initializeFormSubmitSpinners();
 
     // 16. Real-time password matching feedback for credential forms
     initializePasswordMatchFeedback();
@@ -131,7 +134,11 @@ function translateRagTransportError(err) {
     // to fetch") is meaningless to end users — map transport-class failures
     // to curated copy and leave server-authored messages untouched.
     if (err && err.name === 'AbortError') return new Error('Search timed out — please retry.');
-    if (err instanceof TypeError && String(err.message || '').includes('fetch')) {
+    // fetch() network-class rejections are TypeError in every browser, but
+    // the message text is vendor-specific: Chromium 'Failed to fetch', Safari
+    // 'Load failed', Firefox 'NetworkError when attempting…'. Match the type,
+    // not the text — server-authored failures arrive as Error, never TypeError.
+    if (err instanceof TypeError) {
         return new Error('Network unavailable — check your connection and retry.');
     }
     return err;

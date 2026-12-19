@@ -343,6 +343,25 @@ class QuizStudioTests(SimpleTestCase):
         self.assertIn("## Answer Key", with_key)
         self.assertIn("Refinery", with_key)
 
+    def test_export_answer_key_multi_select_renders_joined_not_repr(self):
+        """A list-valued correct_answer must render as readable text in the
+        exported answer key — interpolating the raw list leaks the Python
+        repr (['a', 'b']) into user-facing Markdown."""
+        items = [
+            {
+                "item_id": "item-ms",
+                "stem": "Select all storage classes.",
+                "item_format": "Multi-Select",
+                "choices": ["Standard", "Nearline", "Archive"],
+                "correct_answer": ["Standard", "Nearline"],
+                "anchor_ids": [],
+            }
+        ]
+        exported = quiz_studio.export_exam_markdown(items, include_answers=True)
+        self.assertIn("Standard, Nearline", exported)
+        self.assertNotIn("['Standard'", exported)
+        self.assertNotIn("repr", exported.lower().split("## Answer Key")[-1][:200])
+
     def test_quiz_generate_api_enforces_budget_and_rate_limit(self):
         import json
         from types import SimpleNamespace
@@ -432,7 +451,10 @@ class QuizStudioTests(SimpleTestCase):
         with patch("extractor.surreal_db.list_crystals_for_user", return_value=crystals) as mock_list:
             selected = view_quiz._load_quiz_crystals("u1", {"crystal_ids": ["cry-b", "missing"]})
         self.assertEqual([c["crystal_id"] for c in selected], ["cry-b"])
-        self.assertEqual(mock_list.call_args.kwargs["limit"], 500)
+        # The explicit id set must reach the accessor directly: a recency
+        # scan + intersect drops valid selections that aged past the window.
+        self.assertEqual(mock_list.call_args.kwargs["crystal_ids"], ["cry-b", "missing"])
+        self.assertNotIn("limit", mock_list.call_args.kwargs)
 
         with patch("extractor.surreal_db.list_crystals_for_user", return_value=crystals):
             self.assertEqual(view_quiz._load_quiz_crystals("u1", {"crystal_ids": ["missing"]}), [])

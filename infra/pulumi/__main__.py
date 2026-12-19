@@ -636,6 +636,13 @@ backup_job = gcp.cloudrunv2.Job(
         template=gcp.cloudrunv2.JobTemplateTemplateArgs(
             service_account=service_account.email,
             max_retries=1,
+            # Explicit task timeout: the platform default (~600s) is sized for
+            # request-scale work, not a full-database export+gzip+upload. As
+            # the corpus grows the job would be SIGKILLed mid-export — the
+            # orphan staging object ages out, and both the job retry and the
+            # scheduler retries hit the same ceiling, so backups silently
+            # stall permanently once the threshold is crossed.
+            timeout="3600s",
             containers=[
                 gcp.cloudrunv2.JobTemplateTemplateContainerArgs(
                     image=container_image,

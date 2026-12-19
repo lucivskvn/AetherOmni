@@ -91,41 +91,56 @@ class KvCacheAddTests(SimpleTestCase):
     def test_insert_success_returns_true(self, _mock_run):
         self.assertTrue(surreal_kv.kv_cache_add("k", "v", ttl_seconds=10))
 
-    @patch(
-        "extractor.surreal_db.run",
-        return_value=[{"status": "ERR", "detail": "Database record already exists"}],
-    )
-    def test_duplicate_key_returns_false(self, _mock_run):
-        self.assertFalse(surreal_kv.kv_cache_add("k", "v"))
+    def test_duplicate_key_returns_false(self):
+        # Genuine contention: the holder's value differs from ours.
+        responses = [
+            [{"status": "ERR", "detail": "Database record already exists"}],
+            [{"cache_value": json.dumps("someone-elses-token")}],
+        ]
+        with patch("extractor.surreal_db.run", side_effect=responses):
+            self.assertFalse(surreal_kv.kv_cache_add("k", "v"))
 
-    @patch(
-        "extractor.surreal_db.run",
-        return_value=[
-            {
-                "status": "ERR",
-                "detail": "Database index `idx_kv_cache_key` already contains 'k', with record `kv_cache:abc`",
-            }
-        ],
-    )
-    def test_unique_index_violation_returns_false(self, _mock_run):
+    def test_same_value_collision_reports_ownership(self):
+        # Ambiguous-commit replay: the stored value IS ours — the first attempt
+        # committed with its response lost. False contention here self-lockouts
+        # the lock holder for the full TTL.
+        responses = [
+            [{"status": "ERR", "detail": "Database record already exists"}],
+            [{"cache_value": json.dumps("v")}],
+        ]
+        with patch("extractor.surreal_db.run", side_effect=responses):
+            self.assertTrue(surreal_kv.kv_cache_add("k", "v"))
+
+    def test_unique_index_violation_returns_false(self):
         # SurrealDB's actual unique-index wording — must not raise, or the
         # export single-flight lock fails open under real contention.
-        self.assertFalse(surreal_kv.kv_cache_add("k", "v"))
+        responses = [
+            [
+                {
+                    "status": "ERR",
+                    "detail": "Database index `idx_kv_cache_key` already contains 'k', with record `kv_cache:abc`",
+                }
+            ],
+            [{"cache_value": json.dumps("another-holders-token")}],
+        ]
+        with patch("extractor.surreal_db.run", side_effect=responses):
+            self.assertFalse(surreal_kv.kv_cache_add("k", "v"))
 
-    @patch(
-        "extractor.surreal_db.run",
-        return_value=[
-            {"status": "OK"},
-            {
-                "status": "ERR",
-                "detail": "Database index `idx_kv_cache_key` already contains 'k', with record `kv_cache:abc`",
-            },
-        ],
-    )
-    def test_unexpired_key_still_returns_false_after_expired_reclaim(self, _mock_run):
+    def test_unexpired_key_still_returns_false_after_expired_reclaim(self):
         # The pre-insert DELETE only removes expired rows; a live unique-index
         # rejection on INSERT must still report contention.
-        self.assertFalse(surreal_kv.kv_cache_add("k", "v", ttl_seconds=10))
+        responses = [
+            [
+                {"status": "OK"},
+                {
+                    "status": "ERR",
+                    "detail": "Database index `idx_kv_cache_key` already contains 'k', with record `kv_cache:abc`",
+                },
+            ],
+            [{"cache_value": json.dumps("another-holders-token")}],
+        ]
+        with patch("extractor.surreal_db.run", side_effect=responses):
+            self.assertFalse(surreal_kv.kv_cache_add("k", "v", ttl_seconds=10))
 
     @patch("extractor.surreal_db.run", return_value=[{"status": "OK"}, {"status": "OK"}])
     def test_add_reclaims_expired_key_before_insert(self, mock_run):

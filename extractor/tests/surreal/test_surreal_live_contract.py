@@ -199,6 +199,36 @@ class SurrealLiveContractTests(SimpleTestCase):
         self.assertTrue(sdb.consume_rate_limit_slot_atomic(key, max_requests=2, window_seconds=60))
         self.assertFalse(sdb.consume_rate_limit_slot_atomic(key, max_requests=2, window_seconds=60))
 
+    def test_rate_limit_ambiguous_commit_replay_never_double_counts(self) -> None:
+        """Transport retries re-execute a committed transaction when the
+        response is lost — without request-id dedupe, one logical request
+        consumes a slot per retry, so users hit quota at half the configured
+        rate during flaky-transport windows. A same-rid re-execution must
+        decide identically without re-incrementing."""
+        from unittest.mock import patch as _patch
+
+        key = f"rl-replay-{uuid.uuid4().hex}"
+        fixed = uuid.uuid4().hex
+
+        class _FixedUUID:
+            def __init__(self, hexval):
+                self.hex = hexval
+
+        with _patch("extractor.surreal.surreal_rate_limit.uuid.uuid4", return_value=_FixedUUID(fixed)):
+            # First execution: commits the insert/increment.
+            self.assertTrue(sdb.consume_rate_limit_slot_atomic(key, max_requests=2, window_seconds=60))
+            # Same-rid replay (the ambiguous-commit case): allow again, no double-count.
+            self.assertTrue(sdb.consume_rate_limit_slot_atomic(key, max_requests=2, window_seconds=60))
+
+        rows = sdb.first_result(sdb.run("SELECT request_count FROM rate_limits WHERE key = $k;", {"k": key}))
+        self.assertEqual(rows[0]["request_count"], 1, "same-rid replay must not re-increment")
+        # A genuinely new request (fresh rid) consumes the second slot normally.
+        self.assertTrue(sdb.consume_rate_limit_slot_atomic(key, max_requests=2, window_seconds=60))
+        rows = sdb.first_result(sdb.run("SELECT request_count FROM rate_limits WHERE key = $k;", {"k": key}))
+        self.assertEqual(rows[0]["request_count"], 2)
+        # And quota still denies at the cap.
+        self.assertFalse(sdb.consume_rate_limit_slot_atomic(key, max_requests=2, window_seconds=60))
+
     def test_upsert_source_rejects_cross_owner_write(self) -> None:
         source_id = f"src-{uuid.uuid4().hex[:8]}"
         sdb.upsert_source(
@@ -975,6 +1005,62 @@ class SurrealLiveContractTests(SimpleTestCase):
         self.assertFalse(rows[valid_id]["embedding_pending"])
         self.assertIsNotNone(rows[valid_id].get("embedding"))
         self.assertEqual(count, 1)
+
+    def test_backfill_sweep_live_adopts_pre_marker_rows(self) -> None:
+        """Legacy rows written before the pending marker existed carry no
+        embedding_pending field at all (schemafull defaults materialize at
+        write time only) — the `= true` batch scan cannot see them. The sweep
+        must adopt them into the marker universe or they stay vector-invisible
+        forever despite the hourly healing cadence."""
+        from unittest.mock import patch as _patch
+
+        from extractor.tasks import tasks_maintenance
+
+        legacy_id = f"anc-legacy-{uuid.uuid4().hex[:8]}"
+        # Reproduce the exact production timeline: the field type rejects
+        # NONE writes, so the only honest legacy shape comes from creating
+        # the row while the field definition does not exist, then re-adding
+        # the definition — which never retro-materializes (engine-probed).
+        try:
+            sdb.check_surreal_error(sdb.run("REMOVE FIELD embedding_pending ON anchor;"))
+            sdb.check_surreal_error(
+                sdb.run(
+                    "CREATE anchor CONTENT $c;",
+                    {
+                        "c": {
+                            "anchor_id": legacy_id,
+                            "source_id": f"src-leg-{uuid.uuid4().hex[:6]}",
+                            "owner_id": self.owner_a,
+                            "doc_slug": f"doc-leg-{uuid.uuid4().hex[:6]}",
+                            "quote": "legacy fact",
+                            "status": "active",
+                        }
+                    },
+                )
+            )
+        finally:
+            sdb.run("DEFINE FIELD IF NOT EXISTS embedding_pending ON anchor TYPE bool DEFAULT false;")
+        pre = sdb.first_result(sdb.run("SELECT embedding_pending FROM anchor WHERE anchor_id = $a;", {"a": legacy_id}))
+        # Absent and NONE are one value in SurrealDB — reads surface the key
+        # with a null value either way; the behavioral distinction is proven
+        # by the adoption match below (engine-probed: '= NONE' never matches
+        # the materialized default false).
+        self.assertIsNone(pre[0].get("embedding_pending"))
+
+        with (
+            _patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[0.1] * 768),
+            _patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
+        ):
+            count = tasks_maintenance.backfill_pending_anchor_embeddings()
+
+        rows = sdb.first_result(
+            sdb.run(
+                "SELECT anchor_id, embedding_pending, embedding FROM anchor WHERE anchor_id = $a;", {"a": legacy_id}
+            )
+        )
+        self.assertFalse(rows[0]["embedding_pending"])
+        self.assertIsNotNone(rows[0].get("embedding"))
+        self.assertGreaterEqual(count, 1)
 
     def test_attempt_create_increments_fsrs_reps_once_and_rating_update_does_not(self) -> None:
         item_id = f"item-{uuid.uuid4().hex[:8]}"
