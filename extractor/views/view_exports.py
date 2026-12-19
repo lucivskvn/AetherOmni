@@ -378,8 +378,13 @@ class SFTDatasetPreviewView(LoginRequiredMixin, View):
             # and must carry the same shape as every sibling response in this
             # view. Only curated constants may be rendered; internal detail
             # still maps to the generic copy.
-            if str(exc) in _CURATED_EXPORT_ERROR_MESSAGES:
-                return JsonResponse({"status": "error", "message": str(exc)}, status=400)
+            curated = next((m for m in _CURATED_EXPORT_ERROR_MESSAGES if m == str(exc)), None)
+            if curated is not None:
+                # Render the canonical constant, never the exception object:
+                # the response payload is provably a module-level literal, so
+                # exception detail cannot reach the client even if a future
+                # error message accidentally shares a curated prefix.
+                return JsonResponse({"status": "error", "message": curated}, status=400)
             logger.warning("[SFTPreview] Internal validation detail suppressed: %s", type(exc).__name__)
             return JsonResponse({"status": "error", "message": view_common.ERR_SERVICE_UNAVAILABLE}, status=503)
         except Exception as exc:
