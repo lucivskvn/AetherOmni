@@ -199,6 +199,36 @@ class SurrealLiveContractTests(SimpleTestCase):
         self.assertTrue(sdb.consume_rate_limit_slot_atomic(key, max_requests=2, window_seconds=60))
         self.assertFalse(sdb.consume_rate_limit_slot_atomic(key, max_requests=2, window_seconds=60))
 
+    def test_rate_limit_ambiguous_commit_replay_never_double_counts(self) -> None:
+        """Transport retries re-execute a committed transaction when the
+        response is lost — without request-id dedupe, one logical request
+        consumes a slot per retry, so users hit quota at half the configured
+        rate during flaky-transport windows. A same-rid re-execution must
+        decide identically without re-incrementing."""
+        from unittest.mock import patch as _patch
+
+        key = f"rl-replay-{uuid.uuid4().hex}"
+        fixed = uuid.uuid4().hex
+
+        class _FixedUUID:
+            def __init__(self, hexval):
+                self.hex = hexval
+
+        with _patch("extractor.surreal.surreal_rate_limit.uuid.uuid4", return_value=_FixedUUID(fixed)):
+            # First execution: commits the insert/increment.
+            self.assertTrue(sdb.consume_rate_limit_slot_atomic(key, max_requests=2, window_seconds=60))
+            # Same-rid replay (the ambiguous-commit case): allow again, no double-count.
+            self.assertTrue(sdb.consume_rate_limit_slot_atomic(key, max_requests=2, window_seconds=60))
+
+        rows = sdb.first_result(sdb.run("SELECT request_count FROM rate_limits WHERE key = $k;", {"k": key}))
+        self.assertEqual(rows[0]["request_count"], 1, "same-rid replay must not re-increment")
+        # A genuinely new request (fresh rid) consumes the second slot normally.
+        self.assertTrue(sdb.consume_rate_limit_slot_atomic(key, max_requests=2, window_seconds=60))
+        rows = sdb.first_result(sdb.run("SELECT request_count FROM rate_limits WHERE key = $k;", {"k": key}))
+        self.assertEqual(rows[0]["request_count"], 2)
+        # And quota still denies at the cap.
+        self.assertFalse(sdb.consume_rate_limit_slot_atomic(key, max_requests=2, window_seconds=60))
+
     def test_upsert_source_rejects_cross_owner_write(self) -> None:
         source_id = f"src-{uuid.uuid4().hex[:8]}"
         sdb.upsert_source(
