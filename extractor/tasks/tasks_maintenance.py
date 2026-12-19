@@ -285,7 +285,7 @@ def _assert_rls_posture() -> None:
     except Exception as exc:
         # An indeterminate posture check is itself reportable: silence would
         # masquerade as verified.
-        logger.error("[Security] RLS posture check could not complete: %s", exc)
+        logger.exception("[Security] RLS posture check could not complete: %s", exc)
         return
     if unprotected:
         logger.error(
