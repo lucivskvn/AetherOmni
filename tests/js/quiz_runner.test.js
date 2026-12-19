@@ -1,0 +1,451 @@
+/**
+ * quiz_runner.js unit tests — coverage for the extraction slice.
+ * Behavior-pinning for the pure and DOM-scoped helpers decomposed during
+ * the complexity refactor; the IIFE wiring itself is exercised through
+ * the exported surface.
+ */
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+
+import {
+  parseBlueprintWeights,
+  formatAnswerDisplay,
+  isSafeSignedGcsUrl,
+  draftKey,
+  collectAnswers,
+  saveDraft,
+  restoreDraft,
+  clearDraft,
+  buildGenerationPayload,
+  handleGenerationResponse,
+  collectExamAnswers,
+  buildEvidenceBox,
+  buildResultCard,
+  renderExamResults,
+  getCsrfToken,
+  buildFsrsRatingBar,
+} from '../../static/js/quiz_runner.js';
+
+describe('parseBlueprintWeights', () => {
+  it('accepts empty input as no weights', () => {
+    expect(parseBlueprintWeights('')).toEqual({ ok: true, weights: null });
+    expect(parseBlueprintWeights(null)).toEqual({ ok: true, weights: null });
+  });
+
+  it('parses a valid weight object', () => {
+    expect(parseBlueprintWeights('{"Security": 0.6}')).toEqual({ ok: true, weights: { Security: 0.6 } });
+  });
+
+  it('rejects arrays as non-object blueprints', () => {
+    expect(parseBlueprintWeights('[1,2]').ok).toBe(false);
+  });
+
+  it('rejects malformed JSON', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(parseBlueprintWeights('{oops').ok).toBe(false);
+  });
+
+  it('rejects scalar JSON values', () => {
+    expect(parseBlueprintWeights('42').ok).toBe(false);
+    expect(parseBlueprintWeights('null').ok).toBe(false);
+  });
+});
+
+describe('formatAnswerDisplay', () => {
+  it('renders unanswered states consistently', () => {
+    expect(formatAnswerDisplay(null)).toBe('(Unanswered)');
+    expect(formatAnswerDisplay(undefined)).toBe('(Unanswered)');
+    expect(formatAnswerDisplay('')).toBe('(Unanswered)');
+    expect(formatAnswerDisplay([])).toBe('(Unanswered)');
+  });
+
+  it('joins multi-select arrays', () => {
+    expect(formatAnswerDisplay(['a', 'b'])).toBe('a, b');
+  });
+
+  it('passes scalar answers through as strings', () => {
+    expect(formatAnswerDisplay('yes')).toBe('yes');
+    expect(formatAnswerDisplay(7)).toBe('7');
+  });
+});
+
+describe('isSafeSignedGcsUrl', () => {
+  it('accepts canonical GCS hosts over https', () => {
+    expect(isSafeSignedGcsUrl('https://storage.googleapis.com/bucket/obj?sig=x')).toBe(true);
+    expect(isSafeSignedGcsUrl('https://x.storage.googleapis.com/bucket/obj')).toBe(true);
+  });
+
+  it('rejects non-https schemes', () => {
+    expect(isSafeSignedGcsUrl('http://storage.googleapis.com/b/o')).toBe(false);
+  });
+
+  it('rejects lookalike hosts', () => {
+    expect(isSafeSignedGcsUrl('https://storage.googleapis.com.evil.com/x')).toBe(false);
+    expect(isSafeSignedGcsUrl('https://evilstorage.googleapis.com.evil/x')).toBe(false);
+  });
+
+  it('rejects malformed URLs without throwing', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(isSafeSignedGcsUrl('not a url')).toBe(false);
+    expect(isSafeSignedGcsUrl('')).toBe(false);
+  });
+});
+
+describe('draft persistence', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    sessionStorage.clear();
+  });
+
+  const examFormHtml = `
+    <form id="exam-form" data-session-id="sess-1">
+      <div class="quiz-question-card" data-item-id="i1" data-format="MCQ">
+        <input type="radio" name="q-i1" value="A" checked>
+      </div>
+    </form>`;
+
+  it('draftKey is content-keyed so drafts survive re-minted session ids', () => {
+    document.body.innerHTML = examFormHtml;
+    const form = document.getElementById('exam-form');
+    const key = draftKey(form);
+    expect(key).toMatch(/^quiz_draft:1:[0-9a-f]+$/);
+    // Stable across renders of the same exam content regardless of session nonce
+    document.body.innerHTML = examFormHtml.replace('sess-1', 'sess-2');
+    expect(draftKey(document.getElementById('exam-form'))).toBe(key);
+  });
+
+  it('saveDraft/restoreDraft round-trips answers as DOM state', () => {
+    document.body.innerHTML = examFormHtml;
+    const form = document.getElementById('exam-form');
+    saveDraft(form);
+    // Uncheck the radio, then restore — the draft must re-check it as a side effect
+    form.querySelector('input[type="radio"]').checked = false;
+    restoreDraft(form);
+    expect(form.querySelector('input[type="radio"]').checked).toBe(true);
+  });
+
+  it('restoreDraft returns null when nothing is stored', () => {
+    document.body.innerHTML = examFormHtml;
+    expect(restoreDraft(document.getElementById('exam-form'))).toBeNull();
+  });
+
+  it('clearDraft removes the stored draft', () => {
+    document.body.innerHTML = examFormHtml;
+    const form = document.getElementById('exam-form');
+    saveDraft(form);
+    clearDraft(form);
+    expect(restoreDraft(form)).toBeNull();
+  });
+
+  it('collectAnswers reads checked radio values', () => {
+    document.body.innerHTML = examFormHtml;
+    const answers = collectAnswers(document.getElementById('exam-form'));
+    expect(answers.i1).toBe('A');
+  });
+});
+
+describe('buildGenerationPayload', () => {
+  beforeEach(() => {
+    document.body.innerHTML = `
+      <input id="gen-count" value="12">
+      <input id="gen-difficulty" value="Hard">
+      <input id="gen-doc-slug" value="  my-doc  ">
+      <input id="gen-focus" value="  focus here  ">`;
+  });
+
+  it('builds the payload with trimmed scalar fields', () => {
+    const p = buildGenerationPayload({ Security: 1 }, ['MCQ']);
+    expect(p.count).toBe(12);
+    expect(p.difficulty).toBe('Hard');
+    expect(p.doc_slug).toBe('my-doc');
+    expect(p.focus_prompt).toBe('focus here');
+    expect(p.formats).toEqual(['MCQ']);
+    expect(p.blueprint_weights).toEqual({ Security: 1 });
+  });
+
+  it('falls back to MCQ when no formats are selected', () => {
+    const p = buildGenerationPayload(null, []);
+    expect(p.formats).toEqual(['MCQ']);
+  });
+});
+
+describe('handleGenerationResponse', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '<span id="gen-status"></span><details id="quiz-generator-details" open></details>';
+  });
+
+  it('surfaces server errors in the status element', () => {
+    const statusEl = document.getElementById('gen-status');
+    handleGenerationResponse({ ok: false }, { error: 'budget exceeded' }, statusEl);
+    expect(statusEl.textContent).toBe('budget exceeded');
+  });
+
+  it('renders generated sessions and collapses the generator', () => {
+    document.body.innerHTML += '<div id="quiz-generator-details" open></div>';
+    const statusEl = document.getElementById('gen-status');
+    // renderSessionQuestions is exercised implicitly; session with no container must not throw
+    handleGenerationResponse({ ok: true }, { session: { questions: [{ a: 1 }] } }, statusEl);
+    expect(statusEl.textContent).toContain('Generated 1 items');
+  });
+
+  it('reloads when the session payload is empty', () => {
+    const statusEl = document.getElementById('gen-status');
+    // jsdom location.reload is not implemented; the branch must simply not throw
+    expect(() => handleGenerationResponse({ ok: true }, { session: { questions: [] } }, statusEl)).not.toThrow();
+  });
+});
+
+describe('collectExamAnswers', () => {
+  it('collects radio, checkbox, and text answers per card format', () => {
+    document.body.innerHTML = `
+      <div class="quiz-question-card" data-item-id="a" data-format="MCQ">
+        <input type="radio" checked value="opt1">
+      </div>
+      <div class="quiz-question-card" data-item-id="b" data-format="Multi-Select">
+        <input type="checkbox" checked value="x"><input type="checkbox" checked value="y"><input type="checkbox" value="z">
+      </div>
+      <div class="quiz-question-card" data-item-id="c" data-format="Short-Answer">
+        <input type="text" value="free text">
+      </div>`;
+    const cards = Array.from(document.querySelectorAll('.quiz-question-card'));
+    const { itemIds, answers } = collectExamAnswers(cards);
+    expect(itemIds).toEqual(['a', 'b', 'c']);
+    expect(answers.a).toBe('opt1');
+    expect(answers.b).toEqual(['x', 'y']);
+    expect(answers.c).toBe('free text');
+  });
+
+  it('defaults to empty string when no input is selected', () => {
+    document.body.innerHTML = '<div class="quiz-question-card" data-item-id="a" data-format="MCQ"></div>';
+    const { answers } = collectExamAnswers(Array.from(document.querySelectorAll('.quiz-question-card')));
+    expect(answers.a).toBe('');
+  });
+});
+
+describe('buildEvidenceBox', () => {
+  it('renders plain evidence quotes', () => {
+    const box = buildEvidenceBox({ coord: 'p1', quote: 'hello' });
+    expect(box.tagName).toBe('BLOCKQUOTE');
+    expect(box.textContent).toContain('hello');
+  });
+
+  it('renders live_gcs evidence with a safe signed link', () => {
+    const box = buildEvidenceBox({
+      coord: 'p1', quote: 'q', card_type: 'live_gcs',
+      signed_url: 'https://storage.googleapis.com/b/o?sig=1',
+    });
+    const link = box.querySelector('a');
+    expect(link).not.toBeNull();
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(link.target).toBe('_blank');
+  });
+
+  it('refuses unsafe signed URLs and shows the unavailable note', () => {
+    const box = buildEvidenceBox({
+      coord: 'p1', quote: 'q', card_type: 'live_gcs',
+      signed_url: 'https://evil.example.com/x',
+    });
+    expect(box.querySelector('a')).toBeNull();
+    expect(box.textContent).toContain('unavailable');
+  });
+
+  it('renders tombstone evidence with the hash badge', () => {
+    const box = buildEvidenceBox({ coord: 'p1', quote: 'q', card_type: 'tombstone', sha256: 'abc' });
+    expect(box.textContent).toContain('Tombstone');
+    expect(box.textContent).toContain('abc');
+  });
+
+  it('marks superseded anchors', () => {
+    const box = buildEvidenceBox({ coord: 'p1', quote: 'q', anchor_status: 'superseded' });
+    expect(box.textContent).toContain('Superseded anchor');
+  });
+});
+
+describe('results rendering', () => {
+  beforeEach(() => {
+    document.body.innerHTML = `
+      <div id="exam-results-section" style="display:none"></div>
+      <h2 id="exam-score-heading" tabindex="-1"></h2>
+      <div id="exam-results-list"></div>`;
+    globalThis.HTMLElement.prototype.scrollIntoView = vi.fn();
+    globalThis.HTMLElement.prototype.focus = vi.fn();
+  });
+
+  it('renderExamResults populates score and result cards', () => {
+    renderExamResults({
+      score: 2, total: 3,
+      results: [{
+        is_correct: true, stem: 'Q1', submitted: 'a', correct_answer: 'a',
+        distractor_rationales: { b: 'wrong because' },
+        evidence: [{ coord: 'p1', quote: 'ev' }],
+        item_id: 'i1',
+      }],
+    }, 'sess', '/rate/');
+    expect(document.getElementById('exam-score-heading').textContent).toBe('Score: 2 / 3');
+    expect(document.getElementById('exam-results-list').children.length).toBe(1);
+    expect(document.getElementById('exam-results-section').style.display).toBe('block');
+  });
+
+  it('renderExamResults is a no-op when the section is missing', () => {
+    document.body.innerHTML = '';
+    expect(() => renderExamResults({ results: [] }, 's', '/r/')).not.toThrow();
+  });
+
+  it('buildResultCard marks correct and missed answers', () => {
+    const pass = buildResultCard({ is_correct: true, stem: 'S', submitted: 'a', correct_answer: 'a', item_id: 'i' }, 's', '/r/');
+    expect(pass.textContent).toContain('PASS:');
+    const miss = buildResultCard({ is_correct: false, stem: 'S', submitted: 'b', correct_answer: 'a', item_id: 'i' }, 's', '/r/');
+    expect(miss.textContent).toContain('MISS:');
+    expect(miss.textContent).toContain('Your answer: b');
+  });
+});
+
+describe('getCsrfToken', () => {
+  it('reads the token from the form scope', () => {
+    document.body.innerHTML = '<form id="f"><input type="hidden" name="csrfmiddlewaretoken" value="tok"></form>';
+    expect(getCsrfToken(document.getElementById('f'))).toBe('tok');
+  });
+
+  it('returns empty string when no token exists', () => {
+    document.body.innerHTML = '<form id="f"></form>';
+    expect(getCsrfToken(document.getElementById('f'))).toBe('');
+  });
+});
+
+describe('buildFsrsRatingBar', () => {
+  it('builds four rating buttons with an aria-live status', () => {
+    const bar = buildFsrsRatingBar('sess', 'item-1', '/rate/');
+    expect(bar.getAttribute('role')).toBe('group');
+    const buttons = bar.querySelectorAll('button');
+    expect(buttons.length).toBe(4);
+    expect(buttons[0].textContent).toBe('1 Again');
+    expect(buttons[3].textContent).toBe('4 Easy');
+    expect(buttons[0].getAttribute('aria-pressed')).toBe('false');
+  });
+});
+
+describe('renderSessionQuestions (module-scoped container)', () => {
+  it('renders question cards into the exam container', async () => {
+    vi.resetModules();
+    document.body.innerHTML = `
+      <div id="exam-container" data-submit-url="/submit/" data-rate-url="/rate/"></div>
+      <input type="hidden" name="csrfmiddlewaretoken" value="csrf">`;
+    const mod = await import('../../static/js/quiz_runner.js');
+    mod.renderSessionQuestions({
+      session_id: 'sess-9',
+      questions: [{
+        item_id: 'q1', index: 1, topic: 'Security', difficulty: 'Hard',
+        item_format: 'MCQ', stem: 'Pick one', choices: ['alpha', 'beta'],
+      }],
+    });
+    const form = document.getElementById('mock-exam-form');
+    expect(form).not.toBeNull();
+    expect(form.dataset.sessionId).toBe('sess-9');
+    expect(form.dataset.submitUrl).toBe('/submit/');
+    const card = form.querySelector('.quiz-question-card');
+    expect(card).not.toBeNull();
+    expect(card.dataset.itemId).toBe('q1');
+    expect(card.textContent).toContain('Pick one');
+    expect(card.textContent).toContain('alpha');
+  });
+
+  it('renders multi-select and short-answer formats', async () => {
+    vi.resetModules();
+    document.body.innerHTML = '<div id="exam-container" data-submit-url="/s/"></div>';
+    const mod = await import('../../static/js/quiz_runner.js');
+    mod.renderSessionQuestions({
+      session_id: 's',
+      questions: [
+        { item_id: 'ms', index: 1, item_format: 'Multi-Select', stem: 'multi', choices: ['x', 'y'] },
+        { item_id: 'sa', index: 2, item_format: 'Short-Answer', stem: 'free', choices: [] },
+      ],
+    });
+    const ms = document.querySelector('[data-item-id="ms"]');
+    expect(ms.querySelectorAll('input[type="checkbox"]').length).toBe(2);
+    const sa = document.querySelector('[data-item-id="sa"]');
+    expect(sa.querySelector('input[type="text"], textarea')).not.toBeNull();
+  });
+
+  it('no-ops on empty question lists', async () => {
+    vi.resetModules();
+    document.body.innerHTML = '<div id="exam-container" data-submit-url="/s/"></div>';
+    const mod = await import('../../static/js/quiz_runner.js');
+    expect(() => mod.renderSessionQuestions({ questions: [] })).not.toThrow();
+    expect(document.getElementById('mock-exam-form')).toBeNull();
+  });
+});
+
+describe('exam timer', () => {
+  it('startTimer arms the countdown and stopTimer clears it', async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    document.body.innerHTML = `
+      <div id="exam-container" data-submit-url="/s/"></div>
+      <span id="exam-timer"></span><span id="exam-timer-status"></span>`;
+    const mod = await import('../../static/js/quiz_runner.js');
+    const onExpire = vi.fn();
+    mod.startTimer(60, onExpire);
+    mod.stopTimer();
+    vi.advanceTimersByTime(120000);
+    expect(onExpire).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+});
+
+describe('full exam submit flow', () => {
+  it('submits answers and renders graded results', async () => {
+    vi.resetModules();
+    document.body.innerHTML = `
+      <div id="exam-container" data-submit-url="/submit/" data-rate-url="/rate/"></div>
+      <span id="exam-timer"></span><span id="exam-timer-status"></span>
+      <div id="exam-results-section" style="display:none"></div>
+      <h2 id="exam-score-heading" tabindex="-1"></h2>
+      <div id="exam-results-list"></div>
+      <button id="btn-submit-exam">Submit</button>
+      <span id="exam-submit-status"></span>`;
+    globalThis.HTMLElement.prototype.scrollIntoView = vi.fn();
+    globalThis.HTMLElement.prototype.focus = vi.fn();
+    const fetchSpy = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        score: 1, total: 1,
+        results: [{ is_correct: true, stem: 'Q', submitted: 'alpha', correct_answer: 'alpha', item_id: 'q1', evidence: [] }],
+      }),
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    const mod = await import('../../static/js/quiz_runner.js');
+    mod.renderSessionQuestions({
+      session_id: 'sess-x',
+      questions: [{ item_id: 'q1', index: 1, item_format: 'MCQ', stem: 'Q', choices: ['alpha', 'beta'] }],
+    });
+    const form = document.getElementById('mock-exam-form');
+    form.querySelector('input[type="radio"]').checked = true;
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+    await vi.waitFor(() => expect(document.getElementById('exam-score-heading').textContent).toContain('Score: 1 / 1'));
+    const [url, init] = fetchSpy.mock.calls[0];
+    expect(url).toBe('/submit/');
+    const payload = JSON.parse(init.body);
+    expect(payload.session_id).toBe('sess-x');
+    expect(payload.item_ids).toEqual(['q1']);
+    expect(payload.answers.q1).toBe('alpha');
+    vi.unstubAllGlobals();
+  });
+
+  it('surfaces server-side grading failures in the submit status', async () => {
+    vi.resetModules();
+    document.body.innerHTML = `
+      <div id="exam-container" data-submit-url="/submit/" data-rate-url="/rate/"></div>
+      <span id="exam-timer"></span><span id="exam-timer-status"></span>
+      <button id="btn-submit-exam">Submit</button>
+      <span id="exam-submit-status"></span>`;
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, json: async () => ({ error: 'conflict' }) }));
+    const mod = await import('../../static/js/quiz_runner.js');
+    mod.renderSessionQuestions({
+      session_id: 'sess-y',
+      questions: [{ item_id: 'q1', index: 1, item_format: 'MCQ', stem: 'Q', choices: ['alpha'] }],
+    });
+    document.getElementById('mock-exam-form').dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => expect(document.getElementById('exam-submit-status').textContent).toBe('conflict'));
+    vi.unstubAllGlobals();
+  });
+});
