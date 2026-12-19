@@ -398,8 +398,26 @@
         return bar;
     }
 
-    function draftKey(sessionId) {
-        return 'quiz_draft:' + sessionId;
+    function draftKey(examForm) {
+        // Keyed by exam content, not the session nonce: the server mints a
+        // fresh session_id per GET, so a session-keyed draft is unreachable
+        // after refresh — the persistence would be dead end-to-end. Answers
+        // restore strictly by item_id and inputs carry choice-text values, so
+        // question/choice reshuffles across rebuilds cannot misplace them.
+        const ids = [];
+        examForm.querySelectorAll('.quiz-question-card').forEach((card) => {
+            if (card.dataset.itemId) ids.push(String(card.dataset.itemId));
+        });
+        ids.sort();
+        // FNV-1a compaction keeps the key short; a collision could only
+        // restore item-keyed answers that genuinely match the rendered exam.
+        let hash = 0x811c9dc5;
+        const joined = ids.join('|');
+        for (let i = 0; i < joined.length; i++) {
+            hash ^= joined.charCodeAt(i);
+            hash = (hash * 0x01000193) >>> 0;
+        }
+        return 'quiz_draft:' + ids.length + ':' + hash.toString(16);
     }
 
     function collectAnswers(examForm) {
@@ -420,10 +438,8 @@
     function saveDraft(examForm) {
         // Draft persistence is best-effort: storage may be disabled or full,
         // and a failed save must never interrupt the exam itself.
-        const sessionId = examForm.dataset.sessionId || '';
-        if (!sessionId) return;
         try {
-            sessionStorage.setItem(draftKey(sessionId), JSON.stringify({
+            sessionStorage.setItem(draftKey(examForm), JSON.stringify({
                 answers: collectAnswers(examForm),
                 endTime: activeEndTime
             }));
@@ -431,11 +447,9 @@
     }
 
     function restoreDraft(examForm) {
-        const sessionId = examForm.dataset.sessionId || '';
-        if (!sessionId) return null;
         let saved = null;
         try {
-            saved = JSON.parse(sessionStorage.getItem(draftKey(sessionId)) || 'null');
+            saved = JSON.parse(sessionStorage.getItem(draftKey(examForm)) || 'null');
         } catch (err) {
             saved = null;
         }
@@ -458,9 +472,9 @@
         return typeof saved.endTime === 'number' ? saved.endTime : null;
     }
 
-    function clearDraft(sessionId) {
+    function clearDraft(examForm) {
         try {
-            sessionStorage.removeItem(draftKey(sessionId));
+            sessionStorage.removeItem(draftKey(examForm));
         } catch (err) { /* best-effort */ }
     }
 
@@ -486,6 +500,11 @@
         if (savedEndTime && savedEndTime > Date.now()) {
             activeEndTime = savedEndTime;
         }
+        // Persist immediately: until the first edit no input/change event has
+        // fired, and without this write the deadline would only exist in the
+        // heap — time spent reading before the first answer would silently
+        // reset on refresh. Best-effort like every other draft write.
+        saveDraft(examForm);
         const persistDraft = () => { if (!isCompleted) saveDraft(examForm); };
         examForm.addEventListener('input', persistDraft);
         examForm.addEventListener('change', persistDraft);
@@ -543,7 +562,11 @@
                 }
                 isCompleted = true;
                 stopTimer();
-                clearDraft(sessionId);
+                // A completed exam must never re-arm: clearing the deadline
+                // keeps a bfcache restore from restarting the countdown and
+                // announcing a spurious expiry over the graded results.
+                activeEndTime = null;
+                clearDraft(examForm);
                 if (submitStatus) submitStatus.textContent = 'Exam graded.';
 
                 const section = document.getElementById('exam-results-section');
