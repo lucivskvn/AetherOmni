@@ -250,6 +250,10 @@ DEFINE FIELD IF NOT EXISTS request_count   ON rate_limits TYPE int DEFAULT 0;
 DEFINE FIELD IF NOT EXISTS token_count     ON rate_limits TYPE int DEFAULT 0;
 DEFINE FIELD IF NOT EXISTS window_start    ON rate_limits TYPE datetime DEFAULT time::now();
 DEFINE FIELD IF NOT EXISTS expires_at      ON rate_limits TYPE datetime DEFAULT time::now() + 1h;
+-- Re-execution dedupe for ambiguous-commit transport retries: each logical
+-- request carries one uuid across the retry loop; a rid match means the
+-- increment already committed and must not double-apply.
+DEFINE FIELD IF NOT EXISTS last_request_id ON rate_limits TYPE option<string>;
 
 DEFINE INDEX IF NOT EXISTS idx_rate_limits_key ON rate_limits FIELDS key UNIQUE;
 DEFINE INDEX IF NOT EXISTS idx_rate_limits_exp ON rate_limits FIELDS expires_at;

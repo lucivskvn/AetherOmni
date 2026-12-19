@@ -179,6 +179,87 @@ function insertFormatting(action) {
     }
 }
 
+/**
+ * Wires the unsaved-changes guard for the markdown editor: the badge, the
+ * beforeunload interceptor, the Ctrl+S save shortcut across all
+ * editor-associated controls, and the submit-latch re-arm. Extracted as a
+ * named initializer (mirroring main.js's pattern) so the behavior is unit
+ * testable under jsdom. Returns the badge refresher so the live-recompile
+ * input listener can co-drive it.
+ */
+function initializeEditorDirtyGuard(editor) {
+    if (!editor) return null;
+    const editorForm = document.getElementById('editor-form');
+    const unsavedBadge = document.getElementById('unsaved-badge');
+    const initialContent = editor.value;
+    const initialMetaValues = new Map();
+    for (const metaInput of document.querySelectorAll('input[form="editor-form"]')) {
+        initialMetaValues.set(metaInput, metaInput.value);
+    }
+    let metadataDirty = false;
+    let submittingForm = false;
+    const isDirty = () => submittingForm === false && (editor.value !== initialContent || metadataDirty);
+    const refreshUnsavedBadge = () => {
+        if (unsavedBadge) unsavedBadge.style.display = isDirty() ? '' : 'none';
+    };
+    for (const metaInput of document.querySelectorAll('input[form="editor-form"]')) {
+        metaInput.addEventListener('input', () => {
+            // Compare live against initial rather than latching dirty: a
+            // value typed and then restored exactly is not an unsaved
+            // change, and the badge/guard must not claim one.
+            metadataDirty = false;
+            for (const [input, initialVal] of initialMetaValues) {
+                if (input.value !== initialVal) {
+                    metadataDirty = true;
+                    break;
+                }
+            }
+            refreshUnsavedBadge();
+        });
+    }
+    if (editorForm) {
+        editorForm.addEventListener('submit', () => {
+            // The save IS the resolution of the dirty state — the guard
+            // must not intercept the submission's own navigation.
+            submittingForm = true;
+        });
+    }
+    const rearmGuard = () => {
+        // A navigation the user aborts (stop button, Esc mid-load) leaves
+        // the page alive with the latch set — the guard would silently
+        // stay disarmed for every later edit. Any continued interaction
+        // proves the navigation did not complete; re-arm.
+        submittingForm = false;
+    };
+    globalThis.addEventListener('pageshow', (event) => {
+        if (event.persisted) rearmGuard();
+    });
+    document.addEventListener('input', (event) => {
+        const target = event.target;
+        const inEditor = target === editor || (target && target.closest && target.closest('[form="editor-form"]'));
+        if (inEditor) rearmGuard();
+    });
+    // Ctrl+S must reach the form from every editor-associated control —
+    // the textarea keydown never fires when a metadata input has focus.
+    document.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
+            const target = e.target;
+            const inEditor = target === editor || (target && target.closest && target.closest('[form="editor-form"]'));
+            if (inEditor) {
+                e.preventDefault();
+                const form = document.getElementById('editor-form');
+                if (form) form.requestSubmit();
+            }
+        }
+    });
+    globalThis.addEventListener('beforeunload', (e) => {
+        if (isDirty()) {
+            e.preventDefault();
+        }
+    });
+    return refreshUnsavedBadge;
+}
+
 document.addEventListener('DOMContentLoaded', () => {
 
     const editor  = document.getElementById('markdown-input');
@@ -264,11 +345,19 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         });
 
+        // Dirty-state tracking drives two contract-critical behaviors: the
+        // unsaved-changes badge (the element exists in the template but was
+        // never wired) and the beforeunload guard — a user navigating away
+        // from the document detail page silently discards refined_markdown
+        // edits, and only server-initiated reloads were previously guarded.
+        const refreshUnsavedBadge = initializeEditorDirtyGuard(editor) || (() => {});
+
         // Live recompile as user types
         editor.addEventListener('input', () => {
             preview.innerHTML = compileMarkdown(editor.value);
             applyPostRenderFeatures(preview);
             updateCounts();
+            refreshUnsavedBadge();
         });
 
         // Bi-directional proportional scroll synchronisation
@@ -786,6 +875,7 @@ if (typeof module !== 'undefined' && module.exports) {
         applyPostRenderFeatures,
         initDeepLinkScroll,
         setupScrollSync,
-        copyTextToClipboard
+        copyTextToClipboard,
+        initializeEditorDirtyGuard
     };
 }

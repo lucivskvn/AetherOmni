@@ -89,8 +89,10 @@ def generate_llm_content_unified(
     ``google/``-prefixed or slash-free model names select Gemini directly.
     Prompts are NFC-normalized before dispatch. Missing OpenRouter credentials
     or provider failures fall back to Gemini, whose transport cascades retired
-    model names to stable alternatives. Token usage and USD spend are recorded
-    by the transport layer.
+    model names to stable alternatives. Token usage and USD spend are NOT
+    recorded here — callers must route the unified response through
+    record_unified_response_spend; trusting a transport-level guarantee that
+    does not exist silently evades the monthly budget.
     """
 
     # Normalise Unicode (e.g. Arabic/Harakat) to NFC to prevent diacritic stripping
