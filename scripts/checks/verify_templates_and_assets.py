@@ -255,14 +255,63 @@ def verify_csp_inline_script_inventory() -> list[str]:
 
 _SCRIPT_OPEN_PREFIX = "<script"
 _SCRIPT_CLOSE_PREFIX = "</script"
+_COMMENT_OPEN = "<!--"
 _SRC_ATTRIBUTE_PATTERN = re.compile(r"\ssrc\s*=", re.IGNORECASE)
+_ASCII_LOWER_TABLE = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+_TAG_NAME_DELIMITERS = " \t\n\f\r/>"
 
 
 def _tag_name_boundary(content: str, idx: int) -> bool:
-    """True when idx positions past a tag name (whitespace, '/', '>' or end)."""
+    """True when idx positions past a tag name per the HTML tokenizer.
+
+    Delimiter membership is explicit: any other byte (':' , '=', punctuation)
+    continues the tag name, so ``<script:placeholder`` is not a script element —
+    matching browser parsing rather than a looser notion of boundary.
+    """
     if idx >= len(content):
         return True
-    return not (content[idx].isalnum() or content[idx] in "_-")
+    return content[idx] in _TAG_NAME_DELIMITERS
+
+
+def _scan_open_tag(content: str, start: int) -> tuple[int, str] | tuple[None, str]:
+    """Walk one open tag quote-aware; return (end_index, quote-stripped text).
+
+    The scan stops at the first ``>`` outside quoted attribute values — a ``>``
+    inside quotes is data, not the tag end. Quoted content is blanked to spaces
+    in the returned text so attribute tests cannot be fooled by ``src`` tokens
+    inside attribute *values*. (None, partial) when the tag never terminates.
+    """
+    out: list[str] = []
+    in_quote = ""
+    i = start
+    while i < len(content):
+        ch = content[i]
+        if in_quote:
+            out.append(" ")
+            if ch == in_quote:
+                in_quote = ""
+        elif ch in "\"'":
+            in_quote = ch
+            out.append(" ")
+        elif ch == ">":
+            return i, "".join(out)
+        else:
+            out.append(ch)
+        i += 1
+    return None, "".join(out)
+
+
+def _skip_html_comment(content: str, lowered: str, comment_start: int) -> int:
+    """Return the offset past a comment close (``-->``/``--!>`) or end of input."""
+    search_from = comment_start + len(_COMMENT_OPEN)
+    close_idx = lowered.find("-->", search_from)
+    bang_close_idx = lowered.find("--!>", search_from)
+    use_bang = bang_close_idx != -1 and (close_idx == -1 or bang_close_idx < close_idx)
+    if use_bang:
+        return bang_close_idx + 4
+    if close_idx != -1:
+        return close_idx + 3
+    return len(content)
 
 
 def iter_inline_script_blocks(content: str):
@@ -270,26 +319,38 @@ def iter_inline_script_blocks(content: str):
 
     Regex-free scan: nested lazy quantifiers over the block body are super-linear
     for pathological markup (SonarCloud S8786), while str.find walks each offset
-    once. Case handling lowercases a copy for token searches — str.lower() is
-    length-preserving so offsets stay aligned with the original. Close tags accept
-    any trailing junk up to '>' because the HTML tokenizer treats everything up to
-    the next '>' as part of an end tag. Script bodies terminate at the first close
-    token regardless of JavaScript string context, matching browser parsing.
+    once. Case handling folds ASCII letters only — str.lower() is NOT length-
+    preserving (U+0130 lowercases to two codepoints), which would shift offsets
+    and misalign boundary checks against the original. Close tags accept any
+    trailing junk up to '>' because the HTML tokenizer treats everything up to
+    the next '>' as part of an end tag. Script bodies terminate at the first
+    close token regardless of JavaScript string context, matching browser
+    parsing. Comment regions are skipped so commented-out markup can neither
+    hide real scripts behind decoy opens nor count as phantom inline content.
     """
-    lowered = content.lower()
+    lowered = content.translate(_ASCII_LOWER_TABLE)
     pos = 0
     while True:
         open_idx = lowered.find(_SCRIPT_OPEN_PREFIX, pos)
+        comment_idx = lowered.find(_COMMENT_OPEN, pos)
+        if comment_idx != -1 and (open_idx == -1 or comment_idx < open_idx):
+            pos = _skip_html_comment(content, lowered, comment_idx)
+            continue
         if open_idx == -1:
             return
         after_name = open_idx + len(_SCRIPT_OPEN_PREFIX)
         if not _tag_name_boundary(content, after_name):
             pos = after_name
             continue
-        tag_end = content.find(">", after_name)
-        if tag_end == -1:
+        tag_end, open_tag = _scan_open_tag(content, after_name)
+        if tag_end is None:
+            # Unterminated open tag: the rest of the document is markup inside a
+            # broken tag — not script content — but a browser error-corrects in
+            # ways a gate cannot model, so fail closed by treating the remainder
+            # as one inline block when the tag is not obviously external.
+            if _SRC_ATTRIBUTE_PATTERN.search(open_tag) is None:
+                yield content[after_name:]
             return
-        open_tag = lowered[after_name:tag_end]
         body, pos = _scan_script_body(content, lowered, tag_end + 1)
         if _SRC_ATTRIBUTE_PATTERN.search(open_tag) is None:
             yield body
