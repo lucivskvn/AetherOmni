@@ -67,9 +67,18 @@ class ComplianceBucketTests(TestCase):
 
         rules = _lifecycle_rules(kwargs)
         delete_rules = [r for r in rules if r.action.type == "Delete"]
-        prefixes = {tuple(r.condition.matches_prefixes or []): r.condition.age for r in delete_rules}
-        self.assertEqual(prefixes[("staging/",)], 1)
+        # The bucket-wide noncurrent-expiry rule carries no matches_prefixes —
+        # the stub materializes only passed kwargs, so access must be tolerant.
+        prefixes = {
+            tuple(getattr(r.condition, "matches_prefixes", None) or []): r.condition.age
+            for r in delete_rules
+            if getattr(r.condition, "age", None) is not None
+        }
+        self.assertEqual(prefixes[("staging/",)], 7)
         self.assertEqual(prefixes[("backups/",)], 90)
+        noncurrent = [r for r in delete_rules if getattr(r.condition, "days_since_noncurrent_time", None)]
+        self.assertEqual(len(noncurrent), 1)
+        self.assertEqual(noncurrent[0].condition.days_since_noncurrent_time, 1)
         abort = [r for r in rules if r.action.type == "AbortIncompleteMultipartUpload"]
         self.assertEqual(len(abort), 1)
 
@@ -83,7 +92,9 @@ class ComplianceBucketTests(TestCase):
         )
         kwargs = _find(self.registry, "gcp:storage/Bucket", "backup-bucket")
         prefixes = {
-            tuple(r.condition.matches_prefixes or []) for r in _lifecycle_rules(kwargs) if r.action.type == "Delete"
+            tuple(getattr(r.condition, "matches_prefixes", None) or [])
+            for r in _lifecycle_rules(kwargs)
+            if r.action.type == "Delete"
         }
         self.assertIn(("staging/",), prefixes)
         self.assertNotIn(("backups/",), prefixes)

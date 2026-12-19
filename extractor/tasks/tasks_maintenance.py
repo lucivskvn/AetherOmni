@@ -613,6 +613,22 @@ def backfill_pending_anchor_embeddings(_payload: TaskPayload | None = None) -> i
     if is_offline():
         return _backfill_pending_anchor_embeddings_offline(llm_stages)
 
+    # Legacy adoption: the pending marker only exists on rows written after
+    # its introduction — anchors cap/budget-skipped before then carry
+    # embedding = NONE with the field absent (schemafull defaults do not
+    # retroactively materialize), and the batch selection below cannot see
+    # them. Adopt them into the marker universe: valid rows get embedded by
+    # this sweep, permanently quoteless rows are then cleared to false by the
+    # dead-row write below — convergent, and deliberately-cleared rows
+    # (false, not NONE) are never re-marked, so there is no mark/clear churn.
+    surreal_db.check_surreal_error(
+        surreal_db.run(
+            "UPDATE anchor SET embedding_pending = true"
+            " WHERE embedding = NONE AND status = 'active'"
+            " AND embedding_pending = NONE;"
+        )
+    )
+
     rows = surreal_db.first_result(
         surreal_db.run(
             "SELECT anchor_id, quote FROM anchor"
