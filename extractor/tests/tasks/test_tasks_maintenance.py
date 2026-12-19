@@ -633,11 +633,19 @@ class BackfillChainingTestCase(TestCase):
         and the cleanup request answers to Cloud Scheduler's 3-minute default
         deadline — an inline sweep can push the response past it and cause
         retries of the already-durable cleanup."""
-        from extractor.task_state import BACKFILL_ANCHOR_EMBEDDINGS_TASK
+        from extractor.task_state import BACKFILL_ANCHOR_EMBEDDINGS_TASK, BACKFILL_CHUNK_EMBEDDINGS_TASK
         from extractor.tasks.tasks_maintenance import cleanup_expired_documents_task
 
         cleanup_expired_documents_task()
-        mock_enqueue.assert_called_once_with(BACKFILL_ANCHOR_EMBEDDINGS_TASK, {})
+        # Both sweeps dispatch as their own tasks: the anchor lane (pre-existing)
+        # and the chunk sentinel repair lane (P2-5). Neither may run inline —
+        # provider backoff would push the cleanup past the Scheduler deadline.
+        from unittest.mock import call
+
+        self.assertEqual(
+            mock_enqueue.call_args_list,
+            [call(BACKFILL_ANCHOR_EMBEDDINGS_TASK, {}), call(BACKFILL_CHUNK_EMBEDDINGS_TASK, {})],
+        )
 
     @patch("extractor.tasks.tasks_maintenance._reconcile_source_assets")
     @patch(
@@ -656,11 +664,14 @@ class BackfillChainingTestCase(TestCase):
         cleanup_expired_documents_task()
 
     def test_registry_exposes_backfill_task(self):
-        from extractor.task_state import BACKFILL_ANCHOR_EMBEDDINGS_TASK
+        from extractor.task_state import BACKFILL_ANCHOR_EMBEDDINGS_TASK, BACKFILL_CHUNK_EMBEDDINGS_TASK
         from extractor.tasks.task_handlers import ensure_task_registry
 
         registry = ensure_task_registry()
         self.assertIn(BACKFILL_ANCHOR_EMBEDDINGS_TASK, registry)
+        # The chunk sentinel sweep must be dispatch-addressable or it is dead
+        # code in production — in-process threads are disabled in deployment.
+        self.assertIn(BACKFILL_CHUNK_EMBEDDINGS_TASK, registry)
 
 
 class AssertRlsPostureTestCase(TestCase):

@@ -47,6 +47,7 @@ from extractor.provenance_state import ANCHOR_EMBEDDING_PENDING_KEY
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import (
     BACKFILL_ANCHOR_EMBEDDINGS_TASK,
+    BACKFILL_CHUNK_EMBEDDINGS_TASK,
     CANCEL_REQUESTED,
     CLOUD_TASK_NAME,
     IN_FLIGHT_STATUSES,
@@ -159,6 +160,30 @@ def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict[str, int]
     return True
 
 
+def _chain_dispatch_backfill_sweeps() -> None:
+    """Dispatch the embedding backfill sweeps as their own tasks — never inline.
+
+    This is the sweeps' only production activation path: in-process periodic
+    threads are disabled in deployment (the worker scales to zero), and the
+    sweeps must never run inline because provider 429 backoff inside a sweep
+    can individually burn minutes against Cloud Scheduler's 3-minute default
+    deadline, pushing the cleanup response past it and causing retries of the
+    already-durable cleanup."""
+    try:
+        import extractor.tasks.cloud_tasks as cloud_tasks
+
+        cloud_tasks.enqueue(BACKFILL_ANCHOR_EMBEDDINGS_TASK, {})
+    except Exception as exc:
+        logger.warning("[Cron] Anchor embedding backfill dispatch failed: %s", exc)
+
+    try:
+        import extractor.tasks.cloud_tasks as cloud_tasks
+
+        cloud_tasks.enqueue(BACKFILL_CHUNK_EMBEDDINGS_TASK, {})
+    except Exception as exc:
+        logger.warning("[Cron] Chunk embedding backfill dispatch failed: %s", exc)
+
+
 def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:
     """
     Reference-counted document garbage disposal.
@@ -229,12 +254,7 @@ def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:
     # would then retry the entire (already durable) cleanup. Dispatching as its
     # own task gives the sweep its own request deadline and the queue retry
     # policy; offline/self-hosted runtimes fall back to a daemon thread.
-    try:
-        import extractor.tasks.cloud_tasks as cloud_tasks
-
-        cloud_tasks.enqueue(BACKFILL_ANCHOR_EMBEDDINGS_TASK, {})
-    except Exception as exc:
-        logger.warning("[Cron] Anchor embedding backfill dispatch failed: %s", exc)
+    _chain_dispatch_backfill_sweeps()
 
     logger.info("[Cron] Cleanup finished. Deleted %s expired records.", purged_count)
 
