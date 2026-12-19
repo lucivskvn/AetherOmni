@@ -1,0 +1,48 @@
+/* Quiz Studio page styles — migrated from inline style attributes (style-src-attr hardening). */
+
+.quiz-studio-shell { max-width: 960px; margin: 1.5rem auto; padding: 0 1rem; }
+.quiz-shell-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 1.5rem; }
+.qr-title { margin: 0; }
+.qr-tagline { margin: 0.25rem 0 0; }
+.quiz-shell-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
+
+.qr-store-alert { border-radius: 8px; padding: 0.9rem 1.25rem; margin-bottom: 1.25rem; }
+
+.qr-gen-summary { cursor: pointer; font-weight: 600; }
+.qr-config-row { display: flex; flex-wrap: wrap; gap: 1rem; }
+.qr-field { flex: 1; min-width: 160px; }
+.qr-field-narrow { flex: 1; min-width: 120px; }
+.qr-field-wide { flex: 2; min-width: 200px; }
+.qr-fieldset { border: 1px solid var(--border-subtle); border-radius: 8px; padding: 0.75rem; }
+.qr-radio-label { margin-right: 1rem; }
+
+.qr-qmeta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.5rem; }
+.qr-choices { border: 0; padding: 0; margin: 0 0 0.75rem; }
+.qr-choices-list { list-style: none; padding: 0; margin: 0; }
+.qr-choice-item { margin-bottom: 0.4rem; }
+.qr-choice-label { display: flex; align-items: center; gap: 0.5rem; cursor: pointer; }
+.qr-hint { margin-top: 0.5rem; }
+.qr-hint-summary { cursor: pointer; }
+.qr-hint-text { margin-top: 0.5rem; }
+.qr-submit-row { display: flex; align-items: center; gap: 1rem; }
+.qr-empty-card { padding: 2rem; text-align: center; }
+
+/* Migrated inline-style rules (style-src-attr hardening) — id selectors for static ids,
+   class selectors for per-question loop elements. */
+#quiz-generator-details { padding: 1.25rem; margin-bottom: 1.5rem; }
+#quiz-generate-form { margin-top: 1rem; display: grid; gap: 0.75rem; }
+#gen-difficulty { width: 100%; margin-top: 0.25rem; }
+#gen-count { width: 100%; margin-top: 0.25rem; }
+#gen-doc-slug { width: 100%; margin-top: 0.25rem; }
+#gen-focus { width: 100%; margin-top: 0.25rem; }
+#gen-weights { width: 100%; margin-top: 0.25rem; }
+#gen-status { margin-left: 0.75rem; }
+.qr-stem { margin-bottom: 0.75rem; }
+.qr-answer-input { width: 100%; margin-bottom: 0.75rem; }
+#exam-results-section { display: none; padding: 1.5rem; margin-top: 1.5rem; }
+#exam-score-heading { margin-top: 0; }
+#exam-results-list { display: grid; gap: 1rem; }
+
+/* Question/result cards — also applied by quiz_runner.js to dynamically built result cards */
+.quiz-question-card { padding: 1.25rem; margin-bottom: 1rem; border: 1px solid var(--border-subtle); }
+.qr-fsrs-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-top: 0.65rem; }

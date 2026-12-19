@@ -238,7 +238,15 @@
 
 .login-footer-help {
     text-align: center;
-    margin-top: 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 32px;
     font-size: 12px;
     color: var(--text-muted);
 }
+
+.login-footer-links { font-weight: 600; }
+.login-footer-help a { color: var(--primary); text-decoration: none; transition: var(--transition-smooth); }
+.login-release-tag { margin-top: 12px; font-family: monospace; font-size: 10px; color: var(--text-muted); opacity: 0.8; letter-spacing: 0.05em; }
+.login-reset-success { background: #14532d; border: 1px solid #15803d; border-radius: 10px; padding: 12px 16px; margin-bottom: 24px; color: #dcfce7; font-size: 14px; font-weight: 500; }

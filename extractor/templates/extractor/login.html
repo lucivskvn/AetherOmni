@@ -24,7 +24,7 @@
         </div>
 
         {% if request.GET.reset_success %}
-        <div style="background: #14532d; border: 1px solid #15803d; border-radius: 10px; padding: 12px 16px; margin-bottom: 24px; color: #dcfce7; font-size: 14px; font-weight: 500;" role="alert">
+        <div class="login-reset-success" role="alert">
             Password updated successfully! Please log in with your new password.
         </div>
         {% endif %}
@@ -77,14 +77,14 @@
             GitHub
         </button>
 
-        <p class="login-footer-help" style="display: flex; flex-direction: column; gap: 8px; margin-top: 32px;">
+        <p class="login-footer-help">
             <span>Protected by laws. Unauthorized access is recorded.</span>
-            <span style="font-weight: 600;">
-                <a href="{% url 'forgot_password' %}" style="color: var(--primary); text-decoration: none; transition: var(--transition-smooth);">Forgot Password?</a>
+            <span class="login-footer-links">
+                <a href="{% url 'forgot_password' %}">Forgot Password?</a>
                 &bull;
-                <a href="{% url 'register' %}" style="color: var(--primary); text-decoration: none; transition: var(--transition-smooth);">Register Account</a>
+                <a href="{% url 'register' %}">Register Account</a>
             </span>
-            <span style="margin-top: 12px; font-family: monospace; font-size: 10px; color: var(--text-muted); opacity: 0.8; letter-spacing: 0.05em;">
+            <span class="login-release-tag">
                 RELEASE: {{ RELEASE_VERSION }}
             </span>
         </p>

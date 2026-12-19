@@ -234,3 +234,15 @@
     width: 12px;
     height: 12px;
 }
+
+/* Migrated inline-style rules (style-src-attr hardening) — element-id selectors */
+#search-input { padding-right: 40px; }
+#audit-search-hint { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); font-family: var(--font-mono, monospace); font-size: 11px; background: rgba(255,255,255,0.08); border: 1px solid var(--border-glass); border-radius: 4px; padding: 2px 6px; color: var(--text-muted); pointer-events: none; transition: opacity 0.25s ease, visibility 0.25s ease; }
+
+/* Migrated inline-style rules (style-src-attr hardening) */
+.search-input-container { position: relative; width: 100%; }
+.audit-table th:nth-child(1) { width: 190px; }
+.audit-table th:nth-child(2) { width: 140px; }
+.audit-table th:nth-child(3) { width: 180px; }
+.audit-table th:nth-child(4) { width: 130px; }
+.al-clear-wrap { margin-top: 16px; }

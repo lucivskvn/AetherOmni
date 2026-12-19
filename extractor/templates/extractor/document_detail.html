@@ -4,17 +4,21 @@
 
 {% block title %}{{ document.title }} - Curated Document Detail{% endblock %}
 
+{% block extra_css %}
+{% static 'css/pages/document_detail.css' as document_detail_css_url %}
+<link rel="stylesheet" href="{{ document_detail_css_url|cache_bust }}">
+{% endblock %}
 {% block content %}
 <!-- Back to Workspace and Curation Controls Header -->
 <div class="detail-header">
     <div class="detail-header-left">
         <a href="{% url 'dashboard' %}" class="btn btn-secondary btn-back-workspace">
-            <i data-lucide="arrow-left" style="width:14px; height:14px;"></i> Back to Dashboard
+            <i data-lucide="arrow-left" class="ic-14"></i> Back to Dashboard
         </a>
         {% if document.status == 'COMPLETED' or document.refined_markdown %}
-        <div style="display: flex; flex-direction: column; gap: 6px; width: 100%; margin-top: 12px;">
-            <label for="doc-title-input" style="font-size: 11px; font-weight: 600; text-transform: uppercase; color: var(--text-muted); letter-spacing: 0.05em;">Document Title <span class="text-danger" aria-hidden="true">*</span></label>
-            <input type="text" id="doc-title-input" name="title" value="{{ document.title }}" form="editor-form" style="font-family: var(--font-display); font-size: 20px; font-weight: 700; background: var(--surface-subtle); border: 1px solid var(--border-glass); border-radius: 8px; padding: 6px 12px; color: var(--text-main); max-width: 600px; outline: none; transition: border-color 0.2s; margin-bottom: 4px;" required>
+        <div class="dd-title-col">
+            <label for="doc-title-input" class="dd-title-label">Document Title <span class="text-danger" aria-hidden="true">*</span></label>
+            <input type="text" id="doc-title-input" name="title" value="{{ document.title }}" form="editor-form" required>
             <span class="original-filename">Original Filename: {{ document.original_filename }} (Hash: {{ document.file_hash }})</span>
         </div>
         {% else %}
@@ -22,14 +26,14 @@
         <span class="original-filename">Original Filename: {{ document.original_filename }} (Hash: {{ document.file_hash }})</span>
         {% endif %}
     </div>
-    <div class="detail-header-actions" style="display: flex; gap: 12px; align-items: center;">
+    <div class="detail-header-actions dd-header-actions-override">
         {% if document.status == 'PENDING' or document.status == 'EXTRACTING' or document.status == 'REFINING' or document.status == 'EMBEDDING' %}
-        <button type="button" class="btn btn-secondary btn-cancel-doc" data-doc-id="{{ document.uuid }}" style="display: inline-flex; align-items: center; gap: 6px; padding: 0.65rem 1.1rem; border-radius: 8px; font-weight: 600; font-size: 0.85rem; border: 1px solid rgba(239, 68, 68, 0.4); background: rgba(239, 68, 68, 0.1); color: var(--danger, #ef4444); cursor: pointer; transition: all 0.2s;" aria-label="Stop Processing for {{ document.title }}">
-            <i data-lucide="square" style="width: 14px; height: 14px;"></i> Stop Processing
+        <button type="button" class="btn btn-secondary btn-cancel-doc dd-pill-danger" data-doc-id="{{ document.uuid }}" aria-label="Stop Processing for {{ document.title }}">
+            <i data-lucide="square" class="ic-14"></i> Stop Processing
         </button>
         {% endif %}
-        <button type="button" class="btn btn-secondary btn-retry-doc" data-doc-id="{{ document.uuid }}" style="display: inline-flex; align-items: center; gap: 6px; padding: 0.65rem 1.1rem; border-radius: 8px; font-weight: 600; font-size: 0.85rem; border: 1px solid var(--border-glass); background: rgba(255,255,255,0.05); color: var(--text-main); cursor: pointer; transition: all 0.2s;" aria-label="Restart Curation for {{ document.title }}">
-            <i data-lucide="refresh-cw" style="width: 14px; height: 14px;"></i> Restart Curation
+        <button type="button" class="btn btn-secondary btn-retry-doc dd-pill-neutral" data-doc-id="{{ document.uuid }}" aria-label="Restart Curation for {{ document.title }}">
+            <i data-lucide="refresh-cw" class="ic-14"></i> Restart Curation
         </button>
         <form id="delete-document-form" action="{% url 'delete_document' document.uuid %}" method="post">
             {% csrf_token %}
@@ -44,7 +48,7 @@
 <div class="glass-card timeline-container" aria-label="Processing Timeline">
     <!-- Step 1: Upload & Verify -->
     <div class="timeline-step completed">
-        <div class="step-node"><i data-lucide="check" style="width:14px; height:14px;"></i></div>
+        <div class="step-node"><i data-lucide="check" class="ic-14"></i></div>
         <div class="step-label">Upload & Verify</div>
     </div>
 
@@ -53,8 +57,8 @@
         {% if document.status == 'EXTRACTING' %}active{% elif document.status == 'REFINING' or document.status == 'EMBEDDING' or document.status == 'COMPLETED' %}completed{% endif %}"
         {% if document.status == 'EXTRACTING' %}aria-current="step"{% endif %}>
         <div class="step-node">
-            {% if document.status == 'EXTRACTING' %}<i data-lucide="loader" class="spinner" style="width:14px; height:14px;"></i>
-            {% elif document.status == 'REFINING' or document.status == 'EMBEDDING' or document.status == 'COMPLETED' %}<i data-lucide="check" style="width:14px; height:14px;"></i>
+            {% if document.status == 'EXTRACTING' %}<i data-lucide="loader" class="spinner ic-14"></i>
+            {% elif document.status == 'REFINING' or document.status == 'EMBEDDING' or document.status == 'COMPLETED' %}<i data-lucide="check" class="ic-14"></i>
             {% else %}2{% endif %}
         </div>
         <div class="step-label">OCR Ingestion</div>
@@ -65,8 +69,8 @@
         {% if document.status == 'REFINING' %}active{% elif document.status == 'EMBEDDING' or document.status == 'COMPLETED' %}completed{% endif %}"
         {% if document.status == 'REFINING' %}aria-current="step"{% endif %}>
         <div class="step-node">
-            {% if document.status == 'REFINING' %}<i data-lucide="loader" class="spinner" style="width:14px; height:14px;"></i>
-            {% elif document.status == 'EMBEDDING' or document.status == 'COMPLETED' %}<i data-lucide="check" style="width:14px; height:14px;"></i>
+            {% if document.status == 'REFINING' %}<i data-lucide="loader" class="spinner ic-14"></i>
+            {% elif document.status == 'EMBEDDING' or document.status == 'COMPLETED' %}<i data-lucide="check" class="ic-14"></i>
             {% else %}3{% endif %}
         </div>
         <div class="step-label">Reasoning & Taxonomy</div>
@@ -77,8 +81,8 @@
         {% if document.status == 'EMBEDDING' %}active{% elif document.status == 'COMPLETED' %}completed{% endif %}"
         {% if document.status == 'EMBEDDING' %}aria-current="step"{% endif %}>
         <div class="step-node">
-            {% if document.status == 'EMBEDDING' %}<i data-lucide="loader" class="spinner" style="width:14px; height:14px;"></i>
-            {% elif document.status == 'COMPLETED' %}<i data-lucide="check" style="width:14px; height:14px;"></i>
+            {% if document.status == 'EMBEDDING' %}<i data-lucide="loader" class="spinner ic-14"></i>
+            {% elif document.status == 'COMPLETED' %}<i data-lucide="check" class="ic-14"></i>
             {% else %}4{% endif %}
         </div>
         <div class="step-label">Vector Indexing</div>
@@ -97,9 +101,9 @@
                 {% elif document.status == 'PENDING' %}
                     <span class="text-muted">Queued...</span>
                 {% elif document.status != 'COMPLETED' and document.language == 'Unknown' %}
-                    <span class="detecting-pulse"><i data-lucide="loader" class="spinner" style="width:12px; height:12px;"></i> Detecting...</span>
+                    <span class="detecting-pulse"><i data-lucide="loader" class="spinner ic-12"></i> Detecting...</span>
                 {% elif document.status == 'COMPLETED' or document.refined_markdown %}
-                    <input type="text" id="doc-language-input" name="language" value="{{ document.language }}" form="editor-form" style="background: var(--surface-subtle); border: 1px solid var(--border-glass); border-radius: 6px; padding: 4px 8px; color: var(--text-main); width: 100%; max-width: 180px; font-size: 13px; font-family: inherit; font-weight: 500; outline: none; margin-top: 2px;">
+                    <input type="text" id="doc-language-input" name="language" value="{{ document.language }}" form="editor-form">
                 {% else %}
                     {{ document.language|normalize_language }}
                 {% endif %}
@@ -116,9 +120,9 @@
                 {% elif document.status == 'PENDING' %}
                     <span class="text-muted">Queued...</span>
                 {% elif document.status != 'COMPLETED' and document.author == 'Unknown' %}
-                    <span class="detecting-pulse"><i data-lucide="loader" class="spinner" style="width:12px; height:12px;"></i> Detecting...</span>
+                    <span class="detecting-pulse"><i data-lucide="loader" class="spinner ic-12"></i> Detecting...</span>
                 {% elif document.status == 'COMPLETED' or document.refined_markdown %}
-                    <input type="text" id="doc-author-input" name="author" value="{{ document.author }}" form="editor-form" style="background: var(--surface-subtle); border: 1px solid var(--border-glass); border-radius: 6px; padding: 4px 8px; color: var(--text-main); width: 100%; max-width: 280px; font-size: 13px; font-family: inherit; font-weight: 500; outline: none; margin-top: 2px;">
+                    <input type="text" id="doc-author-input" name="author" value="{{ document.author }}" form="editor-form">
                 {% else %}
                     {{ document.author }}
                 {% endif %}
@@ -164,7 +168,7 @@
         <div class="meta-box-icon"><i data-lucide="link"></i></div>
         <div>
             <div class="meta-box-label">DOI</div>
-            <div class="meta-box-value"><a href="https://doi.org/{{ document.doi }}" target="_blank" rel="noopener" style="color: var(--accent-light);">{{ document.doi }}</a></div>
+            <div class="meta-box-value"><a href="https://doi.org/{{ document.doi }}" target="_blank" rel="noopener" class="dd-doi-link">{{ document.doi }}</a></div>
         </div>
     </div>
     {% endif %}
@@ -199,7 +203,7 @@
         <div>
             <div class="meta-box-label">Source Link</div>
             <div class="meta-box-value">
-                <a href="{{ parsed_yaml.source_link }}" target="_blank" rel="noopener" style="color: var(--primary); text-decoration: underline; font-weight: 500;">
+                <a href="{{ parsed_yaml.source_link }}" target="_blank" rel="noopener" class="dd-source-link">
                     Visit Source
                 </a>
             </div>
@@ -211,28 +215,28 @@
 {% if document.qa_dataset %}
 {{ document.qa_dataset|json_script:"qa-dataset-json" }}
 <!-- Extracted Supervised Fine-Tuning Q&A dataset block -->
-<div class="glass-card qa-section animate-fade-in delay-100" style="margin-bottom: 24px;">
-    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 12px; border-bottom: 1px solid var(--border-glass); padding-bottom: 12px;">
-        <h3 style="margin: 0; display: flex; align-items: center; gap: 8px;">
+<div class="glass-card qa-section animate-fade-in delay-100 dd-qa-section">
+    <div class="dd-qa-header">
+        <h3 class="dd-qa-title">
             <i data-lucide="help-circle" class="meta-box-value-accent"></i> Supervised Fine-Tuning (SFT) Q&A Dataset
         </h3>
-        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-            <button type="button" class="btn btn-secondary" id="btn-preview-sft" aria-label="Inspect Dataset Pairs" aria-haspopup="dialog" aria-controls="sft-preview-modal" data-preview-url="{% url 'sft_dataset_preview' document.uuid %}" style="display: inline-flex; align-items: center; gap: 6px; padding: 0.5rem 1rem; border-radius: 8px; font-size: 0.8rem; font-weight: 600; cursor: pointer; border: 1px solid var(--border-glass); background: rgba(99, 102, 241, 0.1); color: var(--accent); transition: all 0.2s;">
-                <i data-lucide="eye" style="width:14px; height:14px;"></i> Inspect Dataset Pairs
+        <div class="dd-qa-controls">
+            <button type="button" class="btn btn-secondary" id="btn-preview-sft" aria-label="Inspect Dataset Pairs" aria-haspopup="dialog" aria-controls="sft-preview-modal" data-preview-url="{% url 'sft_dataset_preview' document.uuid %}">
+                <i data-lucide="eye" class="ic-14"></i> Inspect Dataset Pairs
             </button>
-            <form action="{% url 'export_sft_jsonl' %}" method="post" style="display: inline;">
+            <form action="{% url 'export_sft_jsonl' %}" method="post" class="dd-inline-form">
                 {% csrf_token %}
                 <input type="hidden" name="selected_documents" value="{{ document.uuid }}">
-                <button type="submit" class="btn btn-secondary" aria-label="Download JSONL" style="display: inline-flex; align-items: center; gap: 6px; padding: 0.5rem 1rem; border-radius: 8px; font-size: 0.8rem; font-weight: 600; cursor: pointer; border: 1px solid var(--border-glass); background: rgba(255,255,255,0.05); color: var(--text-main); transition: all 0.2s;">
-                    <i data-lucide="download" style="width:14px; height:14px;"></i> Download JSONL
+                <button type="submit" class="btn btn-secondary" aria-label="Download JSONL" class="dd-jsonl-btn">
+                    <i data-lucide="download" class="ic-14"></i> Download JSONL
                 </button>
             </form>
-            <button type="button" class="btn btn-secondary btn-copy-sft" id="btn-copy-sft" title="Copy JSON Dataset to Clipboard" aria-label="Copy JSON Dataset to Clipboard" style="display: inline-flex; align-items: center; gap: 6px; padding: 0.5rem 1rem; border-radius: 8px; font-size: 0.8rem; font-weight: 600; cursor: pointer; border: 1px solid var(--border-glass); background: rgba(255,255,255,0.05); color: var(--text-main); transition: all 0.2s;">
+            <button type="button" class="btn btn-secondary btn-copy-sft" id="btn-copy-sft" title="Copy JSON Dataset to Clipboard" aria-label="Copy JSON Dataset to Clipboard">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-copy" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg> Copy JSON
             </button>
         </div>
     </div>
-    <div class="qa-section-desc" style="margin-bottom: 16px; font-size: 0.90rem; color: var(--text-muted);">
+    <div class="qa-section-desc dd-qa-desc-override">
         These high-quality dataset question-answer pairs were extracted by the Reasoning Curation Engine (Pass 2) to optimize downstream fine-tuning, training pipelines, and academic research synthesis.
     </div>
     
@@ -257,52 +261,52 @@
     <div class="editor-grid" id="curation-workspace-grid">
         <!-- Editor Input Panel -->
         <section class="glass-card pane" aria-labelledby="editor-title">
-            <div class="pane-header" style="padding: 10px 16px;">
+            <div class="pane-header dd-pane-slim">
                 <div class="pane-title" id="editor-title"><i data-lucide="edit-3"></i> Refined Markdown Editor</div>
-                <div style="display: flex; align-items: center; gap: 8px;">
-                    <span class="saved-badge" id="saved-badge" style="font-size: 11px; color: #10b981; font-weight: 600; display: inline-flex; align-items: center; gap: 4px; margin-right: 8px;">
-                        <span class="saved-dot" style="width: 6px; height: 6px; background-color: #10b981; border-radius: 50%; display: inline-block;"></span> Saved (Latest: {{ document.updated_at|date:"Y-m-d H:i" }})
+                <div class="dd-save-cluster">
+                    <span class="saved-badge" id="saved-badge">
+                        <span class="saved-dot"></span> Saved (Latest: {{ document.updated_at|date:"Y-m-d H:i" }})
                     </span>
-                    <span class="unsaved-badge" id="unsaved-badge" style="display: none; font-size: 11px; color: #f43f5e; font-weight: 700; align-items: center; gap: 4px; margin-right: 8px;">
-                        <span class="unsaved-dot" style="width: 6px; height: 6px; background-color: #f43f5e; border-radius: 50%; display: inline-block; animation: pulse 1s infinite;"></span> Unsaved Changes
+                    <span class="unsaved-badge" id="unsaved-badge">
+                        <span class="unsaved-dot"></span> Unsaved Changes
                     </span>
                     <button type="submit" class="btn btn-primary btn-save-curation" title="Save Curation (Ctrl+S)" aria-label="Save Curation (Ctrl+S)">
-                        <i data-lucide="save" style="width:14px; height:14px;"></i> Save Curation
+                        <i data-lucide="save" class="ic-14"></i> Save Curation
                     </button>
                 </div>
             </div>
             
             <!-- Toolbar bar section -->
-            <div class="editor-toolbar" style="display: flex; justify-content: space-between; align-items: center; padding: 6px 12px; background: var(--surface-subtle); border-bottom: 1px solid var(--border-glass);">
-                <div style="display: flex; gap: 4px; align-items: center; flex-wrap: wrap;">
-                    <button type="button" class="tb-btn" data-action="bold" title="Bold (Ctrl+B)" aria-label="Bold (Ctrl+B)" style="background:transparent; border:none; color:var(--text-muted); cursor:pointer; padding:6px; border-radius:4px; display:inline-flex; align-items:center; transition: all 0.2s;"><i data-lucide="bold" style="width:15px; height:15px;"></i></button>
-                    <button type="button" class="tb-btn" data-action="italic" title="Italic (Ctrl+I)" aria-label="Italic (Ctrl+I)" style="background:transparent; border:none; color:var(--text-muted); cursor:pointer; padding:6px; border-radius:4px; display:inline-flex; align-items:center; transition: all 0.2s;"><i data-lucide="italic" style="width:15px; height:15px;"></i></button>
-                    <button type="button" class="tb-btn" data-action="heading" title="Heading" aria-label="Heading" style="background:transparent; border:none; color:var(--text-muted); cursor:pointer; padding:6px; border-radius:4px; display:inline-flex; align-items:center; transition: all 0.2s;"><i data-lucide="heading" style="width:15px; height:15px;"></i></button>
-                    <span style="width:1px; height:16px; background:var(--border-glass); margin:0 4px;"></span>
-                    <button type="button" class="tb-btn" data-action="quote" title="Blockquote" aria-label="Blockquote" style="background:transparent; border:none; color:var(--text-muted); cursor:pointer; padding:6px; border-radius:4px; display:inline-flex; align-items:center; transition: all 0.2s;"><i data-lucide="quote" style="width:15px; height:15px;"></i></button>
-                    <button type="button" class="tb-btn" data-action="code" title="Code Block" aria-label="Code Block" style="background:transparent; border:none; color:var(--text-muted); cursor:pointer; padding:6px; border-radius:4px; display:inline-flex; align-items:center; transition: all 0.2s;"><i data-lucide="code" style="width:15px; height:15px;"></i></button>
-                    <button type="button" class="tb-btn" data-action="link" title="Insert Link" aria-label="Insert Link" style="background:transparent; border:none; color:var(--text-muted); cursor:pointer; padding:6px; border-radius:4px; display:inline-flex; align-items:center; transition: all 0.2s;"><i data-lucide="link" style="width:15px; height:15px;"></i></button>
-                    <button type="button" class="tb-btn" data-action="table" title="Insert Table" aria-label="Insert Table" style="background:transparent; border:none; color:var(--text-muted); cursor:pointer; padding:6px; border-radius:4px; display:inline-flex; align-items:center; transition: all 0.2s;"><i data-lucide="table" style="width:15px; height:15px;"></i></button>
-                    <span style="width:1px; height:16px; background:var(--border-glass); margin:0 4px;"></span>
-                    <button type="button" class="tb-btn" data-action="bullet" title="Bullet List" aria-label="Bullet List" style="background:transparent; border:none; color:var(--text-muted); cursor:pointer; padding:6px; border-radius:4px; display:inline-flex; align-items:center; transition: all 0.2s;"><i data-lucide="list" style="width:15px; height:15px;"></i></button>
-                    <button type="button" class="tb-btn" data-action="number" title="Numbered List" aria-label="Numbered List" style="background:transparent; border:none; color:var(--text-muted); cursor:pointer; padding:6px; border-radius:4px; display:inline-flex; align-items:center; transition: all 0.2s;"><i data-lucide="list-ordered" style="width:15px; height:15px;"></i></button>
+            <div class="editor-toolbar dd-toolbar-override">
+                <div class="dd-toolbar-left">
+                    <button type="button" class="tb-btn" data-action="bold" title="Bold (Ctrl+B)" aria-label="Bold (Ctrl+B)"><i data-lucide="bold" class="ic-15"></i></button>
+                    <button type="button" class="tb-btn" data-action="italic" title="Italic (Ctrl+I)" aria-label="Italic (Ctrl+I)"><i data-lucide="italic" class="ic-15"></i></button>
+                    <button type="button" class="tb-btn" data-action="heading" title="Heading" aria-label="Heading"><i data-lucide="heading" class="ic-15"></i></button>
+                    <span class="tb-separator"></span>
+                    <button type="button" class="tb-btn" data-action="quote" title="Blockquote" aria-label="Blockquote"><i data-lucide="quote" class="ic-15"></i></button>
+                    <button type="button" class="tb-btn" data-action="code" title="Code Block" aria-label="Code Block"><i data-lucide="code" class="ic-15"></i></button>
+                    <button type="button" class="tb-btn" data-action="link" title="Insert Link" aria-label="Insert Link"><i data-lucide="link" class="ic-15"></i></button>
+                    <button type="button" class="tb-btn" data-action="table" title="Insert Table" aria-label="Insert Table"><i data-lucide="table" class="ic-15"></i></button>
+                    <span class="tb-separator"></span>
+                    <button type="button" class="tb-btn" data-action="bullet" title="Bullet List" aria-label="Bullet List"><i data-lucide="list" class="ic-15"></i></button>
+                    <button type="button" class="tb-btn" data-action="number" title="Numbered List" aria-label="Numbered List"><i data-lucide="list-ordered" class="ic-15"></i></button>
                 </div>
-                <div style="display: flex; align-items: center; gap: 12px;">
-                    <label style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 11px; font-weight: 600; color: var(--text-muted); margin: 0; user-select: none;">
-                        <input type="checkbox" id="sync-scroll-toggle" checked style="cursor: pointer; width: 14px; height: 14px; margin: 0;">
+                <div class="dd-toolbar-right">
+                    <label class="dd-autosave-label">
+                        <input type="checkbox" id="sync-scroll-toggle" checked>
                         <span>Sync Scroll</span>
                     </label>
-                    <button type="button" class="tb-btn" id="btn-copy-markdown" title="Copy Markdown to Clipboard" aria-label="Copy Markdown to Clipboard" style="background:transparent; border:none; color:var(--text-muted); cursor:pointer; padding:6px; border-radius:4px; display:inline-flex; align-items:center; transition: all 0.2s;">
+                    <button type="button" class="tb-btn" id="btn-copy-markdown" title="Copy Markdown to Clipboard" aria-label="Copy Markdown to Clipboard">
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-copy" aria-hidden="true" focusable="false"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
                     </button>
-                    <button type="button" class="tb-btn" id="btn-fullscreen-toggle" title="Toggle Fullscreen Curation" aria-label="Toggle Fullscreen Curation" style="background:transparent; border:none; color:var(--text-muted); cursor:pointer; padding:6px; border-radius:4px; display:inline-flex; align-items:center; transition: all 0.2s;"><i data-lucide="maximize-2" style="width:15px; height:15px;"></i></button>
+                    <button type="button" class="tb-btn" id="btn-fullscreen-toggle" title="Toggle Fullscreen Curation" aria-label="Toggle Fullscreen Curation"><i data-lucide="maximize-2" class="ic-15"></i></button>
                 </div>
             </div>
 
             <div class="pane-body">
                 <textarea id="markdown-input" name="refined_markdown" class="markdown-editor" aria-labelledby="editor-title" aria-describedby="editor-keyboard-hint" placeholder="Write refined Markdown text here...">{{ document.refined_markdown }}</textarea>
                 <span id="editor-keyboard-hint" class="visually-hidden">Tab indents text. Press Escape, then Tab, to move focus out of the editor.</span>
-                <div class="editor-status-bar" style="padding: 6px 16px; background: var(--surface-editor); border-top: 1px solid var(--border-glass); display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--text-muted); font-weight: 500; font-family: var(--font-body); pointer-events: none;" aria-live="polite">
+                <div class="editor-status-bar" dd-statusbar-override" aria-live="polite">
                     <span id="editor-char-word-count">0 characters | 0 words</span>
                 </div>
             </div>
@@ -342,10 +346,10 @@
         
         <div class="failed-actions-row">
             <a href="{% url 'dashboard' %}" class="btn btn-secondary">
-                <i data-lucide="arrow-left" style="width:14px; height:14px; margin-right:4px;"></i> Back to Dashboard
+                <i data-lucide="arrow-left" class="ic-14 ic-mr4"></i> Back to Dashboard
             </a>
             <button type="button" class="btn btn-primary btn-retry-doc" data-doc-id="{{ document.uuid }}" aria-label="Retry Curation for {{ document.title }}">
-                <i data-lucide="refresh-cw" style="width:14px; height:14px; margin-right:4px;"></i> Retry Curation
+                <i data-lucide="refresh-cw" class="ic-14 ic-mr4"></i> Retry Curation
             </button>
         </div>
     </div>
@@ -366,17 +370,17 @@
 {% endif %}
 
 <!-- SFT Dataset Interactive Preview Modal -->
-<dialog id="sft-preview-modal" aria-labelledby="sft-preview-title" style="border: 1px solid var(--border-glass); border-radius: 12px; background: var(--dialog-bg); color: var(--text-main); max-width: 760px; width: 90%; max-height: 85vh; padding: 24px; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7); backdrop-filter: blur(16px); margin: auto;">
-    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; border-bottom: 1px solid var(--border-glass); padding-bottom: 12px;">
-        <h3 id="sft-preview-title" style="margin: 0; display: flex; align-items: center; gap: 8px; font-size: 1.1rem;">
-            <i data-lucide="database" style="color: var(--accent);"></i> SFT Instruction Dataset Pairs
+<dialog id="sft-preview-modal" aria-labelledby="sft-preview-title">
+    <div class="dd-preview-header">
+        <h3 id="sft-preview-title">
+            <i data-lucide="database" class="dd-accent-icon"></i> SFT Instruction Dataset Pairs
         </h3>
-        <button type="button" id="btn-close-sft-modal" aria-label="Close Dataset Viewer" title="Close Dataset Viewer" style="background: none; border: none; color: var(--text-muted); cursor: pointer; padding: 4px; font-size: 18px; line-height: 1;">
+        <button type="button" id="btn-close-sft-modal" aria-label="Close Dataset Viewer" title="Close Dataset Viewer">
             <i data-lucide="x"></i>
         </button>
     </div>
-    <div id="sft-modal-body" style="max-height: 60vh; overflow-y: auto; display: flex; flex-direction: column; gap: 12px;">
-        <div style="text-align: center; padding: 24px; color: var(--text-muted);">
+    <div id="sft-modal-body">
+        <div class="dd-empty-preview">
             Click "Inspect Dataset Pairs" to load prompt-completion pairs.
         </div>
     </div>

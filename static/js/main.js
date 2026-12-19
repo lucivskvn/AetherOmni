@@ -1368,7 +1368,7 @@ function initializeRAGSearch() {
         evidence.forEach(ev => {
             const li = document.createElement('li');
             const label = document.createElement('label');
-            label.style.cssText = 'display: flex; align-items: flex-start; gap: 0.45rem; cursor: pointer;';
+            label.className = 'rag-source-label';
             if (ev.anchor_id) {
                 const cb = document.createElement('input');
                 cb.type = 'checkbox';

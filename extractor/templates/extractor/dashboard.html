@@ -1,8 +1,13 @@
 {% extends 'extractor/base.html' %}
 {% load extractor_filters %}
+{% load static %}
 
 {% block title %}Dashboard{% endblock %}
 
+{% block extra_css %}
+{% static 'css/pages/dashboard.css' as dashboard_css_url %}
+<link rel="stylesheet" href="{{ dashboard_css_url|cache_bust }}">
+{% endblock %}
 {% block content %}
 <section class="dashboard-intro" aria-labelledby="dashboard-title">
     <div>
@@ -113,17 +118,17 @@
                     <div class="panel-title">
                         <i data-lucide="archive"></i> Curated knowledge library
                     </div>
-                    <div class="flex-gap-sm" style="display: flex; flex-wrap: wrap; gap: 12px; align-items: center;">
-                        <div class="table-filter-wrapper" style="display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-muted); position: relative;">
+                    <div class="flex-gap-sm db-filter-row">
+                        <div class="table-filter-wrapper">
                             <label for="table-filter" class="visually-hidden">Filter knowledge documents</label>
                             <input type="search" id="table-filter" class="table-filter-input" placeholder="Filter knowledge…">
-                            <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="position: absolute; left: 10px; top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--text-muted);"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+                            <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="db-filter-icon"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
                         </div>
-                        <div class="sort-select-wrapper" style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-muted);">
-                            <label for="sort-select" style="display: flex; align-items: center; gap: 4px;">
-                                <i data-lucide="arrow-up-down" style="width: 14px; height: 14px;"></i> Sort
+                        <div class="sort-select-wrapper">
+                            <label for="sort-select" class="db-sort-label">
+                                <i data-lucide="arrow-up-down" class="ic-14"></i> Sort
                             </label>
-                            <select id="sort-select" class="btn btn-secondary" style="padding: 6px 12px; font-size: 13px; height: auto; cursor: pointer; border-radius: var(--border-radius-sm);">
+                            <select id="sort-select" class="btn btn-secondary">
                                 <option value="-date" {% if sort_by == '-date' %}selected{% endif %}>Newest first</option>
                                 <option value="date" {% if sort_by == 'date' %}selected{% endif %}>Oldest first</option>
                                 <option value="name" {% if sort_by == 'name' %}selected{% endif %}>Name (A-Z)</option>
@@ -140,7 +145,7 @@
                 </div>
 
                 {% if snapshot_capped %}
-                <p class="text-slate-400" style="margin: 8px 0;">Showing the most recent documents only; statistics reflect your full library.</p>
+                <p class="text-slate-400 db-cap-note">Showing the most recent documents only; statistics reflect your full library.</p>
                 {% endif %}
                 <div class="table-container">
                     <table>
@@ -148,33 +153,33 @@
                             <tr>
                                 <th class="checkbox-col"><span class="visually-hidden">Select</span></th>
                                 <th>
-                                    <a href="?sort_by={% if sort_by == 'name' %}-name{% else %}name{% endif %}" class="sort-link" style="display: inline-flex; align-items: center; gap: 4px; color: inherit; text-decoration: none;">
+                                    <a href="?sort_by={% if sort_by == 'name' %}-name{% else %}name{% endif %}" class="sort-link">
                                         Name / Source
                                         {% if sort_by == 'name' %}
-                                            <i data-lucide="chevron-up" style="width: 14px; height: 14px;"></i>
+                                            <i data-lucide="chevron-up" class="ic-14"></i>
                                         {% elif sort_by == '-name' %}
-                                            <i data-lucide="chevron-down" style="width: 14px; height: 14px;"></i>
+                                            <i data-lucide="chevron-down" class="ic-14"></i>
                                         {% endif %}
                                     </a>
                                 </th>
                                 <th>Metadata (Language / Author)</th>
                                 <th>
-                                    <a href="?sort_by={% if sort_by == '-cost' %}cost{% else %}-cost{% endif %}" class="sort-link" style="display: inline-flex; align-items: center; gap: 4px; color: inherit; text-decoration: none;">
+                                    <a href="?sort_by={% if sort_by == '-cost' %}cost{% else %}-cost{% endif %}" class="sort-link">
                                         AI Compute Spend
                                         {% if sort_by == 'cost' %}
-                                            <i data-lucide="chevron-up" style="width: 14px; height: 14px;"></i>
+                                            <i data-lucide="chevron-up" class="ic-14"></i>
                                         {% elif sort_by == '-cost' %}
-                                            <i data-lucide="chevron-down" style="width: 14px; height: 14px;"></i>
+                                            <i data-lucide="chevron-down" class="ic-14"></i>
                                         {% endif %}
                                     </a>
                                 </th>
                                 <th>
-                                    <a href="?sort_by={% if sort_by == 'status' %}-status{% else %}status{% endif %}" class="sort-link" style="display: inline-flex; align-items: center; gap: 4px; color: inherit; text-decoration: none;">
+                                    <a href="?sort_by={% if sort_by == 'status' %}-status{% else %}status{% endif %}" class="sort-link">
                                         Status
                                         {% if sort_by == 'status' %}
-                                            <i data-lucide="chevron-up" style="width: 14px; height: 14px;"></i>
+                                            <i data-lucide="chevron-up" class="ic-14"></i>
                                         {% elif sort_by == '-status' %}
-                                            <i data-lucide="chevron-down" style="width: 14px; height: 14px;"></i>
+                                            <i data-lucide="chevron-down" class="ic-14"></i>
                                         {% endif %}
                                     </a>
                                 </th>
@@ -234,7 +239,7 @@
                                                 <i data-lucide="eye"></i>
                                             </a>
                                             {% if d.obj.status == 'PENDING' or d.obj.status == 'EXTRACTING' or d.obj.status == 'REFINING' or d.obj.status == 'EMBEDDING' %}
-                                            <button type="button" class="btn btn-secondary btn-cancel-doc" data-doc-id="{{ d.obj.uuid }}" title="Stop Processing" aria-label="Stop Processing for {{ d.obj.title }}" style="color: var(--danger, #ef4444);">
+                                            <button type="button" class="btn btn-secondary btn-cancel-doc db-cancel-btn" data-doc-id="{{ d.obj.uuid }}" title="Stop Processing" aria-label="Stop Processing for {{ d.obj.title }}">
                                                 <i data-lucide="square"></i>
                                             </button>
                                             {% endif %}
@@ -252,9 +257,9 @@
                                 <tr>
                                     <td colspan="6" class="empty-table-cell">
                                         <i data-lucide="inbox"></i>
-                                        <p style="margin-bottom: 12px;">No documents ingested yet. Please ingest documents & files above to get started.</p>
+                                        <p class="db-empty-lead">No documents ingested yet. Please ingest documents & files above to get started.</p>
                                         <button type="button" class="btn btn-primary js-upload-trigger" title="Select files to upload">
-                                            <i data-lucide="upload" aria-hidden="true" style="width: 14px; height: 14px; display: inline-block; margin-right: 6px;"></i> Upload Files
+                                            <i data-lucide="upload" aria-hidden="true" class="ic-14 db-upload-icon"></i> Upload Files
                                         </button>
                                     </td>
                                 </tr>
@@ -287,12 +292,12 @@
                     <i data-lucide="search" aria-hidden="true"></i>
                 </button>
             </form>
-            <div style="margin-top: 0.5rem; display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; font-size: 13px;">
-                <label style="display: inline-flex; align-items: center; gap: 0.4rem; cursor: pointer;">
+            <div class="db-rag-controls">
+                <label class="db-strict-label">
                     <input type="checkbox" id="strict-librarian-toggle" data-librarian-url="{% url 'strict_librarian_search' %}">
                     <span>Strict Librarian Mode (Zero-LLM Verbatim + Coordinates)</span>
                 </label>
-                <div style="display: inline-flex; gap: 0.5rem; flex-wrap: wrap;">
+                <div class="db-rag-actions">
                     <button type="button" id="btn-open-crystal-dialog" class="btn btn-secondary btn-sm">
                         <i data-lucide="sparkles" aria-hidden="true"></i> Synthesize Crystal
                     </button>
@@ -322,35 +327,35 @@
 </div>
 
 <!-- Crystal Synthesis Modal -->
-<dialog id="crystal-synth-dialog" aria-labelledby="crystal-dialog-title" style="max-width: 540px; width: 92%; margin: auto; border-radius: 12px; border: 1px solid var(--border-subtle); background: var(--dialog-bg); color: var(--text-main); padding: 1.25rem;">
+<dialog id="crystal-synth-dialog" aria-labelledby="crystal-dialog-title">
     <form id="crystal-synth-form" data-synthesize-url="{% url 'crystal_synthesize' %}">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem;">
-            <h3 id="crystal-dialog-title" style="margin: 0; font-size: 1.05rem;">Synthesize Verified Crystal</h3>
+        <div class="db-dialog-header">
+            <h3 id="crystal-dialog-title">Synthesize Verified Crystal</h3>
             <button type="button" id="btn-close-crystal-dialog" class="btn btn-secondary btn-sm" aria-label="Close">✕</button>
         </div>
-        <div style="display: grid; gap: 0.75rem;">
+        <div class="db-dialog-grid">
             <div>
                 <label for="crystal-title" class="text-sm font-medium">Title</label>
-                <input type="text" id="crystal-title" required maxlength="200" class="search-input" style="width: 100%; margin-top: 0.25rem;" placeholder="e.g., FSRS Memory Stability Formula">
+                <input type="text" id="crystal-title" required maxlength="200" class="search-input" placeholder="e.g., FSRS Memory Stability Formula">
             </div>
             <div>
                 <label for="crystal-doc-slug" class="text-sm font-medium">Doc Slug</label>
-                <input type="text" id="crystal-doc-slug" maxlength="120" class="search-input" style="width: 100%; margin-top: 0.25rem;" placeholder="general">
+                <input type="text" id="crystal-doc-slug" maxlength="120" class="search-input" placeholder="general">
             </div>
             <div>
                 <label for="crystal-summary" class="text-sm font-medium">Distilled Summary</label>
-                <textarea id="crystal-summary" required rows="4" maxlength="5000" class="search-input" style="width: 100%; margin-top: 0.25rem;" placeholder="Synthesized knowledge grounded in selected Strict Librarian anchors..."></textarea>
+                <textarea id="crystal-summary" required rows="4" maxlength="5000" class="search-input" placeholder="Synthesized knowledge grounded in selected Strict Librarian anchors..."></textarea>
             </div>
             <div>
                 <label for="crystal-anchor-ids" class="text-sm font-medium">Anchor IDs (comma-separated, auto-filled from checked evidence)</label>
-                <input type="text" id="crystal-anchor-ids" class="search-input" style="width: 100%; margin-top: 0.25rem;" placeholder="anchor_1, anchor_2">
+                <input type="text" id="crystal-anchor-ids" class="search-input" placeholder="anchor_1, anchor_2">
             </div>
             <div>
                 <label for="crystal-tags" class="text-sm font-medium">Tags (comma-separated)</label>
-                <input type="text" id="crystal-tags" class="search-input" style="width: 100%; margin-top: 0.25rem;" placeholder="fsrs, core-concept">
+                <input type="text" id="crystal-tags" class="search-input" placeholder="fsrs, core-concept">
             </div>
-            <output id="crystal-synth-status" for="crystal-title" style="display: block; margin: 0; font-size: 0.85rem;"></output>
-            <div style="display: flex; justify-content: flex-end; gap: 0.5rem;">
+            <output id="crystal-synth-status" for="crystal-title"></output>
+            <div class="db-dialog-actions">
                 <button type="button" id="btn-cancel-crystal-dialog" class="btn btn-secondary btn-sm">Cancel</button>
                 <button type="submit" id="btn-submit-crystal" class="btn btn-primary btn-sm">Save Verified Crystal</button>
             </div>
@@ -363,10 +368,10 @@
     <span>
         <span id="selected-count">0</span> sources selected
     </span>
-    <div class="flex-gap-sm" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-        <div class="export-format-selector" style="display: flex; align-items: center; gap: 6px;">
+    <div class="flex-gap-sm db-export-actions">
+        <div class="export-format-selector">
             <label for="export-format" class="visually-hidden">Export Format</label>
-            <select id="export-format" name="export_format" class="btn btn-secondary" style="padding: 6px 10px; font-size: 13px; cursor: pointer; border-radius: var(--border-radius-sm); height: auto;">
+            <select id="export-format" name="export_format" class="btn btn-secondary">
                 <option value="zip" data-action="{% url 'export_zip' %}">📦 Markdown Archive (.zip)</option>
                 <option value="sft" data-action="{% url 'export_sft_jsonl' %}">🤖 Hugging Face SFT (.jsonl)</option>
                 <option value="sqlite" data-action="{% url 'export_sqlite' %}">📱 SQLite FTS5 DB (.db)</option>

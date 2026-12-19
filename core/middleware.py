@@ -303,8 +303,12 @@ def build_content_security_policy(supabase_url: str = "", *, debug: bool = False
     hashed bootstrap block and the enumerated third-party origins. Style
     elements are fully extracted into static stylesheets, so CSP3 browsers
     enforce style-src-elem strictly (same-origin plus the fonts stylesheet
-    origin); style attributes remain pervasive, so style-src-attr keeps
-    'unsafe-inline' transitionally while that long tail migrates. The
+    origin); inline style attributes are fully migrated to classes and
+    extracted rules, so style-src-attr is 'none' — the strictest possible
+    posture. JavaScript style manipulation uses property-level CSSOM
+    (el.style.x = ...), which the CSP3 spec explicitly does not block;
+    cssText/setAttribute('style') assignments are forbidden by contract
+    and enforced by the template/asset checker. The
     unsplit style-src fallback keeps legacy browsers on the previous
     behavior — no regression, no improvement — because CSP3 ignores
     style-src entirely once either split directive is present. The policy
@@ -324,7 +328,7 @@ def build_content_security_policy(supabase_url: str = "", *, debug: bool = False
         "script-src 'self' '" + PRE_PAINT_THEME_SCRIPT_HASH + "' " + _THIRD_PARTY_SCRIPT_ORIGINS,
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
         "style-src-elem 'self' https://fonts.googleapis.com",
-        "style-src-attr 'unsafe-inline'",
+        "style-src-attr 'none'",
         "font-src 'self' https://fonts.gstatic.com data:",
         "img-src 'self' data: blob: https:",
         "media-src 'self' blob: https:",

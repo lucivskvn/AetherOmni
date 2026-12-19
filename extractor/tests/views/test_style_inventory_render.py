@@ -62,3 +62,47 @@ class StyleInventoryRenderTests(TestCase):
                 f"{path} renders {count} inline <style> element(s) — a Django upgrade reintroduced them; "
                 "strict style-src-elem would strip admin styling in production",
             )
+
+
+@override_settings(ALLOWED_HOSTS=["testserver", "localhost"])
+class StyleAttributeRenderTests(TestCase):
+    """Render-level pins for the style-src-attr 'none' contract.
+
+    The static inventory gate scans template source; these probes verify the
+    end-to-end rendered reality: no inline style attribute ever reaches a
+    rendered page. The admin probe pins Django's own surface — a future
+    upgrade could silently introduce attribute-carrying widgets whose styling
+    the strict CSP would strip in production.
+    """
+
+    def assert_no_style_attributes(self, html, label):
+        attrs = re.findall(r'\sstyle="', html)
+        self.assertEqual(
+            len(attrs),
+            0,
+            f"{label} renders {len(attrs)} inline style attribute(s) — "
+            "a regression reintroduced them; strict style-src-attr strips them in production",
+        )
+
+    def test_login_render_has_no_style_attributes(self):
+        response = self.client.get("/login/", follow=True)
+        self.assertEqual(response.status_code, 200)
+        self.assert_no_style_attributes(response.content.decode(), "login")
+
+    def test_dashboard_render_has_no_style_attributes(self):
+        User = get_user_model()
+        user = User.objects.create_user("attrdash", "attrdash@test.com", "probe-pass-1")
+        self.client.force_login(user)
+        response = self.client.get("/", follow=True)
+        self.assertEqual(response.status_code, 200)
+        self.assert_no_style_attributes(response.content.decode(), "dashboard")
+
+    def test_admin_surface_has_no_style_attributes(self):
+        User = get_user_model()
+        admin_user = User.objects.create_superuser("attrprobe2", "attrprobe2@test.com", "probe-pass-1")
+        self.client.force_login(admin_user)
+        for path in ["/admin/", "/admin/extractor/sourcedocument/", "/admin/auth/user/"]:
+            response = self.client.get(path, follow=True)
+            html = response.content.decode()
+            self.assertEqual(response.status_code, 200)
+            self.assert_no_style_attributes(html, path)

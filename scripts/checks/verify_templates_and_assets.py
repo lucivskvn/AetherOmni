@@ -474,6 +474,112 @@ def iter_style_element_opens(content: str):
         yield after_name
 
 
+_STYLE_ATTR_RE = re.compile(r"(?:^|[^a-zA-Z0-9_-])style\s*=", re.IGNORECASE)
+
+
+def iter_all_tag_spans(content: str):
+    """Yield (start, end, quote-blanked text) for every tag in document order.
+
+    Same tokenizer discipline as the script/style-element walks: comment
+    regions are consumed wholesale, non-tag ``<`` bytes are literal text,
+    quoted attribute values are blanked to spaces in the yielded text so
+    attribute-name tests cannot be fooled by tokens inside attribute values,
+    and an unterminated tag consumes the remainder as a parse error.
+    """
+    lowered = content.translate(_ASCII_LOWER_TABLE)
+    pos = 0
+    while True:
+        lt = lowered.find("<", pos)
+        if lt == -1:
+            return
+        if lowered.startswith(_COMMENT_OPEN, lt):
+            pos = _skip_html_comment(content, lowered, lt)
+            continue
+        nxt = lt + 1
+        if nxt >= len(content):
+            return
+        is_open = lowered[nxt] in _ASCII_LETTERS
+        is_end = lowered[nxt] == "/" and nxt + 1 < len(content) and lowered[nxt + 1] in _ASCII_LETTERS
+        if not (is_open or is_end):
+            pos = nxt
+            continue
+        tag_end, blanked = _scan_open_tag(content, nxt)
+        if tag_end is None:
+            return
+        yield lt, tag_end, blanked
+        pos = tag_end + 1
+
+
+def verify_no_style_attributes() -> list[str]:
+    """Fail any inline style attribute so style-src-attr can be 'none'.
+
+    Template style attributes are fully migrated to classes and extracted
+    rules; a single regression re-widens the attribute-injection surface the
+    strict directive forecloses, because markup injection carrying a style
+    attribute can exfiltrate data or deface the UI without tripping script
+    controls. Zero exceptions: unlike the pre-paint theme script there is no
+    styling need that a class cannot serve. The scan inspects quote-blanked
+    tag text, so ``title="use style=x"`` attribute *values* cannot counterfeit
+    attributes, while conditional-attribute template constructs inside the tag
+    (``{% if %}style="..."{% endif %}``) still convict because the attribute
+    name itself is never inside quotes.
+    """
+    errors: list[str] = []
+    for inventory_dir in TEMPLATE_INVENTORY_DIRS:
+        for root, _dirs, files in os.walk(inventory_dir):
+            for file in files:
+                if not file.endswith(HTML_SUFFIX):
+                    continue
+                path = Path(root) / file
+                content = path.read_text(encoding="utf-8")
+                for tag_start, _tag_end, blanked in iter_all_tag_spans(content):
+                    match = _STYLE_ATTR_RE.search(blanked)
+                    if match:
+                        line = content.count("\n", 0, tag_start) + 1
+                        errors.append(
+                            f"{path.relative_to(ROOT)}:{line}: inline style attribute forbidden — "
+                            "migrate the declarations to a class in static/css so style-src-attr can be 'none'"
+                        )
+    return errors
+
+
+_JS_CSS_TEXT_RE = re.compile(r"\.cssText\s*=")
+_JS_SET_ATTRIBUTE_STYLE_RE = re.compile(r"setAttribute\(\s*[\'\"]style[\'\"]")
+
+
+def verify_no_js_style_attribute_writes() -> list[str]:
+    """Fail JS style-attribute writes, which style-src-attr 'none' blocks.
+
+    The CSP3 inline-check algorithm gates HTML style attributes, cssText
+    assignment, and setAttribute('style') writes, while property-level CSSOM
+    (el.style.x = ...) is explicitly exempt — the spec-designed channel for
+    dynamic styling. Any cssText/setAttribute write in static JS would throw
+    a CSP violation at runtime under the strict directive, so the gate
+    convicts them at check time with the property-level remediation.
+    """
+    errors: list[str] = []
+    js_root = ROOT / "static" / "js"
+    if not js_root.is_dir():
+        return errors
+    for path in sorted(js_root.rglob("*.js")):
+        content = path.read_text(encoding="utf-8")
+        for lineno, line in enumerate(content.splitlines(), start=1):
+            stripped = line.strip()
+            if stripped.startswith("//"):
+                continue
+            if _JS_CSS_TEXT_RE.search(line):
+                errors.append(
+                    f"{path.relative_to(ROOT)}:{lineno}: cssText assignment is blocked by style-src-attr 'none' — "
+                    "use property-level CSSOM (el.style.x = ...) or a class instead"
+                )
+            if _JS_SET_ATTRIBUTE_STYLE_RE.search(line):
+                errors.append(
+                    f"{path.relative_to(ROOT)}:{lineno}: setAttribute('style') is blocked by style-src-attr 'none' — "
+                    "use property-level CSSOM (el.style.x = ...) or a class instead"
+                )
+    return errors
+
+
 def verify_no_style_elements() -> list[str]:
     """Fail any template style element so style-src-elem stays strict.
 
@@ -551,8 +657,20 @@ def main() -> int:
     handler_errors = verify_no_inline_event_handlers()
     csp_errors = verify_csp_inline_script_inventory()
     style_errors = verify_no_style_elements()
+    style_attr_errors = verify_no_style_attributes()
+    js_style_errors = verify_no_js_style_attribute_writes()
 
-    all_errors = static_errors + url_errors + sri_errors + output_errors + handler_errors + csp_errors + style_errors
+    all_errors = (
+        static_errors
+        + url_errors
+        + sri_errors
+        + output_errors
+        + handler_errors
+        + csp_errors
+        + style_errors
+        + style_attr_errors
+        + js_style_errors
+    )
     if all_errors:
         print(f"FAILED: Found {len(all_errors)} template/asset error(s):", file=sys.stderr)
         for err in all_errors:

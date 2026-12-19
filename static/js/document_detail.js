@@ -24,27 +24,27 @@ function buildPairCard(p, idx) {
     const anchor = String(p.metadata?.anchor_id || `page-${page}`);
 
     const card = document.createElement('div');
-    card.style.cssText = 'background:var(--surface-subtle); border:1px solid var(--border-glass); border-radius:8px; padding:12px; margin-bottom:8px;';
+    card.className = 'dd-pair-card';
 
     const head = document.createElement('div');
-    head.style.cssText = 'font-size:11px; color:var(--accent); font-weight:700; margin-bottom:4px; display:flex; justify-content:space-between;';
+    head.className = 'dd-pair-head';
 
     const title = document.createElement('span');
     title.textContent = `PAIR #${idx + 1} (Page ${page})`;
     const anchorSpan = document.createElement('span');
-    anchorSpan.style.cssText = 'color:var(--text-muted); font-family:monospace;';
+    anchorSpan.className = 'dd-pair-anchor';
     anchorSpan.textContent = `#${anchor}`;
     head.appendChild(title);
     head.appendChild(anchorSpan);
     card.appendChild(head);
 
     const qDiv = document.createElement('div');
-    qDiv.style.cssText = 'font-size:13px; font-weight:600; color:var(--text-main); margin-bottom:6px; white-space:pre-wrap;';
+    qDiv.className = 'dd-pair-q';
     qDiv.textContent = String(rawQ ?? '');
     card.appendChild(qDiv);
 
     const aDiv = document.createElement('div');
-    aDiv.style.cssText = 'font-size:12px; color:var(--text-muted); background:var(--surface-editor); padding:8px; border-radius:6px; white-space:pre-wrap;';
+    aDiv.className = 'dd-pair-a';
     aDiv.textContent = String(rawA ?? '');
     card.appendChild(aDiv);
 
