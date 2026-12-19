@@ -317,6 +317,9 @@ def init_django_admin() -> None:
 
 
 def main() -> None:
+    # Covers only the pre-django.setup() window: once settings import applies
+    # LOGGING, the dedicated init_console handler owns this script's output
+    # (OPS-1 — a root-only basicConfig is reassigned mid-script otherwise).
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
     init_django_admin()
     # If SURREALDB_OFFLINE is set, skip initialization

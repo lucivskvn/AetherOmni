@@ -88,6 +88,15 @@ LOGGING = {
             "formatter": "simple",
             "level": LOGGING_LEVEL,
         },
+        # Deployment-critical bootstrap evidence must stay visible in
+        # production: init_surreal runs only at container cold start (a handful
+        # of lines), and filtering it to WARNING made successful schema
+        # application indistinguishable from a silent hang (OPS-1).
+        "init_console": {
+            "class": "logging.StreamHandler",
+            "formatter": "simple",
+            "level": "ERROR" if TESTING else "INFO",
+        },
     },
     "root": {
         "handlers": ["console"],
@@ -110,8 +119,8 @@ LOGGING = {
             "propagate": False,
         },
         "init_surreal": {
-            "handlers": ["console"],
-            "level": "ERROR" if TESTING else LOGGING_LEVEL,
+            "handlers": ["init_console"],
+            "level": "ERROR" if TESTING else "INFO",
             "propagate": False,
         },
         "urllib3": {
