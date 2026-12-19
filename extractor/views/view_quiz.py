@@ -59,10 +59,17 @@ def _load_quiz_crystals(actor_id: str, body: dict[str, Any]) -> list[CrystalReco
     doc_slug = str(body.get("doc_slug") or "").strip()[:120] or None
     raw_cids = body.get("crystal_ids")
     selected_ids = raw_cids if isinstance(raw_cids, list) and raw_cids else None
-    crystals = surreal_db.list_crystals_for_user(actor_id, doc_slug=doc_slug, limit=500 if selected_ids else 50)
     if selected_ids:
-        wanted = {str(c) for c in selected_ids[:50] if c}
-        return [c for c in crystals if str(c.get("crystal_id") or "") in wanted][:20]
+        # Fetch the explicit id set directly: a top-N recency scan + intersect
+        # drops valid selected crystals that aged past the window, producing a
+        # false "No matching verified crystals selected" rejection. The view
+        # still intersects in Python — the selection contract must hold even
+        # if the accessor's filter behavior ever drifts.
+        wanted = [str(c) for c in selected_ids[:50] if c]
+        crystals = surreal_db.list_crystals_for_user(actor_id, doc_slug=doc_slug, crystal_ids=wanted)
+        wanted_set = set(wanted)
+        return [c for c in crystals if str(c.get("crystal_id") or "") in wanted_set][:20]
+    crystals = surreal_db.list_crystals_for_user(actor_id, doc_slug=doc_slug, limit=50)
     return crystals[:20]
 
 

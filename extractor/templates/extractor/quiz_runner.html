@@ -143,33 +143,52 @@
         }
     }
 
+    let activeEndTime = null;
+    let activeOnExpire = null;
+    let announcedOneMin = false;
+
+    function examTick() {
+        if (activeEndTime === null || !timerEl) return;
+        const remaining = Math.max(0, Math.ceil((activeEndTime - Date.now()) / 1000));
+        const mins = String(Math.floor(remaining / 60)).padStart(2, '0');
+        const secs = String(remaining % 60).padStart(2, '0');
+        timerEl.textContent = mins + ':' + secs;
+        if (remaining <= 60 && remaining > 0 && !announcedOneMin) {
+            announcedOneMin = true;
+            if (timerStatusEl) timerStatusEl.textContent = '1 minute remaining.';
+        }
+        if (remaining <= 0) {
+            stopTimer();
+            activeEndTime = null;
+            if (timerStatusEl) timerStatusEl.textContent = 'Time expired. Submitting exam.';
+            if (typeof activeOnExpire === 'function') activeOnExpire();
+        }
+    }
+
     function startTimer(durationSeconds, onExpire) {
         stopTimer();
         if (!timerEl) return;
         const duration = Math.max(60, Number.parseInt(String(durationSeconds || 900), 10) || 900);
-        const endTime = Date.now() + duration * 1000;
-        let announcedOneMin = false;
+        activeEndTime = Date.now() + duration * 1000;
+        activeOnExpire = onExpire;
+        announcedOneMin = false;
         timerEl.style.display = '';
-        const tick = () => {
-            const remaining = Math.max(0, Math.ceil((endTime - Date.now()) / 1000));
-            const mins = String(Math.floor(remaining / 60)).padStart(2, '0');
-            const secs = String(remaining % 60).padStart(2, '0');
-            timerEl.textContent = mins + ':' + secs;
-            if (remaining <= 60 && remaining > 0 && !announcedOneMin) {
-                announcedOneMin = true;
-                if (timerStatusEl) timerStatusEl.textContent = '1 minute remaining.';
-            }
-            if (remaining <= 0) {
-                stopTimer();
-                if (timerStatusEl) timerStatusEl.textContent = 'Time expired. Submitting exam.';
-                if (typeof onExpire === 'function') onExpire();
-            }
-        };
-        tick();
-        timerInterval = setInterval(tick, 1000);
+        examTick();
+        timerInterval = setInterval(examTick, 1000);
     }
 
     globalThis.addEventListener('pagehide', stopTimer);
+    // bfcache restore: the heap (closures, the live exam form, endTime) survives
+    // but the interval is dead — restart it against the SAME absolute endTime so
+    // wall-clock time spent cached counts down correctly and auto-submit can fire.
+    globalThis.addEventListener('pageshow', (event) => {
+        if (event.persisted && activeEndTime !== null && !timerInterval) {
+            examTick();
+            if (activeEndTime !== null && activeEndTime > Date.now()) {
+                timerInterval = setInterval(examTick, 1000);
+            }
+        }
+    });
 
     function getCsrfToken(root) {
         const input = (root || document).querySelector('input[name="csrfmiddlewaretoken"]');
@@ -379,6 +398,72 @@
         return bar;
     }
 
+    function draftKey(sessionId) {
+        return 'quiz_draft:' + sessionId;
+    }
+
+    function collectAnswers(examForm) {
+        const answers = {};
+        examForm.querySelectorAll('.quiz-question-card').forEach((card) => {
+            const itemId = card.dataset.itemId;
+            if (card.dataset.format === 'Multi-Select') {
+                answers[itemId] = Array.from(card.querySelectorAll('input[type="checkbox"]:checked')).map((el) => el.value);
+            } else {
+                const radio = card.querySelector('input[type="radio"]:checked');
+                const text = card.querySelector('input[type="text"], textarea');
+                answers[itemId] = radio ? radio.value : (text ? text.value : '');
+            }
+        });
+        return answers;
+    }
+
+    function saveDraft(examForm) {
+        // Draft persistence is best-effort: storage may be disabled or full,
+        // and a failed save must never interrupt the exam itself.
+        const sessionId = examForm.dataset.sessionId || '';
+        if (!sessionId) return;
+        try {
+            sessionStorage.setItem(draftKey(sessionId), JSON.stringify({
+                answers: collectAnswers(examForm),
+                endTime: activeEndTime
+            }));
+        } catch (err) { /* best-effort */ }
+    }
+
+    function restoreDraft(examForm) {
+        const sessionId = examForm.dataset.sessionId || '';
+        if (!sessionId) return null;
+        let saved = null;
+        try {
+            saved = JSON.parse(sessionStorage.getItem(draftKey(sessionId)) || 'null');
+        } catch (err) {
+            saved = null;
+        }
+        if (!saved || typeof saved !== 'object' || !saved.answers) return null;
+        examForm.querySelectorAll('.quiz-question-card').forEach((card) => {
+            const val = saved.answers[card.dataset.itemId];
+            if (val === undefined || val === null) return;
+            if (card.dataset.format === 'Multi-Select' && Array.isArray(val)) {
+                card.querySelectorAll('input[type="checkbox"]').forEach((el) => { el.checked = val.includes(el.value); });
+            } else {
+                const text = card.querySelector('input[type="text"], textarea');
+                const radios = card.querySelectorAll('input[type="radio"]');
+                if (text && typeof val === 'string') {
+                    text.value = val;
+                } else if (radios.length) {
+                    radios.forEach((el) => { el.checked = el.value === val; });
+                }
+            }
+        });
+        return typeof saved.endTime === 'number' ? saved.endTime : null;
+    }
+
+    function clearDraft(sessionId) {
+        try {
+            sessionStorage.removeItem(draftKey(sessionId));
+        } catch (err) { /* best-effort */ }
+    }
+
     function bindExamForm(examForm, durationSeconds) {
         if (!examForm) return;
         let isSubmitting = false;
@@ -393,6 +478,17 @@
         startTimer(durationSeconds, () => {
             if (!isSubmitting && !isCompleted) examForm.requestSubmit();
         });
+
+        // Refresh survival: restore draft answers and the original endTime so a
+        // reload mid-exam loses neither work nor wall-clock time. The endTime
+        // override must follow startTimer, which recomputes a fresh deadline.
+        const savedEndTime = restoreDraft(examForm);
+        if (savedEndTime && savedEndTime > Date.now()) {
+            activeEndTime = savedEndTime;
+        }
+        const persistDraft = () => { if (!isCompleted) saveDraft(examForm); };
+        examForm.addEventListener('input', persistDraft);
+        examForm.addEventListener('change', persistDraft);
 
         examForm.addEventListener('submit', async (e) => {
             e.preventDefault();
@@ -447,6 +543,7 @@
                 }
                 isCompleted = true;
                 stopTimer();
+                clearDraft(sessionId);
                 if (submitStatus) submitStatus.textContent = 'Exam graded.';
 
                 const section = document.getElementById('exam-results-section');
