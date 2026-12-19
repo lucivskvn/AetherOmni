@@ -58,24 +58,34 @@ def _index_entries() -> list[tuple[str, str]]:
     return entries
 
 
+def _is_secret_shaped(name: str) -> bool:
+    return (
+        name in _SECRET_NAMES
+        or name.endswith(_SECRET_SUFFIXES)
+        or (name.startswith(".env") and not name.startswith(".env.example"))
+    )
+
+
+def _entry_failures(mode: str, path: str) -> list[str]:
+    """Classify one index entry into zero or more hygiene failure messages."""
+    failures: list[str] = []
+    parts = Path(path).parts
+    name = parts[-1] if parts else path
+    if mode == "120000" and path not in ALLOWED_SYMLINKS:
+        failures.append(f"{path}: tracked symlink — commit the target content or ignore the link")
+    if any(marker in parts for marker in _DEPENDENCY_PATH_MARKERS):
+        failures.append(f"{path}: dependency-environment content must never be tracked")
+    if name.endswith(".pyc"):
+        failures.append(f"{path}: compiled Python artifact must never be tracked")
+    if _is_secret_shaped(name) and path not in ALLOWED_SECRET_SHAPED:
+        failures.append(f"{path}: secret-shaped filename — credentials must never enter the index")
+    return failures
+
+
 def main() -> int:
     failures: list[str] = []
     for mode, path in _index_entries():
-        parts = Path(path).parts
-        name = parts[-1] if parts else path
-        if mode == "120000" and path not in ALLOWED_SYMLINKS:
-            failures.append(f"{path}: tracked symlink — commit the target content or ignore the link")
-        if any(marker in parts for marker in _DEPENDENCY_PATH_MARKERS):
-            failures.append(f"{path}: dependency-environment content must never be tracked")
-        if name.endswith(".pyc"):
-            failures.append(f"{path}: compiled Python artifact must never be tracked")
-        is_secret_shaped = (
-            name in _SECRET_NAMES
-            or name.endswith(_SECRET_SUFFIXES)
-            or (name.startswith(".env") and not name.startswith(".env.example"))
-        )
-        if is_secret_shaped and path not in ALLOWED_SECRET_SHAPED:
-            failures.append(f"{path}: secret-shaped filename — credentials must never enter the index")
+        failures.extend(_entry_failures(mode, path))
 
     if failures:
         print("[Index Hygiene] FAILURES:")

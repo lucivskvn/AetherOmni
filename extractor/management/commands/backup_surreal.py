@@ -35,6 +35,14 @@ from extractor.management.commands._surreal_backup_common import normalize_offho
 logger = logging.getLogger(__name__)
 
 
+def _cleanup_staging_object(staging_blob) -> None:
+    """Best-effort staging deletion — failure preserves the artifact for recovery."""
+    try:
+        staging_blob.delete()
+    except Exception:
+        logger.warning("[Backup] Failed to delete staging object %s", staging_blob.name)
+
+
 class Command(BaseCommand):
     help = "Export SurrealDB namespace/database snapshot and upload to BACKUP_BUCKET_NAME."
 
@@ -74,16 +82,10 @@ class Command(BaseCommand):
                 http_url, surreal_user, surreal_pass, surreal_ns, surreal_db, staging_blob
             )
         except CommandError:
-            try:
-                staging_blob.delete()
-            except Exception:
-                logger.warning("[Backup] Failed to delete staging object %s", staging_blob.name)
+            _cleanup_staging_object(staging_blob)
             raise
         except Exception as exc:
-            try:
-                staging_blob.delete()
-            except Exception:
-                logger.warning("[Backup] Failed to delete staging object %s", staging_blob.name)
+            _cleanup_staging_object(staging_blob)
             raise CommandError(f"SurrealDB backup failed: {exc}") from exc
 
         # Record integrity metadata on the staging object BEFORE promotion:
@@ -117,10 +119,7 @@ class Command(BaseCommand):
             )
             raise
         else:
-            try:
-                staging_blob.delete()
-            except Exception:
-                logger.warning("[Backup] Failed to delete staging object %s", staging_blob.name)
+            _cleanup_staging_object(staging_blob)
         self.stdout.write(
             f"Uploaded SurrealDB backup to gs://{backup_bucket}/{blob_name} "
             f"({total_bytes} uncompressed bytes, sha256:{sha256_hex[:12]}…)"

@@ -99,33 +99,26 @@ def _as_finite_amount(value, field: str) -> float | None:
     return amount
 
 
-@functions_framework.cloud_event
-def stop_billing(cloud_event):
-    """Disable project billing when observed cost reaches the budget amount."""
-    payload = _parse_budget_message(cloud_event)
-    if payload is None:
-        return
-
-    cost_amount = _as_finite_amount(payload.get("costAmount"), "costAmount")
-    budget_amount = _as_finite_amount(payload.get("budgetAmount"), "budgetAmount")
-    if cost_amount is None or budget_amount is None:
-        return
-    currency_code = str(payload.get("currencyCode") or "IDR")
-    print(f"Received budget alert: Cost={cost_amount} {currency_code}, Budget={budget_amount} {currency_code}")
-
+def _threshold_decision(cost_amount: float, budget_amount: float) -> bool:
+    """True when observed cost crosses the budget and the kill-switch must fire."""
     if budget_amount <= 0:
         print("Budget amount is invalid or 0. Exiting.")
-        return
+        return False
 
     if cost_amount < budget_amount:
         percentage = (cost_amount / budget_amount) * 100
         print(f"Cost is at {percentage:.1f}% of budget. No hardstop action required.")
-        return
+        return False
+    return True
 
-    print(f"Cost ({cost_amount}) reached budget ({budget_amount}). DISABLING BILLING on project {PROJECT_ID}...")
-    # Transient failures below (API errors, permission drift) deliberately
-    # re-raise: the trigger retry policy must redeliver — this function is the
-    # shield of last resort and a missed invocation has no second chance.
+
+def _disable_project_billing() -> None:
+    """Execute the billing-disable mutation and confirm the post-mutation state.
+
+    Transient failures (API errors, permission drift) deliberately re-raise:
+    the trigger retry policy must redeliver — this function is the shield of
+    last resort and a missed invocation has no second chance.
+    """
     client = billing_v1.CloudBillingClient()
     project_billing_info = client.get_project_billing_info(name=PROJECT_NAME)
     if not project_billing_info.billing_enabled:
@@ -144,3 +137,24 @@ def stop_billing(cloud_event):
         print("WARNING: billing still enabled after the disable mutation — investigate immediately.")
     else:
         print("Hardstop executed. Billing disable confirmed.")
+
+
+@functions_framework.cloud_event
+def stop_billing(cloud_event):
+    """Disable project billing when observed cost reaches the budget amount."""
+    payload = _parse_budget_message(cloud_event)
+    if payload is None:
+        return
+
+    cost_amount = _as_finite_amount(payload.get("costAmount"), "costAmount")
+    budget_amount = _as_finite_amount(payload.get("budgetAmount"), "budgetAmount")
+    if cost_amount is None or budget_amount is None:
+        return
+    currency_code = str(payload.get("currencyCode") or "IDR")
+    print(f"Received budget alert: Cost={cost_amount} {currency_code}, Budget={budget_amount} {currency_code}")
+
+    if not _threshold_decision(cost_amount, budget_amount):
+        return
+
+    print(f"Cost ({cost_amount}) reached budget ({budget_amount}). DISABLING BILLING on project {PROJECT_ID}...")
+    _disable_project_billing()
