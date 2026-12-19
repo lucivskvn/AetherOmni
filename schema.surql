@@ -45,6 +45,11 @@ DEFINE FIELD IF NOT EXISTS license_type      ON documents TYPE option<string> DE
 DEFINE FIELD IF NOT EXISTS doi               ON documents TYPE option<string> DEFAULT "";
 DEFINE FIELD IF NOT EXISTS raw_markdown      ON documents TYPE string DEFAULT "";
 DEFINE FIELD IF NOT EXISTS refined_markdown  ON documents TYPE string DEFAULT "";
+-- Completeness of the refinement pass: budget/liveness-halted passes persist
+-- raw-filled tails with this flag false so a retry re-runs refinement instead
+-- of the reuse gate baking degraded content in permanently. option<> because
+-- rows predate the field — NONE reads as the era default (complete).
+DEFINE FIELD IF NOT EXISTS refinement_complete ON documents TYPE option<bool>;
 DEFINE FIELD IF NOT EXISTS yaml_metadata     ON documents TYPE string DEFAULT "";
 DEFINE FIELD IF NOT EXISTS qa_dataset        ON documents TYPE any  DEFAULT [];
 DEFINE FIELD IF NOT EXISTS input_tokens      ON documents TYPE int    DEFAULT 0;
