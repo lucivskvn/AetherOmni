@@ -266,8 +266,15 @@ def _send_supabase_recovery(
     )
 
 
-def _report_recovery_failure(request, error_msg: str | None) -> None:
-    """Report provider outages distinctly while keeping account errors enumeration-safe."""
+def _report_recovery_failure(request, error_msg: str | None) -> bool:
+    """Report provider outages distinctly while keeping account errors enumeration-safe.
+
+    Returns True when the failure is a transient provider outage — only then
+    may the caller render a distinct retry invitation. Account-class failures
+    must mirror the success chrome exactly (redirect included): an identical
+    message inside a differently-shaped response still enumerates accounts on
+    deployments whose GoTrue returns 4xx for absent addresses.
+    """
     transient_provider_error = error_msg and (
         AUTH_PROVIDER_UNAVAILABLE_DETAIL in error_msg or error_msg.startswith(AUTH_NETWORK_ERROR_DETAIL)
     )
@@ -276,11 +283,46 @@ def _report_recovery_failure(request, error_msg: str | None) -> None:
         # could not accept the request at all (AGENTS.md auth-failure contract).
         logger.warning("[Auth] Account recovery unavailable due to provider failure: %s", error_msg)
         messages.error(request, "The authentication service is temporarily unavailable. Please try again later.")
-        return
+        return True
     # Collapse credential/account provider errors: distinguishable responses
     # enable account enumeration on the recover endpoint (AUD-276).
     logger.warning("[Auth] Account recovery failed for submitted address: %s", error_msg)
     messages.error(request, ACCOUNT_RECOVERY_NEUTRAL_MESSAGE)
+    return False
+
+
+def _dispatch_password_recovery(request: HttpRequest, email: str) -> HttpResponse:
+    """Validate, gate, and dispatch a recovery email; render or redirect the outcome."""
+    if _auth_post_rate_limited(request, "password_recovery"):
+        messages.error(request, RATE_LIMIT_MESSAGE)
+        return render(request, TEMPLATE_FORGOT_PASSWORD, {"prefill_email": email})
+    if not email:
+        messages.error(request, "Email is required.")
+        return render(request, TEMPLATE_FORGOT_PASSWORD)
+
+    if not _validate_email_format(email):
+        messages.error(request, "Invalid email format.")
+        return render(request, TEMPLATE_FORGOT_PASSWORD, {"prefill_email": email})
+
+    ctx = _supabase_auth_context(request)
+    if not ctx.url or not ctx.key:
+        messages.error(request, "Supabase integration is not configured.")
+        return render(request, TEMPLATE_FORGOT_PASSWORD, {"prefill_email": email})
+
+    turnstile_error = _turnstile_token_error(request)
+    if turnstile_error:
+        messages.error(request, turnstile_error)
+        return render(request, TEMPLATE_FORGOT_PASSWORD, {"prefill_email": email})
+
+    success, error_msg = _send_supabase_recovery(email, ctx)
+    if success:
+        messages.success(request, ACCOUNT_RECOVERY_NEUTRAL_MESSAGE)
+        return redirect("login")
+    if _report_recovery_failure(request, error_msg):
+        return render(request, TEMPLATE_FORGOT_PASSWORD, {"prefill_email": email})
+    # Non-transient failures mirror the success chrome exactly — a neutral
+    # message in a differently-shaped response still enumerates accounts.
+    return redirect("login")
 
 
 @require_http_methods(["GET", "POST"])
@@ -289,34 +331,7 @@ def forgot_password_view(request: HttpRequest) -> HttpResponse:
     Dispatches a password recovery email via Supabase Auth.
     """
     if request.method == "POST":
-        email = request.POST.get("email", "").strip()
-        if _auth_post_rate_limited(request, "password_recovery"):
-            messages.error(request, RATE_LIMIT_MESSAGE)
-            return render(request, TEMPLATE_FORGOT_PASSWORD, {"prefill_email": email})
-        if not email:
-            messages.error(request, "Email is required.")
-            return render(request, TEMPLATE_FORGOT_PASSWORD)
-
-        if not _validate_email_format(email):
-            messages.error(request, "Invalid email format.")
-            return render(request, TEMPLATE_FORGOT_PASSWORD, {"prefill_email": email})
-
-        ctx = _supabase_auth_context(request)
-        if not ctx.url or not ctx.key:
-            messages.error(request, "Supabase integration is not configured.")
-            return render(request, TEMPLATE_FORGOT_PASSWORD, {"prefill_email": email})
-
-        turnstile_error = _turnstile_token_error(request)
-        if turnstile_error:
-            messages.error(request, turnstile_error)
-            return render(request, TEMPLATE_FORGOT_PASSWORD, {"prefill_email": email})
-
-        success, error_msg = _send_supabase_recovery(email, ctx)
-        if success:
-            messages.success(request, ACCOUNT_RECOVERY_NEUTRAL_MESSAGE)
-            return redirect("login")
-        _report_recovery_failure(request, error_msg)
-        return render(request, TEMPLATE_FORGOT_PASSWORD, {"prefill_email": email})
+        return _dispatch_password_recovery(request, request.POST.get("email", "").strip())
 
     return render(request, TEMPLATE_FORGOT_PASSWORD)
 
