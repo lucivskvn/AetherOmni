@@ -333,12 +333,12 @@
     function buildFsrsRatingBar(sessionId, itemId, rateUrl) {
         const bar = document.createElement('div');
         bar.setAttribute('role', 'group');
-        bar.setAttribute('aria-label', 'FSRS confidence rating');
+        bar.setAttribute('aria-label', 'Recall confidence rating');
         bar.className = 'qr-fsrs-bar';
         const label = document.createElement('span');
         label.className = 'text-muted';
         label.style.fontSize = '0.85rem';
-        label.textContent = 'FSRS Confidence:';
+        label.textContent = 'Recall Confidence:';
         bar.appendChild(label);
         const status = document.createElement('span');
         status.className = 'text-muted';
@@ -375,8 +375,8 @@
                     ratingBtns.forEach((b) => b.setAttribute('aria-pressed', b === btn ? 'true' : 'false'));
                     status.textContent = 'Scheduled (' + rt.text + ')';
                 } catch (err) {
-                    console.error('Failed to update FSRS rating:', err);
-                    status.textContent = 'Could not update FSRS rating.';
+                    console.error('Failed to update recall rating:', err);
+                    status.textContent = 'Could not update recall rating.';
                 } finally {
                     ratingRequestInFlight = false;
                     ratingBtns.forEach((b) => { b.disabled = false; });
