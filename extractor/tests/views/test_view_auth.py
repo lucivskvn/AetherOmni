@@ -307,9 +307,14 @@ class SecurityAuthTestCase(TestCase):
 
         # Enumeration safety covers the response SHAPE, not just the copy: a
         # non-transient failure must mirror the success chrome exactly —
-        # redirect to login carrying the same neutral message.
+        # redirect to login carrying the same neutral message at the same
+        # alert level. The level is load-bearing chrome: the template renders
+        # success vs error cards with distinct classes and icons, so an
+        # error-level neutral message would still enumerate accounts.
         self.assertRedirects(response, reverse("login"))
         self.assertContains(response, "If an account exists for that address")
+        self.assertContains(response, "alert-success")
+        self.assertNotContains(response, "alert-error")
         self.assertNotContains(response, "user not found")
 
     @patch("extractor.http_utils.request")

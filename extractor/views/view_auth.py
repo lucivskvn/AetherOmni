@@ -285,9 +285,15 @@ def _report_recovery_failure(request, error_msg: str | None) -> bool:
         messages.error(request, "The authentication service is temporarily unavailable. Please try again later.")
         return True
     # Collapse credential/account provider errors: distinguishable responses
-    # enable account enumeration on the recover endpoint (AUD-276).
+    # enable account enumeration on the recover endpoint (AUD-276). The
+    # success LEVEL is part of the mirrored chrome, not just the text and
+    # redirect shape: the alert template styles success vs error cards with
+    # different classes and icons, so an error-level neutral message would
+    # still enumerate accounts on deployments whose GoTrue 4xxes absent
+    # addresses — the neutral copy is phrased conditionally precisely so the
+    # success chrome stays truthful for either outcome.
     logger.warning("[Auth] Account recovery failed for submitted address: %s", error_msg)
-    messages.error(request, ACCOUNT_RECOVERY_NEUTRAL_MESSAGE)
+    messages.success(request, ACCOUNT_RECOVERY_NEUTRAL_MESSAGE)
     return False
 
 
