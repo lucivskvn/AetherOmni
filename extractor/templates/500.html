@@ -1,0 +1,30 @@
+{% extends 'extractor/base.html' %}
+{% load extractor_filters %}
+{% load static %}
+
+{% block title %}500 - Server Error{% endblock %}
+
+{% block extra_css %}
+{% static 'css/pages/error.css' as error_css_url %}
+<link rel="stylesheet" href="{{ error_css_url|cache_bust }}">
+{% endblock %}
+
+{% block content %}
+<div class="error-container">
+    <div class="error-card" role="alert" aria-labelledby="error-title" aria-describedby="error-desc">
+        <div class="error-icon-wrapper" aria-hidden="true">
+            <i data-lucide="server-off" class="ic-36"></i>
+        </div>
+        <h1 id="error-title" class="error-title">500 - Server Error</h1>
+        <p id="error-desc" class="error-description">
+            Something went wrong on our side. Your documents and data are safe. Please try again in a few moments; if the problem persists, contact your system administrator.
+        </p>
+        <div class="error-actions">
+            <a href="{% url 'dashboard' %}" class="btn-return-home">
+                <i data-lucide="layout-dashboard" aria-hidden="true" class="ic-16"></i>
+                Return to Dashboard
+            </a>
+        </div>
+    </div>
+</div>
+{% endblock %}
