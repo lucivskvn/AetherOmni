@@ -1,64 +1,59 @@
-"""SupabaseSubjectSessionMiddleware behavior pins."""
+"""SupabaseSubjectSessionMiddleware behavior pins.
+
+The resolution-path regression uses the real Django test client so the
+session passes through AuthenticationMiddleware + ModelBackend resolution
+exactly as production does — directly assigning request.user would bypass
+the backend inactive-user gate this suite exists to pin.
+"""
 
 from __future__ import annotations
 
-from django.contrib.auth.models import AnonymousUser, User
-from django.test import RequestFactory, TestCase, override_settings
-
-
-def _build_middleware():
-    from core.middleware import SupabaseSubjectSessionMiddleware
-
-    captured: dict = {}
-
-    def _end(req):
-        captured["reached"] = True
-        from django.http import HttpResponse
-
-        return HttpResponse("ok")
-
-    return SupabaseSubjectSessionMiddleware(_end), captured
+from django.contrib.auth import SESSION_KEY
+from django.contrib.auth.models import User
+from django.test import TestCase, override_settings
 
 
 @override_settings(SURREALDB_OFFLINE=False)
-class SupabaseSubjectSessionMiddlewareTestCase(TestCase):
-    def _request(self, user, session_subject):
-        factory = RequestFactory()
-        request = factory.get("/dashboard/")
-        request.user = user
-        # Minimal session double with the keys the middleware reads.
-        from django.contrib.sessions.backends.db import SessionStore
+class InertSessionFlushTestCase(TestCase):
+    def _login_then_deactivate(self, deactivate: bool) -> None:
+        self.user = User.objects.create_user(username="member", email="member@example.com")
+        self.client.force_login(self.user)
+        session = self.client.session
+        session["supabase_user_id"] = "subject-123"
+        session.save()
+        if deactivate:
+            self.user.is_active = False
+            self.user.save()
 
-        request.session = SessionStore()
-        if session_subject is not None:
-            request.session["supabase_user_id"] = session_subject
-        return request
+    def test_deactivated_user_session_is_flushed(self):
+        # Deactivation gates both login and per-request resolution, but the
+        # inert session row (with its Supabase subject) survives and would
+        # silently resurrect on reactivation. The middleware must flush it so
+        # pre-ban session copies — including exfiltrated ones — stay dead.
+        self._login_then_deactivate(deactivate=True)
 
-    def test_deactivated_user_with_subject_is_dropped(self):
-        # Deactivation gates login only — ModelBackend resumes existing
-        # sessions for inactive users, so the middleware must drop them or a
-        # banned account keeps every live session until cookie expiry.
-        middleware, captured = _build_middleware()
-        user = User(username="banned", email="banned@example.com", is_active=False)
-        request = self._request(user, "subject-123")
+        response = self.client.get("/login/")
 
-        response = middleware(request)
+        self.assertEqual(response.status_code, 200)
+        session = self.client.session
+        self.assertNotIn(SESSION_KEY, session)
+        self.assertNotIn("supabase_user_id", session)
 
-        self.assertNotIn("reached", captured)
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(response.url, "/login/" if response.url == "/login/" else response.url)
+    def test_active_user_session_survives(self):
+        self._login_then_deactivate(deactivate=False)
 
-    def test_active_user_with_subject_passes_through(self):
-        middleware, captured = _build_middleware()
-        user = User(username="active", email="active@example.com", is_active=True)
-        request = self._request(user, "subject-123")
+        response = self.client.get("/login/")
 
-        middleware(request)
-        self.assertTrue(captured.get("reached"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.client.session.get("supabase_user_id"), "subject-123")
 
-    def test_anonymous_passes_through(self):
-        middleware, captured = _build_middleware()
-        request = self._request(AnonymousUser(), None)
+    def test_deleted_user_session_is_flushed(self):
+        # User deletion lands in the same no-longer-resolves shape; the flush
+        # is hygiene for both.
+        self._login_then_deactivate(deactivate=False)
+        self.user.delete()
 
-        middleware(request)
-        self.assertTrue(captured.get("reached"))
+        response = self.client.get("/login/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn(SESSION_KEY, self.client.session)
