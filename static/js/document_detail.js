@@ -63,9 +63,14 @@ function showModalError(modalBody, err) {
 
 async function loadPairsIntoModal(previewBtn, modalBody) {
     modalBody.innerHTML = MODAL_LOADING_HTML;
+    // Stall-bounded like every other control: a connection that never delivers
+    // would otherwise leave the modal on its loading state indefinitely with
+    // no error surface. The body is consumed inside the timeout window.
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 30000);
     try {
         const url = previewBtn.dataset.previewUrl;
-        const resp = await fetch(url);
+        const resp = await fetch(url, { signal: controller.signal });
         let data;
         try {
             data = await resp.json();
@@ -82,6 +87,8 @@ async function loadPairsIntoModal(previewBtn, modalBody) {
         }
     } catch (err) {
         showModalError(modalBody, err);
+    } finally {
+        clearTimeout(timeoutId);
     }
 }
 

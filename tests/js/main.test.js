@@ -44,6 +44,10 @@ import {
   trapFocus,
   initializeDeleteDocumentConfirm,
   isDocCheckboxVisible,
+  fetchJsonWithTimeout,
+  ragStreamSupported,
+  executeRagStream,
+  RagStreamUnavailableError,
 } from '../../static/js/main.js';
 
 describe('Dashboard refresh recovery', () => {
@@ -2001,3 +2005,128 @@ describe('RAG search re-entrancy guard', () => {
     expect(globalThis.fetch).toHaveBeenCalledTimes(2);
   });
 });
+describe('Alert id uniqueness and dismissal targeting', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('assigns distinct ids to alerts raised in the same millisecond tick', () => {
+    showClientSideAlert('first rejection', 'warning');
+    showClientSideAlert('second rejection', 'warning');
+    showClientSideAlert('third rejection', 'warning');
+    const cards = Array.from(document.querySelectorAll('.alert-card'));
+    expect(cards.length).toBe(3);
+    const ids = cards.map(c => c.id);
+    expect(new Set(ids).size).toBe(3);
+  });
+
+  it('dismisses only the clicked alert when several share the same tick', () => {
+    showClientSideAlert('alpha', 'warning');
+    showClientSideAlert('beta', 'warning');
+    const cards = Array.from(document.querySelectorAll('.alert-card'));
+    expect(cards.length).toBe(2);
+    const secondBtn = cards[1].querySelector('.alert-close-btn');
+    secondBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    // The clicked card fades out; the other must be untouched.
+    expect(cards[1].classList.contains('fade-out')).toBe(true);
+    expect(cards[0].classList.contains('fade-out')).toBe(false);
+  });
+});
+
+describe('ragStreamSupported pre-flight probe', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('returns false when Response bodies lack streaming readers', () => {
+    vi.stubGlobal('Response', class {
+      constructor() { this.body = null; }
+    });
+    expect(ragStreamSupported()).toBe(false);
+  });
+
+  it('returns false when the Response constructor throws', () => {
+    vi.stubGlobal('Response', class {
+      constructor() { throw new Error('no construction'); }
+    });
+    expect(ragStreamSupported()).toBe(false);
+  });
+
+  it('returns true when streaming bodies are constructible', () => {
+    expect(typeof globalThis.TextDecoder).toBe('function');
+    expect(ragStreamSupported()).toBe(true);
+  });
+});
+
+describe('executeRagStream post-headers capability failure', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('aborts the in-flight request before falling back', async () => {
+    let capturedSignal = null;
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (_url, options) => {
+      capturedSignal = options?.signal;
+      // Headers arrived fine, but the environment exposes no stream reader —
+      // the exact double-spend trap: spend has started server-side.
+      return { ok: true, body: null };
+    }));
+
+    await expect(executeRagStream('/api/v1/stream-query/?q=x', () => {}))
+      .rejects.toBeInstanceOf(RagStreamUnavailableError);
+    expect(capturedSignal).not.toBeNull();
+    expect(capturedSignal.aborted).toBe(true);
+  });
+});
+
+describe('fetchJsonWithTimeout', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('passes an abort signal and resolves with parsed json', async () => {
+    let capturedSignal = null;
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (_url, options) => {
+      capturedSignal = options?.signal;
+      return { ok: true, json: async () => ({ status: 'success' }) };
+    }));
+
+    const { response, data } = await fetchJsonWithTimeout('/x', { method: 'POST' });
+    expect(response.ok).toBe(true);
+    expect(data).toEqual({ status: 'success' });
+    expect(capturedSignal).toBeInstanceOf(AbortSignal);
+    expect(capturedSignal.aborted).toBe(false);
+  });
+
+  it('aborts a stalled connection at the timeout boundary', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((_url, options) => new Promise((_resolve, reject) => {
+      options?.signal?.addEventListener('abort', () => {
+        const err = new Error('The operation was aborted');
+        err.name = 'AbortError';
+        reject(err);
+      });
+    })));
+
+    const pending = fetchJsonWithTimeout('/stall');
+    const assertion = expect(pending).rejects.toThrow(/aborted/i);
+    await vi.advanceTimersByTimeAsync(30000);
+    await assertion;
+  });
+
+  it('does not abort responsive connections before the timeout', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (_url, options) => {
+      expect(options?.signal?.aborted).toBe(false);
+      return { ok: true, json: async () => ({ pairs: [] }) };
+    }));
+    const pending = fetchJsonWithTimeout('/slow-but-alive');
+    await vi.advanceTimersByTimeAsync(29999);
+    const { data } = await pending;
+    expect(data).toEqual({ pairs: [] });
+  });
+});
+
