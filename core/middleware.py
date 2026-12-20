@@ -290,9 +290,13 @@ def _load_db_origins_tuple() -> tuple[str, ...]:
 # recomputes the digest from the template source and fails the gate when they
 # drift, so a whitespace edit can never silently disable the theme bootstrap.
 PRE_PAINT_THEME_SCRIPT_HASH = "sha256-igEXGOhxaJucsWsshP2JZAZrHLgeNg7DfJcjN2dQ0c0="
-_THIRD_PARTY_SCRIPT_ORIGINS = (
-    "https://unpkg.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://challenges.cloudflare.com"
-)
+# Lucide, Chart.js, and supabase-js are vendored into static/vendor/ (byte-verified
+# against their former SRI hashes) and load same-origin: public CDN host-sources
+# must never appear in script-src because unpkg/jsdelivr serve arbitrary
+# attacker-published npm packages, which would defeat strict-CSP against any
+# HTML-injection primitive. challenges.cloudflare.com remains because the
+# Turnstile loader is inherently vendor-hosted and cannot be self-hosted.
+_THIRD_PARTY_SCRIPT_ORIGINS = "https://challenges.cloudflare.com"
 
 
 def build_content_security_policy(supabase_url: str = "", *, debug: bool = False) -> str:
@@ -334,8 +338,13 @@ def build_content_security_policy(supabase_url: str = "", *, debug: bool = False
         "style-src-elem 'self' https://fonts.googleapis.com",
         "style-src-attr 'none'",
         "font-src 'self' https://fonts.gstatic.com data:",
-        "img-src 'self' data: blob: https:",
-        "media-src 'self' blob: https:",
+        # img/media carry no cross-origin network scheme: nothing in the
+        # application embeds remote media (sanitizer strips img tags; signed
+        # GCS URLs are navigation links, which CSP does not govern), so an
+        # https: wildcard would only serve injected markup as a data-
+        # exfiltration channel. data:/blob: are non-network and cannot leak.
+        "img-src 'self' data: blob:",
+        "media-src 'self' blob:",
         "connect-src " + " ".join(dict.fromkeys(connect_sources)),
         "frame-src https://challenges.cloudflare.com",
         "worker-src 'self' blob:",

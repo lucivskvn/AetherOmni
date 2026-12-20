@@ -233,7 +233,11 @@ if [[ "$DOCS_ONLY" = true ]]; then
     echo -e "${YELLOW}[Diff Audit] Validating new static-analysis suppressions...${NC}"
     "$PYTHON_BIN" scripts/checks/check_suppressions.py
 
-    CHANGED_SAST=$(echo "$CHANGED_FILES" | grep -E '\.(py|js|html|ya?ml)$' || true)
+    # Vendored third-party bundles (static/vendor/) are byte-pinned against
+    # upstream SRI digests and must not be scanned as first-party source:
+    # first-party security/style rules are noise on minified library code, and
+    # semgrep bypasses .semgrepignore for explicitly passed target files.
+    CHANGED_SAST=$(echo "$CHANGED_FILES" | grep -E '\.(py|js|html|ya?ml)$' | grep -v '^static/vendor/' || true)
     if [[ -n "$CHANGED_SAST" ]]; then
         verify_ast_grep_ci_parity
         verify_semgrep_ci_parity
