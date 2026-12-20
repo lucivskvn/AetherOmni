@@ -500,6 +500,11 @@ worker_component = ScaleToZeroWorker(
         min_instances=worker_min_instances,
         max_instances=worker_max_instances,
         timeout="1800s",
+        # One slot per gunicorn thread (1 worker x 4 threads): requests beyond
+        # capacity must queue at the platform layer — where they migrate to
+        # freshly scaled instances — instead of piling into one instance behind
+        # long-running extractions and burning their dispatch deadlines.
+        concurrency=4,
     ),
     is_public=False,
     legacy_name="korda-worker",

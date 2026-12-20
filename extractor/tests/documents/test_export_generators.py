@@ -608,3 +608,109 @@ class SurrealDocsTestCase(TestCase):
 
         docs = _get_surreal_docs(["doc1", "doc2"], user, actor_id=str(user.id))
         self.assertEqual(len(docs), 0)
+
+    @patch("extractor.surreal_db.get_documents")
+    def test_get_surreal_docs_fetches_in_batches(self, mock_get_docs):
+        """Selections larger than the fetch batch must resolve across multiple
+        bounded queries rather than one unbounded SELECT."""
+        from django.contrib.auth.models import User
+
+        from extractor.documents.export_generators import _EXPORT_FETCH_BATCH_SIZE, _get_surreal_docs
+
+        user = User.objects.create_user(username="batchuser", password="password123")
+        mock_get_docs.return_value = []
+        ids = [f"doc{i}" for i in range(_EXPORT_FETCH_BATCH_SIZE * 2 + 1)]
+        _get_surreal_docs(ids, user, actor_id=str(user.id))
+
+        self.assertEqual(mock_get_docs.call_count, 3)
+        sizes = [len(call.args[0]) for call in mock_get_docs.call_args_list]
+        self.assertEqual(sizes, [_EXPORT_FETCH_BATCH_SIZE, _EXPORT_FETCH_BATCH_SIZE, 1])
+
+    @patch("extractor.surreal_db.get_documents")
+    def test_get_surreal_docs_budget_aborts_before_remaining_batches(self, mock_get_docs):
+        """Once the cumulative byte budget is blown, later batches must never be
+        fetched — the fetch itself is the memory hazard being bounded."""
+        from django.contrib.auth.models import User
+
+        from extractor.documents.export_generators import _EXPORT_FETCH_BATCH_SIZE, _get_surreal_docs
+
+        user = User.objects.create_user(username="budgetbatchuser", password="password123")
+        batch1 = [
+            {
+                "id": f"doc{i}",
+                "title": "T",
+                "uploaded_by_id": str(user.id),
+                "status": "COMPLETED",
+                "raw_markdown": "x" * 64,
+            }
+            for i in range(_EXPORT_FETCH_BATCH_SIZE)
+        ]
+        mock_get_docs.side_effect = [batch1, [{"id": "never", "status": "COMPLETED"}]]
+        ids = [f"doc{i}" for i in range(_EXPORT_FETCH_BATCH_SIZE + 1)]
+
+        with (
+            patch("extractor.documents.export_generators.EXPORT_MAX_TOTAL_CONTENT_BYTES", 100),
+            self.assertRaises(ValueError) as ctx,
+        ):
+            _get_surreal_docs(ids, user, actor_id=str(user.id))
+        self.assertIn("maximum total content size", str(ctx.exception))
+        # 10 docs x 64 bytes = 640 > 100 blows inside batch one: no second fetch.
+        self.assertEqual(mock_get_docs.call_count, 1)
+
+    @patch("extractor.surreal_db.get_documents")
+    def test_get_surreal_docs_under_budget_fetches_all_batches(self, mock_get_docs):
+        """Under-budget selections must still resolve every batch — the
+        incremental enforcement must not drop trailing documents."""
+        from django.contrib.auth.models import User
+
+        from extractor.documents.export_generators import _EXPORT_FETCH_BATCH_SIZE, _get_surreal_docs
+
+        user = User.objects.create_user(username="underbudgetuser", password="password123")
+
+        def make_batch(ids):
+            return [
+                {
+                    "id": i,
+                    "title": "T",
+                    "uploaded_by_id": str(user.id),
+                    "status": "COMPLETED",
+                    "raw_markdown": "x",
+                }
+                for i in ids
+            ]
+
+        batch_ids = [f"doc{i}" for i in range(_EXPORT_FETCH_BATCH_SIZE + 1)]
+        mock_get_docs.side_effect = lambda ids: make_batch(ids)
+        docs = _get_surreal_docs(batch_ids, user, actor_id=str(user.id))
+        self.assertEqual(mock_get_docs.call_count, 2)
+        self.assertEqual(len(docs), _EXPORT_FETCH_BATCH_SIZE + 1)
+
+    @patch("extractor.surreal_db.get_documents")
+    def test_get_surreal_docs_dedupes_repeated_selection_across_batches(self, mock_get_docs):
+        """Selection ids are not unique (the POST handler preserves repeats).
+        The pre-batching single IN query returned each row once; a repeated id
+        spanning two batches must still yield the document exactly once."""
+        from django.contrib.auth.models import User
+
+        from extractor.documents.export_generators import _EXPORT_FETCH_BATCH_SIZE, _get_surreal_docs
+
+        user = User.objects.create_user(username="dupuser", password="password123")
+
+        def make_batch(ids):
+            return [
+                {
+                    "id": i,
+                    "title": "T",
+                    "uploaded_by_id": str(user.id),
+                    "status": "COMPLETED",
+                    "raw_markdown": "x",
+                }
+                for i in ids
+            ]
+
+        mock_get_docs.side_effect = lambda ids: make_batch(ids)
+        # The same id appears once in batch one and once in batch two.
+        repeated = "doc-shared"
+        ids = [repeated] * _EXPORT_FETCH_BATCH_SIZE + [repeated]
+        docs = _get_surreal_docs(ids, user, actor_id=str(user.id))
+        self.assertEqual(len(docs), 1)

@@ -297,10 +297,20 @@ class Command(BaseCommand):
         try:
             entries = wipe_resp.json()
         except ValueError:
-            entries = []
-        if not isinstance(entries, list):
+            entries = None
+        if entries is not None and not isinstance(entries, list):
             entries = [entries]
-        errors = [entry.get("result") for entry in entries if isinstance(entry, dict) and entry.get("status") == "ERR"]
+        if entries is None or not all(isinstance(entry, dict) and "status" in entry for entry in entries):
+            # An unparseable or shapeless envelope is inconclusive — and an
+            # inconclusive wipe must fail closed: importing into a possibly
+            # non-wiped database guarantees the record-id collision this flow
+            # exists to prevent. HTTP-200-with-garbage is unexpected from the
+            # engine itself but possible through a proxy or tunnel.
+            raise CommandError(
+                f"Wipe of database {db!r} returned an unparseable envelope. "
+                "The wipe outcome is unknown and the target is untouched by the import; investigate before retrying."
+            )
+        errors = [entry.get("result") for entry in entries if entry.get("status") == "ERR"]
         if errors:
             raise CommandError(
                 f"Wipe of database {db!r} failed at the engine ({errors[0]!r}). "

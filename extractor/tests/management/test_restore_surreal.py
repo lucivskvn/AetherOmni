@@ -230,6 +230,39 @@ class RestoreSurrealCommandTestCase(TestCase):
         import_calls = [c for c in mock_client.post.call_args_list if c.args[0] == "/import"]
         self.assertEqual(import_calls, [])
 
+    def test_wipe_aborts_on_unparseable_envelope(self):
+        # An HTTP-200 wipe response whose envelope cannot be parsed or lacks
+        # per-statement statuses is inconclusive — and an inconclusive wipe
+        # must fail closed, because importing into a possibly non-wiped
+        # database guarantees the record-id collision the wipe exists to prevent.
+        blob = _make_blob(PAYLOAD, _sha256(PAYLOAD))
+        for label, statements in (
+            ("unparseable json", ValueError("no json")),
+            ("shapeless entries", [{"result": None}]),
+        ):
+            with self.subTest(case=label):
+                ctx, mock_client = self._mock_import_client(info_tables={}, wipe_statements=[])
+                # Patch the wipe response json behavior directly
+                original_post = mock_client.post.side_effect
+
+                def _post(url, _orig=original_post, _stmts=statements, **kwargs):
+                    resp = _orig(url, **kwargs)
+                    if url == "/sql" and kwargs.get("content", b"").startswith(b"REMOVE DATABASE"):
+                        if isinstance(_stmts, Exception):
+                            resp.json.side_effect = _stmts
+                        else:
+                            resp.json.return_value = _stmts
+                    return resp
+
+                mock_client.post.side_effect = _post
+                with patch("extractor.management.commands.restore_surreal.httpx") as mock_httpx:
+                    mock_httpx.Client.return_value = ctx
+                    with self.assertRaises(CommandError) as err_ctx:
+                        self._run(blob, "--confirm-restore", "--wipe", "--wipe-confirm", "extractor")
+                self.assertIn("unparseable", str(err_ctx.exception))
+                import_calls = [c for c in mock_client.post.call_args_list if c.args[0] == "/import"]
+                self.assertEqual(import_calls, [])
+
     def test_preflight_probe_transport_failure_is_inconclusive(self):
         # A ReadTimeout on the INFO FOR DB probe must not abort as a phantom
         # mid-import failure — no import has started, so the correct behavior

@@ -8,6 +8,29 @@ from extractor.models import SourceDocument
 class SurrealDBSearchTestCase(TestCase):
     """Verifies that SurrealDB vector search integration ranks and returns sources perfectly."""
 
+    @patch("extractor.rag.core.is_offline", return_value=False)
+    @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")
+    def test_query_embedding_rejects_wrong_width_vector(self, mock_execute, _mock_online):
+        # A provider returning a wrong-width vector must fail loud: unguarded,
+        # every HNSW query raises and the pipeline degrades to silent permanent
+        # BM25-only — the masked-outage shape the strict-librarian embedder
+        # already guards against.
+        from extractor.llm.llm_gateway import GeminiProcessingError
+        from extractor.rag.core import get_query_embedding
+
+        mock_emb_val = MagicMock()
+        mock_emb_val.values = [0.1] * 3072  # legacy/parent-model width, not 768
+        mock_resp = MagicMock()
+        mock_resp.embeddings = [mock_emb_val]
+        mock_execute.return_value = mock_resp
+
+        # Precisely GeminiProcessingError: a plain ValueError would be
+        # misreported by the synchronous view as HTTP 400 "invalid search
+        # parameters" for what is actually a provider failure.
+        with self.assertRaises(GeminiProcessingError) as ctx:
+            get_query_embedding("test query")
+        self.assertIn("3072", str(ctx.exception))
+
     @patch("extractor.rag.core.generate_llm_content_unified")
     @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")
     @patch("extractor.surreal_db.search_chunks_hnsw")
