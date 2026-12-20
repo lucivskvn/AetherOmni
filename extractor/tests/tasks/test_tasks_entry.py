@@ -350,6 +350,23 @@ class StageOrchestrationTestCase(TestCase):
         # Budget check shouldn't even be reached if document cannot be claimed
         mock_budget.assert_not_called()
 
+    @patch("extractor.tasks.tasks_entry._prepare_document_for_processing")
+    @patch("extractor.tasks.tasks_entry._run_pipeline_stages")
+    @patch("extractor.tasks.tasks_entry._get_working_path")
+    @patch("extractor.tasks.tasks_entry.start_pipeline_heartbeat")
+    def test_pipeline_enriches_sentry_scope_with_owner_uuid(self, mock_hb, mock_path, mock_stages, mock_prep):
+        """T8-OBS1: worker extraction errors must carry the data owner's opaque
+        UUID in Sentry so per-tenant blast radius is visible."""
+        from extractor.tasks import process_document_task
+
+        mock_prep.return_value = {"doc_uuid": "doc-1", "uploaded_by_id": "owner-uuid-42", "status": "EXTRACTING"}
+        mock_path.return_value = "/tmp/doc1.pdf"  # nosec B108
+        mock_hb.return_value = MagicMock()
+
+        with patch("core.sentry_scope.enrich_sentry_user_scope") as mock_enrich:
+            process_document_task({"document_uuid": "doc-1"})
+        mock_enrich.assert_called_once_with("owner-uuid-42")
+
     @patch("extractor.tasks.tasks_entry._run_pipeline_stage")
     def test_pipeline_log_neutralizes_newlines_in_original_filename(self, mock_stage):
         """CWE-117: a crafted upload filename with embedded newlines must never

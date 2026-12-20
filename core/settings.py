@@ -242,6 +242,7 @@ MIDDLEWARE = [
     "core.middleware.KordaCsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "core.middleware.SupabaseSubjectSessionMiddleware",
+    "core.middleware.SentryUserScopeMiddleware",
     "core.middleware.ForcePasswordChangeMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",

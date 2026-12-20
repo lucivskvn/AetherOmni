@@ -574,6 +574,27 @@ def _revalidate_default_password_flag(request) -> None:
         request.session["is_default_password_checked_at"] = now
 
 
+class SentryUserScopeMiddleware:
+    """Attach the opaque tenant UUID to the request's Sentry scope (T8-OBS1).
+
+    Runs after authentication/session repair so the resolved actor identity is
+    final; unauthenticated requests no-op inside the enrichment helper. Only
+    the UUID is attached — never email, username, or IP (PII minimization).
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        user = getattr(request, "user", None)
+        if user is not None and user.is_authenticated:
+            from core.sentry_scope import enrich_sentry_user_scope
+            from extractor.views.view_authz import get_request_actor_id
+
+            enrich_sentry_user_scope(get_request_actor_id(request))
+        return self.get_response(request)
+
+
 class ForcePasswordChangeMiddleware:
     """
     Forces any logged-in user with the default password 'admin' to change their password
