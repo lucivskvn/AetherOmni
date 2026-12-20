@@ -123,6 +123,54 @@ class QuizStudioTests(SimpleTestCase):
         prompt = mock_client.models.generate_content.call_args.kwargs["contents"][0]
         self.assertIn("correct_answer must exactly match one or more choice strings", prompt)
 
+    def test_generate_quiz_drops_unwinnable_choice_items(self):
+        # The canonicalizer passes unmatched LLM keys through verbatim; grading
+        # is normalized equality against the submitted choice, so such items
+        # can never score correct and must be dropped rather than persisted.
+        llm_payload = {
+            "items": [
+                {
+                    "topic": "Scaling",
+                    "item_format": "MCQ",
+                    "stem": "Unwinnable: ordinal beyond range.",
+                    "choices": ["Alpha mode", "Beta mode"],
+                    "correct_answer": "E",
+                    "anchor_ids": ["anc-1"],
+                },
+                {
+                    "topic": "Scaling",
+                    "item_format": "Multi-Select",
+                    "stem": "Unwinnable: one key matches no choice.",
+                    "choices": ["Alpha mode", "Beta mode"],
+                    "correct_answer": ["Alpha mode", "nonexistent mode"],
+                    "anchor_ids": ["anc-1"],
+                },
+                {
+                    "topic": "Scaling",
+                    "item_format": "MCQ",
+                    "stem": "Winnable: exact member.",
+                    "choices": ["Alpha mode", "Beta mode"],
+                    "correct_answer": "beta mode",
+                    "anchor_ids": ["anc-1"],
+                },
+            ]
+        }
+        mock_response = MagicMock(text=json.dumps(llm_payload))
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = mock_response
+        crystals = [{"crystal_id": "cry-1", "anchor_ids": ["anc-1"]}]
+
+        with (
+            patch("extractor.llm.llm_stages.get_ocr_vertex_client", return_value=mock_client),
+            patch("extractor.surreal_db.save_exam_items", return_value=3),
+        ):
+            items = quiz_studio.generate_and_persist_quiz(
+                quiz_studio.QuizGenerationRequest(owner_id="u1", crystals=crystals, count=3, formats=["MCQ"])
+            )
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["stem"], "Winnable: exact member.")
+
     def test_generate_quiz_sanitizes_malformed_llm_field_types(self):
         llm_payload = {
             "items": [
@@ -130,7 +178,7 @@ class QuizStudioTests(SimpleTestCase):
                     "topic": "Scaling",
                     "item_format": "MCQ",
                     "stem": "Which setting scales to zero?",
-                    "choices": "AB",
+                    "choices": "1",
                     "correct_answer": 1,
                     "hint": "Hint",
                     "distractor_rationales": ["not", "a", "dict"],
@@ -151,7 +199,7 @@ class QuizStudioTests(SimpleTestCase):
                 quiz_studio.QuizGenerationRequest(owner_id="u1", crystals=crystals, count=1, formats=["MCQ"])
             )
 
-        self.assertEqual(items[0]["choices"], ["AB"])
+        self.assertEqual(items[0]["choices"], ["1"])
         self.assertEqual(items[0]["correct_answer"], "1")
         self.assertEqual(items[0]["distractor_rationales"], {})
         self.assertEqual(items[0]["anchor_ids"], ["anc-1"])
@@ -715,11 +763,12 @@ class GradeAttemptPersistenceTests(SimpleTestCase):
     """The grade row must honestly signal whether the attempt was persisted —
     a delete race must not present a grade whose later review references 404."""
 
-    def _grade(self, recorded, surviving):
+    def _grade(self, recorded, surviving, persisted=None):
         item = {"item_id": "i1", "stem": "Q", "correct_answer": "A", "item_format": "MCQ"}
         with (
             patch("extractor.surreal_db.record_attempt", return_value=recorded),
             patch("extractor.surreal_db.get_exam_items_by_ids", return_value=surviving),
+            patch("extractor.surreal_db.get_session_attempt", return_value=persisted),
         ):
             return quiz_studio._grade_single_item(
                 owner_id="o1",
@@ -738,6 +787,16 @@ class GradeAttemptPersistenceTests(SimpleTestCase):
         # Dedupe means the attempt exists — the grade remains fully valid.
         _correct, row = self._grade(recorded=False, surviving=[{"item_id": "i1"}])
         self.assertTrue(row["attempt_recorded"])
+
+    def test_deduped_resubmission_reports_persisted_grade_not_recomputed(self):
+        # Editing an answer and resubmitting recomputes is_correct, but the
+        # store refuses the write: FSRS already consumed the FIRST outcome.
+        # Reporting the recomputed grade would diverge the UI from the durable
+        # record, so the row must carry the persisted outcome — here the fresh
+        # answer is correct while the persisted attempt is incorrect.
+        correct, row = self._grade(recorded=False, surviving=[{"item_id": "i1"}], persisted={"is_correct": False})
+        self.assertFalse(correct)
+        self.assertFalse(row["is_correct"])
 
     def test_deleted_item_marks_unpersisted(self):
         _correct, row = self._grade(recorded=False, surviving=[])

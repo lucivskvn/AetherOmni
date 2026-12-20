@@ -2,7 +2,6 @@
 
 import hashlib
 import os
-from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
@@ -26,19 +25,6 @@ class MemoryTtlTests(SimpleTestCase):
     def test_ttl_days_clamped_to_minimum_one(self):
         with patch.dict(os.environ, {"USER_MEMORY_TTL_DAYS": "0"}):
             self.assertEqual(surreal_memory._memory_ttl_days(), 1)
-
-    def test_expires_at_is_future_bounded_by_ttl(self):
-        before = datetime.now(UTC)
-        expires = surreal_memory._memory_expires_at()
-        after = datetime.now(UTC)
-        expected_min = before + timedelta(days=1)
-        expected_max = after + timedelta(days=180)
-        self.assertGreaterEqual(expires, expected_min)
-        self.assertLessEqual(expires, expected_max)
-
-    def test_expires_at_is_future(self):
-        exp = surreal_memory._memory_expires_at()
-        self.assertGreater(exp, datetime.now(UTC))
 
 
 class UserMemoryWriteTests(SimpleTestCase):

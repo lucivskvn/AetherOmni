@@ -242,13 +242,18 @@ def _run_document_export_post(request: HttpRequest, spec: _ExportSpec) -> HttpRe
             messages.error(request, EXPORT_RATE_LIMIT_MSG)
             return redirect("dashboard")
         actor_id = view_common.get_request_actor_id(request)
-        export_data = spec.generate(document_ids, user=request.user, actor_id=actor_id)
         # Audit the emitted count, not the requested one: generation silently
         # drops non-completed/unauthorized ids, so logging len(document_ids)
         # let a 1000-id selection of foreign docs record a 1000-doc export.
+        # The authorized set is fetched exactly once and threaded into the
+        # generator — a second fetch here would double the backend volume,
+        # diverge from the exported content under concurrent mutation, and
+        # could even convert a completed export into a failure redirect.
         from extractor.documents.export_generators import _get_export_docs
 
-        exported_count = len(_get_export_docs(document_ids, request.user, actor_id=actor_id))
+        export_docs = _get_export_docs(document_ids, request.user, actor_id=actor_id)
+        export_data = spec.generate(document_ids, user=request.user, actor_id=actor_id, prefetched_docs=export_docs)
+        exported_count = len(export_docs)
         view_common.record_view_audit(
             request,
             AuditAction.EXPORT,

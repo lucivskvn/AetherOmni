@@ -191,7 +191,11 @@ def _stream_gemini_with_spend(
             emitted_chars += len(chunk)
             yield chunk
     finally:
-        if streamed:
+        # Usage metadata without any yielded chunk is real provider spend too:
+        # a blocked or empty completion still consumed the input tokens, and
+        # skipping the ledger here would make that whole class invisible to
+        # the monthly budget.
+        if streamed or usage_sink.get("usage"):
             # Streamed tokens bypass the non-streaming cost accounting path.
             # The finally placement matters: a client disconnect raises
             # GeneratorExit at the yield, skipping any post-loop recording —

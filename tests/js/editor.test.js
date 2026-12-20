@@ -852,3 +852,51 @@ describe('initializeFullscreenToggle', () => {
     expect(() => initializeFullscreenToggle()).not.toThrow();
   });
 });
+
+// Unsaved-draft persistence — rejected saves must not destroy edits
+// ---------------------------------------------------------------------------
+describe('editor draft persistence', () => {
+  let editor;
+  let form;
+
+  beforeEach(() => {
+    sessionStorage.clear();
+    document.body.innerHTML = `
+      <form id="editor-form" action="/docs/abc123/save/"></form>
+      <textarea id="markdown-input">server content</textarea>
+      <input form="editor-form" id="meta-title" value="T" />
+      <div id="unsaved-badge"></div>
+      <div class="editor-status-bar"><span id="editor-char-word-count"></span></div>
+    `;
+    editor = document.getElementById('markdown-input');
+    form = document.getElementById('editor-form');
+  });
+
+  it('restores a differing draft, marks dirty, and surfaces a notice', () => {
+    // The save never landed (rate-limited/CAS-conflict redirect re-rendered
+    // the page from the DB) — the draft is the only copy of the user's work.
+    sessionStorage.setItem('korda-editor-draft:/docs/abc123/save/', 'my unsaved work');
+    const refresh = initializeEditorDirtyGuard(editor);
+    expect(editor.value).toBe('my unsaved work');
+    refresh();
+    expect(document.getElementById('unsaved-badge').style.display).toBe('inline');
+    expect(document.getElementById('editor-draft-notice')).not.toBeNull();
+  });
+
+  it('clears a draft identical to server content without restoring', () => {
+    // Matching content proves the save landed — the draft is obsolete.
+    sessionStorage.setItem('korda-editor-draft:/docs/abc123/save/', 'server content');
+    initializeEditorDirtyGuard(editor);
+    expect(editor.value).toBe('server content');
+    expect(sessionStorage.getItem('korda-editor-draft:/docs/abc123/save/')).toBeNull();
+    expect(document.getElementById('editor-draft-notice')).toBeNull();
+  });
+
+  it('persists the buffer to sessionStorage on input (debounced)', async () => {
+    initializeEditorDirtyGuard(editor);
+    editor.value = 'typed work';
+    editor.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(sessionStorage.getItem('korda-editor-draft:/docs/abc123/save/')).toBe('typed work');
+  });
+});

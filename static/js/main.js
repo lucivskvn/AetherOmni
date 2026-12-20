@@ -76,7 +76,7 @@ const MAX_UPLOAD_FILE_SIZE = 30 * 1024 * 1024;
 // Keep in sync with extractor/view_upload.py VIDEO_FILE_EXTENSIONS + document types.
 const ALLOWED_UPLOAD_EXTENSIONS = new Set([
     '.pdf', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.tiff', '.heic', '.heif',
-    '.csv', '.txt', '.md', '.markdown', '.json', '.docx', '.doc', '.xlsx', '.xls',
+    '.csv', '.txt', '.md', '.markdown', '.json', '.xlsx',
     '.mp4', '.mov', '.m4v', '.webm'
 ]);
 

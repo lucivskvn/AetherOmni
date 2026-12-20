@@ -411,7 +411,15 @@ class BulkDocumentActionView(LoginRequiredMixin, View):
     def post(self, request: HttpRequest) -> HttpResponse:
         action = request.POST.get("action")
         raw_ids = [d.strip() for d in request.POST.getlist("selected_documents") if d.strip()]
-        document_ids = list(dict.fromkeys(raw_ids))[:100]
+        deduped_ids = list(dict.fromkeys(raw_ids))
+        if len(deduped_ids) > 100:
+            # Reject rather than truncate, matching the export posture: silent
+            # truncation on a destructive action reports a partial mutation as
+            # a full success — the user believes the whole selection was
+            # processed when a tail slice was silently dropped.
+            messages.error(request, "Too many documents selected (maximum 100). Narrow the selection and retry.")
+            return redirect("dashboard")
+        document_ids = deduped_ids
         if not document_ids:
             messages.error(request, "No documents selected.")
             return redirect("dashboard")

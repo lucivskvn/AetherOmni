@@ -186,7 +186,11 @@ def _write_provenance_raw_object(saved_path: str, orig_name: str, title: str, fi
 
         base = os.path.basename(orig_name) or "upload.bin"
         slug_core = slugify(title)[:150] or "document"
-        doc_slug = f"{slug_core}-{file_hash[:8]}"
+        # 16 hex chars (64 bits): the object key is title-slug + hash prefix and
+        # blob upload overwrites on collision, so an 8-char (32-bit) prefix made
+        # same-owner same-title collisions birthday-reachable (~2^16 documents)
+        # and would silently replace the first document's provenance lineage.
+        doc_slug = f"{slug_core}-{file_hash[:16]}"
         object_name = f"raw/ephemeral/{actor_id}/{doc_slug}/{base}"
         client = gcs_helpers.get_storage_client()
         blob = client.bucket(bucket_name).blob(object_name)

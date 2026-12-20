@@ -462,6 +462,46 @@ def _offline_attempt_session_exists(*, session_id: str, item_id: str, owner_id: 
     )
 
 
+def _offline_get_session_attempt(*, session_id: str, item_id: str, owner_id: str) -> AttemptRecord | None:
+    for att in surreal_offline_store.offline_korda_attempts:
+        if (
+            att.get("session_id") == session_id
+            and att.get("item_id") == item_id
+            and att.get("owner_id") == str(owner_id)
+        ):
+            return cast(AttemptRecord, att)
+    return None
+
+
+def get_session_attempt(*, session_id: str, item_id: str, owner_id: str) -> AttemptRecord | None:
+    """Fetch the single attempt row for a (session, item, owner) triple.
+
+    The write path dedupes on exactly this triple, so at most one row can
+    ever match; the reader exists so grading can report the durably persisted
+    outcome rather than a recomputation the store refused to record.
+    """
+    from extractor import surreal_db
+
+    if is_offline():
+        return _offline_get_session_attempt(session_id=session_id, item_id=item_id, owner_id=str(owner_id))
+    sql = """
+    SELECT * FROM attempt
+    WHERE session_id = $session_id AND item_id = $item_id AND owner_id = $owner_id
+    LIMIT 1;
+    """
+    res = surreal_db.run(
+        sql,
+        {
+            "session_id": session_id,
+            "item_id": item_id,
+            "owner_id": str(owner_id),
+        },
+    )
+    surreal_db.check_surreal_error(res)
+    rows = surreal_db.first_result(res)
+    return cast(AttemptRecord, rows[0]) if rows else None
+
+
 def attempt_session_exists(*, session_id: str, item_id: str, owner_id: str) -> bool:
     """Return True when an attempt row exists for this session/item/owner.
 

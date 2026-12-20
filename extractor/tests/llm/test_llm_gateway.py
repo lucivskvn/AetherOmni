@@ -358,6 +358,40 @@ class LLMGatewayTestCase(TestCase):
     @patch("extractor.models.MonthlySpendLog.add_cost")
     @patch("extractor.llm.llm_transport.stream_gemini_direct")
     @patch("extractor.llm.llm_routing.determine_api_routing", return_value=("gemini-2.5-flash", False))
+    @patch("extractor.llm.llm_gateway.generate_llm_content_unified", return_value=None)
+    @patch("extractor.llm.llm_routing.resolve_model_name", return_value="gemini-2.5-flash")
+    @patch("extractor.llm.llm_transport.get_openrouter_api_key", return_value="")
+    def test_stream_unified_records_zero_chunk_stream_with_usage(
+        self, mock_or_key, mock_resolve, mock_fallback, mock_routing, mock_stream, mock_add_cost
+    ):
+        """Zero-chunk streams carrying usage metadata still consumed input tokens.
+
+        Regression: a blocked or empty completion yields nothing, so ``streamed``
+        stayed false and the finally path skipped the ledger entirely — the
+        input-token cost of every such attempt evaporated from the budget.
+        """
+        usage = MagicMock()
+        usage.prompt_token_count = 2400
+        usage.candidates_token_count = 0
+
+        def empty_stream(model_name, prompt, system_instruction, usage_sink=None):
+            if usage_sink is not None:
+                usage_sink["usage"] = usage
+            return
+            yield  # pragma: no cover - generator shape required
+
+        mock_stream.side_effect = empty_stream
+
+        chunks = list(generate_llm_stream_unified("query", model_name="gemini-2.5-flash"))
+
+        self.assertEqual(chunks, [])
+        mock_add_cost.assert_called_once()
+        _args, kwargs = mock_add_cost.call_args
+        self.assertEqual(kwargs.get("input_tokens"), 2400)
+
+    @patch("extractor.models.MonthlySpendLog.add_cost")
+    @patch("extractor.llm.llm_transport.stream_gemini_direct")
+    @patch("extractor.llm.llm_routing.determine_api_routing", return_value=("gemini-2.5-flash", False))
     @patch("extractor.llm.llm_routing.resolve_model_name", return_value="gemini-2.5-flash")
     @patch("extractor.llm.llm_transport.get_openrouter_api_key", return_value="")
     def test_stream_unified_records_provider_usage_spend(

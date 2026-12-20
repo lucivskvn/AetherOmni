@@ -192,6 +192,24 @@ def _has_answer_key(correct_answer: Any) -> bool:
     return bool(_normalize_answer_text(correct_answer))
 
 
+def _is_winnable_choice_item(item: Mapping[str, Any]) -> bool:
+    """False when a choice item's key can never match any submitted choice.
+
+    ``_canonical_choice_answer`` passes through unmatched LLM keys verbatim
+    (ordinal letters beyond the choice range, free-text paraphrases). Grading
+    is normalized-text equality against the submitted choice string, so such
+    items are impossible to answer correctly — generation must drop them the
+    same way it drops empty keys instead of persistently misgrading users.
+    """
+    choices = item.get("choices") or []
+    if not choices:
+        return True
+    choice_norms = {_normalize_answer_text(choice) for choice in choices} - {""}
+    answer = item.get("correct_answer")
+    keys = answer if isinstance(answer, list) else [answer]
+    return all(normalized in choice_norms for key in keys if (normalized := _normalize_answer_text(key)))
+
+
 def _canonicalize_correct_answer(correct_answer: Any, choices: list[Any], item_format: str) -> Any:
     if not choices:
         return correct_answer
@@ -281,9 +299,13 @@ def _normalize_generated_items(
         )
         for raw in raw_items[:n_items]
     ]
-    usable = [item for item in persisted if _has_answer_key(item.get("correct_answer"))]
+    usable = [
+        item for item in persisted if _has_answer_key(item.get("correct_answer")) and _is_winnable_choice_item(item)
+    ]
     if len(usable) != len(persisted):
-        logger.warning("[QuizStudio] Dropped %d item(s) with empty answer keys.", len(persisted) - len(usable))
+        logger.warning(
+            "[QuizStudio] Dropped %d item(s) with empty or unwinnable answer keys.", len(persisted) - len(usable)
+        )
     return usable
 
 
@@ -490,6 +512,33 @@ def _build_evidence_card(anchor: AnchorRecord) -> ExamEvidenceCard:
     }
 
 
+def _adjudicate_unrecorded_attempt(
+    owner_id: str, session_id: str, item_id: str, item: ExamItemRecord, is_correct: bool
+) -> tuple[bool, bool]:
+    """Resolve (attempt_recorded, effective_is_correct) when record_attempt refuses.
+
+    False is ambiguous: dedupe versus the exam item being deleted mid-flight,
+    where the attempt never persisted and later review/tombstone references
+    would 404. Probe once — this path is rare — and mark the row honestly.
+    A dedupe hit means the FIRST submission's outcome is the durable truth:
+    the store refused this one, FSRS already consumed the original, and
+    reporting the recomputed grade here would diverge the UI from the
+    persisted record whenever the user edits an answer and resubmits.
+    """
+    from extractor import surreal_db
+
+    try:
+        surviving = surreal_db.get_exam_items_by_ids(owner_id, [item_id])
+    except Exception:
+        surviving = [item]  # fail open toward the historical behavior
+    if not surviving:
+        return False, is_correct
+    persisted = surreal_db.get_session_attempt(session_id=session_id, item_id=item_id, owner_id=owner_id)
+    if persisted is not None:
+        return True, bool(persisted.get("is_correct"))
+    return True, is_correct
+
+
 def _grade_single_item(
     *,
     owner_id: str,
@@ -523,15 +572,7 @@ def _grade_single_item(
         )
     )
     if not recorded and item_id:
-        # False is ambiguous: dedupe (the attempt exists — the grade is fully
-        # valid) versus the exam item being deleted mid-flight, where the
-        # attempt never persisted and later review/tombstone references would
-        # 404. Probe once — this path is rare — and mark the row honestly.
-        try:
-            surviving = surreal_db.get_exam_items_by_ids(owner_id, [item_id])
-        except Exception:
-            surviving = [item]  # fail open toward the historical behavior
-        attempt_recorded = bool(surviving)
+        attempt_recorded, is_correct = _adjudicate_unrecorded_attempt(owner_id, session_id, item_id, item, is_correct)
     else:
         attempt_recorded = True
     evidence = [_build_evidence_card(anchor_map[aid]) for aid in (item.get("anchor_ids") or []) if aid in anchor_map]

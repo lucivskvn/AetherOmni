@@ -327,6 +327,7 @@ def generate_curated_zip_bundle(
     *,
     user: Any = None,
     actor_id: str | None = None,
+    prefetched_docs: list | None = None,
     include_taxonomic_views: bool = True,
 ) -> bytes:
     """
@@ -336,7 +337,12 @@ def generate_curated_zip_bundle(
     Enforces user boundaries if `user` is provided and is not a staff/superuser.
     """
 
-    docs_list = _get_export_docs(document_ids, user, actor_id=actor_id)
+    # The export view fetches the authorized set exactly once and threads it
+    # here: auditing the count from the same rows that produced the bytes
+    # closes the count/content TOCTOU and halves the fetch volume.
+    docs_list = (
+        prefetched_docs if prefetched_docs is not None else _get_export_docs(document_ids, user, actor_id=actor_id)
+    )
 
     if not docs_list:
         raise ValueError(NO_COMPLETED_DOCS_MSG)
@@ -574,6 +580,7 @@ def generate_sft_dataset_pairs(
     *,
     user: Any = None,
     actor_id: str | None = None,
+    prefetched_docs: list | None = None,
     limit: int = 100,
 ) -> list[SftTrainingPair]:
     """
@@ -581,7 +588,12 @@ def generate_sft_dataset_pairs(
     from document chunks, respecting tenant isolation boundaries.
     """
 
-    docs_list = _get_export_docs(document_ids, user, actor_id=actor_id)
+    # The export view fetches the authorized set exactly once and threads it
+    # here: auditing the count from the same rows that produced the bytes
+    # closes the count/content TOCTOU and halves the fetch volume.
+    docs_list = (
+        prefetched_docs if prefetched_docs is not None else _get_export_docs(document_ids, user, actor_id=actor_id)
+    )
 
     if not docs_list:
         raise ValueError(NO_COMPLETED_DOCS_MSG)
@@ -609,9 +621,12 @@ def generate_sft_jsonl_bundle(
     *,
     user: Any = None,
     actor_id: str | None = None,
+    prefetched_docs: list | None = None,
 ) -> bytes:
     """Generates standard Hugging Face JSONL formatted SFT dataset as UTF-8 bytes."""
-    pairs = generate_sft_dataset_pairs(document_ids, user=user, actor_id=actor_id, limit=5000)
+    pairs = generate_sft_dataset_pairs(
+        document_ids, user=user, actor_id=actor_id, limit=5000, prefetched_docs=prefetched_docs
+    )
     lines: list[str] = []
     total_bytes = 0
     for pair in pairs:
@@ -803,6 +818,7 @@ def generate_curated_sqlite_bundle(
     *,
     user: Any = None,
     actor_id: str | None = None,
+    prefetched_docs: list | None = None,
 ) -> bytes:
     """
     Generates a standalone, self-contained SQLite database bundle with full-text search (FTS5).
@@ -810,7 +826,12 @@ def generate_curated_sqlite_bundle(
     Enforces user boundaries respecting tenant isolation.
     """
 
-    docs_list = _get_export_docs(document_ids, user, actor_id=actor_id)
+    # The export view fetches the authorized set exactly once and threads it
+    # here: auditing the count from the same rows that produced the bytes
+    # closes the count/content TOCTOU and halves the fetch volume.
+    docs_list = (
+        prefetched_docs if prefetched_docs is not None else _get_export_docs(document_ids, user, actor_id=actor_id)
+    )
 
     if not docs_list:
         raise ValueError(NO_COMPLETED_DOCS_MSG)
@@ -871,12 +892,18 @@ def generate_curated_csv_bundle(
     *,
     user: Any = None,
     actor_id: str | None = None,
+    prefetched_docs: list | None = None,
 ) -> bytes:
     """
     Generates a structured CSV export containing legal metadata, copyright info, token metrics,
     and excerpt content for all selected documents.
     """
-    docs_list = _get_export_docs(document_ids, user, actor_id=actor_id)
+    # The export view fetches the authorized set exactly once and threads it
+    # here: auditing the count from the same rows that produced the bytes
+    # closes the count/content TOCTOU and halves the fetch volume.
+    docs_list = (
+        prefetched_docs if prefetched_docs is not None else _get_export_docs(document_ids, user, actor_id=actor_id)
+    )
 
     if not docs_list:
         raise ValueError(NO_COMPLETED_DOCS_MSG)
