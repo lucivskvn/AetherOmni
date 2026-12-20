@@ -36,6 +36,7 @@ from extractor.document_record import DocumentRecord
 from extractor.documents import document_teardown
 from extractor.documents.document_lifecycle import requeue_document_for_reprocessing
 from extractor.documents.document_projection import DocumentLike, DocumentView
+from extractor.log_security import logsafe
 from extractor.models import AuditAction, DocumentStatus
 from extractor.request_utils import get_client_ip, is_staff_or_admin, is_superuser_only
 from extractor.surreal.surreal_offline_store import is_offline
@@ -74,7 +75,7 @@ class DocumentPurgeAllView(LoginRequiredMixin, UserPassesTestMixin, View):
                     if default_storage.exists(file_path):
                         default_storage.delete(file_path)
                 except Exception as e:
-                    logger.warning("[Purge All] Failed to delete file for %s: %s", doc.get("title"), e)
+                    logger.warning("[Purge All] Failed to delete file for %s: %s", logsafe(doc.get("title")), e)
                     raise RuntimeError("Storage cleanup failed. Document records were retained for retry.") from e
 
     @staticmethod

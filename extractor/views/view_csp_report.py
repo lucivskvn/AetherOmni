@@ -48,7 +48,6 @@ Design contracts:
 from __future__ import annotations
 
 import logging
-import re
 import urllib.parse
 from typing import Any
 
@@ -58,6 +57,7 @@ from django.views.decorators.http import require_http_methods
 
 import extractor.views.view_common as view_common
 from extractor.json_security import loads_json_within_budget
+from extractor.log_security import logsafe
 from extractor.request_utils import get_client_ip
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
@@ -125,22 +125,6 @@ def _first_present(report: dict[str, Any], *keys: str) -> Any:
     return None
 
 
-# CWE-117: attacker-controlled report fields reach log lines verbatim — embedded
-# newlines forge additional log entries. Whitespace control chars escape visibly;
-# all remaining C0/C1/DEL control characters are dropped.
-_CONTROL_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
-_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
-
-
-def _logsafe(text: str) -> str:
-    """Neutralize control characters so one report field can never span log lines."""
-
-    def _replace(match: re.Match[str]) -> str:
-        return _CONTROL_ESCAPES.get(match.group(0), "")
-
-    return _CONTROL_CHAR_RE.sub(_replace, text)
-
-
 def _normalize_report(raw: dict[str, Any], fallback_document_uri: str) -> dict[str, str]:
     """Normalize one report accepting both kebab-case (report-uri) and
     camelCase (Reporting API body) key spellings."""
@@ -151,15 +135,15 @@ def _normalize_report(raw: dict[str, Any], fallback_document_uri: str) -> dict[s
             directive = violated.split(None, 1)[0] if violated.strip() else ""
     sample = _first_present(raw, "sample", "script-sample")
     return {
-        "document_uri": _logsafe(
+        "document_uri": logsafe(
             _sanitize_uri(_first_present(raw, "documentURL", "document-uri") or fallback_document_uri)
         ),
-        "blocked_uri": _logsafe(_sanitize_uri(_first_present(raw, "blockedURL", "blocked-uri"))),
-        "directive": _logsafe(directive.strip()[:80] if isinstance(directive, str) else ""),
-        "disposition": _logsafe(str(_first_present(raw, "disposition") or "")[:20]),
-        "source_file": _logsafe(_sanitize_uri(_first_present(raw, "sourceFile", "source-file"))),
-        "line_number": _logsafe(str(_first_present(raw, "lineNumber", "line-number") or "")[:10]),
-        "sample": _logsafe(sample[:CSP_REPORT_SAMPLE_MAX_CHARS] if isinstance(sample, str) else ""),
+        "blocked_uri": logsafe(_sanitize_uri(_first_present(raw, "blockedURL", "blocked-uri"))),
+        "directive": logsafe(directive.strip()[:80] if isinstance(directive, str) else ""),
+        "disposition": logsafe(str(_first_present(raw, "disposition") or "")[:20]),
+        "source_file": logsafe(_sanitize_uri(_first_present(raw, "sourceFile", "source-file"))),
+        "line_number": logsafe(str(_first_present(raw, "lineNumber", "line-number") or "")[:10]),
+        "sample": logsafe(sample[:CSP_REPORT_SAMPLE_MAX_CHARS] if isinstance(sample, str) else ""),
     }
 
 
