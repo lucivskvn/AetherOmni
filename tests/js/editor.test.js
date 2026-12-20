@@ -872,6 +872,21 @@ describe('editor draft persistence', () => {
     form = document.getElementById('editor-form');
   });
 
+  const draftKey = 'korda-editor-draft:/docs/abc123/save/';
+
+  function seedDraftAndInit(content) {
+    sessionStorage.setItem(draftKey, content);
+    initializeEditorDirtyGuard(editor);
+  }
+
+  function expectSaveLandedCleanup(content) {
+    // Matching content proves the save landed: buffer untouched, draft
+    // cleared, no recovery notice.
+    expect(editor.value).toBe(content);
+    expect(sessionStorage.getItem(draftKey)).toBeNull();
+    expect(document.getElementById('editor-draft-notice')).toBeNull();
+  }
+
   it('restores a differing draft, marks dirty, and surfaces a notice', () => {
     // The save never landed (rate-limited/CAS-conflict redirect re-rendered
     // the page from the DB) — the draft is the only copy of the user's work.
@@ -885,11 +900,8 @@ describe('editor draft persistence', () => {
 
   it('clears a draft identical to server content without restoring', () => {
     // Matching content proves the save landed — the draft is obsolete.
-    sessionStorage.setItem('korda-editor-draft:/docs/abc123/save/', 'server content');
-    initializeEditorDirtyGuard(editor);
-    expect(editor.value).toBe('server content');
-    expect(sessionStorage.getItem('korda-editor-draft:/docs/abc123/save/')).toBeNull();
-    expect(document.getElementById('editor-draft-notice')).toBeNull();
+    seedDraftAndInit('server content');
+    expectSaveLandedCleanup('server content');
   });
 
   it('clears a whitespace-divergent draft when the save stripped it server-side', () => {
@@ -897,11 +909,8 @@ describe('editor draft persistence', () => {
     // user's raw trailing newline but the round-tripped content does not.
     // Without normalization-aware comparison this draft would restore forever
     // and invite redundant re-saves (each one burning re-embed spend).
-    sessionStorage.setItem('korda-editor-draft:/docs/abc123/save/', 'server content\n\n');
-    initializeEditorDirtyGuard(editor);
-    expect(editor.value).toBe('server content');
-    expect(sessionStorage.getItem('korda-editor-draft:/docs/abc123/save/')).toBeNull();
-    expect(document.getElementById('editor-draft-notice')).toBeNull();
+    seedDraftAndInit('server content\n\n');
+    expectSaveLandedCleanup('server content');
   });
 
   it('mirrors Python strip exactly: strips NEL but preserves BOM-only divergence', () => {
@@ -909,14 +918,11 @@ describe('editor draft persistence', () => {
     // trailing NEL must read as save-landed. Python preserves \uFEFF while
     // JavaScript trim() strips it — a draft diverging by a leading BOM must NOT
     // read as save-landed, or a genuine unsaved edit is silently discarded.
-    sessionStorage.setItem('korda-editor-draft:/docs/abc123/save/', 'server content\u0085');
-    initializeEditorDirtyGuard(editor);
-    expect(editor.value).toBe('server content');
-    expect(sessionStorage.getItem('korda-editor-draft:/docs/abc123/save/')).toBeNull();
+    seedDraftAndInit('server content\u0085');
+    expectSaveLandedCleanup('server content');
 
     sessionStorage.clear();
-    sessionStorage.setItem('korda-editor-draft:/docs/abc123/save/', '\uFEFFserver content');
-    initializeEditorDirtyGuard(editor);
+    seedDraftAndInit('\uFEFFserver content');
     expect(editor.value).toBe('\uFEFFserver content');
     expect(document.getElementById('editor-draft-notice')).not.toBeNull();
   });

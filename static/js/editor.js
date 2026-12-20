@@ -209,15 +209,22 @@ function editorDraftKey(editorForm) {
 // \x85 (NEL) which JavaScript trim() lacks, and trim() strips \uFEFF which
 // Python preserves — either drift desynchronizes the save-landed comparison
 // (a false restore loop, or worse a false match discarding an unsaved edit).
-// Sequential anchored passes, never one alternated regex: the /^(cls)|(cls)$/
-// shape backtracks super-linearly on whitespace-free strings.
-const PYTHON_STRIP_LEADING_RE = /^[\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
-const PYTHON_STRIP_TRAILING_RE = /[\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/;
+// Every member is a single BMP code unit, so index scanning is exact — and
+// trivially linear, unlike any regex shape for the trailing edge.
+const PYTHON_STRIP_CHARS = '\t\n\v\f\r \x1c\x1d\x1e\x1f\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000';
+
+function pythonStripExact(value) {
+    let start = 0;
+    let end = value.length;
+    while (start < end && PYTHON_STRIP_CHARS.includes(value[start])) start += 1;
+    while (end > start && PYTHON_STRIP_CHARS.includes(value[end - 1])) end -= 1;
+    return value.slice(start, end);
+}
 
 function normalizeEditorDraftForComparison(value) {
     // Mirrors the server-side save normalization: NUL stripping plus Python's
     // exact outer-whitespace strip.
-    return value.replaceAll('\0', '').replace(PYTHON_STRIP_LEADING_RE, '').replace(PYTHON_STRIP_TRAILING_RE, '');
+    return pythonStripExact(value.replaceAll('\0', ''));
 }
 
 function restoreEditorDraftIfNeeded(editor, editorForm) {
