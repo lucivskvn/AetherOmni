@@ -135,7 +135,12 @@ class StreamQueryRagViewTests(TestCase):
             response = self.client.get(reverse("stream_query_rag"), {"q": "hello"}, HTTP_X_REQUESTED_WITH="fetch")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Content-Type"], "text/event-stream")
-        self.assertEqual(response["Cache-Control"], "no-cache")
+        # never_cache composes with the SSE no-cache directive: streaming
+        # semantics preserved, tenant-answer privacy strengthened (no-store,
+        # private) so shared/intercepting caches cannot replay answers.
+        cache_control = response["Cache-Control"]
+        for directive in ("no-cache", "no-store", "must-revalidate", "private"):
+            self.assertIn(directive, cache_control)
         self.assertEqual(response["X-Accel-Buffering"], "no")
 
 

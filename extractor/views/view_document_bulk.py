@@ -28,7 +28,9 @@ from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 from django.db.models import Q
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect
+from django.utils.decorators import method_decorator
 from django.views import View
+from django.views.decorators.cache import never_cache
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
@@ -397,6 +399,7 @@ def _handle_bulk_delete(request: HttpRequest, document_ids: list[str]) -> None:
         messages.warning(request, "No selected documents could be deleted.")
 
 
+@method_decorator(never_cache, name="dispatch")
 class BulkDocumentActionView(LoginRequiredMixin, View):
     """
     Handles bulk operations (Delete or Reprocess/Restart) on selected documents.
