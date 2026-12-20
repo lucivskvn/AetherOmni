@@ -91,10 +91,10 @@ class ContentSecurityPolicyTests(SimpleTestCase):
         # inventory gate fails any template <style> block — so elements strict.
         elem_directive = next(d for d in policy.split("; ") if d.startswith("style-src-elem "))
         self.assertNotIn("'unsafe-inline'", elem_directive)
-        self.assertIn("'self'", elem_directive)
-        # Fonts are vendored same-origin — no third-party stylesheet origin
-        # may appear (regression pin for the font self-hosting migration).
-        self.assertNotIn("https://", elem_directive)
+        # Fonts are vendored same-origin — the directive must be exactly
+        # style-src-elem + 'self': substring assertions alone would pass a
+        # wildcard (*) or schemeless host-source regression (CodeRabbit #533).
+        self.assertEqual(elem_directive.split(), ["style-src-elem", "'self'"])
         # Attributes are fully migrated to classes and extracted rules — the
         # inventory gate fails any template style attribute and any JS
         # cssText/setAttribute('style') write — so the directive is 'none',
