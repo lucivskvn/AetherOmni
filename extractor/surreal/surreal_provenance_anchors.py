@@ -96,7 +96,10 @@ def _build_anchor_payloads(source_id: str, ver: int, anchors: list[dict[str, Any
             # Stamp the producing model unless the payload carries an explicit one
             # (mirrors the chunks write funnel): strict retrieval never serves
             # vectors across model generations, and the backfill sweep's
-            # cross-model adoption keys on this stamp.
+            # cross-model adoption keys on this stamp. The UPSERT MERGE must
+            # persist this field — dropping it stamps the row "" so the strict
+            # HNSW filter never serves the fresh vector and the adoption sweep
+            # clears it for re-embed, wasting the inline spend every pass.
             item.setdefault(EMBEDDING_MODEL_FIELD, current_embedding_model())
         if anc.get(ANCHOR_EMBEDDING_PENDING_KEY) is True:
             item[ANCHOR_EMBEDDING_PENDING_KEY] = True
@@ -238,6 +241,7 @@ def create_anchors_with_provenance(batch: AnchorBatchWrite) -> int:
                 end_sec: IF $anc.end_sec != NONE AND $anc.end_sec != NULL THEN $anc.end_sec ELSE NONE END,
                 figure_id: IF $anc.figure_id != NONE AND $anc.figure_id != NULL THEN $anc.figure_id ELSE NONE END,
                 embedding: IF $anc.embedding != NONE AND $anc.embedding != NULL THEN $anc.embedding ELSE NONE END,
+                embedding_model: IF $anc.embedding_model != NONE AND $anc.embedding_model != NULL THEN $anc.embedding_model ELSE "" END,
                 embedding_pending: IF $anc.embedding_pending != NONE AND $anc.embedding_pending != NULL THEN $anc.embedding_pending ELSE false END
             };
             RELATE $a->anchored_in->$s;

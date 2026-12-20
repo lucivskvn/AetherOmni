@@ -38,7 +38,7 @@ from extractor.json_security import loads_json_within_budget
 from extractor.llm import llm_gateway as _llm
 from extractor.llm.llm_pricing import usage_token_counts
 from extractor.llm.llm_results import AnchorResult
-from extractor.provenance_state import EMBEDDING_DIMENSION
+from extractor.provenance_state import ANCHOR_EMBEDDING_PENDING_KEY, EMBEDDING_DIMENSION
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +66,13 @@ def _normalize_anchor_entry(raw_a: Any) -> dict[str, Any] | None:
     # idx_anchor_id UNIQUE across re-ingests and poison retries (AUD-263).
     # Deterministic IDs are assigned downstream as {source_id}:v{ver}:{idx}.
     anc.pop("anchor_id", None)
+    # Embedding fields are equally untrusted: document-shaped model output
+    # could inject an arbitrary-width vector straight into the HNSW-indexed
+    # field (the write path validates nothing), or carry embedding_pending
+    # state that desynchronizes the sweep. Only the pipeline's own inline
+    # embedding pass — downstream of this normalization — may attach vectors.
+    anc.pop("embedding", None)
+    anc.pop(ANCHOR_EMBEDDING_PENDING_KEY, None)
     anc["quote"] = str(anc["quote"])
     anc["page_num"] = _coerce_optional_number(anc.get("page_num"), int)
     anc["start_sec"] = _coerce_optional_number(anc.get("start_sec"), float)

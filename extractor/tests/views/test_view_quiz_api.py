@@ -295,6 +295,18 @@ class QuizApiClientTests(TestCase):
         )
         self.assertEqual(response.status_code, 429)
 
+    def test_strict_librarian_budget_exceeded_returns_402(self):
+        # The "Zero-LLM" label is generation-only: the search embeds the query
+        # through the paid provider path, so the budget gate is mandatory —
+        # without it a capped user keeps burning recorded embedding spend.
+        response = _json_post(
+            self.client,
+            "strict_librarian_search",
+            {"query": "where is X defined?"},
+            budget_exceeded=True,
+        )
+        self.assertEqual(response.status_code, 402)
+
     # crystal_synthesize
 
     def test_crystal_synthesize_happy_path(self):

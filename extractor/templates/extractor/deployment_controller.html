@@ -102,7 +102,7 @@
             </h3>
             
             {% if user.is_superuser %}
-            <form action="{% url 'deployment_controller' %}" method="post">
+            <form id="deploy-scaling-form" action="{% url 'deployment_controller' %}" method="post">
                 {% csrf_token %}
                 
                 <label class="scaling-option" for="mode-hibernate">

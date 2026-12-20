@@ -160,6 +160,11 @@ def sync_supabase_user(
     user_email = str(user_info.get("email") or username or "").strip()
     if not user_email:
         raise ValueError("Supabase identity has no email address; account sync is impossible.")
+    if not user_info.get("id"):
+        # An empty subject is worse than a failure: the session write stores "",
+        # the subject middleware reads it as absent and drops the session on the
+        # very next request — an infinite login→logout loop with no signal.
+        raise ValueError("Supabase identity has no subject id; account sync is impossible.")
     django_username = generate_unique_username(user_email)
 
     with transaction.atomic():

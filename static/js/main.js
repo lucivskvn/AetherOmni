@@ -157,15 +157,30 @@ async function executeRagStream(url, onEvent) {
     if (!ragStreamSupported()) {
         throw new RagStreamUnavailableError('Streaming is unavailable in this browser.');
     }
-    const response = await fetch(url, { headers: { Accept: 'text/event-stream', 'X-Requested-With': 'fetch' } });
-    if (!response.ok) {
-        let data = null;
-        try {
-            data = await response.json();
-        } catch {
-            // The normal JSON error path below supplies a safe generic message.
+    // Bound the header-wait and error-body phases: the idle-reset timeout in
+    // readWithIdleTimeout can only start once a reader exists, so a connection
+    // that never delivers headers would otherwise pend forever — and because
+    // runSemanticRAG latches its busy state in a finally that never runs, the
+    // search UI would stay wedged for the life of the page.
+    const controller = new AbortController();
+    const headerTimeoutId = setTimeout(() => controller.abort(), 30000);
+    let response;
+    try {
+        response = await fetch(url, {
+            signal: controller.signal,
+            headers: { Accept: 'text/event-stream', 'X-Requested-With': 'fetch' },
+        });
+        if (!response.ok) {
+            let data = null;
+            try {
+                data = await response.json();
+            } catch {
+                // The normal JSON error path below supplies a safe generic message.
+            }
+            throw new Error(data?.error || data?.message || 'An error occurred during vector search.');
         }
-        throw new Error(data?.error || data?.message || 'An error occurred during vector search.');
+    } finally {
+        clearTimeout(headerTimeoutId);
     }
     if (!response.body || typeof response.body.getReader !== 'function' || typeof globalThis.TextDecoder !== 'function') {
         throw new RagStreamUnavailableError('Streaming is unavailable in this browser.');
@@ -585,6 +600,7 @@ function _submitLoadingCopy(btn, form) {
     if (form.id === 'settings-form') return 'Saving Configurations...';
     if (form.id === 'purge-all-form' || form.dataset.action === 'purge') return 'Wiping Database...';
     if (form.id === 'export-form') return 'Preparing Export...';
+    if (form.id === 'deploy-scaling-form') return 'Provisioning Cluster Revision...';
     return 'Processing...';
 }
 
@@ -635,7 +651,7 @@ function initializeDeleteDocumentConfirm() {
  */
 function initializeFormSubmitSpinners() {
     const forms = document.querySelectorAll(
-        '.login-card form, .register-card form, .forgot-card form, .password-change-card form, #editor-form, #settings-form, .confirm-card form, #purge-all-form, #delete-document-form, form[data-action="purge"], #export-form'
+        '.login-card form, .register-card form, .forgot-card form, .password-change-card form, #editor-form, #settings-form, .confirm-card form, #purge-all-form, #delete-document-form, form[data-action="purge"], #export-form, #deploy-scaling-form'
     );
 
     const restoreSubmitButton = (form) => {
@@ -1569,6 +1585,10 @@ function initializeRAGSearch() {
             const data = await executeRagFetch(buildRagUrl(query));
             ragLoader.style.display = 'none';
             _renderFallbackRagAnswer(data);
+            // Completion parity with the SSE path: the live region was muted
+            // for the fetch, so without this the fallback answer arrives in
+            // silence for screen-reader users.
+            _announceRagAnswerComplete();
         } finally {
             if (hadPolite) liveRegion.setAttribute('aria-live', 'polite');
         }

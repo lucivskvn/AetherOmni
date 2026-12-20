@@ -531,12 +531,27 @@ class SupabaseSubjectSessionMiddleware:
     def __call__(self, request):
         from extractor.surreal.surreal_offline_store import is_offline
 
-        if (
-            is_offline()
-            or not getattr(request, "user", None)
-            or not request.user.is_authenticated
-            or request.session.get("supabase_user_id")
-        ):
+        if is_offline() or not getattr(request, "user", None) or not request.user.is_authenticated:
+            return self.get_response(request)
+
+        if request.user.is_active is False and request.session.get("supabase_user_id"):
+            # Deactivation is the operator ban path, but it only gates LOGIN:
+            # ModelBackend happily resumes an existing session for an inactive
+            # user, so without this check a banned account keeps every live
+            # session until cookie expiry (up to the two-week default).
+            logger.warning("[Auth] Dropping session for deactivated account: %s", request.user.email)
+            from django.contrib.auth import logout
+
+            logout(request)
+            if request.path.startswith("/api/"):
+                from django.http import JsonResponse
+
+                return JsonResponse({"error": "Authentication session expired. Please sign in again."}, status=401)
+            from django.shortcuts import redirect
+
+            return redirect("login")
+
+        if request.session.get("supabase_user_id"):
             return self.get_response(request)
 
         # A production Django session without the Supabase subject cannot safely

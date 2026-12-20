@@ -32,10 +32,8 @@ from django.core.exceptions import ValidationError
 from django.core.validators import EmailValidator
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
-from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.cache import never_cache
-from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_http_methods
 
 import extractor.views.view_common as view_common
@@ -405,8 +403,11 @@ class KordaLoginView(LoginView):
         return super().post(request, *args, **kwargs)
 
 
-@method_decorator(csrf_protect, name="dispatch")
 class SupabaseSessionExchangeView(View):
+    # CSRF is enforced by KordaCsrfViewMiddleware in the middleware chain —
+    # pinning csrf_protect here would instantiate the STOCK class, which never
+    # sees the DB-configured trusted origins and 403s every legitimate exchange
+    # on deployments relying on them.
     """
     Exchanges a client-side Supabase access_token for an authenticated Django session.
     Validates the token against Supabase /auth/v1/user, synchronizes the user via sync_supabase_user,

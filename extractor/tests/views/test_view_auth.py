@@ -414,7 +414,7 @@ class SecurityAuthTestCase(TestCase):
         from extractor.auth import sync_supabase_user
 
         with self.settings(ADMIN_EMAIL=""):
-            user = sync_supabase_user({"user": {"email": "admin@example.com"}}, "admin@example.com")
+            user = sync_supabase_user({"user": {"email": "admin@example.com", "id": "sub-admin"}}, "admin@example.com")
 
         self.assertFalse(user.is_superuser)
         self.assertFalse(user.is_staff)
@@ -490,9 +490,13 @@ class SecurityAuthTestCase(TestCase):
         from extractor.auth import sync_supabase_user
 
         with self.settings(ADMIN_EMAIL="admin1@example.com, admin2@example.com"):
-            user1 = sync_supabase_user({"user": {"email": "admin1@example.com"}}, "admin1@example.com")
-            user2 = sync_supabase_user({"user": {"email": "ADMIN2@EXAMPLE.COM"}}, "ADMIN2@EXAMPLE.COM")
-            user3 = sync_supabase_user({"user": {"email": "other@example.com"}}, "other@example.com")
+            user1 = sync_supabase_user(
+                {"user": {"email": "admin1@example.com", "id": "sub-admin1"}}, "admin1@example.com"
+            )
+            user2 = sync_supabase_user(
+                {"user": {"email": "ADMIN2@EXAMPLE.COM", "id": "sub-admin2"}}, "ADMIN2@EXAMPLE.COM"
+            )
+            user3 = sync_supabase_user({"user": {"email": "other@example.com", "id": "sub-other"}}, "other@example.com")
 
         self.assertTrue(user1.is_superuser)
         self.assertTrue(user1.is_staff)
