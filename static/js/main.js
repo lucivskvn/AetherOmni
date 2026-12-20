@@ -76,7 +76,7 @@ const MAX_UPLOAD_FILE_SIZE = 30 * 1024 * 1024;
 // Keep in sync with extractor/view_upload.py VIDEO_FILE_EXTENSIONS + document types.
 const ALLOWED_UPLOAD_EXTENSIONS = new Set([
     '.pdf', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.tiff', '.heic', '.heif',
-    '.csv', '.txt', '.md', '.markdown', '.json', '.docx', '.doc', '.xlsx', '.xls',
+    '.csv', '.txt', '.md', '.markdown', '.json', '.xlsx',
     '.mp4', '.mov', '.m4v', '.webm'
 ]);
 
@@ -86,7 +86,7 @@ function filterUploadFiles(files) {
         const hasExtension = file.name.includes('.') && !file.name.startsWith('.');
         const extension = hasExtension ? `.${file.name.split('.').pop().toLowerCase()}` : '';
         if (!extension || !ALLOWED_UPLOAD_EXTENSIONS.has(extension)) {
-            showClientSideAlert(`Skipped "${file.name}": Unsupported format. Supported: PDF, Images (PNG, JPG, WEBP, GIF, TIFF, HEIC), Markdown, Text, CSV, JSON, Word, Excel, Video (MP4, MOV, M4V, WEBM).`);
+            showClientSideAlert(`Skipped "${file.name}": Unsupported format. Supported: PDF, Images (PNG, JPG, WEBP, GIF, TIFF, HEIC), Markdown, Text, CSV, JSON, Excel (XLSX), Video (MP4, MOV, M4V, WEBM).`);
             continue;
         }
         if (file.size > MAX_UPLOAD_FILE_SIZE) {

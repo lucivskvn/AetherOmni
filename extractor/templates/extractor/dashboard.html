@@ -101,11 +101,11 @@
         <div class="glass-card padding-lg">
             <form id="upload-form" action="{% url 'upload_document' %}" method="post" enctype="multipart/form-data">
                 {% csrf_token %}
-                <input type="file" id="file-input" name="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.tiff,.heic,.heif,.csv,.txt,.md,.markdown,.json,.docx,.doc,.xlsx,.xls,.mp4,.mov,.m4v,.webm" class="visually-hidden" multiple tabindex="-1" aria-hidden="true" aria-label="Select files to upload">
+                <input type="file" id="file-input" name="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.tiff,.heic,.heif,.csv,.txt,.md,.markdown,.json,.xlsx,.mp4,.mov,.m4v,.webm" class="visually-hidden" multiple tabindex="-1" aria-hidden="true" aria-label="Select files to upload">
                 <button type="button" id="drop-zone" class="upload-zone">
                     <i data-lucide="cloud-lightning"></i>
                     <div class="upload-title">Ingest Documents & Files</div>
-                    <div class="upload-subtitle">Drag & drop files or click here to upload (Supports batch uploads of PDF, Images, Markdown, Text, CSV, JSON, Word, Excel up to 30MB)</div>
+                    <div class="upload-subtitle">Drag & drop files or click here to upload (Supports batch uploads of PDF, Images, Markdown, Text, CSV, JSON, Excel (XLSX) up to 30MB)</div>
                 </button>
             </form>
         </div>

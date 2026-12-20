@@ -59,6 +59,17 @@
         ans.textContent = 'Your answer: ' + formatAnswerDisplay(r.submitted) + ' | Expected: ' + formatAnswerDisplay(r.correct_answer);
         card.appendChild(ans);
 
+        if (r.attempt_deduped) {
+            // The store kept the FIRST submission: attempts do not retain the
+            // submitted answer, so this card's answer line shows the resubmission
+            // while the PASS/MISS grade is the original's. Without the note the
+            // two read as a contradiction whenever the user corrected themselves.
+            const dup = document.createElement('p');
+            dup.className = 'text-muted';
+            dup.textContent = 'Already graded on your first submission — resubmissions are not re-recorded.';
+            card.appendChild(dup);
+        }
+
         Object.entries(r.distractor_rationales || {}).forEach(([opt, reason]) => {
             const rp = document.createElement('p');
             rp.className = 'text-muted';
@@ -70,7 +81,18 @@
             card.appendChild(buildEvidenceBox(ev));
         });
 
-        card.appendChild(buildFsrsRatingBar(sessionId, r.item_id, rateUrl));
+        if (r.attempt_recorded === false) {
+            // The server grades opportunistically but could not persist the
+            // attempt (the item was deleted mid-flight). Rendering the rating
+            // bar here would send the user into a guaranteed 404 — the rate
+            // endpoint keys on the attempt row that does not exist.
+            const note = document.createElement('p');
+            note.className = 'text-muted';
+            note.textContent = 'This item was removed during grading; its outcome was not saved.';
+            card.appendChild(note);
+        } else {
+            card.appendChild(buildFsrsRatingBar(sessionId, r.item_id, rateUrl));
+        }
         return card;
     }
 

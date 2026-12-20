@@ -285,6 +285,41 @@ describe('results rendering', () => {
     expect(document.getElementById('exam-results-section').style.display).toBe('block');
   });
 
+  it('buildResultCard suppresses the rating bar when the attempt was not persisted', () => {
+    // attempt_recorded:false means the item vanished mid-flight — the rate
+    // endpoint keys on the missing attempt row, so rendering the bar would
+    // funnel the user into a guaranteed 404.
+    const card = buildResultCard(
+      { item_id: 'i1', stem: 'Q', is_correct: true, attempt_recorded: false },
+      's1',
+      '/rate/'
+    );
+    expect(card.textContent).toContain('not saved');
+    expect(card.querySelector('.qr-fsrs-bar')).toBeNull();
+  });
+
+  it('buildResultCard renders the rating bar for persisted attempts', () => {
+    const card = buildResultCard(
+      { item_id: 'i1', stem: 'Q', is_correct: true, attempt_recorded: true },
+      's1',
+      '/rate/'
+    );
+    expect(card.textContent).not.toContain('not saved');
+    expect(card.querySelector('.qr-fsrs-bar')).not.toBeNull();
+  });
+
+  it('buildResultCard explains when the grade belongs to the first submission', () => {
+    // The attempt store does not retain the submitted answer — without the
+    // note the card shows the resubmission's answer beside the original's
+    // grade, reading as a contradiction whenever the user corrected themselves.
+    const card = buildResultCard(
+      { item_id: 'i1', stem: 'Q', is_correct: false, submitted: 'A', correct_answer: 'A', attempt_recorded: true, attempt_deduped: true },
+      's1',
+      '/rate/'
+    );
+    expect(card.textContent).toContain('first submission');
+  });
+
   it('renderExamResults is a no-op when the section is missing', () => {
     document.body.innerHTML = '';
     expect(() => renderExamResults({ results: [] }, 's', '/r/')).not.toThrow();

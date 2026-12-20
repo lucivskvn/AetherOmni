@@ -175,7 +175,10 @@ function insertFormatting(action) {
         const insertion = selectedText.length > 0 ? selectedText : def;
         editor.setRangeText(prefix + insertion + suffix, start, end, 'select');
         editor.focus();
-        editor.dispatchEvent(new Event('input'));
+        // bubbles:true — the unsaved-changes rearm listener is delegated on
+        // document; a non-bubbling event leaves the guard disarmed after
+        // toolbar-only edits.
+        editor.dispatchEvent(new Event('input', { bubbles: true }));
     }
 }
 
@@ -187,6 +190,72 @@ function insertFormatting(action) {
  * testable under jsdom. Returns the badge refresher so the live-recompile
  * input listener can co-drive it.
  */
+function editorDraftKey(editorForm) {
+    return `korda-editor-draft:${editorForm.getAttribute('action') || 'unknown'}`;
+}
+
+/**
+ * Restore a persisted unsaved draft into the editor BEFORE the initial
+ * preview render. Every server-side save rejection (rate limit, size cap,
+ * CAS conflict) redirects to a detail page re-rendered from the database,
+ * and the never-cache response header disables the bfcache — neither the
+ * redirect nor browser Back can recover the edited buffer. When the server
+ * content already matches the draft the save provably landed and the draft
+ * is obsolete; when it differs the buffer is restored and a notice marks
+ * the recovery. Returns true when a draft was restored so the caller can
+ * surface dirty state accurately.
+ */
+// Python str.strip() whitespace, exactly: str.isspace() covers \x1c-\x1f and
+// \x85 (NEL) which JavaScript trim() lacks, and trim() strips \uFEFF which
+// Python preserves — either drift desynchronizes the save-landed comparison
+// (a false restore loop, or worse a false match discarding an unsaved edit).
+// Every member is a single BMP code unit, so index scanning is exact — and
+// trivially linear, unlike any regex shape for the trailing edge.
+const PYTHON_STRIP_CHARS = '\t\n\v\f\r \x1c\x1d\x1e\x1f\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000';
+
+function pythonStripExact(value) {
+    let start = 0;
+    let end = value.length;
+    while (start < end && PYTHON_STRIP_CHARS.includes(value[start])) start += 1;
+    while (end > start && PYTHON_STRIP_CHARS.includes(value[end - 1])) end -= 1;
+    return value.slice(start, end);
+}
+
+function normalizeEditorDraftForComparison(value) {
+    // Mirrors the server-side save normalization: NUL stripping plus Python's
+    // exact outer-whitespace strip.
+    return pythonStripExact(value.replaceAll('\0', ''));
+}
+
+function restoreEditorDraftIfNeeded(editor, editorForm) {
+    if (!editor || !editorForm) return false;
+    const draftKey = editorDraftKey(editorForm);
+    let draft = null;
+    try {
+        draft = sessionStorage.getItem(draftKey);
+    } catch {
+        return false;
+    }
+    if (draft === null) return false;
+    if (normalizeEditorDraftForComparison(draft) === editor.value) {
+        try {
+            sessionStorage.removeItem(draftKey);
+        } catch {
+            // A stale leftover only re-restores identical content — harmless.
+        }
+        return false;
+    }
+    editor.value = draft;
+    const statusBar = document.querySelector('.editor-status-bar');
+    if (statusBar && !document.getElementById('editor-draft-notice')) {
+        const notice = document.createElement('span');
+        notice.id = 'editor-draft-notice';
+        notice.textContent = 'Recovered unsaved draft — review and save again.';
+        statusBar.appendChild(notice);
+    }
+    return true;
+}
+
 function initializeEditorDirtyGuard(editor) {
     if (!editor) return null;
     const editorForm = document.getElementById('editor-form');
@@ -234,6 +303,48 @@ function initializeEditorDirtyGuard(editor) {
     globalThis.addEventListener('pageshow', (event) => {
         if (event.persisted) rearmGuard();
     });
+    // Restore any persisted draft now: initialContent above still holds the
+    // server-rendered truth, so a restored buffer correctly reads as dirty —
+    // and this initializer runs before the first preview compile.
+    if (restoreEditorDraftIfNeeded(editor, editorForm)) {
+        refreshUnsavedBadge();
+    }
+    // Draft persistence writer. Normal typing is trailing-debounced; submit
+    // and pagehide flush synchronously because the debounce window would
+    // otherwise lose the final keystrokes exactly when the save is rejected —
+    // the scenario this feature exists for. The flush never clears on submit:
+    // a rejected save still needs the recovery copy.
+    if (editorForm) {
+        const draftKey = editorDraftKey(editorForm);
+        const writeDraft = () => {
+            try {
+                sessionStorage.setItem(draftKey, editor.value);
+            } catch {
+                // Quota exhaustion: an older draft surviving a failed newer
+                // write would restore over newer saved content and invite a
+                // clobbering re-save — drop it instead. Protection is already
+                // degraded at this point; stale state is strictly worse.
+                try {
+                    sessionStorage.removeItem(draftKey);
+                } catch {
+                    // Storage unavailable; nothing to clear.
+                }
+            }
+        };
+        let draftWriteTimer = null;
+        editor.addEventListener('input', () => {
+            if (draftWriteTimer) clearTimeout(draftWriteTimer);
+            draftWriteTimer = setTimeout(writeDraft, 400);
+        });
+        editorForm.addEventListener('submit', () => {
+            if (draftWriteTimer) clearTimeout(draftWriteTimer);
+            writeDraft();
+        });
+        globalThis.addEventListener('pagehide', () => {
+            if (draftWriteTimer) clearTimeout(draftWriteTimer);
+            writeDraft();
+        });
+    }
     document.addEventListener('input', (event) => {
         const target = event.target;
         const inEditor = target === editor || (target && target.closest && target.closest('[form="editor-form"]'));
@@ -255,6 +366,8 @@ function initializeEditorDirtyGuard(editor) {
     globalThis.addEventListener('beforeunload', (e) => {
         if (isDirty()) {
             e.preventDefault();
+            // Legacy WebKit/Chrome only honor the returnValue assignment.
+            e.returnValue = ''; // NOSONAR javascript:S1874 -- the deprecated assignment IS the legacy-compat mechanism; there is no modern substitute for pre-standard engines.
         }
     });
     return refreshUnsavedBadge;
@@ -308,12 +421,18 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // ── 1. Initial render on load ─────────────────────────────────────────────
+    // The dirty guard initializes FIRST: its draft restore must rewrite
+    // editor.value before the compile below reads it, and its initialContent
+    // capture must still see the server-rendered content — that ordering is
+    // what makes a restored draft correctly read as dirty.
+    const refreshUnsavedBadgeEarly = editor ? initializeEditorDirtyGuard(editor) || (() => {}) : () => {};
     if (editor && preview) {
-        const initial = editor.value;
-        if (initial.trim()) {
-            preview.innerHTML = compileMarkdown(initial);
-            applyPostRenderFeatures(preview);
-        }
+        // Compile unconditionally — even when empty: a restored empty draft
+        // must empty the pane too, and compileMarkdown already renders the
+        // empty-state placeholder. The preview is a pure function of the
+        // editor buffer by construction.
+        preview.innerHTML = compileMarkdown(editor.value);
+        applyPostRenderFeatures(preview);
         updateCounts();
 
         // Keyboard formatting and Tab indentation handling.
@@ -327,7 +446,7 @@ document.addEventListener('DOMContentLoaded', () => {
             for (const unit of ['    ', '  ', '\t']) {
                 if (ed.value.startsWith(unit, lineStart)) {
                     ed.setRangeText('', lineStart, lineStart + unit.length, 'end');
-                    ed.dispatchEvent(new Event('input'));
+                    ed.dispatchEvent(new Event('input', { bubbles: true }));
                     return;
                 }
             }
@@ -358,7 +477,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 } else {
                     // Tab: Insert 2 spaces
                     editor.setRangeText('  ', start, end, 'end');
-                    editor.dispatchEvent(new Event('input'));
+                    editor.dispatchEvent(new Event('input', { bubbles: true }));
                 }
             } else if ((e.ctrlKey || e.metaKey) && !e.altKey) {
                 const key = e.key.toLowerCase();
@@ -380,7 +499,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // never wired) and the beforeunload guard — a user navigating away
         // from the document detail page silently discards refined_markdown
         // edits, and only server-initiated reloads were previously guarded.
-        const refreshUnsavedBadge = initializeEditorDirtyGuard(editor) || (() => {});
+        const refreshUnsavedBadge = refreshUnsavedBadgeEarly;
 
         // Live recompile as user types: debounced compile+render, immediate
         // cheap feedback. See createDebouncedRenderer for the rationale.
@@ -936,6 +1055,8 @@ if (typeof module !== 'undefined' && module.exports) {
         _escapeCssIdentifier,
         insertFormatting,
         applyPostRenderFeatures,
+        restoreEditorDraftIfNeeded,
+        editorDraftKey,
         initDeepLinkScroll,
         setupScrollSync,
         copyTextToClipboard,

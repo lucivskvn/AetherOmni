@@ -48,6 +48,8 @@ from extractor.models import AuditAction, DocumentStatus
 from extractor.request_utils import get_client_ip
 from extractor.task_state import (
     IN_FLIGHT_STATUSES,
+    PENDING_OP_REEMBED,
+    PENDING_OPERATION,
     PROCESS_DOCUMENT_TASK,
 )
 from extractor.utils import broadcast_status_change
@@ -93,6 +95,44 @@ def _find_existing_doc_by_hash(file_hash: str, user_id: str | None = None) -> Do
     return surreal_db.get_document_by_hash(file_hash, user_id=str(user_id))
 
 
+def _probe_raw_object_exists(file_reference: str) -> bool | None:
+    """Tri-state existence probe for the backing object of a full reprocess.
+
+    Returns True/False when conclusive, None when the probe itself is
+    inconclusive (offline mode, storage backend unreachable) — in that case
+    the retry must proceed and let the worker adjudicate, matching the
+    deferred-task probe contract. Parsing mirrors the worker-side resolution
+    in tasks_entry._get_working_path_surreal: both gs:// URIs and canonical
+    django-storages object keys are valid file references.
+    """
+    from extractor.surreal.surreal_offline_store import is_offline
+
+    if is_offline():
+        return None
+    file_reference = (file_reference or "").strip()
+    if not file_reference:
+        return False
+    try:
+        import urllib.parse
+
+        from extractor.gcp.gcs import get_gcs_bucket
+
+        bucket = get_gcs_bucket()
+        if file_reference.startswith("gs://"):
+            parsed = urllib.parse.urlparse(file_reference)
+            if parsed.netloc != bucket.name:
+                return False
+            blob_name = parsed.path.lstrip("/")
+        else:
+            blob_name = file_reference.lstrip("/")
+        if not blob_name or blob_name.startswith("../"):
+            return False
+        return bool(bucket.blob(blob_name).exists())
+    except Exception:
+        logger.warning("[Upload] Raw-object existence probe inconclusive; proceeding with retry", exc_info=True)
+        return None
+
+
 def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
     import extractor.tasks.cloud_tasks as cloud_tasks
     from extractor.task_state import REEMBED_DOCUMENT_TASK
@@ -110,6 +150,24 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
 
     doc_uuid = view_common.extract_clean_doc_uuid(existing_doc)
     actor_id = view_common.get_request_actor_id(request)
+    # Preflight the backing object before any state flip: raw/ephemeral
+    # objects are TTL-bound, so a late retry of a fully-reprocessed document
+    # would otherwise flip PENDING, dispatch, burn a worker cycle, and land
+    # back at FAILED. Reembed-only retries are exempt — they read the edited
+    # markdown from the database, never the raw object. An inconclusive probe
+    # proceeds: the worker fails honestly and dropping legitimate work is worse.
+    pending_reembed_pre = (view_common.doc_field(existing_doc, PENDING_OPERATION) or "") == PENDING_OP_REEMBED
+    if not pending_reembed_pre:
+        object_exists = _probe_raw_object_exists(view_common.doc_field(existing_doc, "file") or "")
+        if object_exists is False:
+            return {
+                "status": "error",
+                "name": orig_name,
+                "error": (
+                    f"The original file for '{orig_name}' is no longer in storage "
+                    "(retention expired); upload it again instead of retrying."
+                ),
+            }
     # A doc marked pending_operation="reembed" carries user edits in
     # refined_markdown; routing it through full re-extraction would destroy
     # them (AUD-355). Keep the marker and re-enqueue only the re-embed,
@@ -185,8 +243,18 @@ def _write_provenance_raw_object(saved_path: str, orig_name: str, title: str, fi
         from extractor.gcp import gcs as gcs_helpers
 
         base = os.path.basename(orig_name) or "upload.bin"
-        slug_core = slugify(title)[:150] or "document"
-        doc_slug = f"{slug_core}-{file_hash[:8]}"
+        # The Eventarc receiver validates the untruncated source id
+        # "{owner}:{doc_slug}" against a 128-char ceiling and ack-drops the
+        # provenance event on overflow, so the slug budget is owner-relative:
+        # 128 - owner - colon - dash - hash. A flat 150-char cap overflowed
+        # the receiver for long titles even before the hash widening.
+        # 16 hex chars (64 bits): blob upload overwrites on collision, so the
+        # retired 8-char (32-bit) prefix made same-owner same-title collisions
+        # birthday-reachable (~2^16 documents) and would have silently
+        # replaced the first document's provenance lineage.
+        slug_budget = max(8, 128 - len(actor_id) - 2 - 16)
+        slug_core = slugify(title)[:slug_budget] or "document"
+        doc_slug = f"{slug_core}-{file_hash[:16]}"
         object_name = f"raw/ephemeral/{actor_id}/{doc_slug}/{base}"
         client = gcs_helpers.get_storage_client()
         blob = client.bucket(bucket_name).blob(object_name)

@@ -311,6 +311,26 @@ class LocalParsersTestCase(TestCase):
         finally:
             os.unlink(temp_path)
 
+    def test_json_with_utf8_bom_and_utf16_decode(self):
+        # Windows tools emit UTF-8 BOMs and UTF-16 exports by default; both
+        # previously failed ingestion permanently because plain utf-8 keeps
+        # the BOM and latin-1 shadows utf-16 with mojibake.
+        import tempfile
+
+        from extractor.documents.file_ingest import convert_json_local_to_markdown
+
+        for encoding in ("utf-8-sig", "utf-16"):
+            with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tmp:
+                tmp.write('{"key": "value"}'.encode(encoding))
+                tmp_path = tmp.name
+            try:
+                rendered = convert_json_local_to_markdown(tmp_path)
+                self.assertIn("value", rendered)
+            finally:
+                import os
+
+                os.unlink(tmp_path)
+
     def test_semantic_chunking_islamic_structural_boundaries(self):
         text = (
             "## Page 1\n\n"
@@ -537,10 +557,15 @@ class OptionalParserPathsTestCase(TestCase):
             broken = make_openpyxl_module({})
             broken.load_workbook = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("corrupt xlsx"))
             with parser_stubs(openpyxl=broken):
-                text = convert_excel_local_to_markdown(path)
-            # Plain zip carries no xl/ worksheets, so the XML fallback parses
-            # it as a valid workbook with no cell content.
-            self.assertEqual(text, "*Empty Excel Document*")
+                convert_excel_local_to_markdown(path)
+            # Plain zip carries no worksheet parts at all — OOXML requires at
+            # least one sheet, so this shape is unparseable rather than empty,
+            # and completing with a placeholder would silently destroy data
+            # for nonstandard writers whose part names differ. The conversion
+            # must fail loudly (ValueError propagates as a parser failure).
+            self.fail("conversion must raise before returning")
+        except ValueError as exc:
+            self.assertIn("no parseable worksheets", str(exc))
         finally:
             os.unlink(path)
 

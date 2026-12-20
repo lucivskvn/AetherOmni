@@ -240,10 +240,12 @@
     </dialog>
     {% endif %}
     {% block extra_js %}{% endblock %}
-    {% if CF_TURNSTILE_SITE_KEY %}
+    {% comment %}base.js loads unconditionally: it carries the theme toggle, which
+    is unconditional UI — gating the script on Turnstile left the theme button
+    dead in every environment without a site key. The Turnstile wiring inside
+    is a no-op when no widget/form pair exists on the page.{% endcomment %}
     {% static 'js/base.js' as base_js_url %}
     <script defer src="{{ base_js_url|cache_bust }}"></script>
-    {% endif %}
     
 </body>
 </html>

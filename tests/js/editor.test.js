@@ -852,3 +852,113 @@ describe('initializeFullscreenToggle', () => {
     expect(() => initializeFullscreenToggle()).not.toThrow();
   });
 });
+
+// Unsaved-draft persistence — rejected saves must not destroy edits
+// ---------------------------------------------------------------------------
+describe('editor draft persistence', () => {
+  let editor;
+  let form;
+
+  beforeEach(() => {
+    sessionStorage.clear();
+    document.body.innerHTML = `
+      <form id="editor-form" action="/docs/abc123/save/"></form>
+      <textarea id="markdown-input">server content</textarea>
+      <input form="editor-form" id="meta-title" value="T" />
+      <div id="unsaved-badge"></div>
+      <div class="editor-status-bar"><span id="editor-char-word-count"></span></div>
+    `;
+    editor = document.getElementById('markdown-input');
+    form = document.getElementById('editor-form');
+  });
+
+  const draftKey = 'korda-editor-draft:/docs/abc123/save/';
+
+  function seedDraftAndInit(content) {
+    sessionStorage.setItem(draftKey, content);
+    initializeEditorDirtyGuard(editor);
+  }
+
+  function expectSaveLandedCleanup(content) {
+    // Matching content proves the save landed: buffer untouched, draft
+    // cleared, no recovery notice.
+    expect(editor.value).toBe(content);
+    expect(sessionStorage.getItem(draftKey)).toBeNull();
+    expect(document.getElementById('editor-draft-notice')).toBeNull();
+  }
+
+  it('restores a differing draft, marks dirty, and surfaces a notice', () => {
+    // The save never landed (rate-limited/CAS-conflict redirect re-rendered
+    // the page from the DB) — the draft is the only copy of the user's work.
+    sessionStorage.setItem('korda-editor-draft:/docs/abc123/save/', 'my unsaved work');
+    const refresh = initializeEditorDirtyGuard(editor);
+    expect(editor.value).toBe('my unsaved work');
+    refresh();
+    expect(document.getElementById('unsaved-badge').style.display).toBe('inline');
+    expect(document.getElementById('editor-draft-notice')).not.toBeNull();
+  });
+
+  it('clears a draft identical to server content without restoring', () => {
+    // Matching content proves the save landed — the draft is obsolete.
+    seedDraftAndInit('server content');
+    expectSaveLandedCleanup('server content');
+  });
+
+  it('clears a whitespace-divergent draft when the save stripped it server-side', () => {
+    // The server strips outer whitespace on save — the draft carries the
+    // user's raw trailing newline but the round-tripped content does not.
+    // Without normalization-aware comparison this draft would restore forever
+    // and invite redundant re-saves (each one burning re-embed spend).
+    seedDraftAndInit('server content\n\n');
+    expectSaveLandedCleanup('server content');
+  });
+
+  it('mirrors Python strip exactly: strips NEL but preserves BOM-only divergence', () => {
+    // Python strip() removes \u0085 (NEL) — a draft whose only divergence is a
+    // trailing NEL must read as save-landed. Python preserves \uFEFF while
+    // JavaScript trim() strips it — a draft diverging by a leading BOM must NOT
+    // read as save-landed, or a genuine unsaved edit is silently discarded.
+    seedDraftAndInit('server content\u0085');
+    expectSaveLandedCleanup('server content');
+
+    sessionStorage.clear();
+    seedDraftAndInit('\uFEFFserver content');
+    expect(editor.value).toBe('\uFEFFserver content');
+    expect(document.getElementById('editor-draft-notice')).not.toBeNull();
+  });
+
+  it('flushes the draft synchronously on submit before the debounce fires', () => {
+    // The final keystrokes typed inside the 400 ms debounce window are exactly
+    // the ones a rejected save must not lose — the flush cannot wait for the
+    // timer because navigation tears the page down first.
+    initializeEditorDirtyGuard(editor);
+    editor.value = 'final keystrokes';
+    editor.dispatchEvent(new Event('input', { bubbles: true }));
+    form.dispatchEvent(new Event('submit'));
+    expect(sessionStorage.getItem('korda-editor-draft:/docs/abc123/save/')).toBe('final keystrokes');
+  });
+
+  it('drops a stale draft when a newer write fails instead of keeping a clobber landmine', async () => {
+    initializeEditorDirtyGuard(editor);
+    sessionStorage.setItem('korda-editor-draft:/docs/abc123/save/', 'older draft B');
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('quota', 'QuotaExceededError');
+    });
+    try {
+      editor.value = 'newer content C';
+      editor.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(sessionStorage.getItem('korda-editor-draft:/docs/abc123/save/')).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('persists the buffer to sessionStorage on input (debounced)', async () => {
+    initializeEditorDirtyGuard(editor);
+    editor.value = 'typed work';
+    editor.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(sessionStorage.getItem('korda-editor-draft:/docs/abc123/save/')).toBe('typed work');
+  });
+});

@@ -78,10 +78,13 @@ ALLOWED_UPLOAD_EXTENSIONS = {
     "md",
     "markdown",
     "json",
-    "docx",
-    "doc",
+    # doc/docx/xls are deliberately absent: no converter exists for them
+    # anywhere in the pipeline (Gemini rejects office MIME types outright and
+    # OLE2 .xls is not a ZIP container for either excel parser leg), so
+    # accepting them guaranteed a FAILED document after a full spend cycle.
+    # Rejecting at upload is strictly more honest. xlsx stays — it has a real
+    # parser.
     "xlsx",
-    "xls",
     *(ext.lstrip(".") for ext in VIDEO_FILE_EXTENSIONS),
 }
 
@@ -140,11 +143,24 @@ def _validate_xlsx_archive(zf: zipfile.ZipFile) -> None:
     # Declared sizes are forgeable; verify the real decompressed total before
     # openpyxl or the XML fallback reads any member into memory (AUD-419).
     _verify_actual_uncompressed_size(zf, _XLSX_MAX_UNCOMPRESSED_BYTES, "XLSX archive")
-    sheet_count = sum(
-        member.filename.startswith("xl/worksheets/sheet") and member.filename.endswith(".xml") for member in members
-    )
+    sheet_count = sum(_xlsx_worksheet_part_name(member.filename) for member in members)
     if sheet_count > _XLSX_MAX_SHEETS:
         raise ValueError("XLSX workbook contains too many worksheets.")
+
+
+def _xlsx_worksheet_part_name(filename: str) -> bool:
+    """True for worksheet part candidates inside an XLSX archive.
+
+    OOXML does not mandate the ``sheetN.xml`` naming convention — non-Excel
+    writers may emit arbitrary part names — so any XML part directly under
+    ``xl/worksheets/`` counts. Relationship parts end in ``.rels`` and are
+    excluded by the suffix test.
+    """
+    return (
+        filename.startswith("xl/worksheets/")
+        and "/" not in filename[len("xl/worksheets/") :]
+        and filename.endswith(".xml")
+    )
 
 
 def _bounded_excel_row(
@@ -345,22 +361,20 @@ def _decode_json_document(file_path: str) -> Any:
     # empty input by design, which would silently change the empty-file
     # contract the sentinel exists to distinguish.
     last_error: Exception | None = None
-    try:
-        with open(file_path, encoding="utf-8") as f:
-            text = f.read()
-            if not text:
-                raise ValueError("JSON document is empty")
-            return loads_json_within_budget(text)
-    except (ValueError, RecursionError) as e:
-        last_error = e
-    try:
-        with open(file_path, encoding="latin-1") as f:
-            text = f.read()
-            if not text:
-                raise ValueError("JSON document is empty")
-            return loads_json_within_budget(text)
-    except (ValueError, RecursionError) as e:
-        last_error = e
+    # utf-8-sig is a strict superset of utf-8 for decoding and strips the BOM
+    # many Windows tools emit; utf-16 covers the other common export shape
+    # (NUL-interleaved bytes that neither utf-8 nor latin-1 can parse). Both
+    # must precede latin-1, which never fails at decode time and would shadow
+    # them with mojibake that then fails JSON parsing anyway.
+    for encoding in ("utf-8-sig", "utf-16", "latin-1"):
+        try:
+            with open(file_path, encoding=encoding) as f:
+                text = f.read()
+                if not text:
+                    raise ValueError("JSON document is empty")
+                return loads_json_within_budget(text)
+        except (ValueError, RecursionError) as e:  # UnicodeDecodeError derives from ValueError
+            last_error = e
     try:
         with open(file_path, "rb") as raw:
             if not raw.read().strip():
@@ -530,7 +544,9 @@ def _load_zipxml_shared_strings(zf: Any) -> list[str]:
 def _parse_zipxml_sheets(zf: Any, shared_strings: list[str]) -> list[str]:
     import defusedxml.ElementTree as ET
 
-    sheet_files = [n for n in zf.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")]
+    sheet_files = [n for n in zf.namelist() if _xlsx_worksheet_part_name(n)]
+    if not sheet_files:
+        raise ValueError("XLSX workbook contains no parseable worksheets.")
     sheets_md: list[str] = []
     parsed_rows = [0]
     rendered_bytes = [0]

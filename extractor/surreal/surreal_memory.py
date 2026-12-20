@@ -28,7 +28,6 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-from datetime import UTC, datetime, timedelta
 from typing import cast
 
 from extractor.document_record import UserMemorySearchRecord
@@ -47,10 +46,6 @@ def _memory_ttl_days() -> int:
         return max(1, int(os.getenv("USER_MEMORY_TTL_DAYS", _DEFAULT_MEMORY_TTL_DAYS)))
     except ValueError:
         return _DEFAULT_MEMORY_TTL_DAYS
-
-
-def _memory_expires_at() -> datetime:
-    return datetime.now(UTC) + timedelta(days=_memory_ttl_days())
 
 
 # ── User memory helpers ───────────────────────────────────────────────────────
