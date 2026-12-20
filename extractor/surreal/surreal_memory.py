@@ -66,6 +66,10 @@ def add_user_memory(user_id: str, memory_text: str, embedding: list[float]) -> N
         "  memory_text = $memory_text,"
         "  embedding = $embedding,"
         "  embedding_model = $embedding_model,"
+        # A fresh write always carries a current-model vector, so the row is
+        # definitionally not pending — without this an adoption-cleared row
+        # re-stated by the user would keep a stale true marker forever.
+        "  embedding_pending = false,"
         "  expires_at = time::now() + type::duration(string::concat(<string> $ttl_days, 'd'));"
     )
     res = surreal_db.run(

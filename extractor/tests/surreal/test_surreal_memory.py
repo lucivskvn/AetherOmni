@@ -63,6 +63,16 @@ class UserMemoryWriteTests(SimpleTestCase):
         self.assertNotEqual(keys[0], keys[1])
 
     @patch("extractor.surreal_db.run")
+    def test_upsert_clears_embedding_pending_marker(self, mock_run):
+        """A fresh write carries a current-model vector, so the row is
+        definitionally not pending: without the explicit clear, re-stating an
+        adoption-cleared memory (same deterministic record id) would leave
+        embedding_pending=true stale on a row that already has its vector."""
+        surreal_memory.add_user_memory("user-1", "likes tea", [0.1] * 768)
+        sql = mock_run.call_args[0][0]
+        self.assertIn("embedding_pending = false", sql)
+
+    @patch("extractor.surreal_db.run")
     def test_deterministic_idempotent_key(self, mock_run):
         surreal_memory.add_user_memory("user-1", "likes tea", [0.1, 0.2])
         sql, params = mock_run.call_args[0]

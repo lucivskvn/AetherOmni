@@ -124,6 +124,7 @@ STORE_USER_MEMORY_TASK = "store_user_memory"
 DIGITALIZE_GCS_OBJECT_TASK = "digitalize_gcs_object"
 BACKFILL_ANCHOR_EMBEDDINGS_TASK = "backfill_anchor_embeddings"
 BACKFILL_CHUNK_EMBEDDINGS_TASK = "backfill_chunk_embeddings"
+BACKFILL_MEMORY_EMBEDDINGS_TASK = "backfill_memory_embeddings"
 
 # Service-account email allowed to invoke OIDC-verified internal endpoints
 # (Cloud Tasks workers and Eventarc receivers). Read from settings/env by the
