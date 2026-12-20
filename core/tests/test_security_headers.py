@@ -1,4 +1,5 @@
-from django.test import SimpleTestCase, override_settings
+from django.http import HttpResponse
+from django.test import RequestFactory, SimpleTestCase, override_settings
 
 from core.middleware import build_content_security_policy
 from core.url_security import is_cloudflare_access_wildcard, is_shared_service_wildcard
@@ -178,3 +179,26 @@ class ContentSecurityPolicyTests(SimpleTestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Reporting-Endpoints"], 'csp-endpoint="/csp-report/"')
+
+
+class BaselineSecurityHeaderTests(SimpleTestCase):
+    def test_permissions_policy_scopes_down_powerful_features(self):
+        from core.middleware import ContentSecurityPolicyMiddleware
+
+        middleware = ContentSecurityPolicyMiddleware(lambda req: HttpResponse("ok"))
+        response = middleware(RequestFactory().get("/"))
+
+        policy = response.headers["Permissions-Policy"]
+        for feature in ("camera", "microphone", "geolocation", "payment", "usb"):
+            self.assertIn(f"{feature}=()", policy)
+
+    def test_cross_origin_opener_policy_is_same_origin(self):
+        # OAuth/recovery are full-page redirects, so no opener relationship is
+        # ever legitimate — anything weaker than same-origin leaves the
+        # reverse-tabnabbing surface open for cross-origin window references.
+        from core.middleware import ContentSecurityPolicyMiddleware
+
+        middleware = ContentSecurityPolicyMiddleware(lambda req: HttpResponse("ok"))
+        response = middleware(RequestFactory().get("/"))
+
+        self.assertEqual(response.headers["Cross-Origin-Opener-Policy"], "same-origin")
