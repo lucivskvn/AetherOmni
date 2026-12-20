@@ -56,9 +56,13 @@ from extractor.request_utils import APPLICATION_JSON
 
 logger = logging.getLogger(__name__)
 
-MODEL_GEMINI_FLASH_LITE = "gemini-2.5-flash-lite"
-MODEL_GEMINI_FLASH = "gemini-2.5-flash"
-MODEL_GEMINI_PRO = "gemini-2.5-pro"
+MODEL_GEMINI_FLASH_LITE = "gemini-3.5-flash-lite"
+MODEL_GEMINI_FLASH = "gemini-3.8-flash"
+# The pro tier currently maps to the same model as the flash tier: 3.8-flash is
+# Google's designated successor for the entire retired 2.5 family including
+# 2.5-pro, and no distinct gemini-3.x-pro exists. Alias rather than repeat the
+# literal so a future tier divergence is a deliberate one-line decision.
+MODEL_GEMINI_PRO = MODEL_GEMINI_FLASH
 
 # Canonical video extensions live in file_ingest; their
 # Gemini MIME types stay here with the LLM routing that consumes them.

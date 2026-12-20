@@ -370,8 +370,8 @@ def calculate_gemini_cost(model_name: str, input_tokens: int, output_tokens: int
     if rt_pricing:
         return _priced_cost(input_tokens, output_tokens, rt_pricing)
     if "lite" in model_name:
-        in_rate = Decimal("0.25")
-        out_rate = Decimal("1.50")
+        in_rate = Decimal("0.30")
+        out_rate = Decimal("2.50")
     elif "pro" in model_name:
         in_rate = Decimal("1.25")
         out_rate = Decimal("10.00")

@@ -91,6 +91,71 @@ class ProvenanceIngestTests(TestCase):
         self.assertNotIn("asia-southeast1", attempted_regions)
         self.assertEqual(attempted_regions, ["europe-west9"])
 
+    def _run_successful_anchor_extraction(self, **overrides):
+        """Drive one successful primary-client extraction and return the captured config."""
+        import json as jsonlib
+
+        mock_response = MagicMock()
+        mock_response.text = jsonlib.dumps({"title": "T", "anchors": [{"quote": "q", "page_num": 1}]})
+        mock_response.usage_metadata = None
+        primary_client = MagicMock()
+        primary_client.models.generate_content.return_value = mock_response
+        with (
+            patch("extractor.llm.llm_stages.get_ocr_vertex_client", return_value=primary_client),
+            override_settings(**overrides),
+        ):
+            from extractor.llm.llm_stages_anchors import extract_anchors_from_gcs_uri
+
+            extract_anchors_from_gcs_uri(
+                "gs://bucket/raw/ephemeral/o/s/f.txt", mime_type="text/plain", doc_slug="s", access_uri="https://x"
+            )
+        return primary_client.models.generate_content.call_args.kwargs["config"]
+
+    def test_thinking_level_minimal_on_lite_tier(self):
+        """Family-aware thinking floor, live-probe evidence 2026-12-20:
+        gemini-3.5-flash-lite accepts MINIMAL; lite-tier extraction must
+        request it because thinking spend on a bulk path is pure cost."""
+        config = self._run_successful_anchor_extraction(
+            GEMINI_MODEL_LITE="gemini-3.5-flash-lite", GEMINI_MODEL_PRO="gemini-3.8-flash"
+        )
+        self.assertEqual(config.thinking_config.thinking_level.name, "MINIMAL")
+
+    def test_thinking_config_absent_in_dense_mode(self):
+        """Dense mode intentionally omits the thinking override: dense documents
+        are the hard cases where model-native reasoning is the point, and
+        suppression would exactly defeat the escalation."""
+        import json as jsonlib
+
+        mock_response = MagicMock()
+        mock_response.text = jsonlib.dumps({"title": "T", "anchors": [{"quote": "q", "page_num": 1}]})
+        mock_response.usage_metadata = None
+        primary_client = MagicMock()
+        primary_client.models.generate_content.return_value = mock_response
+        with (
+            patch("extractor.llm.llm_stages.get_ocr_vertex_client", return_value=primary_client),
+            override_settings(GEMINI_MODEL_LITE="gemini-3.5-flash-lite", GEMINI_MODEL_PRO="gemini-3.8-flash"),
+        ):
+            from extractor.llm.llm_stages_anchors import extract_anchors_from_gcs_uri
+
+            extract_anchors_from_gcs_uri(
+                "gs://bucket/raw/ephemeral/o/s/f.txt",
+                mime_type="text/plain",
+                dense_mode=True,
+                doc_slug="s",
+                access_uri="https://x",
+            )
+        config = primary_client.models.generate_content.call_args.kwargs["config"]
+        self.assertIsNone(config.thinking_config)
+
+    def test_thinking_level_low_floor_for_nonlite_override(self):
+        """An env override pointing the lite tier at a 3.8-class model must
+        degrade to the family floor LOW rather than request MINIMAL, which
+        3.8-flash hard-fails with 400 INVALID_ARGUMENT."""
+        config = self._run_successful_anchor_extraction(
+            GEMINI_MODEL_LITE="gemini-3.8-flash", GEMINI_MODEL_PRO="gemini-3.8-flash"
+        )
+        self.assertEqual(config.thinking_config.thinking_level.name, "LOW")
+
     def test_extraction_terminal_error_skips_region_cascade(self):
         class TerminalClientError(Exception):
             status_code = 403
