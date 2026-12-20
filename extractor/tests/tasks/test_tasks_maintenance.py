@@ -342,6 +342,9 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         scan_sql = mock_run.call_args_list[1].args[0]
         self.assertIn("embedding_pending = true", scan_sql)
         self.assertIn("embedding = NONE", scan_sql)
+        # Rows search can never surface must not burn re-embed spend: the scan
+        # carries the same expiry predicate as the retrieval filter.
+        self.assertIn("expires_at != NONE AND expires_at > time::now()", scan_sql)
 
     @override_settings(SURREALDB_OFFLINE=False, GEMINI_EMBEDDING_MODEL="")
     def test_memory_backfill_skips_adoption_on_empty_selector(self):
@@ -372,7 +375,10 @@ class CleanupExpiredDocumentsTestCase(TestCase):
 
         def fake_execute_write(sql, params=None):
             write_sql_statements.append(sql)
-            return []
+            # A single-statement UPDATE hit returns the written rows; the lane
+            # counts only non-empty write results (CAS-rejected writes return
+            # an empty list), so the success harness must mirror that shape.
+            return [{"id": "user_memories:written"}]
 
         with (
             patch.object(tasks_maintenance.surreal_db, "run", return_value=[rows] if rows else []),
@@ -403,6 +409,26 @@ class CleanupExpiredDocumentsTestCase(TestCase):
                 for sql in write_sql_statements
             )
         )
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_memory_backfill_does_not_count_cas_rejected_writes(self):
+        """A concurrent memory wipe or fresh UPSERT makes the CAS match no row:
+        the update returns an empty list (verified empirically over the live
+        engine) and the pass count must not credit the sunk embed spend."""
+        from extractor.tasks import tasks_maintenance
+
+        rows = [{"id": "user_memories:raced", "memory_text": "raced away"}]
+
+        with (
+            patch.object(tasks_maintenance.surreal_db, "run", return_value=[rows]),
+            patch.object(tasks_maintenance.surreal_db, "first_result", side_effect=lambda res: rows if res else []),
+            patch.object(tasks_maintenance.surreal_db, "execute_write_transaction", return_value=[]),
+            patch.object(tasks_maintenance.surreal_db, "check_surreal_error", return_value=None),
+            patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
+            patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[0.1] * 768),
+        ):
+            embedded = tasks_maintenance.backfill_pending_memory_embeddings()
+        self.assertEqual(embedded, 0)
 
     @override_settings(SURREALDB_OFFLINE=False)
     def test_memory_backfill_clears_dead_rows_out_of_selection(self):

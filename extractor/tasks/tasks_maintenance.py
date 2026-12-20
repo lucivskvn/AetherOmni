@@ -843,6 +843,51 @@ def _backfill_pending_anchor_embeddings_offline(llm_stages) -> int:
     return embedded
 
 
+def _backfill_one_memory(row) -> str:
+    """Process one pending memory row; outcome drives the lane's accounting.
+
+    Returns "embedded" (CAS wrote), "skip" (no vector or unresolved write),
+    "dead" (unembeddable row resolved out of selection), or "budget" (monthly
+    budget exhausted before the provider call)."""
+    from extractor import surreal_db
+    from extractor.llm import llm_stages
+    from extractor.llm.llm_gateway import BudgetExceededException, enforce_monthly_budget
+
+    memory_text = str(row.get("memory_text") or "").strip()
+    record_id = row.get("id")
+    if not record_id:
+        return "skip"
+    if not memory_text:
+        # Unembeddable by construction: deterministic selection would reselect
+        # the same dead rows every pass and starve every valid memory behind
+        # them — same starvation defense as the anchor lane.
+        surreal_db.execute_write_transaction(
+            "UPDATE user_memories SET embedding_pending = false"
+            " WHERE id = $rid AND embedding_pending = true AND memory_text = $selected_text;",
+            {"rid": record_id, "selected_text": str(row.get("memory_text") or "")},
+        )
+        return "dead"
+    try:
+        enforce_monthly_budget()
+    except BudgetExceededException:
+        return "budget"
+    emb = llm_stages.generate_query_embedding(memory_text)
+    if not emb:
+        return "skip"
+    # CAS on the pending marker: a concurrent fresh memory write already
+    # carrying a vector must not be overwritten, and a cleared marker means
+    # the row was resolved elsewhere.
+    write_res = surreal_db.execute_write_transaction(
+        "UPDATE user_memories SET embedding = $emb, embedding_model = $emb_model, embedding_pending = false"
+        " WHERE id = $rid AND embedding_pending = true AND embedding = NONE;",
+        {"emb": emb, "emb_model": current_embedding_model(), "rid": record_id},
+    )
+    # Count only rows the CAS actually wrote: a concurrent memory wipe or
+    # fresh UPSERT makes the update match nothing, and the embed spend is
+    # already sunk either way — but the pass count must stay honest.
+    return "embedded" if write_res else "skip"
+
+
 _MEMORY_EMBED_BACKFILL_BATCH = 20
 
 
@@ -856,8 +901,6 @@ def backfill_pending_memory_embeddings(_payload: TaskPayload | None = None) -> i
     the next hourly run. Returns the number of memories embedded this pass.
     """
     from extractor import surreal_db
-    from extractor.llm import llm_stages
-    from extractor.llm.llm_gateway import BudgetExceededException, enforce_monthly_budget
 
     if is_offline():
         # Offline memory writes are canned-success no-ops and no offline store
@@ -871,6 +914,11 @@ def backfill_pending_memory_embeddings(_payload: TaskPayload | None = None) -> i
         surreal_db.run(
             "SELECT id, memory_text FROM user_memories"
             " WHERE embedding_pending = true AND embedding = NONE"
+            # Rows search can never surface (expired, or NONE-expiry which the
+            # retrieval filter equally excludes) must not burn re-embed spend —
+            # the retention purge owns their lifecycle. Expired rows keep the
+            # marker but leave the selection, so they cannot starve the batch.
+            " AND expires_at != NONE AND expires_at > time::now()"
             " ORDER BY created_at ASC LIMIT $batch;",
             {"batch": _MEMORY_EMBED_BACKFILL_BATCH},
         )
@@ -880,37 +928,12 @@ def backfill_pending_memory_embeddings(_payload: TaskPayload | None = None) -> i
 
     embedded = 0
     for row in rows:
-        memory_text = str(row.get("memory_text") or "").strip()
-        record_id = row.get("id")
-        if not record_id:
-            continue
-        if not memory_text:
-            # Unembeddable by construction: deterministic selection would
-            # reselect the same dead rows every pass and starve every valid
-            # memory behind them — same starvation defense as the anchor lane.
-            surreal_db.execute_write_transaction(
-                "UPDATE user_memories SET embedding_pending = false"
-                " WHERE id = $rid AND embedding_pending = true AND memory_text = $selected_text;",
-                {"rid": record_id, "selected_text": str(row.get("memory_text") or "")},
-            )
-            continue
-        try:
-            enforce_monthly_budget()
-        except BudgetExceededException:
+        outcome = _backfill_one_memory(row)
+        if outcome == "budget":
             logger.info("[MemoryEmbedBackfill] Budget exhausted after %d memories; remainder stay pending.", embedded)
             break
-        emb = llm_stages.generate_query_embedding(memory_text)
-        if not emb:
-            continue
-        # CAS on the pending marker: a concurrent fresh memory write already
-        # carrying a vector must not be overwritten, and a cleared marker
-        # means the row was resolved elsewhere.
-        surreal_db.execute_write_transaction(
-            "UPDATE user_memories SET embedding = $emb, embedding_model = $emb_model, embedding_pending = false"
-            " WHERE id = $rid AND embedding_pending = true AND embedding = NONE;",
-            {"emb": emb, "emb_model": current_embedding_model(), "rid": record_id},
-        )
-        embedded += 1
+        if outcome == "embedded":
+            embedded += 1
     if embedded:
         logger.info("[MemoryEmbedBackfill] Embedded %d pending memories this pass.", embedded)
     return embedded
