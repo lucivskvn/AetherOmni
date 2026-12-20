@@ -616,8 +616,14 @@ def store_user_memory_task(payload: TaskPayload) -> None:
         # future embedding call and RAG context block.
         distilled = (response.text or "").strip().strip("\"'").rstrip(".")[:500]
     except Exception as exc:
-        logger.warning("[Memory Task] Gemini preference distillation failed: %s. Using raw query.", exc)
-        distilled = raw_text.rstrip(".")[:500]
+        # No durable outcome was reached — the delivery must stay retryable
+        # rather than ack a loss, exactly like the embedding-unavailable path
+        # below. Storing the raw query instead (the pre-fix behavior) bypassed
+        # the NONE filter precisely when the provider was degraded: broad-regex
+        # noise like "can you summarize this" then persisted verbatim as a
+        # 180-day "preference", polluting every future RAG context block.
+        logger.exception("[Memory Task] Gemini preference distillation failed: %s; delivery remains retryable.", exc)
+        raise
 
     if not distilled or distilled.upper() == "NONE":
         logger.info("[Memory Task] Query did not contain a storable preference. Skipped.")
