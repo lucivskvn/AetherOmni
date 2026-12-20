@@ -236,7 +236,7 @@ def list_audit_logs(
     *,
     user_id: str | None = None,
     limit: int = 500,
-    cursor_ts: str | None = None,
+    cursor_nano: int | None = None,
     cursor_id=None,
 ) -> list[AuditLogRecord]:
     """Newest-first ``audit_logs`` rows, optionally scoped to a single actor.
@@ -244,29 +244,35 @@ def list_audit_logs(
     SurrealDB leg only — offline audit reads go through the Django ORM view
     path, matching ``insert_audit_log_row``'s offline early-return.
 
-    ``cursor_ts``/``cursor_id`` paginate backwards in time as a strict
+    ``cursor_nano``/``cursor_id`` paginate backwards in time as a strict
     compound keyset cursor: rows strictly after the cursor position in the
     (timestamp, id) total order, newest-first. Strictness means pages never
     overlap and never lose rows, however large a same-timestamp collision
-    group grows.
+    group grows. The cursor keys on engine-computed nanosecond epoch integers
+    rather than the decoded timestamp object: the client CBOR decoder
+    truncates nanoseconds to microseconds, so round-tripping the decoded
+    datetime would shrink the cursor below the true boundary row and silently
+    drop every unseen row sharing that timestamp (T12-CR1).
     """
     from extractor import surreal_db
 
-    sql = "SELECT * FROM audit_logs"
+    sql = "SELECT *, time::nano(timestamp) AS ts_nano FROM audit_logs"
     params: dict[str, str | int] = {}
     clauses = []
     if user_id is not None:
         clauses.append("user_id = $user_id")
         params["user_id"] = str(user_id)
-    if cursor_ts is not None and cursor_id is not None:
+    if cursor_nano is not None and cursor_id is not None:
         # Strict compound keyset cursor: (timestamp, id) is a total order, so
         # strict inequality paginates without overlap AND without loss — rows
         # sharing one nanosecond timestamp (same-batch writes) cannot stall
-        # or repeat pages regardless of collision-group size. The id must be
-        # passed through as its typed record-id object: stringified re-binding
-        # would compare across types and silently corrupt ordering semantics.
-        clauses.append("[timestamp, id] < [<datetime> $cursor_ts, $cursor_id]")
-        params["cursor_ts"] = str(cursor_ts)
+        # or repeat pages regardless of collision-group size. Both cursor
+        # halves must be type-exact: the id passes through as its typed
+        # record-id object, and the timestamp compares as engine-computed
+        # nanosecond integers because the client datetime decode truncates
+        # to microseconds.
+        clauses.append("[time::nano(timestamp), id] < [$cursor_nano, $cursor_id]")
+        params["cursor_nano"] = int(cursor_nano)
         params["cursor_id"] = cursor_id
     if clauses:
         sql += " WHERE " + " AND ".join(clauses)

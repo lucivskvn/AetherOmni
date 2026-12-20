@@ -275,7 +275,8 @@ class AuditScanWindowDisclosureTests(TestCase):
     @staticmethod
     def _raw_rows(count, action="upload"):
         # Strictly decreasing distinct timestamps so cursor pagination is
-        # unambiguous: row 0 newest, row count-1 oldest.
+        # unambiguous: row 0 newest, row count-1 oldest. ts_nano mirrors the
+        # engine-computed nanosecond epoch the SELECT now projects.
         return [
             {
                 "id": f"audit_logs:{i}",
@@ -284,6 +285,7 @@ class AuditScanWindowDisclosureTests(TestCase):
                 "details": f"row {i}",
                 "ip_address": "127.0.0.1",
                 "timestamp": f"2026-12-{20 - (i // 8640):02d}T{(23 - (i // 360) % 24):02d}:{(59 - (i // 60) % 60):02d}:{(59 - i % 60):02d}.{999999 - i:06d}Z",
+                "ts_nano": 1_800_000_000_000_000_000 - i * 1000,
             }
             for i in range(count)
         ]
@@ -293,11 +295,11 @@ class AuditScanWindowDisclosureTests(TestCase):
         """Cursor-faithful fake: honors limit/cursor like the real SurrealQL
         ordering (timestamp DESC, id DESC) so tests exercise true pagination."""
 
-        def fake_list(*, user_id=None, limit=500, cursor_ts=None, cursor_id=None):
-            eligible = sorted(rows, key=lambda r: (str(r["timestamp"]), str(r["id"])), reverse=True)
-            if cursor_ts is not None and cursor_id is not None:
-                cursor_key = (str(cursor_ts), str(cursor_id))
-                eligible = [r for r in eligible if (str(r["timestamp"]), str(r["id"])) < cursor_key]
+        def fake_list(*, user_id=None, limit=500, cursor_nano=None, cursor_id=None):
+            eligible = sorted(rows, key=lambda r: (r["ts_nano"], str(r["id"])), reverse=True)
+            if cursor_nano is not None and cursor_id is not None:
+                cursor_key = (cursor_nano, str(cursor_id))
+                eligible = [r for r in eligible if (r["ts_nano"], str(r["id"])) < cursor_key]
             return eligible[:limit]
 
         return fake_list
@@ -315,14 +317,15 @@ class AuditScanWindowDisclosureTests(TestCase):
             return self.client.get(reverse("audit_logs") + query)
 
     def test_matches_beyond_first_window_are_reachable(self):
-        """The AUD-313 root-cause pin: a match sitting deeper than the first
-        500-row page must surface — the fixed-window scan rendered it
-        invisible no matter how the staff refined filters."""
-        rows = self._raw_rows(1200, action="upload")
-        # One delete buried at position 1100 — beyond two full scan pages of
-        # the old fixed window and invisible to it.
-        rows[1100]["action"] = "delete"
-        rows[1100]["details"] = "deep deletion event"
+        """The AUD-313 root-cause pin: a match sitting beyond the former
+        5001-row raw fetch window must surface — the fixed-window scan
+        rendered it invisible no matter how the staff refined filters. The
+        fixture deliberately exceeds 5001 rows: a revert to the old window
+        turns this red (a smaller fixture would still pass under it)."""
+        rows = self._raw_rows(5101, action="upload")
+        # One delete buried at position 5100 — past the entire former window.
+        rows[5100]["action"] = "delete"
+        rows[5100]["details"] = "deep deletion event"
         response = self._get_filtered(rows)
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "deep deletion event")
@@ -364,10 +367,13 @@ class AuditScanWindowDisclosureTests(TestCase):
         must neither duplicate nor drop. The match sits inside the group."""
         rows = self._raw_rows(520, action="upload")
         # Collapse rows 498..503 into one timestamp so the collision group
-        # straddles the 500-row page boundary.
+        # straddles the 500-row page boundary — shared ts_nano included,
+        # mirroring same-transaction writes sharing one time::now() evaluation.
         shared_ts = str(rows[499]["timestamp"])
+        shared_nano = rows[499]["ts_nano"]
         for i in range(498, 504):
             rows[i]["timestamp"] = shared_ts
+            rows[i]["ts_nano"] = shared_nano
         rows[502]["action"] = "delete"
         rows[502]["details"] = "boundary deletion event"
         response = self._get_filtered(rows)

@@ -11,7 +11,6 @@ and applies ``schema.surql``; it never touches a remote database.
 
 from __future__ import annotations
 
-import datetime
 import os
 import shutil
 import socket
@@ -1436,15 +1435,19 @@ class SurrealLiveContractTests(SimpleTestCase):
 
         suffix = uuid.uuid4().hex[:8]
         owner = f"cursor-owner-{suffix}"
-        boundary = "2026-12-20T12:00:02.000000Z"
+        # Nonzero nanosecond digits are load-bearing (T12-CR1): the client
+        # CBOR decode truncates to microseconds, so a cursor round-tripped
+        # through the decoded datetime would silently drop unseen rows in
+        # the collision group. Whole-second fixtures cannot detect that.
+        boundary = "2026-12-20T12:00:02.123456789Z"
         specs = [
-            ("2026-12-20T12:00:04.000000Z", "r6"),
-            ("2026-12-20T12:00:03.000000Z", "r5"),
+            ("2026-12-20T12:00:04.000000000Z", "r6"),
+            ("2026-12-20T12:00:03.000000000Z", "r5"),
             (boundary, "r4"),
             (boundary, "r3"),
             (boundary, "r2"),
-            ("2026-12-20T12:00:01.000000Z", "r1"),
-            ("2026-12-20T12:00:00.000000Z", "r0"),
+            ("2026-12-20T12:00:01.000000000Z", "r1"),
+            ("2026-12-20T12:00:00.000000000Z", "r0"),
         ]
         for row_ts, marker in specs:
             sdb.check_surreal_error(
@@ -1457,19 +1460,18 @@ class SurrealLiveContractTests(SimpleTestCase):
 
         page_size = 3
         seen_ids: list = []
-        cursor_ts: str | None = None
+        cursor_nano: int | None = None
         cursor_id = None
         pages = 0
         while pages < 10:
             page = surreal_audit.list_audit_logs(
-                user_id=owner, limit=page_size, cursor_ts=cursor_ts, cursor_id=cursor_id
+                user_id=owner, limit=page_size, cursor_nano=cursor_nano, cursor_id=cursor_id
             )
             if not page:
                 break
             pages += 1
             seen_ids.extend(str(row["id"]) for row in page)
-            ts = page[-1]["timestamp"]
-            cursor_ts = ts.isoformat() if isinstance(ts, datetime.datetime) else str(ts)
+            cursor_nano = page[-1]["ts_nano"]
             cursor_id = page[-1]["id"]
         self.assertEqual(len(seen_ids), len(specs))
         self.assertEqual(len(set(seen_ids)), len(specs))

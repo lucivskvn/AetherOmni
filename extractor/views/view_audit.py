@@ -271,18 +271,6 @@ _AUDIT_SCAN_PAGE = 500
 _AUDIT_SCAN_HARD_LIMIT = 50_000
 
 
-def _audit_cursor_timestamp(row) -> str:
-    """Normalize a row's timestamp into the ISO string form the ``<datetime>``
-    cast accepts. The wire transport may deliver native datetime objects or
-    ISO strings depending on decode paths; both must round-trip."""
-    ts = row.get("timestamp")
-    if ts is None:
-        return ""
-    if isinstance(ts, datetime.datetime):
-        return ts.isoformat()
-    return str(ts)
-
-
 def _parse_audit_scan_page(fresh, request, actor_id):
     """Parse one deepening-scan page into display entries, batching the user
     and document lookups for just this page's rows."""
@@ -314,14 +302,14 @@ def _scan_audit_logs_filtered(request, audit_user_id, is_staff_or_superuser, act
     """
     matched: list = []
     scanned = 0
-    cursor_ts = None
+    cursor_nano = None
     cursor_id = None
     exhausted = False
     actor_id = view_common.get_request_actor_id(request)
 
     while len(matched) <= AUDIT_LOG_DISPLAY_LIMIT and scanned < _AUDIT_SCAN_HARD_LIMIT:
         page = surreal_db.list_audit_logs(
-            user_id=audit_user_id, limit=_AUDIT_SCAN_PAGE, cursor_ts=cursor_ts, cursor_id=cursor_id
+            user_id=audit_user_id, limit=_AUDIT_SCAN_PAGE, cursor_nano=cursor_nano, cursor_id=cursor_id
         )
         if not page:
             exhausted = True
@@ -330,12 +318,14 @@ def _scan_audit_logs_filtered(request, audit_user_id, is_staff_or_superuser, act
         parsed_page = _parse_audit_scan_page(page, request, actor_id)
         matched.extend(_filter_audit_logs(parsed_page, is_staff_or_superuser, action_filter, user_query, search_query))
 
-        cursor_ts = _audit_cursor_timestamp(page[-1])
-        # The typed record id must pass through unstringified — the compound
-        # cursor comparison depends on record-id typing at the engine.
+        # Both cursor halves pass through type-exact: the engine-computed
+        # nanosecond integer (client datetime decode truncates to micros —
+        # round-tripping it would drop unseen same-timestamp rows, T12-CR1)
+        # and the typed record id.
+        cursor_nano = page[-1].get("ts_nano")
         cursor_id = page[-1].get("id")
         exhausted = len(page) < _AUDIT_SCAN_PAGE
-        if exhausted or not cursor_ts or cursor_id is None:
+        if exhausted or not isinstance(cursor_nano, int) or cursor_id is None:
             break
     return matched, scanned, exhausted
 

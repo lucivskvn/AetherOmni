@@ -254,6 +254,10 @@ class AuditLogRecord(TypedDict, total=False):
     details: str
     ip_address: str
     timestamp: TemporalValue
+    # Engine-computed nanosecond epoch projection (time::nano(timestamp)),
+    # present only on list_audit_logs rows — the keyset cursor requires
+    # precision the decoded datetime cannot carry.
+    ts_nano: int
 
 
 class SystemSettingsRecord(TypedDict, total=False):
