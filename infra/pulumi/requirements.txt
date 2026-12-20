@@ -2,4 +2,4 @@
 # Regenerate deliberately: python -m venv .venv && .venv/bin/pip install -r requirements.txt
 pulumi==3.280.0
 pulumi-gcp==10.5.0
-pulumi-policy==1.21.0
+pulumi-policy==1.22.0
