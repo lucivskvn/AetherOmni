@@ -64,6 +64,26 @@ class TemplateIntegrityTestCase(TestCase):
                     missing_sri.append(f"{path.name} -> {src}")
         self.assertEqual(missing_sri, [], f"External scripts missing SRI integrity: {missing_sri}")
 
+    def test_no_remote_font_hosts_or_remote_css_imports(self):
+        # Regression pin for the font self-hosting migration: fonts are
+        # vendored under static/vendor/fonts/ exactly so visitor IPs never
+        # leak to a third-party font host and rendering carries no external
+        # availability dependency. A remote @import in any stylesheet — or a
+        # font-host reference in any template — reintroduces both couplings
+        # and would additionally be CSP-blocked, so it must fail here first.
+        offenders = []
+        font_hosts = ("fonts.googleapis.com", "fonts.gstatic.com")
+        remote_import = re.compile(r"@import\s+url\(\s*['\"]?https?://", re.IGNORECASE)
+        css_files = [p for p in self.static_dir.rglob("*.css") if "vendor/fonts" not in str(p)]
+        for path in self.html_files + css_files:
+            content = path.read_text(encoding="utf-8")
+            for host in font_hosts:
+                if host in content:
+                    offenders.append(f"{path.name} -> {host}")
+            if remote_import.search(content):
+                offenders.append(f"{path.name} -> remote @import")
+        self.assertEqual(offenders, [], f"Remote font/render coupling reintroduced: {offenders}")
+
     def test_templates_compile_and_render_without_syntax_errors(self):
         """Ensure all templates compile cleanly through the Django template engine."""
         for path in self.html_files:

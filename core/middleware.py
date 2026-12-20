@@ -305,9 +305,10 @@ def build_content_security_policy(supabase_url: str = "", *, debug: bool = False
     Template inline JS is fully extracted into static modules except the
     pre-paint theme bootstrap, so script-src is strict: same-origin plus the
     hashed bootstrap block and the enumerated third-party origins. Style
-    elements are fully extracted into static stylesheets, so CSP3 browsers
-    enforce style-src-elem strictly (same-origin plus the fonts stylesheet
-    origin); inline style attributes are fully migrated to classes and
+    elements are fully extracted into static stylesheets and all fonts are
+    vendored same-origin (no third-party font hosts), so CSP3 browsers enforce
+    style-src-elem strictly same-origin-only; inline style attributes are
+    fully migrated to classes and
     extracted rules, so style-src-attr is 'none' — the strictest possible
     posture. JavaScript style manipulation uses property-level CSSOM
     (el.style.x = ...), which the CSP3 spec explicitly does not block;
@@ -334,10 +335,10 @@ def build_content_security_policy(supabase_url: str = "", *, debug: bool = False
     directives = [
         "default-src 'self'",
         "script-src 'self' '" + PRE_PAINT_THEME_SCRIPT_HASH + "' " + _THIRD_PARTY_SCRIPT_ORIGINS,
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-        "style-src-elem 'self' https://fonts.googleapis.com",
+        "style-src 'self' 'unsafe-inline'",
+        "style-src-elem 'self'",
         "style-src-attr 'none'",
-        "font-src 'self' https://fonts.gstatic.com data:",
+        "font-src 'self'",
         # img/media carry no cross-origin network scheme: nothing in the
         # application embeds remote media (sanitizer strips img tags; signed
         # GCS URLs are navigation links, which CSP does not govern), so an
