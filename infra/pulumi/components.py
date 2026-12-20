@@ -153,6 +153,7 @@ class WorkerSizing:
     max_instances: int = 5
     timeout: str = "900s"
     execution_environment: str | None = None
+    concurrency: int | None = None
 
 
 class ScaleToZeroWorker(pulumi.ComponentResource):
@@ -197,6 +198,8 @@ class ScaleToZeroWorker(pulumi.ComponentResource):
         }
         if cfg.execution_environment:
             template_kwargs["execution_environment"] = cfg.execution_environment
+        if cfg.concurrency is not None:
+            template_kwargs["max_instance_request_concurrency"] = cfg.concurrency
 
         # Cloud Build owns revision internals (image, env, annotations) after
         # provisioning; pulumi must not fight the pipeline over template drift.

@@ -359,6 +359,16 @@ def get_query_embedding(query_cleaned: str) -> list[float]:
             # Provider failure, not bad input — keep it out of the ValueError
             # path so views don't misreport it as invalid search parameters.
             raise GeminiProcessingError("Embedding provider returned an empty vector.")
+        from extractor.provenance_state import EMBEDDING_DIMENSION
+
+        if len(values) != EMBEDDING_DIMENSION:
+            # A wrong-width query vector fails every HNSW lookup — without the
+            # guard that outage is masked as permanent silent BM25-only
+            # degradation, and cache writes would store index-rejected rows.
+            # Fail loud, mirroring the strict-librarian embedder's width check.
+            raise GeminiProcessingError(
+                f"Embedding provider returned {len(values)} dimensions, expected {EMBEDDING_DIMENSION}."
+            )
         return cast(list[float], values)
     except Exception as e:
         # Deterministic pseudo-embeddings live in a different vector space than

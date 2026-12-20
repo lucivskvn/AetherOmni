@@ -14,6 +14,10 @@ spec:
     spec:
       serviceAccountName: "${SERVICE_ACCOUNT}"
       timeoutSeconds: 1800
+      # One slot per gunicorn thread (1 worker x 4 threads): overflow requests
+      # must queue at the platform layer — migratable to freshly scaled
+      # instances — not in-instance behind long-running extractions.
+      containerConcurrency: 4
       containers:
       - image: "${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/cloud-run-source-deploy/korda:${RELEASE_VERSION}"
         name: worker

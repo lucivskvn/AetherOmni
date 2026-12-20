@@ -415,6 +415,18 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
             surreal_db.update_attempt_rating(session_id="sess-1", item_id="item-1", owner_id="u2", rating=1)
         )
 
+    def test_round_half_up_mirrors_engine_tie_semantics(self):
+        # SurrealDB math::round is half away from zero (engine-probed on 3.3.5:
+        # round(2.5)=3); Python round() is banker's (round(2.5)=2). At exact
+        # .5 stability ties the offline mirror must match production scheduling.
+        from extractor.surreal.surreal_exam import _round_half_up
+
+        self.assertEqual(_round_half_up(2.5), 3)
+        self.assertEqual(_round_half_up(4.5), 5)
+        self.assertEqual(_round_half_up(3.5), 4)
+        self.assertEqual(_round_half_up(2.4), 2)
+        self.assertEqual(_round_half_up(0.5), 1)
+
     @override_settings(SURREALDB_OFFLINE=True)
     def test_record_attempt_offline_rejects_missing_or_foreign_item(self):
         # Mirror parity with the Surreal leg: $owned_item != NONE gates both

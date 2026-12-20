@@ -486,6 +486,33 @@ class ProductionDeploymentContractTestCase(TestCase):
         self.assertEqual(worker_env.get("GUNICORN_TIMEOUT"), "1800")
         self.assertEqual(worker_timeout, 1800)
 
+    def test_worker_concurrency_matches_gunicorn_thread_capacity(self):
+        """The worker runs 1 gunicorn worker x 4 threads = 4 request slots.
+        Default containerConcurrency (80) admits 20x that into one instance:
+        requests beyond capacity pile in behind long-running extractions where
+        they cannot migrate to freshly scaled instances, burning their Cloud
+        Tasks dispatch deadlines. All three deployment surfaces must pin
+        concurrency to the thread capacity so overflow queues at the platform
+        layer (which does redistribute) — the same three-way contract shape as
+        the memory floor and gunicorn timeout."""
+        pulumi_tree = self._repo_ast("infra", "pulumi", "__main__.py")
+        cloudbuild_doc = self._repo_yaml("infra", "gcp", "cloudbuild.yaml")
+        worker_manifest = self._repo_yaml("infra", "gcp", "service-worker.yaml")
+
+        self.assertTrue(
+            any(
+                kw.arg == "concurrency" and isinstance(kw.value, ast.Constant) and kw.value.value == 4
+                for node in ast.walk(pulumi_tree)
+                if isinstance(node, ast.Call)
+                for kw in node.keywords
+            ),
+            "worker sizing must set concurrency=4 in pulumi",
+        )
+        self.assertEqual(self._count_in_yaml(cloudbuild_doc, "--concurrency=4"), 1)
+
+        spec = worker_manifest.get("spec", {}).get("template", {}).get("spec", {})
+        self.assertEqual(spec.get("containerConcurrency"), 4)
+
     def test_pulumi_grants_deployer_preflight_reader_role(self):
         """The Cloud Build trigger identity must be able to run verify_gcp_prerequisites.py.
 

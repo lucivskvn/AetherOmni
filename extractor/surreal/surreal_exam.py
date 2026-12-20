@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, TypedDict, cast
@@ -275,12 +276,23 @@ def _apply_offline_fsrs(
     passed = bool(is_correct) and rating >= 2
     next_stability = min(stability * (1.2 + (rating * 0.35)), 365.0) if passed else max(stability * 0.5, 0.5)
     next_difficulty = max(difficulty - 0.3, 1.0) if passed else min(difficulty + 0.8, 10.0)
-    interval_days = max(round(next_stability), 1)
+    interval_days = max(_round_half_up(next_stability), 1)
     item["fsrs_stability"] = next_stability
     item["fsrs_difficulty"] = next_difficulty
     if increment_reps:
         item["fsrs_reps"] = int(item.get("fsrs_reps") or 0) + 1
     item["fsrs_due_at"] = datetime.now(UTC) + timedelta(days=interval_days)
+
+
+def _round_half_up(value: float) -> int:
+    """Mirror SurrealDB math::round exactly: half away from zero.
+
+    Engine-probed on surreal 3.3.5 (math::round(2.5) = 3). Python's round()
+    is banker's rounding (round(2.5) = 2), which would diverge the offline
+    mirror from production scheduling at exact .5 stability boundaries.
+    Stability is always positive, so half-up equals half-away-from-zero here.
+    """
+    return math.floor(value + 0.5)
 
 
 def record_attempt(attempt: ExamAttempt) -> bool:
