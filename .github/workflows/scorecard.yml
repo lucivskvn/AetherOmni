@@ -34,8 +34,8 @@ jobs:
           publish_results: true
 
       - name: Publish Scorecard SARIF
-        # github/codeql-action v4.37.9
-        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea
+        # github/codeql-action v4.39.6
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3
         with:
           sarif_file: results.sarif
           category: ossf-scorecard
