@@ -892,6 +892,18 @@ describe('editor draft persistence', () => {
     expect(document.getElementById('editor-draft-notice')).toBeNull();
   });
 
+  it('clears a whitespace-divergent draft when the save stripped it server-side', () => {
+    // The server strips outer whitespace on save — the draft carries the
+    // user's raw trailing newline but the round-tripped content does not.
+    // Without normalization-aware comparison this draft would restore forever
+    // and invite redundant re-saves (each one burning re-embed spend).
+    sessionStorage.setItem('korda-editor-draft:/docs/abc123/save/', 'server content\n\n');
+    initializeEditorDirtyGuard(editor);
+    expect(editor.value).toBe('server content');
+    expect(sessionStorage.getItem('korda-editor-draft:/docs/abc123/save/')).toBeNull();
+    expect(document.getElementById('editor-draft-notice')).toBeNull();
+  });
+
   it('persists the buffer to sessionStorage on input (debounced)', async () => {
     initializeEditorDirtyGuard(editor);
     editor.value = 'typed work';

@@ -205,6 +205,13 @@ function editorDraftKey(editorForm) {
  * the recovery. Returns true when a draft was restored so the caller can
  * surface dirty state accurately.
  */
+function normalizeEditorDraftForComparison(value) {
+    // Mirrors the server-side save normalization: NUL stripping plus outer
+    // whitespace strip. Python str.strip() and JS trim() differ only on
+    // exotic Unicode separators that cannot survive the round-trip anyway.
+    return value.replace(/\0/g, '').trim();
+}
+
 function restoreEditorDraftIfNeeded(editor, editorForm) {
     if (!editor || !editorForm) return false;
     const draftKey = editorDraftKey(editorForm);
@@ -215,7 +222,7 @@ function restoreEditorDraftIfNeeded(editor, editorForm) {
         return false;
     }
     if (draft === null) return false;
-    if (draft === editor.value) {
+    if (normalizeEditorDraftForComparison(draft) === editor.value) {
         try {
             sessionStorage.removeItem(draftKey);
         } catch {
