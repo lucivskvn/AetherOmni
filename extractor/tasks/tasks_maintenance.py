@@ -827,15 +827,23 @@ def _chunk_backfill_embed_row(row: dict, llm_stages) -> bool:
     if not emb:
         # Retryable failure (transport, circuit breaker, dimension drift).
         return False
-    result = surreal_db.run(
-        "UPDATE $record_id SET embedding = $vec, embedding_model = $model WHERE embedding = NONE;",
-        {
-            "record_id": row.get("id"),
-            "vec": emb,
-            "model": settings.GEMINI_EMBEDDING_MODEL or "",
-        },
-    )
-    surreal_db.check_surreal_error(result)
+    try:
+        result = surreal_db.execute_write_transaction(
+            "UPDATE $record_id SET embedding = $vec, embedding_model = $model WHERE embedding = NONE;",
+            {
+                "record_id": row.get("id"),
+                "vec": emb,
+                "model": settings.GEMINI_EMBEDDING_MODEL or "",
+            },
+        )
+    except RuntimeError as exc:
+        if surreal_db.is_transient_write_conflict(exc):
+            # Hot row after the inline retry budget: a concurrent re-embed or
+            # document mutation is actively writing it. Defer rather than die —
+            # the sentinel stays and a future pass converges, while a raised
+            # conflict would abort the entire sweep for every remaining row.
+            return False
+        raise
     return bool(surreal_db.first_result(result))
 
 
