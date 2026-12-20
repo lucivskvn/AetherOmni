@@ -44,7 +44,7 @@ from extractor.documents import document_teardown
 from extractor.documents.document_projection import resolve_user_by_id
 from extractor.models import AuditAction, DocumentStatus, SourceDocument
 from extractor.provenance_state import ANCHOR_EMBEDDING_PENDING_KEY
-from extractor.surreal.surreal_embedding_identity import current_embedding_model
+from extractor.surreal.surreal_embedding_identity import adoption_safe_selector, current_embedding_model
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import (
     BACKFILL_ANCHOR_EMBEDDINGS_TASK,
@@ -638,6 +638,65 @@ def store_user_memory_task(payload: TaskPayload) -> None:
 _EMBED_BACKFILL_BATCH = 40
 
 
+def _adopt_cross_model_anchor_vectors() -> None:
+    """Clear stale-generation anchor vectors into the pending marker universe.
+
+    Vectors written by any other model generation are mathematically
+    incomparable to current-model query embeddings — cosine similarity across
+    embedding spaces is meaningless, so leaving them in the HNSW index silently
+    degrades recall. Clears the stale vector and marks pending so the sweep
+    re-embeds in the current space (the CAS write requires embedding = NONE).
+    Covers rows stamped with an older model and stamp-less legacy rows
+    (NONE/'' — every pre-stamp vector is the retired model by construction).
+    Model-agnostic: correct for any future rotation. Recall-hole caveat: rows
+    are vector-invisible until re-embedded — sized for the near-empty corpus at
+    migration time; a large-corpus rotation should instead extend the selection
+    to overwrite in place. Guarded against the empty/blank-selector wiring
+    misconfiguration — see adoption_safe_selector: an unmatched clear here
+    would convert a trivially revertible config error into a fleet-wide
+    re-embed dependency.
+    """
+    from extractor import surreal_db
+
+    selector = adoption_safe_selector()
+    if selector is None:
+        logger.warning("[Sweep] Skipping anchor cross-model adoption: embedding model selector is empty/blank.")
+        return
+    surreal_db.check_surreal_error(
+        surreal_db.run(
+            "UPDATE anchor SET embedding = NONE, embedding_pending = true"
+            " WHERE status = 'active' AND embedding != NONE"
+            " AND embedding_model != $current_model;",
+            {"current_model": selector},
+        )
+    )
+
+
+def _adopt_cross_model_chunk_vectors() -> None:
+    """Clear stale-generation chunk vectors to the sweep's null sentinel.
+
+    Mirrors the anchor lane: field-absent legacy rows satisfy ``!=`` because
+    NONE != value is true in SurrealQL (live-verified against v3.3.5), so every
+    pre-migration vector is adopted exactly once. No pipeline-activity fence is
+    needed — the clear is write-only, the re-embed CAS keys on embedding=NONE,
+    and a concurrent recreation deletes the row outright, so nothing can
+    resurrect a stale vector. Same empty/blank-selector guard as the anchor
+    lane.
+    """
+    from extractor import surreal_db
+
+    selector = adoption_safe_selector()
+    if selector is None:
+        logger.warning("[Sweep] Skipping chunk cross-model adoption: embedding model selector is empty/blank.")
+        return
+    surreal_db.check_surreal_error(
+        surreal_db.run(
+            "UPDATE chunks SET embedding = NONE WHERE embedding != NONE AND embedding_model != $current_model;",
+            {"current_model": selector},
+        )
+    )
+
+
 def backfill_pending_anchor_embeddings(_payload: TaskPayload | None = None) -> int:
     """Re-embed anchors the ingestion pass skipped (cap or budget), in small
     budget-fenced batches. Returns the number of anchors embedded this pass.
@@ -669,25 +728,7 @@ def backfill_pending_anchor_embeddings(_payload: TaskPayload | None = None) -> i
             " AND embedding_pending = NONE;"
         )
     )
-    # Cross-model adoption: vectors written by any other model generation are
-    # mathematically incomparable to current-model query embeddings — cosine
-    # similarity across embedding spaces is meaningless, so leaving them in
-    # the HNSW index silently degrades recall. Clear the stale vector and mark
-    # pending so this sweep re-embeds in the current space (the CAS write
-    # requires embedding = NONE). Covers rows stamped with an older model and
-    # stamp-less legacy rows (NONE/'' — every pre-stamp vector is the retired
-    # model by construction). Model-agnostic: correct for any future rotation.
-    # Recall-hole caveat: rows are vector-invisible until re-embedded — sized
-    # for the near-empty corpus at migration time; a large-corpus rotation
-    # should instead extend the selection to overwrite in place.
-    surreal_db.check_surreal_error(
-        surreal_db.run(
-            "UPDATE anchor SET embedding = NONE, embedding_pending = true"
-            " WHERE status = 'active' AND embedding != NONE"
-            " AND embedding_model != $current_model;",
-            {"current_model": current_embedding_model()},
-        )
-    )
+    _adopt_cross_model_anchor_vectors()
 
     rows = surreal_db.first_result(
         surreal_db.run(
@@ -795,6 +836,7 @@ def backfill_null_chunk_embeddings(_payload: TaskPayload | None = None) -> int:
 
     if is_offline():
         return _backfill_null_chunk_embeddings_offline(llm_stages)
+    _adopt_cross_model_chunk_vectors()
 
     rows = surreal_db.first_result(
         surreal_db.run(

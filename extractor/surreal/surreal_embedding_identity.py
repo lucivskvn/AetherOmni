@@ -39,3 +39,24 @@ def current_embedding_model() -> str:
     from django.conf import settings as django_settings
 
     return getattr(django_settings, EMBEDDING_MODEL_SETTING_KEY, "") or ""
+
+
+def adoption_safe_selector() -> str | None:
+    """The current model when it is safe to drive cross-model adoption, else None.
+
+    Adoption clears every vector whose stamp differs from the selector so the
+    sweep can re-embed in the current space. An empty/blank selector — the
+    realistic wiring misconfiguration (an env var left empty, a secret bound
+    to nothing) — inverts that into a fleet-wide clear: ``!=`` against '' is
+    true for every stamped value and for NONE-stamped legacy rows alike, while
+    the provider can never generate embeddings for an empty model name, so the
+    sweep cannot restore what it cleared. Worse, the clear defeats the cheap
+    recovery path — reverting the misconfiguration no longer revives the
+    original vectors because retrieval excludes NONE rows; recovery then
+    depends on the bounded re-embed sweep instead of a config rollback. None
+    means the caller must skip adoption entirely; the raw (unstripped) value
+    is returned when valid because stamps, retrieval filters, and adoption
+    selectors must agree byte-for-byte.
+    """
+    model = current_embedding_model()
+    return model if model.strip() else None
