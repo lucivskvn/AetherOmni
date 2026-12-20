@@ -59,6 +59,7 @@ JUSTIFIED_DIRECT_PARSE_FILES: dict[str, str] = {
     "scripts/checks/check_deployment_freshness.py": "GitHub API responses (operator tooling)",
     "scripts/checks/filter_sarif_suppressions.py": "CI-generated SARIF scan output",
     "scripts/ops/assert_deploy_freshness.py": "gcloud CLI subprocess output for GCP build metadata (pipeline system trust)",
+    "scripts/ops/check_vendor_advisories.py": "OSV.dev advisory API responses (operator audit tooling)",
     "scripts/ops/verify_gcp_prerequisites.py": "gcloud CLI subprocess output (operator tooling)",
     "scripts/sync_sonarcloud_scope.py": "SonarCloud API responses (operator tooling)",
     "scripts/update_docs.py": "repository-owned configuration files",
