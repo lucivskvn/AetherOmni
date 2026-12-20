@@ -1,8 +1,8 @@
 # ==========================================
 # 1. Base Builder and Dependency Stage
 # ==========================================
-# python:3.14.6-slim-trixie
-FROM python@sha256:7bec7ddcddeff7975d6ba9b4be7dd6f6b2f55e7491539145e2978f7f97ce9144 AS builder
+# python:3.14.11-slim-trixie
+FROM python:3.14.11-slim-trixie@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76 AS builder
 
 WORKDIR /app
 
@@ -23,8 +23,8 @@ RUN pip install --no-cache-dir --upgrade --only-binary :all: pip==26.0.1 && \
 # ==========================================
 # 2. Production Non-Root Runtime Stage
 # ==========================================
-# python:3.14.6-slim-trixie
-FROM python@sha256:7bec7ddcddeff7975d6ba9b4be7dd6f6b2f55e7491539145e2978f7f97ce9144 AS runner
+# python:3.14.11-slim-trixie
+FROM python:3.14.11-slim-trixie@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76 AS runner
 
 WORKDIR /app
 

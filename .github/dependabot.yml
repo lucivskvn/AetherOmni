@@ -32,3 +32,15 @@ updates:
     open-pull-requests-limit: 2
     cooldown:
       default-days: 7
+
+  # Digest-pinned runtime base images have no other automated currency path:
+  # Python maintenance releases carry security fixes, and the pin style
+  # (manifest-list digest + version comment) is exactly what dependabot's
+  # docker ecosystem updates in place.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 2
+    cooldown:
+      default-days: 7
