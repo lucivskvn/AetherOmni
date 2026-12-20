@@ -332,7 +332,7 @@ jobs:
           hashFiles('semgrep.sarif') != '' &&
           (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         # github/codeql-action v4.37.9
-        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3
         with:
           sarif_file: semgrep.sarif
           category: semgrep
