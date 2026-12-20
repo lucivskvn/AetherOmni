@@ -317,6 +317,54 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         scan_sql = mock_run.call_args_list[1].args[0]
         self.assertIn("embedding = NONE", scan_sql)
 
+    @override_settings(SURREALDB_OFFLINE=False, GEMINI_EMBEDDING_MODEL="")
+    def test_chunk_backfill_skips_adoption_on_empty_selector(self):
+        """Empty-selector regression pin: an empty GEMINI_EMBEDDING_MODEL is the
+        realistic wiring misconfiguration (env var left blank). Under it, the
+        adoption predicate `embedding_model != ''` matches every stamped row and
+        NONE-stamped legacy rows alike — a fleet-wide vector clear the provider
+        can never re-embed (empty model name), defeating config-rollback
+        recovery. The sweep must skip adoption entirely and scan only."""
+        from extractor.tasks import tasks_maintenance
+
+        with (
+            patch.object(tasks_maintenance.surreal_db, "run") as mock_run,
+            patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
+            patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[0.1] * 768),
+        ):
+            mock_run.return_value = []
+            tasks_maintenance.backfill_null_chunk_embeddings()
+        all_sql = [call.args[0] for call in mock_run.call_args_list]
+        self.assertFalse(
+            any("embedding_model != $current_model" in sql for sql in all_sql),
+            "adoption UPDATE must not run under an empty selector",
+        )
+        # The scan itself is selector-independent and still runs.
+        self.assertTrue(any("SELECT id, doc_uuid, content FROM chunks" in sql for sql in all_sql))
+
+    @override_settings(SURREALDB_OFFLINE=False, GEMINI_EMBEDDING_MODEL="  ")
+    def test_anchor_backfill_skips_adoption_on_blank_selector(self):
+        """Blank-selector regression pin: whitespace-only selectors are equally
+        ungeneratable at the provider, so adoption must skip; the legacy-marker
+        adoption (which never clears vectors) and the scan must still run."""
+        from extractor.tasks import tasks_maintenance
+
+        with (
+            patch.object(tasks_maintenance.surreal_db, "run") as mock_run,
+            patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
+            patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[0.1] * 768),
+        ):
+            mock_run.return_value = []
+            tasks_maintenance.backfill_pending_anchor_embeddings()
+        all_sql = [call.args[0] for call in mock_run.call_args_list]
+        self.assertFalse(
+            any("embedding_model != $current_model" in sql for sql in all_sql),
+            "cross-model adoption must not run under a blank selector",
+        )
+        # Legacy-marker adoption is vector-preserving (marks NONE-embedding rows
+        # only) and remains live under any selector.
+        self.assertTrue(any("embedding_pending = NONE" in sql for sql in all_sql))
+
     @override_settings(SURREALDB_OFFLINE=False)
     def test_embed_backfill_budget_break_keeps_pending(self):
         """B1: budget exhaustion breaks the pass early — rows keep their markers for the next sweep."""
