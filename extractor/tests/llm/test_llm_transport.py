@@ -2,7 +2,7 @@ import os
 import tempfile
 from unittest.mock import MagicMock, patch
 
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 
 try:
     import google.genai  # noqa: F401
@@ -339,3 +339,21 @@ class LLMGatewayVertexFallbackTestCase(TestCase):
             execute_embed_content_with_fallback(model_name="text-embedding-004", contents=["text"])
 
         self.assertEqual(mock_vertex_client.models.embed_content.call_count, 1)
+
+
+class VertexChainCompositionTestCase(SimpleTestCase):
+    """Production default chain shape invariants (env override replaces wholesale)."""
+
+    def test_default_chain_terminates_with_global_backstop(self):
+        """The gemini-3.x successor family is global-endpoint-only in most
+        geographies (live-probed 2026-12-20: 3.8-flash and 3.5-flash-lite 404
+        in asia-southeast1/europe-west9/europe-west4/us-central1/us-east1).
+        Once configured models migrate to 3.x, a chain without a terminal
+        "global" entry fails extraction terminally after all regional legs
+        404. The backstop must stay LAST: residency-preferred regions must be
+        exhausted before accepting unconstrained processing location."""
+        from django.conf import settings
+
+        chain = settings.VERTEX_REGION_FALLBACK_CHAIN
+        self.assertEqual(chain[-1], "global")
+        self.assertEqual(chain.count("global"), 1)
