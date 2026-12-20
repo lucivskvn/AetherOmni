@@ -597,6 +597,38 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(kwargs["output_tokens"], 0)
         self.assertGreater(_args[1], Decimal("0"))
 
+    @patch("extractor.models.MonthlySpendLog.add_cost", return_value=True)
+    @patch("extractor.llm.llm_transport.get_vertex_client_for_location")
+    def test_embed_calls_pin_output_dimensionality_to_schema_width(self, mock_client_for, _mock_add_cost):
+        """Migration-critical pin: gemini-embedding-001 natively emits 3072
+        dimensions; without output_dimensionality=768 every vector is width-
+        rejected and nothing embeds. Probe-verified live 2026-12-20."""
+        vertex_client = MagicMock()
+        vertex_client.models.embed_content.return_value = MagicMock(embeddings=[MagicMock(values=[0.1] * 768)])
+        mock_client_for.return_value = vertex_client
+        execute_embed_content_with_fallback(model_name="gemini-embedding-001", contents=["probe"])
+        _, kwargs = vertex_client.models.embed_content.call_args
+        config = kwargs.get("config")
+        self.assertIsNotNone(config, "embed_content must carry an explicit width-pinning config")
+        self.assertEqual(getattr(config, "output_dimensionality", None), 768)
+
+    @patch("extractor.llm.llm_transport.get_vertex_client_for_location", return_value=None)
+    def test_embed_ai_studio_fallback_also_pins_width(self, _mock_client_none):
+        """The fallback leg must pin identically — a Vertex outage must not
+        produce unpinned 3072-dim vectors either."""
+        with patch("extractor.llm.llm_transport.settings") as mock_settings:
+            mock_settings.GEMINI_API_KEY = "fake-key-for-test"
+            with patch("extractor.llm.llm_transport.genai.Client") as mock_client_cls:
+                studio_client = MagicMock()
+                studio_client.models.embed_content.return_value = MagicMock(embeddings=[MagicMock(values=[0.1] * 768)])
+                mock_client_cls.return_value = studio_client
+                with patch("extractor.models.MonthlySpendLog.add_cost", return_value=True):
+                    execute_embed_content_with_fallback(model_name="gemini-embedding-001", contents=["probe"])
+                _, kwargs = studio_client.models.embed_content.call_args
+                config = kwargs.get("config")
+                self.assertIsNotNone(config, "AI Studio fallback leg must carry the width-pinning config")
+                self.assertEqual(getattr(config, "output_dimensionality", None), 768)
+
     @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")
     def test_generate_query_embedding_uses_fallback_chain(self, mock_embed):
         mock_embed.return_value = MagicMock(embeddings=[MagicMock(values=[0.5] * 768)])

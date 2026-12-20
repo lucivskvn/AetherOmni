@@ -32,6 +32,7 @@ from datetime import UTC, datetime, timedelta
 from typing import cast
 
 from extractor.document_record import UserMemorySearchRecord
+from extractor.surreal.surreal_embedding_identity import EMBEDDING_MODEL_FIELD, current_embedding_model
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +70,7 @@ def add_user_memory(user_id: str, memory_text: str, embedding: list[float]) -> N
         "  user_id = $user_id,"
         "  memory_text = $memory_text,"
         "  embedding = $embedding,"
+        "  embedding_model = $embedding_model,"
         "  expires_at = time::now() + type::duration(string::concat(<string> $ttl_days, 'd'));"
     )
     res = surreal_db.run(
@@ -78,6 +80,7 @@ def add_user_memory(user_id: str, memory_text: str, embedding: list[float]) -> N
             "user_id": user_id,
             "memory_text": memory_text,
             "embedding": embedding,
+            EMBEDDING_MODEL_FIELD: current_embedding_model(),
             "ttl_days": _memory_ttl_days(),
         },
     )
@@ -97,6 +100,7 @@ def search_user_memories(user_id: str, query_embedding: list[float], *, limit: i
         "vector::distance::knn() AS score "
         "FROM user_memories "
         "WHERE user_id = $user_id AND embedding != NONE "
+        "AND embedding_model = $emb_model "
         "AND expires_at != NONE AND expires_at > time::now() "
         f"AND embedding <|{knn_k},40|> $query_embedding "
         "ORDER BY score ASC "
@@ -110,6 +114,7 @@ def search_user_memories(user_id: str, query_embedding: list[float], *, limit: i
                 {
                     "user_id": user_id,
                     "query_embedding": query_embedding,
+                    "emb_model": current_embedding_model(),
                     "limit": limit,
                 },
             )

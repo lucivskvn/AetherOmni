@@ -44,6 +44,7 @@ from extractor.documents import document_teardown
 from extractor.documents.document_projection import resolve_user_by_id
 from extractor.models import AuditAction, DocumentStatus, SourceDocument
 from extractor.provenance_state import ANCHOR_EMBEDDING_PENDING_KEY
+from extractor.surreal.surreal_embedding_identity import current_embedding_model
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import (
     BACKFILL_ANCHOR_EMBEDDINGS_TASK,
@@ -668,6 +669,25 @@ def backfill_pending_anchor_embeddings(_payload: TaskPayload | None = None) -> i
             " AND embedding_pending = NONE;"
         )
     )
+    # Cross-model adoption: vectors written by any other model generation are
+    # mathematically incomparable to current-model query embeddings — cosine
+    # similarity across embedding spaces is meaningless, so leaving them in
+    # the HNSW index silently degrades recall. Clear the stale vector and mark
+    # pending so this sweep re-embeds in the current space (the CAS write
+    # requires embedding = NONE). Covers rows stamped with an older model and
+    # stamp-less legacy rows (NONE/'' — every pre-stamp vector is the retired
+    # model by construction). Model-agnostic: correct for any future rotation.
+    # Recall-hole caveat: rows are vector-invisible until re-embedded — sized
+    # for the near-empty corpus at migration time; a large-corpus rotation
+    # should instead extend the selection to overwrite in place.
+    surreal_db.check_surreal_error(
+        surreal_db.run(
+            "UPDATE anchor SET embedding = NONE, embedding_pending = true"
+            " WHERE status = 'active' AND embedding != NONE"
+            " AND embedding_model != $current_model;",
+            {"current_model": current_embedding_model()},
+        )
+    )
 
     rows = surreal_db.first_result(
         surreal_db.run(
@@ -711,9 +731,9 @@ def backfill_pending_anchor_embeddings(_payload: TaskPayload | None = None) -> i
         # an embedding must not be overwritten, and a cleared marker means the
         # row was resolved elsewhere.
         surreal_db.execute_write_transaction(
-            "UPDATE anchor SET embedding = $emb, embedding_pending = false"
+            "UPDATE anchor SET embedding = $emb, embedding_model = $emb_model, embedding_pending = false"
             " WHERE anchor_id = $anchor_id AND embedding_pending = true AND embedding = NONE;",
-            {"emb": emb, "anchor_id": anchor_id},
+            {"emb": emb, "emb_model": current_embedding_model(), "anchor_id": anchor_id},
         )
         embedded += 1
     if embedded:
@@ -739,6 +759,8 @@ def _backfill_pending_anchor_embeddings_offline(llm_stages) -> int:
         emb = llm_stages.generate_query_embedding(quote)
         if emb:
             row["embedding"] = emb
+            # mypy: TypedDict row assignment requires a literal key.
+            row["embedding_model"] = current_embedding_model()
             row["embedding_pending"] = False
             embedded += 1
     return embedded

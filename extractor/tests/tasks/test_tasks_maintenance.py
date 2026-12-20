@@ -273,13 +273,22 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         adopt_sql = mock_run.call_args_list[0].args[0]
         self.assertIn("embedding_pending = NONE", adopt_sql)
         self.assertIn("embedding = NONE", adopt_sql)
-        scan_sql = mock_run.call_args_list[1].args[0]
+        # The cross-model adoption runs second: vectors written by any other
+        # model generation are incomparable to current-model queries, so they
+        # are cleared to NONE and marked pending for re-embedding.
+        xmodel_sql = mock_run.call_args_list[1].args[0]
+        self.assertIn("embedding_model != $current_model", xmodel_sql)
+        self.assertIn("embedding = NONE, embedding_pending = true", xmodel_sql)
+        scan_sql = mock_run.call_args_list[2].args[0]
         self.assertIn("embedding_pending = true", scan_sql)
         self.assertIn("status = 'active'", scan_sql)
         self.assertEqual(count, 1)
         # The update CASes on the pending marker so a concurrent re-ingest is never overwritten.
-        update_sql = mock_run.call_args_list[2].args[0]
+        update_sql = mock_run.call_args_list[3].args[0]
         self.assertIn("embedding_pending = true", update_sql)
+        # The sweep write stamps the producing model so strict retrieval can
+        # serve it and future rotations can detect staleness.
+        self.assertIn("embedding_model = $emb_model", update_sql)
 
     @override_settings(SURREALDB_OFFLINE=False)
     def test_embed_backfill_budget_break_keeps_pending(self):
