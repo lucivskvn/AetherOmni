@@ -23,6 +23,14 @@ updates:
     open-pull-requests-limit: 2
     cooldown:
       default-days: 7
+    groups:
+      # vitest and its coverage/plugin family are peer-version-locked:
+      # bumping one side alone breaks npm resolution (ERESOLVE), which is
+      # exactly what the ungrouped 5.1.2 pair did in PRs #544/#545.
+      vitest-family:
+        patterns:
+          - "vitest"
+          - "@vitest/*"
 
   # infra/pulumi has no lockfile; its requirements.txt is the manifest.
   - package-ecosystem: pip
@@ -44,3 +52,13 @@ updates:
     open-pull-requests-limit: 2
     cooldown:
       default-days: 7
+    ignore:
+      # Line-conservative runtime upgrades: the runtime line is a deliberate
+      # operator decision (compatibility surface, deprecations, evaluation),
+      # never a drift target — patch bumps within the line are the currency
+      # this ecosystem exists for. 3.14.x maintenance yes; 3.15.x never
+      # unattended (PR #542 proposed exactly that crossing).
+      - dependency-name: "python"
+        update-types:
+          - "version-update:semver-minor"
+          - "version-update:semver-major"
