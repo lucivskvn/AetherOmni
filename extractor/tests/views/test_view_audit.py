@@ -235,3 +235,75 @@ class AuditLogFilterRegressionTests(TestCase):
             self.assertIsNotNone(fallback_doc)
             self.assertEqual(fallback_doc.uuid, "deleted-uuid-12345678")
             self.assertEqual(fallback_doc.original_filename, "Deleted Document (deleted-)")
+
+
+class AuditScanWindowDisclosureTests(TestCase):
+    """Regression pins: filtered Surreal audit scans bounded by the raw-row
+    window must disclose that boundedness — sparse matches otherwise read as
+    a complete trail, and the truncation note's refine-the-filters advice is
+    architecturally impossible once the raw scan window is saturated.
+    """
+
+    def setUp(self):
+        self.staff_user = User.objects.create_user(username="scanstaff", password="password123", is_staff=True)
+
+    @staticmethod
+    def _raw_rows(count, action="upload"):
+        return [
+            {
+                "id": f"audit_logs:{i}",
+                "user_id": "",
+                "action": action,
+                "details": f"row {i}",
+                "ip_address": "127.0.0.1",
+                "timestamp": "2026-12-20T00:00:00Z",
+            }
+            for i in range(count)
+        ]
+
+    def _get_filtered(self, rows):
+        self.client.force_login(self.staff_user)
+        with (
+            patch("extractor.views.view_audit.is_offline", return_value=False),
+            patch("extractor.views.view_audit.surreal_db.list_audit_logs", return_value=rows),
+            patch("extractor.views.view_audit.surreal_db.get_documents", return_value=[]),
+        ):
+            return self.client.get(reverse("audit_logs") + "?action=delete")
+
+    def test_saturated_window_with_zero_matches_discloses_boundedness(self):
+        """The core gap: 5001 raw rows scanned, none match — without disclosure
+        the empty result reads as 'no deletions ever' on a security surface."""
+        response = self._get_filtered(self._raw_rows(5001))
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.context.get("scan_window_bounded"))
+        self.assertContains(response, "scanned only the newest")
+        self.assertContains(response, "cannot be reached")
+
+    def test_unsaturated_window_carries_no_boundedness_flag(self):
+        """A filtered scan that did not hit the raw-row cap is complete — no disclosure."""
+        response = self._get_filtered(self._raw_rows(5000))
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.context.get("scan_window_bounded", False))
+        self.assertNotContains(response, "scanned only the newest")
+
+    def test_unfiltered_scan_never_claims_window_boundedness(self):
+        """Unfiltered saturation is accurate disclosure territory for the
+        truncation note — the newest rows genuinely are the newest overall."""
+        self.client.force_login(self.staff_user)
+        with (
+            patch("extractor.views.view_audit.is_offline", return_value=False),
+            patch("extractor.views.view_audit.surreal_db.list_audit_logs", return_value=self._raw_rows(501)),
+            patch("extractor.views.view_audit.surreal_db.get_documents", return_value=[]),
+        ):
+            response = self.client.get(reverse("audit_logs"))
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.context.get("scan_window_bounded", False))
+
+    def test_bounded_window_suppresses_impossible_refine_advice(self):
+        """Once the raw window saturates, 'refine the filters to reach older
+        entries' is impossible advice and must not render."""
+        rows = self._raw_rows(5001, action="delete")
+        response = self._get_filtered(rows)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.context.get("scan_window_bounded"))
+        self.assertNotContains(response, "refine the filters above to reach older entries")
