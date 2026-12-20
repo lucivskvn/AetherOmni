@@ -314,7 +314,11 @@ def build_content_security_policy(supabase_url: str = "", *, debug: bool = False
     style-src entirely once either split directive is present. The policy
     blocks plugins, foreign framing, form reposting, and unexpected script
     origins while explicitly scoping Supabase realtime and Cloudflare
-    Turnstile.
+    Turnstile. Violations are telemetered: report-to (Reporting API v1,
+    preferred by modern browsers) and report-uri (universal fallback) both
+    target the same-origin ingestion endpoint, which strips query strings,
+    filters browser-extension noise, rate limits per source IP, and logs
+    structured warnings for operator visibility.
     """
     connect_sources = ["'self'", "https://challenges.cloudflare.com"]
     parsed_supabase = urllib.parse.urlsplit(supabase_url.strip()) if supabase_url else None
@@ -340,6 +344,8 @@ def build_content_security_policy(supabase_url: str = "", *, debug: bool = False
         "base-uri 'self'",
         "form-action 'self'",
         "frame-ancestors 'none'",
+        "report-uri /csp-report/",
+        "report-to csp-endpoint",
     ]
     if not debug:
         directives.append("upgrade-insecure-requests")
@@ -358,6 +364,9 @@ class ContentSecurityPolicyMiddleware:
             "Content-Security-Policy",
             build_content_security_policy(settings.SUPABASE_URL, debug=settings.DEBUG),
         )
+        # Reporting API v1 endpoint group referenced by the report-to directive;
+        # report-uri remains as the fallback for browsers without Reporting API support.
+        response.headers.setdefault("Reporting-Endpoints", 'csp-endpoint="/csp-report/"')
         return response
 
 

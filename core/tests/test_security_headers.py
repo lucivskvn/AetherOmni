@@ -122,3 +122,17 @@ class ContentSecurityPolicyTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("Content-Security-Policy", response)
         self.assertIn("default-src 'self'", response["Content-Security-Policy"])
+
+    def test_policy_telemeters_violations_to_the_same_origin_endpoint(self):
+        """Strict enforcement without telemetry is silent breakage: both report
+        shapes must target the ingestion endpoint so violations surface."""
+        policy = build_content_security_policy(debug=False)
+
+        self.assertIn("report-uri /csp-report/", policy)
+        self.assertIn("report-to csp-endpoint", policy)
+
+    def test_response_includes_reporting_endpoints_header(self):
+        response = self.client.get("/livez")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Reporting-Endpoints"], 'csp-endpoint="/csp-report/"')
