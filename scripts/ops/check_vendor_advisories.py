@@ -20,6 +20,7 @@ advisory affects a pinned version; 2 = inconclusive (network or parse failure).
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import sys
@@ -39,7 +40,12 @@ NPM_PACKAGE_BY_PROJECT = {
     "supabase-js": "@supabase/supabase-js",
 }
 
-_ROW_RE = re.compile(r"^\|\s*`(?P<file>[^`]+)`\s*\|\s*(?P<project>[^|]+?)\s*\|\s*(?P<version>\d+\.\d+\.\d+)\s*\|")
+# Inventory rows are recognized by the backticked file column alone — the
+# version column is captured loosely and validated separately, so a malformed
+# or non-semver version fails loudly downstream instead of the row silently
+# never reaching the scan (the exact blind spot this tool exists to close).
+_ROW_RE = re.compile(r"^\|\s*`(?P<file>[^`]+)`\s*\|\s*(?P<project>[^|]+?)\s*\|\s*(?P<version>[^|]+?)\s*\|")
+_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 
 
 def parse_vendor_inventory(readme_text: str) -> list[dict[str, str]]:
@@ -66,7 +72,19 @@ def query_osv_advisories(
     request = urllib.request.Request(OSV_QUERY_URL, data=body, headers={"Content-Type": "application/json"})
     with opener(request, timeout=timeout) as response:
         payload = json.loads(response.read().decode())
-    return list(payload.get("vulns") or [])
+    if not isinstance(payload, dict):
+        raise ValueError(f"OSV response is not a JSON object: {type(payload).__name__}")
+    raw_vulns = payload.get("vulns")
+    if raw_vulns is None:
+        return []
+    if not isinstance(raw_vulns, list):
+        # {"vulns": false} and kindred type confusion must never collapse into
+        # a false clean result — only absent/null legitimately means no match.
+        raise ValueError("OSV response 'vulns' is not a list")
+    vulns = raw_vulns
+    if any(not isinstance(vuln, dict) for vuln in vulns):
+        raise ValueError("OSV advisory entry is not an object")
+    return vulns
 
 
 def main() -> int:
@@ -84,13 +102,18 @@ def main() -> int:
         print(f"INCONCLUSIVE: unmapped vendored projects {unmapped} — extend NPM_PACKAGE_BY_PROJECT.")
         return 2
 
+    malformed = [f"{row['project']} ({row['version']})" for row in inventory if not _VERSION_RE.match(row["version"])]
+    if malformed:
+        print(f"INCONCLUSIVE: non-semver inventory versions {malformed} — fix the README table or extend validation.")
+        return 2
+
     findings = []
     inconclusive = []
     for row in inventory:
         package = NPM_PACKAGE_BY_PROJECT[row["project"]]
         try:
             vulns = query_osv_advisories(package, row["version"])
-        except (urllib.error.URLError, OSError, ValueError) as exc:
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
             inconclusive.append(f"{package}@{row['version']}: {exc}")
             continue
         for vuln in vulns:

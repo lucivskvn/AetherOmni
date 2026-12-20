@@ -33,6 +33,14 @@ class VendorInventoryParserTestCase(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["project"], "proj")
 
+    def test_parse_captures_non_semver_versions_as_rows(self):
+        # Rows must surface independently of version validity — validation
+        # happens in main() so malformed versions fail loudly as inconclusive
+        # rather than silently escaping the scan.
+        rows = parse_vendor_inventory("|`new.js` | new-lib | 1.0.0-beta.1 | MIT | upstream |")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["version"], "1.0.0-beta.1")
+
     def test_every_inventoried_project_has_an_npm_mapping(self):
         # The checker fails loudly on unmapped projects, but this pin catches
         # the drift statically: every project currently in the shipped README
@@ -70,6 +78,33 @@ class OsvQueryTestCase(unittest.TestCase):
             return FakeResponse(json.dumps({}).encode())
 
         self.assertEqual(query_osv_advisories("lucide", "0.453.0", opener=opener), [])
+
+    def test_query_rejects_non_dict_payload(self):
+        # A list-shaped or scalar OSV response must never read as a clean bill.
+        def opener(request, timeout):
+            return FakeResponse(json.dumps([]).encode())
+
+        with self.assertRaises(ValueError):
+            query_osv_advisories("chart.js", "4.4.1", opener=opener)
+
+    def test_query_rejects_non_list_vulns(self):
+        # {"vulns": false} and kindred type confusion must never collapse into
+        # a false clean result — only absent/null legitimately means no match.
+        for confused in (False, "not-a-list", 0):
+            with self.subTest(shape=confused):
+
+                def opener(request, timeout, _c=confused):
+                    return FakeResponse(json.dumps({"vulns": _c}).encode())
+
+                with self.assertRaises(ValueError):
+                    query_osv_advisories("chart.js", "4.4.1", opener=opener)
+
+    def test_query_rejects_non_dict_vuln_entries(self):
+        def opener(request, timeout):
+            return FakeResponse(json.dumps({"vulns": ["not-an-object"]}).encode())
+
+        with self.assertRaises(ValueError):
+            query_osv_advisories("chart.js", "4.4.1", opener=opener)
 
     def test_query_posts_exact_pinned_version(self):
         captured = {}
