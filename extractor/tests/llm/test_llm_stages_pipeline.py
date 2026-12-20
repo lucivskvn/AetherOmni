@@ -285,9 +285,9 @@ class RunStage1MultimodalOcrTests(SimpleTestCase):
     @patch("extractor.llm.llm_gateway.resolve_model_name", return_value="auto")
     def test_auto_model_resolves_to_flash_lite(self, _mock_resolve, mock_init, mock_vertex_ocr):
         mock_init.return_value = (MagicMock(), True)
-        mock_vertex_ocr.return_value = (_response("md"), "gemini-2.5-flash-lite")
+        mock_vertex_ocr.return_value = (_response("md"), "gemini-3.5-flash-lite")
         pipeline.run_stage1_multimodal_ocr(self.tmp_path, "auto")
-        self.assertEqual(mock_vertex_ocr.call_args.args[2], "gemini-2.5-flash-lite")
+        self.assertEqual(mock_vertex_ocr.call_args.args[2], "gemini-3.5-flash-lite")
 
 
 class RunStage2EditorialRefinementTests(SimpleTestCase):
@@ -321,7 +321,7 @@ class RunStage2EditorialRefinementTests(SimpleTestCase):
     @patch("extractor.llm.llm_gateway.resolve_model_name", return_value="auto")
     def test_auto_model_resolves_to_flash(self, _mock_resolve, mock_init, mock_fallback, mock_parse):
         mock_init.return_value = MagicMock()
-        mock_fallback.return_value = (_response("out"), "gemini-2.5-flash")
+        mock_fallback.return_value = (_response("out"), "gemini-3.8-flash")
         mock_parse.return_value = ("r", "y", [])
         pipeline.run_stage2_editorial_refinement("raw", "auto")
-        self.assertEqual(mock_fallback.call_args.args[1], "gemini-2.5-flash")
+        self.assertEqual(mock_fallback.call_args.args[1], "gemini-3.8-flash")

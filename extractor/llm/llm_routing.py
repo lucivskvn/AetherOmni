@@ -55,7 +55,7 @@ KNOWN_GEMINI_MODELS: frozenset[str] = frozenset(
         MODEL_GEMINI_FLASH,
         MODEL_GEMINI_FLASH_LITE,
         MODEL_GEMINI_PRO,
-        "gemini-3.1-pro",
+        "gemini-3.5-flash",
         "auto",
     }
 )
@@ -81,22 +81,21 @@ def get_cheapest_regional_gemini_model(region: str | None = None, is_vision: boo
         return cast(str, cached_model)
 
     # Prioritized candidate models ordered by cost efficiency (cheapest first)
+    # Candidates are the live successor family only — the retired 2.x/1.5
+    # generations (shutdown 2026-10-20 on Vertex, rerouted/dead on AI Studio)
+    # must never be selected: price-feed entries for them are stale artifacts,
+    # and picking one fails every call after the cascade exhausts.
     if is_vision:
         candidates = [
-            MODEL_GEMINI_FLASH,  # $0.075/1M
-            MODEL_GEMINI_FLASH_LITE,  # $0.038/1M
-            "gemini-2.0-flash",
-            "gemini-1.5-flash",
-            MODEL_GEMINI_PRO,
+            MODEL_GEMINI_FLASH_LITE,  # 3.5-flash-lite — $0.30/$2.50 per 1M
+            MODEL_GEMINI_FLASH,  # 3.8-flash — $0.75/$3.75 intro, $1.50/$7.50 from 2027-01
+            "gemini-3.5-flash",
         ]
     else:
         candidates = [
-            MODEL_GEMINI_FLASH_LITE,  # $0.038/1M
-            MODEL_GEMINI_FLASH,  # $0.075/1M
-            "gemini-2.0-flash-lite",
-            "gemini-2.0-flash",
-            "gemini-1.5-flash",
-            MODEL_GEMINI_PRO,
+            MODEL_GEMINI_FLASH_LITE,  # 3.5-flash-lite — $0.30/$2.50 per 1M
+            "gemini-3.5-flash",
+            MODEL_GEMINI_FLASH,  # 3.8-flash — quality tier
         ]
 
     if is_offline() or os.getenv("CI"):

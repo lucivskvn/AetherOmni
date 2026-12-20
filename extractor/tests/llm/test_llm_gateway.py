@@ -643,10 +643,10 @@ class RegionalModelTestCase(TestCase):
         from extractor.llm.llm_gateway import get_cheapest_regional_gemini_model
 
         model = get_cheapest_regional_gemini_model(region="asia-southeast1", is_vision=False)
-        self.assertTrue(model in {"gemini-2.5-flash-lite", "gemini-2.5-flash"})
+        self.assertTrue(model in {"gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.8-flash"})
 
     def test_cheapest_regional_model_vision(self):
         from extractor.llm.llm_gateway import get_cheapest_regional_gemini_model
 
         model = get_cheapest_regional_gemini_model(region="asia-southeast1", is_vision=True)
-        self.assertTrue(model in {"gemini-2.5-flash", "gemini-2.5-flash-lite"})
+        self.assertTrue(model in {"gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.8-flash"})

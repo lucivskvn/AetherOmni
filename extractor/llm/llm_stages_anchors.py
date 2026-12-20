@@ -204,7 +204,13 @@ def extract_anchors_from_gcs_uri(
         "response_mime_type": _llm.APPLICATION_JSON,
     }
     if not dense_mode and "gemini-3" in model_name and hasattr(types, "ThinkingConfig"):
-        config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level=types.ThinkingLevel.MINIMAL)
+        # Thinking levels are model-family-specific, verified by live probe
+        # 2026-12-20: gemini-3.5-flash-lite accepts MINIMAL, but 3.8-flash
+        # hard-fails it with 400 INVALID_ARGUMENT (its floor is LOW). An env
+        # override pointing the lite tier at a 3.8-class model must degrade
+        # to the family floor instead of erroring every extraction.
+        _level = types.ThinkingLevel.MINIMAL if "lite" in model_name else types.ThinkingLevel.LOW
+        config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level=_level)
 
     response = _generate_with_region_cascade(client, model_name, part, prompt, config_kwargs)
     return _parse_anchor_extraction_response(response, model_name, doc_slug, gcs_uri)

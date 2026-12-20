@@ -228,7 +228,7 @@ def run_stage1_multimodal_ocr(file_path: str, model_name: str = _llm.MODEL_GEMIN
     Pass 1 Multimodal OCR. Uploads the target PDF/Image using Gemini Files API
     to handle heavy payloads (up to 170+ pages) without timeouts or memory crashes,
     runs structure-aware optical character recognition, and monitors execution.
-    Defaults to _llm.MODEL_GEMINI_FLASH_LITE (gemini-2.5-flash-lite) for high-speed,
+    Defaults to _llm.MODEL_GEMINI_FLASH_LITE for high-speed,
     cost-optimized batch ingestion.
     If Gemini API Key is missing or rate-limited/exhausted, falls back to Vertex AI inline bytes.
     """
