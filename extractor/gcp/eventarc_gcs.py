@@ -409,6 +409,16 @@ def _digitalize_gcs_object(payload: dict[str, Any], bucket_name: str, object_nam
     from extractor.llm import llm_gateway, llm_stages
 
     meta = _parse_gcs_event_fields(payload, bucket_name, object_name)
+    # T10-A1: the inline Eventarc extraction path is the proven highest-frequency
+    # error source in production (AETHEROMNI-M, culprit /internal/events/gcs-raw/)
+    # and runs outside both process_document_task and any user session — without
+    # this enrichment its Sentry events carry no tenant identity. Both the webhook
+    # leg and the deferred Cloud Tasks leg funnel through this function, so the
+    # single point covers both. Enrichment is scope-local decoration and no-ops
+    # when Sentry is unconfigured or the id is empty.
+    from core.sentry_scope import enrich_sentry_user_scope
+
+    enrich_sentry_user_scope(meta["owner_id"])
     existing_state = surreal_db.get_source_version_state(meta["source_id"])
     if existing_state is not None and existing_state.is_stale_for(int(meta["gcs_generation"])):
         return _stale_generation_result(

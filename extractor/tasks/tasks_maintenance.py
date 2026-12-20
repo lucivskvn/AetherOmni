@@ -561,6 +561,13 @@ def store_user_memory_task(payload: TaskPayload) -> None:
     if not user_id or not raw_text:
         return
 
+    # T10-A1: memory distillation/embedding failures are tenant-scoped — the
+    # payload carries the owner key directly, so enrichment costs nothing and
+    # keeps per-tenant blast radius visible on provider failures.
+    from core.sentry_scope import enrich_sentry_user_scope
+
+    enrich_sentry_user_scope(user_id)
+
     from extractor.llm.llm_gateway import resolve_model_name
     from extractor.llm.llm_stages import (
         execute_generate_content_with_fallback,

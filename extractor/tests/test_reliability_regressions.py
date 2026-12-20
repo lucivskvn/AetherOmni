@@ -1153,3 +1153,24 @@ class DurableDeliveryTests(SimpleTestCase):
             store_user_memory_task({"user_id": "user-uuid-1", "text": "Please provide detailed responses."})
 
         mock_add_memory.assert_called_once()
+
+
+class MemoryTaskSentryEnrichmentPin(TestCase):
+    """Regression pin: memory distillation is tenant-scoped — the payload's
+    user_id must tag the Sentry scope before any provider work."""
+
+    @patch("extractor.llm.llm_stages.init_refinement_client")
+    @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
+    @patch("extractor.rag.rag_embeddings.generate_surreal_embeddings")
+    @patch("extractor.surreal_db.add_user_memory")
+    def test_memory_task_enriches_scope_with_user(self, mock_add_memory, mock_embeddings, mock_gen, mock_init_client):
+        from extractor.tasks.tasks_maintenance import store_user_memory_task
+
+        mock_gen_response = MagicMock()
+        mock_gen_response.text = "User prefers detailed summaries."
+        mock_gen.return_value = (mock_gen_response, 50)
+        mock_embeddings.return_value = [[0.1] * 768]
+
+        with patch("core.sentry_scope.enrich_sentry_user_scope") as mock_enrich:
+            store_user_memory_task({"user_id": "user-uuid-1", "text": "Please provide detailed responses."})
+        mock_enrich.assert_called_once_with("user-uuid-1")
