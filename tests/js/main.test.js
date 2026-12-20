@@ -7,6 +7,8 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
+import { stubStalledFetch, stubJsonResponseFetch } from './fetch_stall_helpers.js';
+
 import {
   formatCompact,
   getStatusBadgeHTML,
@@ -2040,7 +2042,7 @@ describe('ragStreamSupported pre-flight probe', () => {
 
   it('returns false when Response bodies lack streaming readers', () => {
     vi.stubGlobal('Response', class {
-      constructor() { this.body = null; }
+      body = null;
     });
     expect(ragStreamSupported()).toBe(false);
   });
@@ -2091,10 +2093,7 @@ describe('fetchJsonWithTimeout', () => {
 
   it('passes an abort signal and resolves with parsed json', async () => {
     let capturedSignal = null;
-    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (_url, options) => {
-      capturedSignal = options?.signal;
-      return { ok: true, json: async () => ({ status: 'success' }) };
-    }));
+    stubJsonResponseFetch({ status: 'success' }, sig => { capturedSignal = sig; });
 
     const { response, data } = await fetchJsonWithTimeout('/x', { method: 'POST' });
     expect(response.ok).toBe(true);
@@ -2104,13 +2103,7 @@ describe('fetchJsonWithTimeout', () => {
   });
 
   it('aborts a stalled connection at the timeout boundary', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockImplementation((_url, options) => new Promise((_resolve, reject) => {
-      options?.signal?.addEventListener('abort', () => {
-        const err = new Error('The operation was aborted');
-        err.name = 'AbortError';
-        reject(err);
-      });
-    })));
+    stubStalledFetch();
 
     const pending = fetchJsonWithTimeout('/stall');
     const assertion = expect(pending).rejects.toThrow(/aborted/i);
@@ -2119,10 +2112,7 @@ describe('fetchJsonWithTimeout', () => {
   });
 
   it('does not abort responsive connections before the timeout', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (_url, options) => {
-      expect(options?.signal?.aborted).toBe(false);
-      return { ok: true, json: async () => ({ pairs: [] }) };
-    }));
+    stubJsonResponseFetch({ pairs: [] }, sig => expect(sig?.aborted).toBe(false));
     const pending = fetchJsonWithTimeout('/slow-but-alive');
     await vi.advanceTimersByTimeAsync(29999);
     const { data } = await pending;

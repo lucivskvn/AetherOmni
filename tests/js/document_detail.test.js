@@ -3,6 +3,8 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
+import { stubStalledFetch, stubJsonResponseFetch } from './fetch_stall_helpers.js';
+
 import {
   loadPairsIntoModal,
 } from '../../static/js/document_detail.js';
@@ -25,10 +27,7 @@ describe('loadPairsIntoModal stall-bounded fetch', () => {
 
   it('passes an abort signal to the preview fetch', async () => {
     let capturedSignal = null;
-    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (_url, options) => {
-      capturedSignal = options?.signal;
-      return { ok: true, json: async () => ({ pairs: [] }) };
-    }));
+    stubJsonResponseFetch({ pairs: [] }, sig => { capturedSignal = sig; });
 
     await loadPairsIntoModal(previewBtn, modalBody);
     expect(capturedSignal).toBeInstanceOf(AbortSignal);
@@ -36,13 +35,7 @@ describe('loadPairsIntoModal stall-bounded fetch', () => {
   });
 
   it('surfaces an error instead of wedging on a stalled connection', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockImplementation((_url, options) => new Promise((_resolve, reject) => {
-      options?.signal?.addEventListener('abort', () => {
-        const err = new Error('The operation was aborted');
-        err.name = 'AbortError';
-        reject(err);
-      });
-    })));
+    stubStalledFetch();
 
     const pending = loadPairsIntoModal(previewBtn, modalBody);
     await vi.advanceTimersByTimeAsync(30000);
@@ -53,10 +46,7 @@ describe('loadPairsIntoModal stall-bounded fetch', () => {
   });
 
   it('renders pair cards for a responsive fetch', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ({
-      ok: true,
-      json: async () => ({ pairs: [{ prompt: 'q', completion: 'a', metadata: { page_number: 2 } }] }),
-    })));
+    stubJsonResponseFetch({ pairs: [{ prompt: 'q', completion: 'a', metadata: { page_number: 2 } }] });
 
     await loadPairsIntoModal(previewBtn, modalBody);
     expect(modalBody.querySelector('.dd-pair-card')).not.toBeNull();
