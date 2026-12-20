@@ -130,11 +130,15 @@ class TemplateIntegrityTestCase(TestCase):
 class VendoredScriptIntegrityTestCase(TestCase):
     """The vendored runtime libraries must stay byte-identical to the upstream
     artifacts verified against their former SRI hashes — a silent substitution
-    of a vendored file would defeat the strict-CSP purpose of vendoring."""
+    of a vendored file would defeat the strict-CSP purpose of vendoring. The
+    chart.umd.js and lucide.min.js bytes differ from upstream only by the
+    stripped trailing sourcemap comment (a devtools-only hint whose missing
+    .map target breaks collectstatic post-processing); executable bytes are
+    untouched and the digests below pin the stripped forms."""
 
     VENDOR_DIGESTS = {
-        "lucide.min.js": "b6df08e7a739c8f5b4ccccdbc453fc6d0c84003a96970ec5a583ee4627e6face",
-        "chart.umd.js": "74401d738dd3e03ee5dfb3b6841210fe2c4ead8a960c4011ca4ba0b78a9fd8f3",
+        "lucide.min.js": "8bcbaa5d17a9ae2de5852caf52615f368149d07bfa71c3620131b8f781493091",
+        "chart.umd.js": "0ee28337f25838a7a5d6b1e8b2b02279ab10e80e17c217a99893a7a717f2ba05",
         "supabase.js": "ec004176d101aec77aeef266aa1c94411287fe2039c65ea5f6c72f5e14b3847d",
     }
 

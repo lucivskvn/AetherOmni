@@ -2,7 +2,10 @@
 
 Byte-verified against the SRI integrity hashes previously referenced by the
 CDN script tags — these files are exactly what production browsers executed
-before vendoring (verification digests in git history). Self-hosting removes
+before vendoring (verification digests in git history). `chart.umd.js` and `lucide.min.js`
+differ from upstream only by their stripped trailing `sourceMappingURL`
+comment — a devtools-only hint whose missing `.map` target breaks collectstatic
+post-processing; executable bytes are untouched. Self-hosting removes
 the public-CDN host-sources from `script-src`: unpkg/jsdelivr serve arbitrary
 attacker-published npm packages, so their presence as host-sources defeated
 strict-CSP against any HTML-injection primitive.
