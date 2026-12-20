@@ -19,3 +19,12 @@ strict-CSP against any HTML-injection primitive.
 Update procedure: download the new version's UMD build, verify the digest
 against the upstream release attestation, replace the file, and bump the
 version in this table and the template comments.
+
+Advisory tracking: these pins are invisible to dependabot and npm audit, so
+`python3 scripts/ops/check_vendor_advisories.py` is the compensating control —
+it parses the table above (the single inventory source of truth) and queries
+OSV.dev for advisories affecting each exact pinned version. Run it in every
+audit turn and dependency review; it exits 1 with upgrade instructions when a
+pinned version is affected and 2 when the lookup itself is inconclusive. The
+script stays out of deterministic CI gates deliberately: advisory databases
+change daily and a network outage must never block unrelated delivery.
