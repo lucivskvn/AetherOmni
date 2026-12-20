@@ -26,7 +26,9 @@ from typing import Any
 
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.http import HttpRequest, HttpResponse, JsonResponse
+from django.utils.decorators import method_decorator
 from django.views import View
+from django.views.decorators.cache import never_cache
 from django.views.generic import TemplateView as _TemplateView
 
 import extractor.views.view_common as view_common
@@ -328,6 +330,7 @@ class QuizRateAPIView(LoginRequiredMixin, View):
         return JsonResponse({"status": "ok", "item_id": item_id, "rating": rating})
 
 
+@method_decorator(never_cache, name="dispatch")
 class QuizExportMarkdownView(LoginRequiredMixin, View):
     """Export persistent exam items as a Markdown Exam Pack with toggleable Answer Key."""
 
@@ -458,6 +461,7 @@ def _serve_markdown_download(request, bundles: list[str]) -> HttpResponse:
     return _apply_markdown_download_headers(resp, f"korda_kb_part_{part_num}.md")
 
 
+@method_decorator(never_cache, name="dispatch")
 class MarkdownCompileAPIView(LoginRequiredMixin, View):
     """Compile verified crystals & verbatim anchors into NotebookLM-optimized Markdown bundles."""
 

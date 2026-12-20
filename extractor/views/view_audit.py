@@ -29,7 +29,9 @@ from django.contrib.auth.mixins import LoginRequiredMixin
 from django.db.models import Q
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import render
+from django.utils.decorators import method_decorator
 from django.views import View
+from django.views.decorators.cache import never_cache
 
 import extractor.views.view_common as view_common
 from extractor import surreal_db
@@ -297,6 +299,7 @@ def _get_surreal_audit_logs(request, is_staff_or_superuser, action_filter, user_
     }
 
 
+@method_decorator(never_cache, name="dispatch")
 class AuditLogListView(LoginRequiredMixin, View):
     """
     Renders the secure, premium glassmorphic system audit trail.

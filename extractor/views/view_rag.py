@@ -29,7 +29,9 @@ from typing import Any
 
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.http import HttpRequest, HttpResponse, JsonResponse, StreamingHttpResponse
+from django.utils.decorators import method_decorator
 from django.views import View
+from django.views.decorators.cache import never_cache
 
 import extractor.views.view_common as view_common
 from extractor.documents.file_markup import render_markdown_to_html
@@ -96,6 +98,7 @@ def _enforce_rag_query_limits(request: HttpRequest, actor_id: str, scope: str) -
     return None
 
 
+@method_decorator(never_cache, name="dispatch")
 class DocumentRAGSearchView(LoginRequiredMixin, View):
     """
     AJAX endpoint running global semantic search.
@@ -152,6 +155,7 @@ class DocumentRAGSearchView(LoginRequiredMixin, View):
             )
 
 
+@method_decorator(never_cache, name="dispatch")
 class StreamQueryRAGView(LoginRequiredMixin, View):
     """
     Server-Sent Events (SSE) streaming endpoint for Real-Time RAG answers.

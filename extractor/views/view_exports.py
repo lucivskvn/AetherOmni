@@ -31,7 +31,9 @@ from django.contrib.auth.mixins import LoginRequiredMixin
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import redirect
 from django.utils import timezone
+from django.utils.decorators import method_decorator
 from django.views import View
+from django.views.decorators.cache import never_cache
 
 import extractor.views.view_common as view_common
 from extractor.documents.export_generators import (
@@ -347,6 +349,7 @@ def _consume_sft_preview_rate_limit_slot(actor_id: str) -> JsonResponse | None:
     return None
 
 
+@method_decorator(never_cache, name="dispatch")
 class SFTDatasetPreviewView(LoginRequiredMixin, View):
     """Returns a JSON payload with SFT prompt-completion dataset preview pairs for a document."""
 
