@@ -71,8 +71,6 @@ spec:
           value: "False"
         - name: GOOGLE_CLOUD_PROJECT
           value: "${GCP_PROJECT_ID}"
-        - name: GEMINI_MODEL
-          value: "gemini-3.8-flash"
         - name: GEMINI_MODEL_BATCH
           value: "gemini-3.5-flash-lite"
         - name: GEMINI_MODEL_LITE

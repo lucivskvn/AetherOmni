@@ -633,7 +633,6 @@ else:
 DATA_RETENTION_DAYS = max(1, int(os.getenv("DATA_RETENTION_DAYS", "30")))
 MONTHLY_BUDGET_USD = float(os.getenv("MONTHLY_BUDGET_USD", "10.00"))
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 GEMINI_MODEL_LITE = os.getenv("GEMINI_MODEL_LITE", "gemini-3.5-flash-lite")
 # Single embedding-model selector: every producer/consumer must read this
 # setting — divergent models across paths silently corrupt vector-space compatibility.
