@@ -43,6 +43,7 @@ from extractor.documents.file_ingest import (
     VIDEO_FILE_EXTENSIONS,
     calculate_file_sha256,
 )
+from extractor.log_security import logsafe
 from extractor.models import AuditAction, DocumentStatus
 from extractor.request_utils import get_client_ip
 from extractor.task_state import (
@@ -361,7 +362,7 @@ def _process_single_upload_file(request, uploaded_file, processed_hashes: set[st
         # Storage/Surreal/Cloud Tasks exceptions can contain internal hostnames,
         # object paths, or deployment details. Log them server-side but do not
         # reflect them to the uploader.
-        logger.exception("[Upload] Failed to process '%s': %s", orig_name, exc)
+        logger.exception("[Upload] Failed to process '%s': %s", logsafe(orig_name), exc)
         return {
             "status": "error",
             "name": orig_name,

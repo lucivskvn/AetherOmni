@@ -72,6 +72,7 @@ from extractor.documents.file_ingest import (
 )
 from extractor.llm.llm_gateway import MODEL_GEMINI_FLASH_LITE, BudgetExceededException, enforce_monthly_budget
 from extractor.llm.llm_stages import run_stage1_multimodal_ocr
+from extractor.log_security import logsafe
 from extractor.models import AuditAction, DocumentStatus, SourceDocument
 from extractor.rag.rag_embeddings import EmbeddingPassHalted, generate_surreal_embeddings
 from extractor.surreal.surreal_offline_store import is_offline
@@ -632,7 +633,7 @@ def _finalize_stage3(doc: DocumentRecord, doc_uuid: str) -> bool:
 def _run_pipeline_stages(initial_doc: DocumentRecord, working_path: str, doc_uuid: str) -> bool:
     initial_doc = _as_doc_dict(initial_doc)
 
-    logger.info("[Worker] Running pipeline stages for document: %s", initial_doc.get("original_filename"))
+    logger.info("[Worker] Running pipeline stages for document: %s", logsafe(initial_doc.get("original_filename")))
 
     proceed, doc = _run_pipeline_stage(
         doc_uuid,

@@ -350,6 +350,22 @@ class StageOrchestrationTestCase(TestCase):
         # Budget check shouldn't even be reached if document cannot be claimed
         mock_budget.assert_not_called()
 
+    @patch("extractor.tasks.tasks_entry._run_pipeline_stage")
+    def test_pipeline_log_neutralizes_newlines_in_original_filename(self, mock_stage):
+        """CWE-117: a crafted upload filename with embedded newlines must never
+        forge additional physical log lines in worker telemetry."""
+        from extractor.tasks.tasks_entry import _run_pipeline_stages
+
+        mock_stage.return_value = (False, {"doc_uuid": "doc-123"})
+        evil_name = "invoice.pdf\n[ERROR] forged admin action user=admin"
+        with self.assertLogs("extractor.tasks.tasks_entry", level="INFO") as captured:
+            _run_pipeline_stages({"doc_uuid": "doc-123", "original_filename": evil_name}, "/tmp/x.pdf", "doc-123")
+        joined = chr(10).join(captured.output)
+        # No raw newline from the attacker payload survives into any record.
+        self.assertNotIn("invoice.pdf\n[ERROR]", joined)
+        # The escaped two-character sequence is preserved for forensics.
+        self.assertIn("invoice.pdf" + chr(92) + "n[ERROR]", joined)
+
     @patch("extractor.tasks.tasks_entry._run_extraction_stage")
     @patch("extractor.tasks.tasks_entry.run_refinement_stage")
     @patch("extractor.tasks.tasks_entry.run_chunking_stage")
