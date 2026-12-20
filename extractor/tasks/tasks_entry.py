@@ -678,6 +678,14 @@ def process_document_task(payload: TaskPayload) -> None:
         if not doc:
             return
 
+        # Worker-side blast-radius observability (T8-OBS1): extraction errors
+        # surface in Sentry tagged with the data owner's opaque UUID, so a
+        # tenant-specific corpus failure is distinguishable from a fleet-wide
+        # provider outage without reading document contents.
+        from core.sentry_scope import enrich_sentry_user_scope
+
+        enrich_sentry_user_scope(_as_doc_dict(doc).get("uploaded_by_id"))
+
         heartbeat_stop = start_pipeline_heartbeat(doc_uuid)
         temp_local_path = None
         try:
