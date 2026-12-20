@@ -237,18 +237,46 @@ class AuditLogFilterRegressionTests(TestCase):
             self.assertEqual(fallback_doc.original_filename, "Deleted Document (deleted-)")
 
 
+class OfflineActionAliasParityTests(TestCase):
+    """T12-C1: the offline ORM path must surface legacy-alias rows under the
+    canonical filter — the Surreal path normalizes row-side and the paths
+    must not diverge on immutable legacy data."""
+
+    def setUp(self):
+        self.staff_user = User.objects.create_user(username="aliasstaff", password="password123", is_staff=True)
+        self.client.force_login(self.staff_user)
+
+    def test_legacy_alias_rows_match_canonical_filter(self):
+        AuditLog.objects.create(user=self.staff_user, action="DELETE_DOCUMENT", details="legacy delete")
+        AuditLog.objects.create(user=self.staff_user, action="DELETE", details="modern delete")
+        AuditLog.objects.create(user=self.staff_user, action="UPLOAD", details="unrelated upload")
+        response = self.client.get(reverse("audit_logs") + "?action=DELETE")
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "legacy delete")
+        self.assertContains(response, "modern delete")
+        self.assertNotContains(response, "unrelated upload")
+
+    def test_case_variant_rows_match_canonical_filter(self):
+        AuditLog.objects.create(user=self.staff_user, action="delete_document", details="lowercase legacy")
+        response = self.client.get(reverse("audit_logs") + "?action=DELETE")
+        self.assertContains(response, "lowercase legacy")
+
+
 class AuditScanWindowDisclosureTests(TestCase):
-    """Regression pins: filtered Surreal audit scans bounded by the raw-row
-    window must disclose that boundedness — sparse matches otherwise read as
-    a complete trail, and the truncation note's refine-the-filters advice is
-    architecturally impossible once the raw scan window is saturated.
-    """
+    """Regression pins for the deepening filtered scan (AUD-313 root cause):
+    matches anywhere in the table must be reachable, an exhaustive scan must
+    not claim boundedness, and the scan-volume safety valve must disclose
+    when it trips. Filter semantics stay byte-identical to the Python
+    predicates — the scan must not drift from template rendering."""
 
     def setUp(self):
         self.staff_user = User.objects.create_user(username="scanstaff", password="password123", is_staff=True)
 
     @staticmethod
     def _raw_rows(count, action="upload"):
+        # Strictly decreasing distinct timestamps so cursor pagination is
+        # unambiguous: row 0 newest, row count-1 oldest. ts_nano mirrors the
+        # engine-computed nanosecond epoch the SELECT now projects.
         return [
             {
                 "id": f"audit_logs:{i}",
@@ -256,35 +284,102 @@ class AuditScanWindowDisclosureTests(TestCase):
                 "action": action,
                 "details": f"row {i}",
                 "ip_address": "127.0.0.1",
-                "timestamp": "2026-12-20T00:00:00Z",
+                "timestamp": f"2026-12-{20 - (i // 8640):02d}T{(23 - (i // 360) % 24):02d}:{(59 - (i // 60) % 60):02d}:{(59 - i % 60):02d}.{999999 - i:06d}Z",
+                "ts_nano": 1_800_000_000_000_000_000 - i * 1000,
             }
             for i in range(count)
         ]
 
-    def _get_filtered(self, rows):
+    @staticmethod
+    def _cursor_backend(rows):
+        """Cursor-faithful fake: honors limit/cursor like the real SurrealQL
+        ordering (timestamp DESC, id DESC) so tests exercise true pagination."""
+
+        def fake_list(*, user_id=None, limit=500, cursor_nano=None, cursor_id=None):
+            eligible = sorted(rows, key=lambda r: (r["ts_nano"], str(r["id"])), reverse=True)
+            if cursor_nano is not None and cursor_id is not None:
+                cursor_key = (cursor_nano, str(cursor_id))
+                eligible = [r for r in eligible if (r["ts_nano"], str(r["id"])) < cursor_key]
+            return eligible[:limit]
+
+        return fake_list
+
+    def _get_filtered(self, rows, query="?action=delete"):
         self.client.force_login(self.staff_user)
         with (
             patch("extractor.views.view_audit.is_offline", return_value=False),
-            patch("extractor.views.view_audit.surreal_db.list_audit_logs", return_value=rows),
+            patch(
+                "extractor.views.view_audit.surreal_db.list_audit_logs",
+                side_effect=self._cursor_backend(rows),
+            ),
             patch("extractor.views.view_audit.surreal_db.get_documents", return_value=[]),
         ):
-            return self.client.get(reverse("audit_logs") + "?action=delete")
+            return self.client.get(reverse("audit_logs") + query)
 
-    def test_saturated_window_with_zero_matches_discloses_boundedness(self):
-        """The core gap: 5001 raw rows scanned, none match — without disclosure
-        the empty result reads as 'no deletions ever' on a security surface."""
-        response = self._get_filtered(self._raw_rows(5001))
+    def test_matches_beyond_first_window_are_reachable(self):
+        """The AUD-313 root-cause pin: a match sitting beyond the former
+        5001-row raw fetch window must surface — the fixed-window scan
+        rendered it invisible no matter how the staff refined filters. The
+        fixture deliberately exceeds 5001 rows: a revert to the old window
+        turns this red (a smaller fixture would still pass under it)."""
+        rows = self._raw_rows(5101, action="upload")
+        # One delete buried at position 5100 — past the entire former window.
+        rows[5100]["action"] = "delete"
+        rows[5100]["details"] = "deep deletion event"
+        response = self._get_filtered(rows)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "deep deletion event")
+        # The scan exhausts the table — no boundedness disclosure may render.
+        self.assertFalse(response.context.get("scan_window_bounded", False))
+        self.assertNotContains(response, "cannot be reached")
+
+    def test_exhaustive_zero_match_scan_is_not_bounded(self):
+        """A filtered scan that walks the whole table without matches IS a
+        complete negative answer — it must not cry boundedness."""
+        response = self._get_filtered(self._raw_rows(1200, action="upload"))
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.context.get("scan_window_bounded", False))
+        self.assertNotContains(response, "scanned only the newest")
+
+    def test_hard_scan_valve_discloses_boundedness(self):
+        """When the scan-volume valve trips, the disclosure must render —
+        a sparse result past the valve is genuinely incomplete."""
+        rows = self._raw_rows(1200, action="upload")
+        self.client.force_login(self.staff_user)
+        with (
+            patch("extractor.views.view_audit.is_offline", return_value=False),
+            patch(
+                "extractor.views.view_audit.surreal_db.list_audit_logs",
+                side_effect=self._cursor_backend(rows),
+            ),
+            patch("extractor.views.view_audit.surreal_db.get_documents", return_value=[]),
+            patch("extractor.views.view_audit._AUDIT_SCAN_HARD_LIMIT", 600),
+        ):
+            response = self.client.get(reverse("audit_logs") + "?action=delete")
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.context.get("scan_window_bounded"))
         self.assertContains(response, "scanned only the newest")
         self.assertContains(response, "cannot be reached")
 
-    def test_unsaturated_window_carries_no_boundedness_flag(self):
-        """A filtered scan that did not hit the raw-row cap is complete — no disclosure."""
-        response = self._get_filtered(self._raw_rows(5000))
+    def test_shared_timestamp_rows_paginate_without_loss(self):
+        """Boundary dedupe pin: a collision group straddling the page edge —
+        rows sharing one nanosecond timestamp, as same-batch writes produce —
+        must neither duplicate nor drop. The match sits inside the group."""
+        rows = self._raw_rows(520, action="upload")
+        # Collapse rows 498..503 into one timestamp so the collision group
+        # straddles the 500-row page boundary — shared ts_nano included,
+        # mirroring same-transaction writes sharing one time::now() evaluation.
+        shared_ts = str(rows[499]["timestamp"])
+        shared_nano = rows[499]["ts_nano"]
+        for i in range(498, 504):
+            rows[i]["timestamp"] = shared_ts
+            rows[i]["ts_nano"] = shared_nano
+        rows[502]["action"] = "delete"
+        rows[502]["details"] = "boundary deletion event"
+        response = self._get_filtered(rows)
         self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "boundary deletion event")
         self.assertFalse(response.context.get("scan_window_bounded", False))
-        self.assertNotContains(response, "scanned only the newest")
 
     def test_unfiltered_scan_never_claims_window_boundedness(self):
         """Unfiltered saturation is accurate disclosure territory for the
@@ -292,18 +387,12 @@ class AuditScanWindowDisclosureTests(TestCase):
         self.client.force_login(self.staff_user)
         with (
             patch("extractor.views.view_audit.is_offline", return_value=False),
-            patch("extractor.views.view_audit.surreal_db.list_audit_logs", return_value=self._raw_rows(501)),
+            patch(
+                "extractor.views.view_audit.surreal_db.list_audit_logs",
+                side_effect=self._cursor_backend(self._raw_rows(501)),
+            ),
             patch("extractor.views.view_audit.surreal_db.get_documents", return_value=[]),
         ):
             response = self.client.get(reverse("audit_logs"))
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.context.get("scan_window_bounded", False))
-
-    def test_bounded_window_suppresses_impossible_refine_advice(self):
-        """Once the raw window saturates, 'refine the filters to reach older
-        entries' is impossible advice and must not render."""
-        rows = self._raw_rows(5001, action="delete")
-        response = self._get_filtered(rows)
-        self.assertEqual(response.status_code, 200)
-        self.assertTrue(response.context.get("scan_window_bounded"))
-        self.assertNotContains(response, "refine the filters above to reach older entries")
