@@ -664,13 +664,18 @@ VERTEX_API_KEY = os.getenv("VERTEX_API_KEY")
 VERTEX_REGION_FALLBACK_CHAIN = [
     region.strip() for region in os.getenv("VERTEX_REGION_FALLBACK_CHAIN", "").split(",") if region.strip()
 ] or [
-    # Availability probed live 2026-12-16: gemini-2.5-flash is available in every
-    # chain region, but gemini-2.5-flash-lite is ABSENT in asia-southeast1 and
-    # northamerica-northeast1 — the comments below must not claim otherwise.
-    "asia-southeast1",  # SG: Singapore — flash yes, flash-lite NO (404)
-    "europe-west9",  # EU: Paris — flash and flash-lite available
-    "europe-west4",  # EU: Netherlands — flash and flash-lite available
-    "northamerica-northeast1",  # CA: Montreal — flash yes, flash-lite NO (404); gemini-3.8-flash yes
+    # Ordering probed live 2026-12-20 for the migrated 3.x fleet: Montreal is the
+    # ONLY regional leg where any successor model serves (3.8-flash yes;
+    # 3.5-flash-lite is global-endpoint-only everywhere, re-probed 404 here), so
+    # it leads the chain — the generation tier reaches regional residency in one
+    # leg instead of four. The remaining regional legs stay ahead of "global"
+    # unchanged: they are the automatic adoption probes for future regional
+    # rollout, and dropping or reordering them behind global would silently pin
+    # every workload to the unconstrained-location endpoint forever.
+    "northamerica-northeast1",  # CA: Montreal — 3.8-flash yes (probed 2026-12-20); lite NO
+    "asia-southeast1",  # SG: Singapore — no 3.x successor serving (404, probed 2026-12-20)
+    "europe-west9",  # EU: Paris — no 3.x successor serving (404, probed 2026-12-20)
+    "europe-west4",  # EU: Netherlands — no 3.x successor serving (404, probed 2026-12-20)
     # Terminal availability backstop: the gemini-3.x successor family
     # (3.8-flash, 3.5-flash-lite) is global-endpoint-only in most geographies
     # as of 2026-12-20 (live-probed: 404 in asia-southeast1/europe-west9/
