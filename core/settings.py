@@ -670,7 +670,21 @@ VERTEX_REGION_FALLBACK_CHAIN = [
     "asia-southeast1",  # SG: Singapore — flash yes, flash-lite NO (404)
     "europe-west9",  # EU: Paris — flash and flash-lite available
     "europe-west4",  # EU: Netherlands — flash and flash-lite available
-    "northamerica-northeast1",  # CA: Montreal — flash yes, flash-lite NO (404)
+    "northamerica-northeast1",  # CA: Montreal — flash yes, flash-lite NO (404); gemini-3.8-flash yes
+    # Terminal availability backstop: the gemini-3.x successor family
+    # (3.8-flash, 3.5-flash-lite) is global-endpoint-only in most geographies
+    # as of 2026-12-20 (live-probed: 404 in asia-southeast1/europe-west9/
+    # europe-west4/us-central1/us-east1; 200 only in global, plus 3.8-flash in
+    # northamerica-northeast1). Once the configured models migrate to 3.x,
+    # every regional leg above 404s for the lite tier and extraction would
+    # fail terminally without this entry. The cascade only reaches "global"
+    # after every residency-preferred region has failed, so the data-residency
+    # tradeoff (processing location unconstrained) is accepted per-request
+    # only when the alternative is terminal ingestion failure; operators who
+    # hard-require regional processing can drop it via the env var override.
+    # SDK support verified live 2026-12-20: google-genai location="global"
+    # serves gemini-3.5-flash-lite and gemini-3.8-flash (both 200).
+    "global",
 ]
 
 
