@@ -378,6 +378,18 @@ class ContentSecurityPolicyMiddleware:
         # Reporting API v1 endpoint group referenced by the report-to directive;
         # report-uri remains as the fallback for browsers without Reporting API support.
         response.headers.setdefault("Reporting-Endpoints", 'csp-endpoint="/csp-report/"')
+        # Browser-feature least privilege: nothing in the application uses
+        # sensors or capture devices, and scoped-down permissions cannot be
+        # re-granted to injected or third-party frames.
+        response.headers.setdefault(
+            "Permissions-Policy",
+            "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+        )
+        # Cross-window isolation: OAuth and recovery flows are full-page
+        # redirects (never popups), so no legitimate window.opener or popup
+        # reference exists to preserve — a same-origin policy severes the
+        # reverse-tabnabbing surface at the browser level.
+        response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
         return response
 
 
