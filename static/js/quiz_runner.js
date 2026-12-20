@@ -59,6 +59,17 @@
         ans.textContent = 'Your answer: ' + formatAnswerDisplay(r.submitted) + ' | Expected: ' + formatAnswerDisplay(r.correct_answer);
         card.appendChild(ans);
 
+        if (r.attempt_deduped) {
+            // The store kept the FIRST submission: attempts do not retain the
+            // submitted answer, so this card's answer line shows the resubmission
+            // while the PASS/MISS grade is the original's. Without the note the
+            // two read as a contradiction whenever the user corrected themselves.
+            const dup = document.createElement('p');
+            dup.className = 'text-muted';
+            dup.textContent = 'Already graded on your first submission — resubmissions are not re-recorded.';
+            card.appendChild(dup);
+        }
+
         Object.entries(r.distractor_rationales || {}).forEach(([opt, reason]) => {
             const rp = document.createElement('p');
             rp.className = 'text-muted';

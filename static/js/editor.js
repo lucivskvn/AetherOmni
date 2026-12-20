@@ -205,11 +205,16 @@ function editorDraftKey(editorForm) {
  * the recovery. Returns true when a draft was restored so the caller can
  * surface dirty state accurately.
  */
+// Python str.strip() whitespace, exactly: str.isspace() covers \x1c-\x1f and
+// \x85 (NEL) which JavaScript trim() lacks, and trim() strips \uFEFF which
+// Python preserves — either drift desynchronizes the save-landed comparison
+// (a false restore loop, or worse a false match discarding an unsaved edit).
+const PYTHON_STRIP_EDGE_RE = /^[\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g;
+
 function normalizeEditorDraftForComparison(value) {
-    // Mirrors the server-side save normalization: NUL stripping plus outer
-    // whitespace strip. Python str.strip() and JS trim() differ only on
-    // exotic Unicode separators that cannot survive the round-trip anyway.
-    return value.replace(/\0/g, '').trim();
+    // Mirrors the server-side save normalization: NUL stripping plus Python's
+    // exact outer-whitespace strip.
+    return value.replace(/\0/g, '').replace(PYTHON_STRIP_EDGE_RE, '');
 }
 
 function restoreEditorDraftIfNeeded(editor, editorForm) {
@@ -294,20 +299,40 @@ function initializeEditorDirtyGuard(editor) {
     if (restoreEditorDraftIfNeeded(editor, editorForm)) {
         refreshUnsavedBadge();
     }
-    // Draft persistence writer. Writes are trailing-debounced; quota
-    // exhaustion degrades protection, never correctness.
+    // Draft persistence writer. Normal typing is trailing-debounced; submit
+    // and pagehide flush synchronously because the debounce window would
+    // otherwise lose the final keystrokes exactly when the save is rejected —
+    // the scenario this feature exists for. The flush never clears on submit:
+    // a rejected save still needs the recovery copy.
     if (editorForm) {
         const draftKey = editorDraftKey(editorForm);
+        const writeDraft = () => {
+            try {
+                sessionStorage.setItem(draftKey, editor.value);
+            } catch {
+                // Quota exhaustion: an older draft surviving a failed newer
+                // write would restore over newer saved content and invite a
+                // clobbering re-save — drop it instead. Protection is already
+                // degraded at this point; stale state is strictly worse.
+                try {
+                    sessionStorage.removeItem(draftKey);
+                } catch {
+                    // Storage unavailable; nothing to clear.
+                }
+            }
+        };
         let draftWriteTimer = null;
         editor.addEventListener('input', () => {
             if (draftWriteTimer) clearTimeout(draftWriteTimer);
-            draftWriteTimer = setTimeout(() => {
-                try {
-                    sessionStorage.setItem(draftKey, editor.value);
-                } catch {
-                    // Quota exhaustion (multi-MB buffers) degrades protection, never correctness.
-                }
-            }, 400);
+            draftWriteTimer = setTimeout(writeDraft, 400);
+        });
+        editorForm.addEventListener('submit', () => {
+            if (draftWriteTimer) clearTimeout(draftWriteTimer);
+            writeDraft();
+        });
+        globalThis.addEventListener('pagehide', () => {
+            if (draftWriteTimer) clearTimeout(draftWriteTimer);
+            writeDraft();
         });
     }
     document.addEventListener('input', (event) => {
@@ -392,11 +417,12 @@ document.addEventListener('DOMContentLoaded', () => {
     // what makes a restored draft correctly read as dirty.
     const refreshUnsavedBadgeEarly = editor ? initializeEditorDirtyGuard(editor) || (() => {}) : () => {};
     if (editor && preview) {
-        const initial = editor.value;
-        if (initial.trim()) {
-            preview.innerHTML = compileMarkdown(initial);
-            applyPostRenderFeatures(preview);
-        }
+        // Compile unconditionally — even when empty: a restored empty draft
+        // must empty the pane too, and compileMarkdown already renders the
+        // empty-state placeholder. The preview is a pure function of the
+        // editor buffer by construction.
+        preview.innerHTML = compileMarkdown(editor.value);
+        applyPostRenderFeatures(preview);
         updateCounts();
 
         // Keyboard formatting and Tab indentation handling.

@@ -264,3 +264,51 @@ class UploadViewTestCase(TestCase):
         mock_enqueue.assert_called_once_with(
             "process_document", {"document_id": copy_doc.id}, countdown=0, preassigned_task_name=None
         )
+
+
+class ProvenanceSlugBudgetTests(TestCase):
+    def test_doc_slug_fits_eventarc_source_id_ceiling_for_worst_case_owner(self):
+        """The Eventarc receiver validates the untruncated source id
+        "{owner}:{slug}" against a 128-char ceiling and ack-drops overflows,
+        so the slug core must shrink to the owner-relative budget: a 36-char
+        owner UUID leaves 74 chars of title slug plus the dash and 16-hex hash."""
+        import io
+        import re
+
+        from extractor.views.view_upload import _write_provenance_raw_object
+
+        owner = "u" * 36
+        long_title = "T" * 200
+        captured = {}
+
+        class _FakeBlob:
+            def __init__(self, name):
+                captured["object_name"] = name
+                self.metadata = None
+
+            def upload_from_file(self, *_a, **_k):
+                return None
+
+        class _FakeBucket:
+            def blob(self, name):
+                return _FakeBlob(name)
+
+        class _FakeClient:
+            def bucket(self, _name):
+                return _FakeBucket()
+
+        with (
+            self.settings(GS_BUCKET_NAME="bucket"),
+            patch("extractor.gcp.gcs.get_storage_client", return_value=_FakeClient()),
+            patch("django.core.files.storage.default_storage.open", return_value=io.BytesIO(b"x")),
+        ):
+            _write_provenance_raw_object("/tmp/x.bin", "orig.bin", long_title, "ab" * 32, owner)
+
+        object_name = captured.get("object_name", "")
+        self.assertTrue(object_name, "provenance write never attempted")
+        slug = object_name.split("/")[3]
+        source_id = f"{owner}:{slug}"
+        self.assertLessEqual(len(source_id), 128)
+        self.assertRegex(slug, re.compile(r"^t+-[0-9a-f]{16}$"))
+        # 74-char core + dash + 16-hex = 91; 36-owner + colon + 91 = 128 exactly.
+        self.assertEqual(len(source_id), 128)

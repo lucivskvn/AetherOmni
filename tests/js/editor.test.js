@@ -904,6 +904,50 @@ describe('editor draft persistence', () => {
     expect(document.getElementById('editor-draft-notice')).toBeNull();
   });
 
+  it('mirrors Python strip exactly: strips NEL but preserves BOM-only divergence', () => {
+    // Python strip() removes \u0085 (NEL) — a draft whose only divergence is a
+    // trailing NEL must read as save-landed. Python preserves \uFEFF while
+    // JavaScript trim() strips it — a draft diverging by a leading BOM must NOT
+    // read as save-landed, or a genuine unsaved edit is silently discarded.
+    sessionStorage.setItem('korda-editor-draft:/docs/abc123/save/', 'server content\u0085');
+    initializeEditorDirtyGuard(editor);
+    expect(editor.value).toBe('server content');
+    expect(sessionStorage.getItem('korda-editor-draft:/docs/abc123/save/')).toBeNull();
+
+    sessionStorage.clear();
+    sessionStorage.setItem('korda-editor-draft:/docs/abc123/save/', '\uFEFFserver content');
+    initializeEditorDirtyGuard(editor);
+    expect(editor.value).toBe('\uFEFFserver content');
+    expect(document.getElementById('editor-draft-notice')).not.toBeNull();
+  });
+
+  it('flushes the draft synchronously on submit before the debounce fires', () => {
+    // The final keystrokes typed inside the 400 ms debounce window are exactly
+    // the ones a rejected save must not lose — the flush cannot wait for the
+    // timer because navigation tears the page down first.
+    initializeEditorDirtyGuard(editor);
+    editor.value = 'final keystrokes';
+    editor.dispatchEvent(new Event('input', { bubbles: true }));
+    form.dispatchEvent(new Event('submit'));
+    expect(sessionStorage.getItem('korda-editor-draft:/docs/abc123/save/')).toBe('final keystrokes');
+  });
+
+  it('drops a stale draft when a newer write fails instead of keeping a clobber landmine', async () => {
+    initializeEditorDirtyGuard(editor);
+    sessionStorage.setItem('korda-editor-draft:/docs/abc123/save/', 'older draft B');
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('quota', 'QuotaExceededError');
+    });
+    try {
+      editor.value = 'newer content C';
+      editor.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(sessionStorage.getItem('korda-editor-draft:/docs/abc123/save/')).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('persists the buffer to sessionStorage on input (debounced)', async () => {
     initializeEditorDirtyGuard(editor);
     editor.value = 'typed work';

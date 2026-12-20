@@ -86,7 +86,7 @@ function filterUploadFiles(files) {
         const hasExtension = file.name.includes('.') && !file.name.startsWith('.');
         const extension = hasExtension ? `.${file.name.split('.').pop().toLowerCase()}` : '';
         if (!extension || !ALLOWED_UPLOAD_EXTENSIONS.has(extension)) {
-            showClientSideAlert(`Skipped "${file.name}": Unsupported format. Supported: PDF, Images (PNG, JPG, WEBP, GIF, TIFF, HEIC), Markdown, Text, CSV, JSON, Word, Excel, Video (MP4, MOV, M4V, WEBM).`);
+            showClientSideAlert(`Skipped "${file.name}": Unsupported format. Supported: PDF, Images (PNG, JPG, WEBP, GIF, TIFF, HEIC), Markdown, Text, CSV, JSON, Excel (XLSX), Video (MP4, MOV, M4V, WEBM).`);
             continue;
         }
         if (file.size > MAX_UPLOAD_FILE_SIZE) {

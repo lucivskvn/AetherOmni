@@ -797,6 +797,16 @@ class GradeAttemptPersistenceTests(SimpleTestCase):
         correct, row = self._grade(recorded=False, surviving=[{"item_id": "i1"}], persisted={"is_correct": False})
         self.assertFalse(correct)
         self.assertFalse(row["is_correct"])
+        # The attempt row does not retain the submitted answer, so the card
+        # shows the resubmission's answer beside the first submission's grade —
+        # it must carry the dedupe marker explaining the divergence.
+        self.assertTrue(row["attempt_deduped"])
+
+    def test_first_submission_and_deleted_item_do_not_mark_deduped(self):
+        _correct, row = self._grade(recorded=True, surviving=[{"item_id": "i1"}])
+        self.assertFalse(row["attempt_deduped"])
+        _correct, row = self._grade(recorded=False, surviving=[])
+        self.assertFalse(row["attempt_deduped"])
 
     def test_deleted_item_marks_unpersisted(self):
         _correct, row = self._grade(recorded=False, surviving=[])

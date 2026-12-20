@@ -308,6 +308,18 @@ describe('results rendering', () => {
     expect(card.querySelector('.qr-fsrs-bar')).not.toBeNull();
   });
 
+  it('buildResultCard explains when the grade belongs to the first submission', () => {
+    // The attempt store does not retain the submitted answer — without the
+    // note the card shows the resubmission's answer beside the original's
+    // grade, reading as a contradiction whenever the user corrected themselves.
+    const card = buildResultCard(
+      { item_id: 'i1', stem: 'Q', is_correct: false, submitted: 'A', correct_answer: 'A', attempt_recorded: true, attempt_deduped: true },
+      's1',
+      '/rate/'
+    );
+    expect(card.textContent).toContain('first submission');
+  });
+
   it('renderExamResults is a no-op when the section is missing', () => {
     document.body.innerHTML = '';
     expect(() => renderExamResults({ results: [] }, 's', '/r/')).not.toThrow();

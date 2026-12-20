@@ -93,6 +93,7 @@ class ExamGradeRow(TypedDict):
     correct_answer: str | list[str] | None
     is_correct: bool
     attempt_recorded: bool
+    attempt_deduped: bool
     distractor_rationales: dict[str, str]
     evidence: list[ExamEvidenceCard]
 
@@ -514,8 +515,8 @@ def _build_evidence_card(anchor: AnchorRecord) -> ExamEvidenceCard:
 
 def _adjudicate_unrecorded_attempt(
     owner_id: str, session_id: str, item_id: str, item: ExamItemRecord, is_correct: bool
-) -> tuple[bool, bool]:
-    """Resolve (attempt_recorded, effective_is_correct) when record_attempt refuses.
+) -> tuple[bool, bool, bool]:
+    """Resolve (attempt_recorded, effective_is_correct, deduped) when record_attempt refuses.
 
     False is ambiguous: dedupe versus the exam item being deleted mid-flight,
     where the attempt never persisted and later review/tombstone references
@@ -523,7 +524,10 @@ def _adjudicate_unrecorded_attempt(
     A dedupe hit means the FIRST submission's outcome is the durable truth:
     the store refused this one, FSRS already consumed the original, and
     reporting the recomputed grade here would diverge the UI from the
-    persisted record whenever the user edits an answer and resubmits.
+    persisted record whenever the user edits an answer and resubmits. The
+    attempt row does not retain the submitted answer, so the row must carry
+    the dedupe marker — otherwise the card shows this submission's answer
+    beside the first submission's grade with no explanation.
     """
     from extractor import surreal_db
 
@@ -532,11 +536,11 @@ def _adjudicate_unrecorded_attempt(
     except Exception:
         surviving = [item]  # fail open toward the historical behavior
     if not surviving:
-        return False, is_correct
+        return False, is_correct, False
     persisted = surreal_db.get_session_attempt(session_id=session_id, item_id=item_id, owner_id=owner_id)
     if persisted is not None:
-        return True, bool(persisted.get("is_correct"))
-    return True, is_correct
+        return True, bool(persisted.get("is_correct")), True
+    return True, is_correct, False
 
 
 def _grade_single_item(
@@ -572,9 +576,12 @@ def _grade_single_item(
         )
     )
     if not recorded and item_id:
-        attempt_recorded, is_correct = _adjudicate_unrecorded_attempt(owner_id, session_id, item_id, item, is_correct)
+        attempt_recorded, is_correct, attempt_deduped = _adjudicate_unrecorded_attempt(
+            owner_id, session_id, item_id, item, is_correct
+        )
     else:
         attempt_recorded = True
+        attempt_deduped = False
     evidence = [_build_evidence_card(anchor_map[aid]) for aid in (item.get("anchor_ids") or []) if aid in anchor_map]
     return is_correct, {
         "item_id": item_id,
@@ -583,6 +590,7 @@ def _grade_single_item(
         "correct_answer": expected,
         "is_correct": is_correct,
         "attempt_recorded": attempt_recorded,
+        "attempt_deduped": attempt_deduped,
         surreal_db.FIELD_DISTRACTOR_RATIONALES: item.get(surreal_db.FIELD_DISTRACTOR_RATIONALES) or {},
         "evidence": evidence,
     }
