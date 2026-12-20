@@ -29,6 +29,7 @@ from extractor.utils import ROUTE_PW_CHANGE_DONE
 urlpatterns = [
     path("favicon.ico", views.favicon_view, name="favicon"),
     path("livez", views.livez_view, name="livez"),
+    path("csp-report/", views.csp_report_view, name="csp_report"),
     path("release/", views.release_metadata_view, name="release_metadata"),
     path(
         "login/",

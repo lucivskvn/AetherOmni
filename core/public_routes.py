@@ -39,7 +39,7 @@ SENTRY_DEBUG_VIEW_NAME = "sentry_debug_view"
 PUBLIC_PATH_PREFIXES = ("/static/", "/media/", "/internal/tasks/", "/internal/events/")
 
 # Exact paths reachable on every authentication gate.
-PUBLIC_EXACT_PATHS = (HEALTHCHECK_PATH, "/release/", "/favicon.ico")
+PUBLIC_EXACT_PATHS = (HEALTHCHECK_PATH, "/release/", "/favicon.ico", "/csp-report/")
 
 # URL route names reachable without a Supabase-bound session; the
 # session-repair middleware reverses these into path allowlists.
@@ -74,6 +74,9 @@ PUBLIC_VIEW_NAMES = frozenset(
         "register_view",
         "forgot_password_view",
         "reset_password_confirm_view",
+        # Unauthenticated browser telemetry: violation reports carry no session
+        # and must ingest regardless of session state; the view mutates nothing.
+        "csp_report_view",
     }
 )
 
