@@ -138,6 +138,28 @@ class SearchRagCacheHnswTests(SimpleTestCase):
         self.assertEqual(params["user_id"], "user-1")
         self.assertEqual(params["limit"], 1)
 
+    @patch("extractor.surreal_db.first_result", return_value=[])
+    @patch("extractor.surreal_db.run")
+    def test_semantic_cache_search_is_model_strict(self, mock_run, _mock_first):
+        """A cross-space semantic hit serves a wrong cached answer — worse than
+        a miss. The cache HNSW must filter to the current embedding model, or a
+        model rotation would compare query vectors against incomparable spaces."""
+        surreal_cache.search_rag_cache_hnsw("user-1", [0.1] * 768, threshold=0.15)
+        sql, params = mock_run.call_args[0]
+        self.assertIn("embedding_model = $emb_model", sql)
+        self.assertIn("emb_model", params)
+
+    @patch("extractor.surreal_db.first_result", return_value=[])
+    @patch("extractor.surreal_db.run")
+    def test_semantic_cache_write_stamps_model(self, mock_run, _mock_first):
+        """Strict reads can only serve vectors the write path stamps."""
+        surreal_cache.upsert_rag_cache(
+            user_id="user-1", query_text="q", query_embedding=[0.1] * 768, answer_text="a", sources=[]
+        )
+        sql, params = mock_run.call_args[0]
+        self.assertIn("embedding_model", sql)
+        self.assertIn("embedding_model", params)
+
     @patch("extractor.surreal_db.first_result")
     @patch("extractor.surreal_db.run")
     def test_knn_k_clamped_by_limit(self, mock_run, mock_first):

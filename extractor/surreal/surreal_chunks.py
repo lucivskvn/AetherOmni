@@ -34,6 +34,7 @@ from typing import Any, cast
 
 from extractor.document_record import ChunkRecord, ChunkSearchRecord
 from extractor.surreal import surreal_offline_store
+from extractor.surreal.surreal_embedding_identity import EMBEDDING_MODEL_FIELD, current_embedding_model
 from extractor.surreal.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
@@ -187,15 +188,13 @@ def recreate_chunks(doc_uuid: str, chunk_payloads: list[ChunkRecord]) -> None:
         surreal_db.run("INSERT INTO chunks $payloads;", {"payloads": payloads})
         return
 
-    from django.conf import settings as django_settings
-
     for chunk in payloads:
         chunk["doc_uuid"] = doc_uuid
         if chunk.get("embedding"):
             # Stamp the producing model unless the payload carries an explicit
             # one (e.g. a clone of a row written under an earlier selector).
-            # Strict cache reads never serve vectors across model generations.
-            chunk.setdefault("embedding_model", getattr(django_settings, "GEMINI_EMBEDDING_MODEL", "") or "")
+            # Strict vector retrieval never serves vectors across model generations.
+            chunk.setdefault(EMBEDDING_MODEL_FIELD, current_embedding_model())
 
     # First, atomically delete all existing chunks for this document
     fenced_out = not _write_chunks_guarded(doc_uuid)
@@ -388,7 +387,10 @@ def clone_chunks(source_uuid: str, target_uuid: str) -> None:
             "embedding": c.get("embedding"),
             # Cloned vectors keep their original producing model — copying the
             # bytes does not re-embed them under the current selector.
-            "embedding_model": c.get("embedding_model", ""),
+            # mypy: TypedDict construction requires a literal key; typed access
+            # through the shared constant needs the cast because non-literal
+            # .get() on a TypedDict widens to object.
+            "embedding_model": cast(str, c.get(EMBEDDING_MODEL_FIELD, "")),
         }
         new_payloads.append(payload)
 
@@ -419,7 +421,13 @@ def search_chunks_hnsw(
         "id, doc_uuid, content, language, chunk_index, page_number, chapter_title, anchor_id, "
         "vector::distance::knn() AS score "
     )
-    where_parts = ["embedding != NONE"]
+    # Model-strict like the anchor leg and the exact-text reuse path: cross-
+    # space cosine similarity is mathematically meaningless, so a mixed-model
+    # index would serve garbage scores that BM25 fusion then masks. Strictness
+    # makes model rotations honest — unmigrated rows are vector-invisible
+    # rather than silently corrupting ranking.
+    where_parts = ["embedding != NONE", "embedding_model = $emb_model"]
+    params["emb_model"] = current_embedding_model()
     if allowed_doc_uuids is not None:
         params["allowed_doc_uuids"] = allowed_doc_uuids
         where_parts.append("doc_uuid INSIDE $allowed_doc_uuids")
@@ -550,12 +558,6 @@ def _valid_embedding_dim(embedding: Any) -> bool:
     return isinstance(embedding, list) and len(embedding) == 768
 
 
-def _current_embedding_model() -> str:
-    from django.conf import settings as django_settings
-
-    return getattr(django_settings, "GEMINI_EMBEDDING_MODEL", "") or ""
-
-
 def find_chunk_embedding(text: str) -> list[float] | None:
     """Finds an existing embedding for the exact text block from any previously ingested document."""
     from extractor import surreal_db
@@ -568,7 +570,7 @@ def find_chunk_embedding(text: str) -> list[float] | None:
     sql = (
         "SELECT embedding FROM chunks WHERE content = $text AND embedding != NONE AND embedding_model = $model LIMIT 1;"
     )
-    model = _current_embedding_model()
+    model = current_embedding_model()
     if not model:
         # An empty selector is misconfiguration, not a cache key: rows stamped
         # "" are unknown-provenance vectors and must never satisfy reuse —
@@ -593,7 +595,7 @@ def find_chunk_embeddings_batch(texts: list[str]) -> dict[str, list[float]]:
     unique_texts = [t for t in set(texts) if t][:500]
     if not unique_texts:
         return {}
-    model = _current_embedding_model()
+    model = current_embedding_model()
     if not model:
         # Empty-selector parity with the single lookup: unknown-provenance
         # rows must never satisfy reuse.

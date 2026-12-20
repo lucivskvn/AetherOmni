@@ -620,6 +620,22 @@ def is_rate_limit_error(exception: Exception) -> bool:
     )
 
 
+def _embed_width_config() -> types.EmbedContentConfig:
+    """Pin embedding output width to the schema invariant on every call.
+
+    gemini-embedding-001 natively emits 3072 dimensions; the SurrealDB HNSW
+    indexes are fixed-width ``DIMENSION 768`` (schema.surql), so an unpinned
+    call produces vectors the width-validation sentinel correctly rejects —
+    embedding nothing. The pin is backwards-compatible: text-embedding-004
+    natively emits 768 and accepts the parameter harmlessly (probe-verified
+    2026-12-20), so the config is safe for whichever model the selector holds
+    during the transition window.
+    """
+    from extractor.provenance_state import EMBEDDING_DIMENSION
+
+    return types.EmbedContentConfig(output_dimensionality=EMBEDDING_DIMENSION)
+
+
 def _embed_via_vertex_regions(model_name: str, contents: Any) -> Any:
     """Try Vertex embedding across the region chain.
 
@@ -634,7 +650,12 @@ def _embed_via_vertex_regions(model_name: str, contents: Any) -> Any:
         if vertex_client:
             try:
                 logger.info("[Embed Gateway] Fetching embeddings using Vertex AI in %s...", region)
-                response = execute_with_backoff(vertex_client.models.embed_content, model=model_name, contents=contents)
+                response = execute_with_backoff(
+                    vertex_client.models.embed_content,
+                    model=model_name,
+                    contents=contents,
+                    config=_embed_width_config(),
+                )
                 record_embedding_spend(model_name, contents)
                 return response
             except Exception as e:
@@ -670,7 +691,9 @@ def execute_embed_content_with_fallback(
         try:
             logger.info("[Embed Gateway] Fetching embeddings using AI Studio fallback...")
             client = genai.Client(api_key=api_key)
-            response = execute_with_backoff(client.models.embed_content, model=model_name, contents=contents)
+            response = execute_with_backoff(
+                client.models.embed_content, model=model_name, contents=contents, config=_embed_width_config()
+            )
             record_embedding_spend(model_name, contents)
             return response
         except Exception as e:

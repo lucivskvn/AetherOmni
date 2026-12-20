@@ -40,6 +40,7 @@ from extractor.provenance_state import (
     EMBEDDING_DIMENSION,
 )
 from extractor.surreal import surreal_offline_store
+from extractor.surreal.surreal_embedding_identity import EMBEDDING_MODEL_FIELD, current_embedding_model
 from extractor.surreal.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
@@ -91,6 +92,12 @@ def _build_anchor_payloads(source_id: str, ver: int, anchors: list[dict[str, Any
         for opt_key in ("page_num", "section_heading", "start_sec", "end_sec", "figure_id", "embedding"):
             if anc.get(opt_key) is not None:
                 item[opt_key] = anc[opt_key]
+        if item.get("embedding") is not None:
+            # Stamp the producing model unless the payload carries an explicit one
+            # (mirrors the chunks write funnel): strict retrieval never serves
+            # vectors across model generations, and the backfill sweep's
+            # cross-model adoption keys on this stamp.
+            item.setdefault(EMBEDDING_MODEL_FIELD, current_embedding_model())
         if anc.get(ANCHOR_EMBEDDING_PENDING_KEY) is True:
             item[ANCHOR_EMBEDDING_PENDING_KEY] = True
         payload_anchors.append(item)
@@ -327,6 +334,7 @@ def _hnsw_anchor_leg(
            vector::distance::knn() AS dist
     FROM anchor
     WHERE owner_id = $owner_id AND status = "{ANCHOR_STATUS_ACTIVE}"{doc_filter} AND embedding != NONE
+          AND embedding_model = $emb_model
           AND embedding <|{hnsw_k},40|> $query_embedding
     ORDER BY dist ASC
     LIMIT $limit;
@@ -334,7 +342,11 @@ def _hnsw_anchor_leg(
     try:
         return cast(
             list[AnchorRecord],
-            surreal_db.first_result(surreal_db.run(hnsw_sql, {**params, "query_embedding": query_embedding})),
+            surreal_db.first_result(
+                surreal_db.run(
+                    hnsw_sql, {**params, "query_embedding": query_embedding, "emb_model": current_embedding_model()}
+                )
+            ),
         )
     except Exception as hnsw_exc:
         logger.warning("[Anchors] HNSW leg failed, degrading to BM25-only: %s", hnsw_exc)

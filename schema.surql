@@ -133,6 +133,7 @@ DEFINE TABLE IF NOT EXISTS rag_cache SCHEMAFULL;
 
 DEFINE FIELD IF NOT EXISTS query_text      ON rag_cache TYPE string;
 DEFINE FIELD IF NOT EXISTS query_embedding ON rag_cache TYPE array<float>;
+DEFINE FIELD IF NOT EXISTS embedding_model ON rag_cache TYPE string DEFAULT "";
 DEFINE FIELD IF NOT EXISTS answer_text     ON rag_cache TYPE string;
 DEFINE FIELD IF NOT EXISTS sources         ON rag_cache TYPE array<string>;   -- list of doc_uuid strings
 DEFINE FIELD IF NOT EXISTS user_id         ON rag_cache TYPE string;          -- tenant isolation
@@ -217,6 +218,7 @@ DEFINE FIELD IF NOT EXISTS memory_text      ON user_memories TYPE string;
 DEFINE FIELD IF NOT EXISTS category         ON user_memories TYPE string DEFAULT "general";
 DEFINE FIELD IF NOT EXISTS confidence       ON user_memories TYPE float DEFAULT 1.0;
 DEFINE FIELD IF NOT EXISTS embedding        ON user_memories TYPE array<float>;
+DEFINE FIELD IF NOT EXISTS embedding_model ON user_memories TYPE string DEFAULT "";
 DEFINE FIELD IF NOT EXISTS last_accessed_at ON user_memories TYPE datetime DEFAULT time::now();
 DEFINE FIELD IF NOT EXISTS created_at       ON user_memories TYPE datetime DEFAULT time::now();
 DEFINE FIELD IF NOT EXISTS expires_at       ON user_memories TYPE option<datetime>;
@@ -364,6 +366,11 @@ DEFINE FIELD IF NOT EXISTS embedding       ON anchor TYPE option<array<float>>;
 -- backfill sweep re-embeds pending rows in budget-respecting batches so the
 -- MAX_ANCHOR_EMBEDDINGS ceiling is a deferral, not permanent vector-invisibility.
 DEFINE FIELD IF NOT EXISTS embedding_pending ON anchor TYPE bool DEFAULT false;
+-- Producing-model stamp mirroring chunks.embedding_model: rows written before
+-- the stamp carry the empty default, which the backfill sweep's cross-model
+-- adoption treats as legacy (every pre-migration vector is text-embedding-004
+-- — the only embedding model ever deployed before 1.5.915).
+DEFINE FIELD IF NOT EXISTS embedding_model ON anchor TYPE string DEFAULT "";
 DEFINE FIELD IF NOT EXISTS created_at      ON anchor TYPE datetime DEFAULT time::now();
 
 DEFINE INDEX IF NOT EXISTS idx_anchor_id     ON anchor FIELDS anchor_id UNIQUE;

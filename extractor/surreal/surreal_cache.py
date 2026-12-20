@@ -32,6 +32,7 @@ import logging
 from typing import Any, cast
 
 from extractor.document_record import RagCacheRecord
+from extractor.surreal.surreal_embedding_identity import EMBEDDING_MODEL_FIELD, current_embedding_model
 from extractor.surreal.surreal_offline_store import is_offline
 
 logger = logging.getLogger(__name__)
@@ -61,6 +62,7 @@ def upsert_rag_cache(
         "  user_id: $user_id,"
         "  query_text: $query_text,"
         "  query_embedding: $query_embedding,"
+        "  embedding_model: $embedding_model,"
         "  answer_text: $answer_text,"
         "  sources: $sources,"
         "  expires_at: time::now() + type::duration(string::concat(<string> $window_sec, 's'))"
@@ -72,6 +74,7 @@ def upsert_rag_cache(
             "user_id": user_id,
             "query_text": query_text,
             "query_embedding": query_embedding,
+            EMBEDDING_MODEL_FIELD: current_embedding_model(),
             "answer_text": answer_text,
             "sources": sources,
             "window_sec": max(1, int(ttl_seconds)),
@@ -95,6 +98,9 @@ def search_rag_cache_hnsw(
             "vector::distance::knn() AS score",
             "FROM rag_cache",
             "WHERE user_id = $user_id AND expires_at > time::now()",
+            # Model-strict like the anchor/chunk legs: a cross-space semantic
+            # hit would serve a wrong cached answer — worse than a miss.
+            "AND embedding_model = $emb_model",
             "AND " + knn_predicate,
             "ORDER BY score ASC",
             "LIMIT $limit;",
@@ -106,6 +112,7 @@ def search_rag_cache_hnsw(
             {
                 "user_id": user_id,
                 "query_embedding": query_embedding,
+                "emb_model": current_embedding_model(),
                 "limit": limit,
             },
         )
