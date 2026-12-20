@@ -258,9 +258,18 @@ def _get_surreal_audit_logs(request, is_staff_or_superuser, action_filter, user_
     # newest rows are silently invisible (AUD-313).
     # Over-fetch by one past the display slice: an exact-limit SQL cap would
     # make truncation structurally undetectable (len can never exceed it).
-    row_limit = 5001 if (action_filter or user_query or search_query) else AUDIT_LOG_DISPLAY_LIMIT + 1
+    filters_active = bool(action_filter or user_query or search_query)
+    row_limit = 5001 if filters_active else AUDIT_LOG_DISPLAY_LIMIT + 1
 
     raw_logs = surreal_db.list_audit_logs(user_id=audit_user_id, limit=row_limit)
+
+    # A saturated filtered window means the scan stopped at the newest
+    # row_limit raw rows BEFORE predicates applied: matches older than the
+    # window are invisible no matter how few rows end up displayed, and no
+    # filter refinement can reach them — the scan boundary is on raw rows.
+    # Without this disclosure a sparse filtered result reads as a complete
+    # trail, which on a security-audit surface is a false-negative assurance.
+    scan_window_bounded = filters_active and len(raw_logs) >= row_limit
 
     user_ids = {raw_log.get("user_id") for raw_log in raw_logs if raw_log.get("user_id")}
     users_map = view_common.build_users_map(user_ids, fallback_user=request.user)
@@ -283,6 +292,8 @@ def _get_surreal_audit_logs(request, is_staff_or_superuser, action_filter, user_
         "selected_action": action_filter,
         "selected_user": user_query if is_staff_or_superuser else "",
         "search_query": search_query,
+        "scan_window_bounded": scan_window_bounded,
+        "scan_window_size": row_limit,
     }
 
 

@@ -67,7 +67,9 @@
 
     <!-- Audit Logs List Card -->
     <div class="glass-card audit-logs-card animate-fade-in delay-200">
-        {% if logs_truncated %}
+        {% if scan_window_bounded %}
+        <p class="text-muted al-cap-note" role="note">This search scanned only the newest {{ scan_window_size }} audit entries — older entries matching these filters may exist and cannot be reached from this view.{% if logs_truncated %} The newest {{ logs_display_limit }} matches within that window are shown.{% endif %}</p>
+        {% elif logs_truncated %}
         <p class="text-muted al-cap-note" role="note">Showing the {{ logs_display_limit }} most recent entries only — refine the filters above to reach older entries.</p>
         {% endif %}
         <div class="table-container">
