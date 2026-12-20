@@ -162,3 +162,50 @@ class VendoredScriptIntegrityTestCase(TestCase):
             self.assertNotIn(public_cdn, base)
         for vendored in ("vendor/lucide.min.js", "vendor/chart.umd.js", "vendor/supabase.js"):
             self.assertIn(vendored, base)
+
+
+class ErrorPageCompletenessTestCase(TestCase):
+    """Django's default error handlers render 404.html/500.html from template
+    roots. Both templates must exist — without them, error responses fall back
+    to bare server-default pages inconsistent with the product design — and
+    must render with an empty context, because the 500 handler deliberately
+    renders without request context (the failure being reported may involve
+    the very infrastructure context processors depend on)."""
+
+    def test_error_templates_exist_at_template_root(self):
+        from pathlib import Path
+
+        templates_dir = Path(settings.BASE_DIR) / "extractor" / "templates"
+        for name in ("403.html", "404.html", "500.html"):
+            with self.subTest(template=name):
+                self.assertTrue((templates_dir / name).exists(), f"missing error template: {name}")
+
+    def test_error_templates_render_with_empty_context(self):
+        for name in ("404.html", "500.html"):
+            with self.subTest(template=name):
+                html = get_template(name).render({})
+                self.assertIn("error-card", html)
+                self.assertIn("error-title", html)
+
+    def test_error_templates_carry_no_inline_style_attributes(self):
+        # style-src-attr 'none' blocks every inline style attribute; error
+        # pages must size icons through the ic-* utility classes instead.
+        from pathlib import Path
+
+        templates_dir = Path(settings.BASE_DIR) / "extractor" / "templates"
+        for name in ("403.html", "404.html", "500.html"):
+            with self.subTest(template=name):
+                content = (templates_dir / name).read_text(encoding="utf-8")
+                self.assertNotIn('style="', content)
+
+    def test_unknown_path_renders_custom_404_end_to_end(self):
+        # Django's default page_not_found handler resolves 404.html from the
+        # template root; this pins the wiring, not just template existence.
+        from django.test import override_settings
+
+        with override_settings(ALLOWED_HOSTS=["testserver"]):
+            response = self.client.get("/definitely-not-a-real-path-xyz/")
+        self.assertEqual(response.status_code, 404)
+        body = response.content.decode()
+        self.assertIn("error-card", body)
+        self.assertIn("404 - Page Not Found", body)
