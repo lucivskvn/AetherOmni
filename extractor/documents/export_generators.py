@@ -437,10 +437,14 @@ def _build_sft_pair(doc_info: _SftDocInfo, chunk_item: ChunkRecord) -> SftTraini
     # class as AUD-424 in the master archival document).
     flat_title = " ".join(str(title).split())
     flat_author = " ".join(str(author).split())
+    # chapter_title is likewise document-derived: the same whitespace collapse
+    # must apply or a heading containing newlines re-opens the exact template
+    # injection the title/author flattening closes.
+    flat_chapter = " ".join(str(chapter).split())
 
     user_prompt = (
         f"Context from '{flat_title}' by {flat_author} (Page {page}"
-        + (f", {chapter}" if chapter else "")
+        + (f", {flat_chapter}" if flat_chapter else "")
         + f"):\n\n{chunk_content}\n\n"
         "Question: Explain the key context, teachings, and significance of this excerpt."
     )

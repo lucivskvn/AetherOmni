@@ -446,7 +446,36 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         });
     }
+
+    initializeFullscreenToggle();
 });
+
+// Fullscreen curation toggle: the .editor-grid.fullscreen layout and the
+// .tb-btn.active visual state already ship in the CSS — this binding is the
+// missing behavioral third. Escape exits so keyboard users are never trapped
+// inside the fixed-overlay layout.
+function initializeFullscreenToggle() {
+    const btnFullscreen = document.getElementById('btn-fullscreen-toggle');
+    const editorGrid = document.getElementById('curation-workspace-grid');
+    if (!btnFullscreen || !editorGrid) return;
+    btnFullscreen.setAttribute('aria-pressed', 'false');
+    const setFullscreen = (active) => {
+        editorGrid.classList.toggle('fullscreen', active);
+        btnFullscreen.classList.toggle('active', active);
+        btnFullscreen.setAttribute('aria-pressed', active ? 'true' : 'false');
+    };
+    btnFullscreen.addEventListener('click', () => {
+        setFullscreen(!editorGrid.classList.contains('fullscreen'));
+    });
+    document.addEventListener('keydown', (event) => {
+        // Focus deliberately stays put on exit: this is a layout mode, not a
+        // modal dialog, and the textarea is the primary work surface — yanking
+        // focus back to the trigger would interrupt mid-edit flow.
+        if (event.key === 'Escape' && editorGrid.classList.contains('fullscreen')) {
+            setFullscreen(false);
+        }
+    });
+}
 
 async function copyTextToClipboard(text) {
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -911,6 +940,7 @@ if (typeof module !== 'undefined' && module.exports) {
         setupScrollSync,
         copyTextToClipboard,
         initializeEditorDirtyGuard,
+  initializeFullscreenToggle,
         createDebouncedRenderer
     };
 }

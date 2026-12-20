@@ -1581,6 +1581,57 @@ describe('Live Realtime & Status DOM Updaters', () => {
     _updateDetailMetaFields(doc, 'EXTRACTING');
     expect(document.getElementById('detail-cost').textContent).toBe('$0.15');
   });
+
+  it('preserves editable language/author inputs on completed documents across polls', () => {
+    // Regression pin for the poll-destroyed-inputs bug: on a COMPLETED document
+    // the template renders the editor-form inputs INSIDE #detail-lang/#detail-author.
+    // The unguarded textContent assignment destroyed the input element on the
+    // first poll — wiping unsaved edits and silently dropping the fields from
+    // editor-form submission. The guard must leave input-holding containers
+    // untouched regardless of what the status payload carries.
+    document.body.innerHTML = `
+      <div class="timeline-container">
+        <div class="timeline-step"></div>
+        <div class="timeline-step" data-step="EXTRACTING"></div>
+        <div class="timeline-step" data-step="REFINING"></div>
+        <div class="timeline-step" data-step="EMBEDDING"></div>
+      </div>
+      <div id="detail-cost">$0.00</div>
+      <div id="detail-lang"><input type="text" id="doc-language-input" value="UserEditedLang"></div>
+      <div id="detail-author"><input type="text" id="doc-author-input" value="UserEditedAuthor"></div>
+      <form id="editor-form"></form>
+    `;
+
+    delete globalThis.location;
+    globalThis.location = { pathname: '/document/test-doc-uuid-123/', reload: vi.fn() };
+
+    const doc = {
+      uuid: 'test-doc-uuid-123',
+      author: 'Server Author',
+      language: 'Server Lang',
+      page_count: 50,
+      formatted_cost: '$0.15',
+      status: 'COMPLETED',
+      status_display: 'Completed'
+    };
+
+    updateDocumentDetailScreen({ documents: [doc] });
+
+    const langInput = document.getElementById('doc-language-input');
+    const authorInput = document.getElementById('doc-author-input');
+    expect(langInput).not.toBeNull();
+    expect(authorInput).not.toBeNull();
+    // The user's in-progress edit is authoritative locally — polls must not
+    // even overwrite the input's value with the server echo.
+    expect(langInput.value).toBe('UserEditedLang');
+    expect(authorInput.value).toBe('UserEditedAuthor');
+
+    // Sanity counterfactual: without an input present the rewrite still runs
+    // (the pre-completion "Detecting..." transitions depend on it).
+    document.getElementById('detail-lang').innerHTML = '';
+    updateDocumentDetailScreen({ documents: [doc] });
+    expect(document.getElementById('detail-lang').textContent).toBe('Server Lang');
+  });
 });
 
 // ---------------------------------------------------------------------------

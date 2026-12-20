@@ -452,7 +452,7 @@ class SupabaseSessionExchangeView(View):
                 if not email_confirmed:
                     return JsonResponse({"error": "Email address not verified."}, status=403)
 
-            user = sync_supabase_user(request, {"user": user_info}, user_info.get("email"))
+            user = sync_supabase_user({"user": user_info}, user_info.get("email"))
             if user is None:
                 # Deactivated Django account — sync_supabase_user rejects it.
                 return JsonResponse({"error": AUTHENTICATION_FAILED_MESSAGE}, status=401)

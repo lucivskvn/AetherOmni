@@ -629,11 +629,27 @@
 
     async function submitQuizGeneration(genForm, weights, statusEl) {
         const formats = Array.from(genForm.querySelectorAll('input[name="gen_format"]:checked')).map((el) => el.value);
-        const resp = await fetch(genForm.dataset.generateUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrfToken(genForm) },
-            body: JSON.stringify(buildGenerationPayload(weights, formats))
-        });
+        // Stall-bound the generation request: a connection that stops emitting
+        // bytes without closing would otherwise pin isGenerating=true with the
+        // button disabled forever, reload as the only recovery. Generation is
+        // provider-latency-bound, so the budget is generous — the exam submit
+        // in this file stall-bounds at 45s for the same reason. Abandoning the
+        // response mid-flight risks at most a duplicate generation, which the
+        // endpoint's per-actor rate limit and monthly budget already bound —
+        // an acceptable cost next to a permanently wedged UI.
+        const genAbort = new AbortController();
+        const genTimeout = setTimeout(() => genAbort.abort(), 60000);
+        let resp;
+        try {
+            resp = await fetch(genForm.dataset.generateUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrfToken(genForm) },
+                body: JSON.stringify(buildGenerationPayload(weights, formats)),
+                signal: genAbort.signal,
+            });
+        } finally {
+            clearTimeout(genTimeout);
+        }
         const data = await resp.json().catch(() => ({}));
         handleGenerationResponse(resp, data, statusEl);
     }

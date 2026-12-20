@@ -165,7 +165,7 @@ class SupabaseAuthBackendSecurityTests(TestCase):
         from extractor.auth import sync_supabase_user
 
         with self.assertRaises(ValueError):
-            sync_supabase_user(None, {"user": {"id": "phone-user", "email": None}}, None)
+            sync_supabase_user({"user": {"id": "phone-user", "email": None}}, None)
 
 
 class AdminLoginTurnstileTests(TestCase):

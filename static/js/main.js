@@ -574,30 +574,28 @@ function initializeCapsLockDetector() {
  * Attaches real-time, context-specific loading spinners to standard form submission buttons
  * across authentication and security credentials views.
  */
+function _submitLoadingCopy(btn, form) {
+    if (btn.classList.contains('btn-login-submit')) return 'Unlocking Dashboard...';
+    if (btn.classList.contains('btn-register-submit')) return 'Creating Account...';
+    if (btn.classList.contains('btn-forgot-submit')) return 'Sending Recovery Link...';
+    if (btn.classList.contains('btn-password-submit')) return 'Updating Credentials...';
+    if (btn.classList.contains('btn-save-curation')) return 'Saving Curation...';
+    if (btn.classList.contains('btn-confirm-submit')) return 'Updating Password...';
+    if (form.id === 'delete-document-form') return 'Deleting Document...';
+    if (form.id === 'settings-form') return 'Saving Configurations...';
+    if (form.id === 'purge-all-form' || form.dataset.action === 'purge') return 'Wiping Database...';
+    if (form.id === 'export-form') return 'Preparing Export...';
+    return 'Processing...';
+}
+
 function setFormSubmitLoadingState(form) {
-    const btn = form.querySelector('button[type="submit"]');
+    // Submit buttons can live outside the form element when associated via the
+    // HTML `form=` attribute (the export bar does this) — resolve both shapes.
+    const btn = form.querySelector('button[type="submit"]')
+        || (form.id ? document.querySelector(`button[type="submit"][form="${form.id}"]`) : null);
     if (!btn) return;
 
-    let text = 'Processing...';
-    if (btn.classList.contains('btn-login-submit')) {
-        text = 'Unlocking Dashboard...';
-    } else if (btn.classList.contains('btn-register-submit')) {
-        text = 'Creating Account...';
-    } else if (btn.classList.contains('btn-forgot-submit')) {
-        text = 'Sending Recovery Link...';
-    } else if (btn.classList.contains('btn-password-submit')) {
-        text = 'Updating Credentials...';
-    } else if (btn.classList.contains('btn-save-curation')) {
-        text = 'Saving Curation...';
-    } else if (btn.classList.contains('btn-confirm-submit')) {
-        text = 'Updating Password...';
-    } else if (form.id === 'delete-document-form') {
-        text = 'Deleting Document...';
-    } else if (form.id === 'settings-form') {
-        text = 'Saving Configurations...';
-    } else if (form.id === 'purge-all-form' || form.dataset.action === 'purge') {
-        text = 'Wiping Database...';
-    }
+    const text = _submitLoadingCopy(btn, form);
 
     btn.dataset.originalHtml = btn.innerHTML;
     btn.dataset.originalDisabled = btn.disabled ? 'true' : 'false';
@@ -637,28 +635,42 @@ function initializeDeleteDocumentConfirm() {
  */
 function initializeFormSubmitSpinners() {
     const forms = document.querySelectorAll(
-        '.login-card form, .register-card form, .forgot-card form, .password-change-card form, #editor-form, #settings-form, .confirm-card form, #purge-all-form, #delete-document-form, form[data-action="purge"]'
+        '.login-card form, .register-card form, .forgot-card form, .password-change-card form, #editor-form, #settings-form, .confirm-card form, #purge-all-form, #delete-document-form, form[data-action="purge"], #export-form'
     );
+
+    const restoreSubmitButton = (form) => {
+        const btn = form.querySelector('button[type="submit"]')
+            || (form.id ? document.querySelector(`button[type="submit"][form="${form.id}"]`) : null);
+        if (btn?.dataset?.originalHtml) {
+            btn.innerHTML = btn.dataset.originalHtml;
+            btn.removeAttribute('aria-disabled');
+            btn.disabled = btn.dataset.originalDisabled === 'true';
+            btn.style.pointerEvents = '';
+            btn.style.opacity = '';
+        }
+    };
 
     forms.forEach(form => {
         form.addEventListener('submit', event => {
             if (event.defaultPrevented) return;
             setFormSubmitLoadingState(form);
+            if (form.id === 'export-form') {
+                // Export answers with a Content-Disposition attachment — the
+                // browser downloads in place and never navigates, so neither
+                // the bfcache restore nor a fresh render ever resets the
+                // button. Restore it on a bounded delay: the feedback window
+                // covers the generation of most archives, and a re-click while
+                // a large export still runs is answered honestly by the
+                // server-side per-actor single-flight lock (BUSY) — the lock,
+                // not the button state, is the authoritative duplicate guard.
+                setTimeout(() => restoreSubmitButton(form), 15000);
+            }
         });
     });
 
     globalThis.addEventListener('pageshow', (event) => {
         if (event.persisted) {
-            forms.forEach(form => {
-                const btn = form.querySelector('button[type="submit"]');
-                if (btn?.dataset?.originalHtml) {
-                    btn.innerHTML = btn.dataset.originalHtml;
-                    btn.removeAttribute('aria-disabled');
-                    btn.disabled = btn.dataset.originalDisabled === 'true';
-                    btn.style.pointerEvents = '';
-                    btn.style.opacity = '';
-                }
-            });
+            forms.forEach(form => restoreSubmitButton(form));
         }
     });
 }
@@ -2000,8 +2012,15 @@ function _updateDetailMetaFields(currentDoc, currentStatus) {
     const detailCost = document.getElementById('detail-cost');
     if (detailCost) detailCost.textContent = currentDoc.formatted_cost ?? '';
 
+    // Editable-state guard: on a completed/refined document the template renders
+    // the editor-form's language/author INPUTS inside these containers. A
+    // textContent/innerHTML assignment here would destroy the input element on
+    // the first poll — wiping unsaved edits mid-typing and silently dropping
+    // the fields from editor-form submission. Post-completion the server values
+    // are stable (they change only through the user's own save, which reloads),
+    // so a poll that finds an input has nothing of value to write anyway.
     const detailLang = document.getElementById('detail-lang');
-    if (detailLang) {
+    if (detailLang && !detailLang.querySelector('input')) {
         if (currentStatus === 'FAILED') detailLang.innerHTML = '<span class="text-danger">Failed</span>';
         else if (currentStatus === 'PENDING') detailLang.innerHTML = '<span class="text-muted">Queued...</span>';
         else if (currentDoc.language === 'Unknown') detailLang.innerHTML = '<span class="detecting-pulse"><i data-lucide="loader" class="spinner ic-12"></i> Detecting...</span>';
@@ -2009,7 +2028,7 @@ function _updateDetailMetaFields(currentDoc, currentStatus) {
     }
 
     const detailAuthor = document.getElementById('detail-author');
-    if (detailAuthor) {
+    if (detailAuthor && !detailAuthor.querySelector('input')) {
         if (currentStatus === 'FAILED') detailAuthor.innerHTML = '<span class="text-danger">Failed</span>';
         else if (currentStatus === 'PENDING') detailAuthor.innerHTML = '<span class="text-muted">Queued...</span>';
         else if (currentDoc.author === 'Unknown') detailAuthor.innerHTML = '<span class="detecting-pulse"><i data-lucide="loader" class="spinner ic-12"></i> Detecting...</span>';
@@ -2236,11 +2255,16 @@ async function _processDocumentActionResponse(btn, response, endpointSuffix, def
         if (endpointSuffix === 'delete') {
             _removeDeletedRow(btn);
         } else {
+            // Retry/requeue keeps the row: preserve the user's library filter
+            // and checkbox selection across the reload exactly as the poller's
+            // transition reload does — silently dropping them loses work.
+            _preservelibraryStateAcrossReload();
             globalThis.location.reload();
         }
     } else if (data?.status === 'noop') {
         // A terminal state won the race (e.g. cancel after completion): the
         // document is fine, so refresh instead of surfacing an error.
+        _preservelibraryStateAcrossReload();
         globalThis.location.reload();
     } else {
         showClientSideAlert(data?.message || data?.error || defaultErrorMsg);
