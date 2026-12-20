@@ -140,6 +140,7 @@ Scanner setup and analyzer boundaries are maintained in `docs/scanner_setup.md`.
 
 - Native auto-merge executes the squash-merge only when the head is current, required checks pass, and required conversations are resolved. It does not repair a `BEHIND` branch by itself. Green checks alone are insufficient when the merge state remains blocked; inspect unresolved scanner/review threads and resolve only fixed findings or evidence-backed false positives with a technical reason.
 - After a squash auto-merge, fetch and synchronize local `main` from `origin/main` before new work. Squash merges can make pre-merge commits patch-equivalent without making them ancestors; preserve uncommitted drift and verify there are no unique local patches before resetting or rebasing a diverged local branch.
+- When review findings arrive on an auto-merge-armed pull request, disable auto-merge BEFORE pushing the fixes (`gh pr merge --disable-auto <n>`), push, then re-arm only after checks pass. Auto-merge fires the moment checks converge; commits still in flight (or in the local hook pipeline) are silently orphaned from the squash, and `--delete-branch` can reject the in-flight push mid-hook — the orphaned work then needs a replay lane. This failure occurred on #556 and #559; the disable/push/re-arm protocol shipped both commits of #561 in a single squash.
 
 ### 5. Local-First Review & No Unsolicited Remote Pushing
 

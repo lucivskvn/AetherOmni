@@ -35,7 +35,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, TypeVar, cast
@@ -506,6 +506,30 @@ def _try_stream_ai_studio(
                 usage_sink["truncated"] = True
 
 
+def _stream_leg_with_truncation_guard(
+    leg_label: str, leg_fn: Callable[[], Iterator[str]], usage_sink: StreamUsageSink | None
+) -> Generator[str, None, bool]:
+    """Yield one provider leg's chunks, guarding the post-emission failure shape.
+
+    Returns whether anything was emitted (captured by the caller's yield-from):
+    the caller uses it to decide whether the next leg may run. Any exception
+    escaping the leg's own classification after partial emission marks the
+    usage sink truncated — a partial answer must never reach the stream cache
+    stamped as complete. The classified in-region paths already mark it; this
+    is the unclassified-machinery backstop.
+    """
+    emitted_any = False
+    try:
+        for text_chunk in leg_fn():
+            yield text_chunk
+            emitted_any = True
+    except Exception as err:
+        logger.warning("[Gateway Stream] %s streaming encountered error: %s", leg_label, err)
+        if emitted_any and usage_sink is not None:
+            usage_sink["truncated"] = True
+    return emitted_any
+
+
 def stream_gemini_direct(
     model_name: str,
     prompt: str,
@@ -521,30 +545,15 @@ def stream_gemini_direct(
         config.system_instruction = system_instruction
     contents = [prompt]
 
-    # 1. Try Vertex AI regional streaming
-    yielded_any = False
-    try:
-        for text_chunk in _try_stream_vertex_fallback_chain(gemini_model, contents, config, usage_sink):
-            yield text_chunk
-            yielded_any = True
-        if yielded_any:
+    # Each leg aborts on post-emission failure: restarting with the next
+    # provider would duplicate the partial content the client already received.
+    for leg_label, leg_fn in (
+        ("Vertex", lambda: _try_stream_vertex_fallback_chain(gemini_model, contents, config, usage_sink)),
+        ("AI Studio", lambda: _try_stream_ai_studio(gemini_model, contents, config, usage_sink)),
+    ):
+        emitted = yield from _stream_leg_with_truncation_guard(leg_label, leg_fn, usage_sink)
+        if emitted:
             return
-    except Exception as err:
-        logger.warning("[Gateway Stream] Vertex streaming encountered error: %s", err)
-        if yielded_any:
-            # Partial content was already sent to the client; restarting with
-            # AI Studio would duplicate it. Abort the stream instead.
-            return
-
-    # 2. Try AI Studio streaming
-    try:
-        for text_chunk in _try_stream_ai_studio(gemini_model, contents, config, usage_sink):
-            yield text_chunk
-            yielded_any = True
-        if yielded_any:
-            return
-    except Exception as err:
-        logger.warning("[Gateway Stream] AI Studio streaming encountered error: %s", err)
 
 
 def extract_retry_delay(exception: Exception) -> float | None:

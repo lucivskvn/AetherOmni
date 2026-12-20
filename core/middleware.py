@@ -29,6 +29,7 @@ from collections.abc import Callable
 from typing import Any, cast
 
 from django.conf import settings
+from django.contrib.auth import SESSION_KEY
 from django.core.exceptions import DisallowedHost
 from django.db import DatabaseError
 from django.http import HttpRequest, HttpResponse
@@ -531,12 +532,30 @@ class SupabaseSubjectSessionMiddleware:
     def __call__(self, request):
         from extractor.surreal.surreal_offline_store import is_offline
 
-        if (
-            is_offline()
-            or not getattr(request, "user", None)
-            or not request.user.is_authenticated
-            or request.session.get("supabase_user_id")
-        ):
+        if is_offline():
+            return self.get_response(request)
+
+        user = getattr(request, "user", None)
+        if not (user and user.is_authenticated) and request.session.get(SESSION_KEY):
+            # The session claims a user that no longer resolves as active —
+            # ModelBackend.get_user returns None for deactivated and deleted
+            # accounts, so AuthenticationMiddleware already refuses them
+            # authenticated access per-request. The inert session row still
+            # survives intact with its Supabase subject, though, and would
+            # silently spring back to life on reactivation (operator unban or
+            # mistake) — including copies an attacker may have exfiltrated
+            # before the ban. Flush the debris; the request then proceeds
+            # anonymously and each view applies its own auth enforcement.
+            logger.warning("[Auth] Flushing session whose stored user no longer resolves as active.")
+            from django.contrib.auth import logout
+
+            logout(request)
+            return self.get_response(request)
+
+        if not (user and user.is_authenticated):
+            return self.get_response(request)
+
+        if request.session.get("supabase_user_id"):
             return self.get_response(request)
 
         # A production Django session without the Supabase subject cannot safely

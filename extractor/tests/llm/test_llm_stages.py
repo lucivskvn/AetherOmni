@@ -67,6 +67,18 @@ class NormalizeAnchorEntryTests(SimpleTestCase):
         self.assertIsNotNone(result)
         self.assertNotIn("anchor_id", result)
 
+    def test_model_supplied_embedding_fields_are_stripped(self):
+        # Document-shaped model output must not inject vectors into the
+        # HNSW-indexed field (arbitrary width, unvalidated) or desynchronize
+        # the sweep's pending marker — only the pipeline's own inline pass,
+        # downstream of normalization, may attach them.
+        result = llm_stages_anchors._normalize_anchor_entry(
+            {"quote": "text", "embedding": [0.0, 0.1], "embedding_pending": True}
+        )
+        self.assertIsNotNone(result)
+        self.assertNotIn("embedding", result)
+        self.assertNotIn("embedding_pending", result)
+
     def test_numeric_fields_coerced(self):
         result = llm_stages_anchors._normalize_anchor_entry(
             {"quote": "q", "page_num": "3", "start_sec": "1.5", "end_sec": None}

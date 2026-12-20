@@ -82,6 +82,15 @@ def _no_verified_crystals_response(body: dict[str, Any]) -> JsonResponse:
     return JsonResponse({"error": "No verified crystals available for quiz generation."}, status=400)
 
 
+def _rate_limit_key(prefix: str, request: HttpRequest) -> str:
+    """Per-actor quiz rate-limit key. Data namespacing legitimately resolves ""
+    for actor-less sessions (AUD-377), but rate-limit identity must not: every
+    actor-less session sharing one bucket couples their availability — one noisy
+    session consumes the ceiling for all of them (mirrors the RAG gate)."""
+    actor_id = view_common.get_request_actor_id(request)
+    return f"{prefix}:{actor_id or f'pk-{request.user.pk}'}"
+
+
 class StrictLibrarianAPIView(LoginRequiredMixin, View):
     """Zero-LLM Strict Librarian Mode returning verbatim anchors + deterministic coordinates."""
 
@@ -103,8 +112,18 @@ class StrictLibrarianAPIView(LoginRequiredMixin, View):
             return JsonResponse({"error": "Invalid limit."}, status=400)
         doc_slug = str(body.get("doc_slug") or "").strip()[:120] or None
 
+        if view_common.is_budget_exceeded(request.user):
+            return JsonResponse(
+                {"error": "Monthly AI budget has been reached. Intelligent search is paused until the budget resets."},
+                status=402,
+            )
+
         actor_id = view_common.get_request_actor_id(request)
-        rl_key = f"librarian:{actor_id}"
+        # The "Zero-LLM" label describes generation, not spend: the search
+        # embeds the query through the paid provider path, so the budget gate
+        # above is mandatory, and actor-less sessions must not share one
+        # rate-limit bucket (mirrors the RAG gate's pk- fallback, AUD-377).
+        rl_key = _rate_limit_key("librarian", request)
         if not view_common.consume_distributed_rate_limit_slot(
             surreal_key=rl_key, cache_key=rl_key, max_requests=30, window_seconds=60
         ):
@@ -172,7 +191,7 @@ class QuizGenerateAPIView(LoginRequiredMixin, View):
         actor_id = view_common.get_request_actor_id(request)
         if view_common.is_budget_exceeded(request.user):
             return JsonResponse({"error": view_common.ERR_BUDGET_EXCEEDED}, status=402)
-        rl_key = f"quiz_gen:{actor_id}"
+        rl_key = _rate_limit_key("quiz_gen", request)
         if not view_common.consume_distributed_rate_limit_slot(
             surreal_key=rl_key, cache_key=rl_key, max_requests=10, window_seconds=60
         ):
@@ -229,7 +248,7 @@ class QuizSubmitAPIView(LoginRequiredMixin, View):
             return JsonResponse({"error": "Invalid answers payload."}, status=400)
 
         actor_id = view_common.get_request_actor_id(request)
-        rl_key = f"quiz_submit:{actor_id}"
+        rl_key = _rate_limit_key("quiz_submit", request)
         if not view_common.consume_distributed_rate_limit_slot(
             surreal_key=rl_key, cache_key=rl_key, max_requests=30, window_seconds=60
         ):
@@ -288,7 +307,7 @@ class QuizRateAPIView(LoginRequiredMixin, View):
             return JsonResponse({"error": view_common.ERR_INVALID_JSON_PAYLOAD}, status=400)
 
         actor_id = view_common.get_request_actor_id(request)
-        rl_key = f"quiz_rate:{actor_id}"
+        rl_key = _rate_limit_key("quiz_rate", request)
         if not view_common.consume_distributed_rate_limit_slot(
             surreal_key=rl_key, cache_key=rl_key, max_requests=60, window_seconds=60
         ):
@@ -338,7 +357,7 @@ class QuizExportMarkdownView(LoginRequiredMixin, View):
         from extractor.documents import quiz_studio
 
         actor_id = view_common.get_request_actor_id(request)
-        rl_key = f"quiz_export:{actor_id}"
+        rl_key = _rate_limit_key("quiz_export", request)
         if not view_common.consume_distributed_rate_limit_slot(
             surreal_key=rl_key, cache_key=rl_key, max_requests=20, window_seconds=60
         ):
@@ -387,7 +406,7 @@ class CrystalSynthesizeAPIView(LoginRequiredMixin, View):
             return JsonResponse({"error": view_common.ERR_INVALID_JSON_PAYLOAD}, status=400)
 
         actor_id = view_common.get_request_actor_id(request)
-        rl_key = f"crystal_synth:{actor_id}"
+        rl_key = _rate_limit_key("crystal_synth", request)
         if not view_common.consume_distributed_rate_limit_slot(
             surreal_key=rl_key, cache_key=rl_key, max_requests=20, window_seconds=60
         ):
@@ -469,7 +488,7 @@ class MarkdownCompileAPIView(LoginRequiredMixin, View):
         from extractor.documents import markdown_compiler
 
         actor_id = view_common.get_request_actor_id(request)
-        rl_key = f"compile_md:{actor_id}"
+        rl_key = _rate_limit_key("compile_md", request)
         if not view_common.consume_distributed_rate_limit_slot(
             surreal_key=rl_key, cache_key=rl_key, max_requests=20, window_seconds=60
         ):

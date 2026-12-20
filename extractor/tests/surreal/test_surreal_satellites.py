@@ -411,6 +411,11 @@ class UncheckedWriteResultTests(SimpleTestCase):
         self.assertEqual(count, 1)
         self.assertIn("IF $source_current", captured["sql"])
         self.assertIn("UPDATE $s SET version = $version", captured["sql"])
+        # The payload builder stamps embedding_model on embedded anchors; the
+        # MERGE must persist it — dropping it leaves the row stamped "" so the
+        # strict HNSW filter never serves the fresh vector and the hourly
+        # adoption sweep clears it for re-embed, wasting the inline spend.
+        self.assertIn("embedding_model:", captured["sql"])
 
     @override_settings(SURREALDB_OFFLINE=False)
     def test_crystal_write_routes_through_conflict_retrying_transaction(self):

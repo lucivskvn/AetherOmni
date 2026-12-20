@@ -8,8 +8,6 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 import {
   scrollLogPanelsToLatest,
-  markDeployButtonBusy,
-  bindDeployFormSpinner,
 } from '../../static/js/deployment_controller.js';
 
 import {
@@ -47,29 +45,8 @@ describe('deployment_controller', () => {
     expect(() => scrollLogPanelsToLatest(document)).not.toThrow();
   });
 
-  it('markDeployButtonBusy disables the button with spinner markup', () => {
-    document.body.innerHTML = '<button type="submit" id="b">Deploy</button>';
-    const btn = document.getElementById('b');
-    markDeployButtonBusy(btn);
-    expect(btn.disabled).toBe(true);
-    expect(btn.getAttribute('aria-disabled')).toBe('true');
-    expect(btn.innerHTML).toContain('Provisioning Cluster Revision');
-    expect(btn.innerHTML).toContain('<svg');
-    expect(btn.style.pointerEvents).toBe('none');
-  });
 
-  it('bindDeployFormSpinner wires the submit handler when the form exists', () => {
-    document.body.innerHTML = '<div class="deploy-grid"><form><button type="submit">Go</button></form></div>';
-    bindDeployFormSpinner(document);
-    const form = document.querySelector('form');
-    form.dispatchEvent(new Event('submit'));
-    expect(document.querySelector('button').disabled).toBe(true);
-  });
 
-  it('bindDeployFormSpinner is a no-op without a deploy form', () => {
-    document.body.innerHTML = '<div></div>';
-    expect(() => bindDeployFormSpinner(document)).not.toThrow();
-  });
 });
 
 describe('register page OAuth', () => {

@@ -958,7 +958,10 @@ describe('initializeRAGSearch Flow', () => {
 
     expect(globalThis.fetch).toHaveBeenCalledWith(
       expect.stringContaining('/api/v1/stream-query/?q=What%20is%20ancient%20epigraphy%3F&document_ids=doc-1'),
-      { headers: { Accept: 'text/event-stream', 'X-Requested-With': 'fetch' } }
+      expect.objectContaining({
+        headers: { Accept: 'text/event-stream', 'X-Requested-With': 'fetch' },
+        signal: expect.anything(),
+      })
     );
     expect(globalThis.fetch).toHaveBeenCalledWith(
       expect.stringContaining('/rag-search/?q=What%20is%20ancient%20epigraphy%3F&document_ids=doc-1'),
@@ -999,6 +1002,37 @@ describe('initializeRAGSearch Flow', () => {
     expect(document.getElementById('rag-answer').textContent).toBe('Safe <answer>');
     expect(document.getElementById('rag-answer').innerHTML).toBe('Safe &lt;answer&gt;');
     expect(document.getElementById('rag-sources-list').textContent).toContain('Streaming Source');
+  });
+
+  it('aborts a pre-headers SSE stall instead of wedging the search UI', async () => {
+    vi.useFakeTimers();
+    try {
+      initializeRAGSearch();
+      document.getElementById('rag-query').value = 'never-resolving fetch';
+      // The stall shape: the connection never delivers headers, so fetch()
+      // pends forever without an abort signal — and because the busy state
+      // is latched until the stream logic settles, the search button would
+      // stay disabled for the life of the page. The header timeout must fire.
+      globalThis.fetch.mockImplementationOnce(
+        (url, opts) =>
+          new Promise((resolve, reject) => {
+            opts.signal.addEventListener('abort', () => {
+              const err = new Error('The operation was aborted.');
+              err.name = 'AbortError';
+              reject(err);
+            });
+          })
+      );
+
+      document.getElementById('rag-search-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await vi.advanceTimersByTimeAsync(31000);
+
+      // The abort surfaces as the translated timeout message, and the search
+      // button is no longer latched busy.
+      expect(document.querySelector('.alert-container')?.textContent).toContain('timed out');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('aborts an idle SSE stream instead of hanging the search UI forever', async () => {
@@ -1393,6 +1427,33 @@ describe('setFormSubmitLoadingState & initializeFormSubmitSpinners', () => {
 
     expect(btn.innerHTML).toBe('Login');
     expect(btn.style.pointerEvents).toBe('');
+  });
+
+  it('wires the deploy-scaling form with its provisioning copy and bfcache restore', () => {
+    // Regression pin: deployment_controller.js once carried a duplicate
+    // spinner that captured no originalHtml and sat outside this pageshow
+    // restore, so a bfcache revisit left the deploy button wedged. The form
+    // is now owned by the shared spinner system like every other surface.
+    document.body.innerHTML = `
+      <form id="deploy-scaling-form" method="post" action="/deployment/">
+        <button type="submit">Apply Scaling Mode</button>
+      </form>
+    `;
+    initializeFormSubmitSpinners();
+
+    const form = document.getElementById('deploy-scaling-form');
+    const btn = form.querySelector('button');
+
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(btn.innerHTML).toContain('Provisioning Cluster Revision...');
+    expect(btn.disabled).toBe(true);
+
+    const pageShowEvent = new Event('pageshow');
+    pageShowEvent.persisted = true;
+    globalThis.dispatchEvent(pageShowEvent);
+
+    expect(btn.innerHTML).toBe('Apply Scaling Mode');
+    expect(btn.disabled).toBe(false);
   });
 });
 

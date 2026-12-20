@@ -84,6 +84,20 @@ def _fetch_missing_embeddings(
     return result
 
 
+def _resolve_cached_vector(cleaned_text: str, cached_map: dict[str, list[float]], batch_performed: bool):
+    """Resolve one text's cached vector, falling back to the single-row lookup
+    only when the batch lookup never ran (avoids N+1 when it did)."""
+    from extractor import surreal_db
+
+    cached_vector = cached_map.get(cleaned_text)
+    if not cached_vector and cleaned_text and not batch_performed:
+        try:
+            cached_vector = surreal_db.find_chunk_embedding(cleaned_text)
+        except Exception as e:
+            logger.debug("[Embeddings Cache] Failed fallback lookup of chunk embedding: %s", e)
+    return cached_vector
+
+
 def _lookup_cached_embeddings(
     chunks_list: list[str], surreal_db: Any
 ) -> tuple[list[list[float] | None], list[int], list[str]]:
@@ -105,16 +119,15 @@ def _lookup_cached_embeddings(
 
     for idx, text in enumerate(chunks_list):
         cleaned_text = cleaned_texts[idx]
-        cached_vector = cached_map.get(cleaned_text)
-        # Avoid N+1 query fallback if batch lookup was already executed successfully
-        if not cached_vector and cleaned_text and not batch_performed:
-            try:
-                cached_vector = surreal_db.find_chunk_embedding(cleaned_text)
-            except Exception as e:
-                logger.debug("[Embeddings Cache] Failed fallback lookup of chunk embedding: %s", e)
-
-        if cached_vector:
-            final_embeddings[idx] = cached_vector
+        cached_vector = _resolve_cached_vector(cleaned_text, cached_map, batch_performed)
+        # Cached rows are not inherently width-safe: the schema constrains
+        # element type, not dimension, so a pre-guard write or restore can
+        # hold a wrong-width vector stamped with the current model — and
+        # recreate_chunks preserves that stamp, making the poisoned row
+        # invisible to the cross-model adoption sweep forever.
+        validated = _dim_validated_or_sentinel(cached_vector, context=f"cache chunk {idx}") if cached_vector else None
+        if validated:
+            final_embeddings[idx] = validated
         elif cleaned_text:
             missing_indices.append(idx)
             missing_texts.append(text)
