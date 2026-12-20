@@ -175,6 +175,55 @@ class CspReportViewTests(TestCase):
             self._post(payload)
         self.assertIn("directive=script-src-elem", captured.output[0])
 
+    def test_malformed_uri_fails_closed_on_query_stripping(self):
+        """CodeRabbit #522: a malformed URI (invalid IPv6 bracket) makes urlsplit
+        raise ValueError — the error path must still strip query/fragment rather
+        than returning raw attacker-influenced text into the logs."""
+        payload = _legacy_payload(
+            **{
+                "document-uri": "https://[bad/path?token=SECRETMalformed#frag",
+                "blocked-uri": "https://evil.example.com/x",
+            }
+        )
+        with self.assertLogs("extractor.views", level="WARNING") as captured:
+            response = self._post(payload)
+        self.assertEqual(response.status_code, 204)
+        line = captured.output[0]
+        self.assertNotIn("SECRETMalformed", line)
+        self.assertNotIn("frag", line.split("sample")[0])
+
+    def test_userinfo_stripped_from_logged_uris(self):
+        """CodeRabbit #522: user:password@userinfo in report URIs must never reach
+        logs; host and port survive."""
+        payload = _legacy_payload(
+            **{
+                "document-uri": "https://user:PASSWORD123@korda.example.com:8443/dash",
+                "blocked-uri": "inline",
+            }
+        )
+        with self.assertLogs("extractor.views", level="WARNING") as captured:
+            response = self._post(payload)
+        self.assertEqual(response.status_code, 204)
+        line = captured.output[0]
+        self.assertNotIn("PASSWORD123", line)
+        self.assertNotIn("user@", line)
+        self.assertIn("korda.example.com:8443/dash", line)
+
+    def test_network_path_reference_userinfo_stripped(self):
+        payload = _legacy_payload(
+            **{
+                "document-uri": "//user:PASSWORD456@korda.example.com/x?tok=1",
+                "blocked-uri": "inline",
+            }
+        )
+        with self.assertLogs("extractor.views", level="WARNING") as captured:
+            response = self._post(payload)
+        self.assertEqual(response.status_code, 204)
+        line = captured.output[0]
+        self.assertNotIn("PASSWORD456", line)
+        self.assertNotIn("tok=1", line)
+        self.assertIn("//korda.example.com/x", line)
+
     def test_csrf_not_required(self):
         """The test client enforces CSRF only when the check is enabled; verify
         the view processes a tokenless POST without 403 (browsers never send one)."""

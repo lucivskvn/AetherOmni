@@ -93,9 +93,16 @@ def _sanitize_uri(value: Any) -> str:
     try:
         parts = urllib.parse.urlsplit(stripped)
     except ValueError:
-        return stripped[:CSP_REPORT_URI_MAX_CHARS]
-    if parts.scheme and parts.netloc:
-        rebuilt = urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+        # Malformed URIs must fail closed: dropping query/fragment is the whole
+        # point of the sanitizer, so the error path strips them too rather than
+        # returning raw attacker-influenced text into the logs.
+        return stripped.split("?", 1)[0].split("#", 1)[0][:CSP_REPORT_URI_MAX_CHARS]
+    if parts.netloc:
+        # userinfo (user:password@) never belongs in logs; keep host[:port] only.
+        # Network-path references (//host/x) parse a netloc with empty scheme and
+        # reassemble correctly through the same branch.
+        safe_netloc = parts.netloc.split("@", 1)[-1]
+        rebuilt = urllib.parse.urlunsplit((parts.scheme, safe_netloc, parts.path, "", ""))
     else:
         # Relative or opaque values keep no query/fragment either.
         rebuilt = stripped.split("?", 1)[0].split("#", 1)[0]
