@@ -274,6 +274,200 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
         self.assertEqual(surreal_offline_store.offline_korda_anchors["u1:doc:v2:0"]["status"], "active")
 
     @override_settings(SURREALDB_OFFLINE=True)
+    def test_reingest_supersession_downgrades_verified_crystals(self):
+        """A verified crystal grounded on v1 anchors must drop to draft when a
+        v2 re-ingest supersedes its grounding — the same invariant the deletion
+        cascade enforces. Versioned fallback ids leave the v1 row superseded.
+        """
+        surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://b/x.pdf",
+                sha256="sha-v1",
+                version=1,
+            )
+        )
+        surreal_db.create_anchors_with_provenance(
+            surreal_db.AnchorBatchWrite(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                version=1,
+                anchors=[{"quote": "v1 quote"}],
+            )
+        )
+        crystal = surreal_db.create_crystal_with_provenance(
+            surreal_db.CrystalGrounding(
+                crystal_id="c1",
+                owner_id="u1",
+                doc_slug="doc",
+                title="T",
+                summary="S",
+                anchor_ids=["u1:doc:v1:0"],
+                status="verified",
+            )
+        )
+        self.assertEqual(crystal["status"], "verified")
+
+        surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://b/x.pdf",
+                sha256="sha-v2",
+                version=2,
+            )
+        )
+        surreal_db.create_anchors_with_provenance(
+            surreal_db.AnchorBatchWrite(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                version=2,
+                anchors=[{"quote": "v2 quote"}],
+            )
+        )
+        self.assertEqual(surreal_offline_store.offline_korda_crystals["c1"]["status"], "draft")
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_reingest_downgrades_crystal_even_when_anchor_id_survives(self):
+        """The sharpest case: a model-supplied anchor id reused verbatim by the
+        v2 batch ends the transaction active again — yet the crystal verified
+        against the v1 extraction must still downgrade, because verification is
+        bound to the superseded extraction rather than to the surviving id.
+        """
+        surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://b/x.pdf",
+                sha256="sha-v1",
+                version=1,
+            )
+        )
+        surreal_db.create_anchors_with_provenance(
+            surreal_db.AnchorBatchWrite(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                version=1,
+                anchors=[{"anchor_id": "anc-shared", "quote": "v1 wording"}],
+            )
+        )
+        crystal = surreal_db.create_crystal_with_provenance(
+            surreal_db.CrystalGrounding(
+                crystal_id="c1",
+                owner_id="u1",
+                doc_slug="doc",
+                title="T",
+                summary="S",
+                anchor_ids=["u1:doc:anc-shared"],
+                status="verified",
+            )
+        )
+        self.assertEqual(crystal["status"], "verified")
+
+        surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://b/x.pdf",
+                sha256="sha-v2",
+                version=2,
+            )
+        )
+        surreal_db.create_anchors_with_provenance(
+            surreal_db.AnchorBatchWrite(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                version=2,
+                anchors=[{"anchor_id": "anc-shared", "quote": "v2 reworded"}],
+            )
+        )
+        # The id round-trips active at v2 — but the crystal must be draft.
+        self.assertEqual(surreal_offline_store.offline_korda_anchors["u1:doc:anc-shared"]["status"], "active")
+        self.assertEqual(surreal_offline_store.offline_korda_anchors["u1:doc:anc-shared"]["version"], 2)
+        self.assertEqual(surreal_offline_store.offline_korda_crystals["c1"]["status"], "draft")
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_reingest_leaves_unrelated_and_foreign_crystals_verified(self):
+        """Crystals grounded on a different slug — or owned by a different
+        user — are outside the re-ingest invalidation scope entirely.
+        """
+        for slug, sha in (("doc", "sha-v1"), ("other", "sha-o1")):
+            surreal_db.upsert_source(
+                surreal_db.SourceUpsert(
+                    source_id=f"u1:{slug}",
+                    doc_slug=slug,
+                    owner_id="u1",
+                    title="Doc",
+                    mime_type="application/pdf",
+                    gcs_uri="gs://b/x.pdf",
+                    sha256=sha,
+                    version=1,
+                )
+            )
+            surreal_db.create_anchors_with_provenance(
+                surreal_db.AnchorBatchWrite(
+                    source_id=f"u1:{slug}",
+                    doc_slug=slug,
+                    owner_id="u1",
+                    version=1,
+                    anchors=[{"quote": f"{slug} quote"}],
+                )
+            )
+        other_crystal = surreal_db.create_crystal_with_provenance(
+            surreal_db.CrystalGrounding(
+                crystal_id="c-other",
+                owner_id="u1",
+                doc_slug="other",
+                title="T",
+                summary="S",
+                anchor_ids=["u1:other:v1:0"],
+                status="verified",
+            )
+        )
+        self.assertEqual(other_crystal["status"], "verified")
+
+        # Re-ingest only the "doc" lineage at v2.
+        surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://b/x.pdf",
+                sha256="sha-v2",
+                version=2,
+            )
+        )
+        surreal_db.create_anchors_with_provenance(
+            surreal_db.AnchorBatchWrite(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                version=2,
+                anchors=[{"quote": "v2 quote"}],
+            )
+        )
+        self.assertEqual(surreal_offline_store.offline_korda_crystals["c-other"]["status"], "verified")
+
+    @override_settings(SURREALDB_OFFLINE=True)
     def test_tombstone_source_offline_owner_fencing(self):
         surreal_db.upsert_source(
             surreal_db.SourceUpsert(
