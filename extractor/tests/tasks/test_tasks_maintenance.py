@@ -291,6 +291,33 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         self.assertIn("embedding_model = $emb_model", update_sql)
 
     @override_settings(SURREALDB_OFFLINE=False)
+    def test_chunk_backfill_adopts_cross_model_rows_before_scan(self):
+        """Rotation-convergence pin: chunks carry no pending marker — their
+        sentinel is the absent vector itself — so the cross-model adoption must
+        clear mismatched-stamp vectors to NONE, making them visible to the
+        existing null-embedding sweep. Without it, legacy-model chunk vectors
+        stay populated yet unservable forever."""
+        from extractor.tasks import tasks_maintenance
+
+        with (
+            patch.object(tasks_maintenance.surreal_db, "run") as mock_run,
+            patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
+            patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[0.1] * 768),
+        ):
+            mock_run.return_value = []
+            tasks_maintenance.backfill_null_chunk_embeddings()
+        adopt_sql = mock_run.call_args_list[0].args[0]
+        self.assertIn("UPDATE chunks SET embedding = NONE", adopt_sql)
+        self.assertIn("embedding != NONE", adopt_sql)
+        self.assertIn("embedding_model != $current_model", adopt_sql)
+        adopt_params = mock_run.call_args_list[0].args[1]
+        self.assertIn("current_model", adopt_params)
+        # The scan runs after adoption so freshly-cleared rows are eligible
+        # this same pass rather than one sweep later.
+        scan_sql = mock_run.call_args_list[1].args[0]
+        self.assertIn("embedding = NONE", scan_sql)
+
+    @override_settings(SURREALDB_OFFLINE=False)
     def test_embed_backfill_budget_break_keeps_pending(self):
         """B1: budget exhaustion breaks the pass early — rows keep their markers for the next sweep."""
         from extractor.llm.llm_gateway import BudgetExceededException

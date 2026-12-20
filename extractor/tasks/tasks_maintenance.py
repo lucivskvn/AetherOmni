@@ -795,6 +795,18 @@ def backfill_null_chunk_embeddings(_payload: TaskPayload | None = None) -> int:
 
     if is_offline():
         return _backfill_null_chunk_embeddings_offline(llm_stages)
+    # Cross-model adoption mirrors the anchor lane: field-absent legacy rows
+    # satisfy `!=` because NONE != value is true in SurrealQL (live-verified
+    # against v3.3.5), so every pre-migration vector is adopted exactly once.
+    # No pipeline-activity fence is needed here — the clear is write-only, the
+    # re-embed CAS keys on embedding=NONE, and a concurrent recreation deletes
+    # the row outright, so nothing can resurrect a stale vector.
+    surreal_db.check_surreal_error(
+        surreal_db.run(
+            "UPDATE chunks SET embedding = NONE WHERE embedding != NONE AND embedding_model != $current_model;",
+            {"current_model": current_embedding_model()},
+        )
+    )
 
     rows = surreal_db.first_result(
         surreal_db.run(
