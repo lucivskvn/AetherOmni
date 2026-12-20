@@ -712,7 +712,15 @@ def _sentry_privacy_options(send_pii: bool, supports_data_collection: bool) -> d
             "stack_frame_variables": {"mode": "denylist", "terms": sensitive_terms},
             "http_headers": {"request": {"mode": "denylist", "terms": sensitive_terms}},
             "cookies": {"mode": "denylist", "terms": sensitive_terms},
-            "url_query_params": {"mode": "denylist", "terms": sensitive_terms},
+            # Query strings are disabled outright rather than denylist-filtered:
+            # the dominant query-bearing endpoint is RAG search whose `q` values
+            # ARE user content (potentially sensitive questions about private
+            # documents), and content-shaped param names match no credential
+            # denylist term. Denylist key-matching semantics are too fragile for
+            # content surfaces — absence is the only complete posture, and the
+            # debugging value of query strings is marginal here because endpoint
+            # paths carry the diagnostic signal (T13-P1).
+            "url_query_params": {"mode": "off"},
         }
     }
 

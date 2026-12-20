@@ -20,5 +20,14 @@ class SentryPrivacyOptionsTests(SimpleTestCase):
         self.assertEqual(collection["stack_frame_variables"]["mode"], "denylist")
         self.assertIn("api_key", collection["stack_frame_variables"]["terms"])
 
+    def test_sentry_v3_query_strings_disabled_not_denylisted(self):
+        # T13-P1: content-shaped params (`q` carries user query text) match no
+        # credential denylist term — the only complete posture is absence.
+        # A regression to denylist mode re-opens the capture surface even if
+        # every credential term stays present.
+        collection = _sentry_privacy_options(False, supports_data_collection=True)["data_collection"]
+
+        self.assertEqual(collection["url_query_params"], {"mode": "off"})
+
     def test_sentry_v3_explicit_pii_opt_in_uses_sdk_defaults(self):
         self.assertEqual(_sentry_privacy_options(True, supports_data_collection=True), {})
