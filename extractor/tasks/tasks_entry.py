@@ -845,6 +845,13 @@ def reembed_edited_document_task(payload: TaskPayload) -> None:
     if not doc:
         return
 
+    # T10-A1: re-embedding failures (provider outages, malformed edited
+    # markdown) are tenant-scoped error sources — tag the scope with the
+    # document owner's opaque id, mirroring the extraction-pipeline contract.
+    from core.sentry_scope import enrich_sentry_user_scope
+
+    enrich_sentry_user_scope(_as_doc_dict(doc).get("uploaded_by_id"))
+
     heartbeat_stop = start_pipeline_heartbeat(doc_uuid)
     chunks_replaced = False
     try:

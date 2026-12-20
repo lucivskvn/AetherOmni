@@ -404,3 +404,32 @@ class StageOrchestrationTestCase(TestCase):
         mock_s1.assert_called_once()
         mock_s2.assert_not_called()
         mock_s3.assert_not_called()
+
+
+class ReembedSentryEnrichmentPin(TestCase):
+    """Regression pin: re-embedding failures are tenant-scoped — the task must
+    tag the Sentry scope with the document owner's opaque id after claim."""
+
+    @patch("extractor.tasks.tasks_entry.log_audit_event")
+    @patch("extractor.tasks.tasks_entry.generate_surreal_embeddings")
+    @patch("extractor.surreal_db.recreate_chunks")
+    def test_reembed_enriches_scope_with_owner(self, mock_recreate, mock_embeddings, mock_log_audit):
+        from django.contrib.auth.models import User
+
+        owner = User.objects.create_user(username="reembed-owner", password="pw")
+        doc = SourceDocument.objects.create(
+            original_filename="owned.txt",
+            file_hash="owned-hash",
+            title="Owned",
+            status="COMPLETED",
+            refined_markdown="paragraph one.\n\nparagraph two.",
+            pending_operation="reembed",
+            uploaded_by=owner,
+        )
+        mock_embeddings.return_value = [[0.1] * 768]
+
+        from extractor.tasks import reembed_edited_document_task
+
+        with patch("core.sentry_scope.enrich_sentry_user_scope") as mock_enrich:
+            reembed_edited_document_task({"document_id": doc.id})
+        mock_enrich.assert_called_once_with(str(owner.id))
