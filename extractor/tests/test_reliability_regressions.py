@@ -630,6 +630,100 @@ class DashboardReliabilityTests(TestCase):
         self.assertEqual(result["status"], "error")
         mock_enqueue.assert_not_called()
 
+    def test_upload_retry_refuses_when_backing_object_conclusively_missing(self):
+        """Raw/ephemeral objects are TTL-bound: retrying a full reprocess whose
+        object is gone would flip PENDING, dispatch, burn a worker cycle, and
+        land back at FAILED. A conclusive absence must refuse up front with no
+        state mutation."""
+        from extractor.views.view_upload import _retry_failed_doc
+
+        request = RequestFactory().post("/upload/")
+        request.user = self.user
+        existing_doc = {
+            "doc_uuid": "doc-ttl-expired",
+            "status": "FAILED",
+            "retry_count": 0,
+            "pending_operation": "",
+            "file": "raw/ephemeral/u1/slug/file.bin",
+            "uploaded_by_id": str(self.user.id),
+        }
+        with (
+            patch("extractor.views.view_upload._probe_raw_object_exists", return_value=False),
+            patch("extractor.surreal_db.update_document_cas") as mock_cas,
+            patch("extractor.tasks.cloud_tasks.enqueue_document_task") as mock_enqueue,
+        ):
+            result = _retry_failed_doc(request, existing_doc, "expired.bin")
+
+        self.assertEqual(result["status"], "error")
+        self.assertIn("no longer in storage", result["error"])
+        mock_cas.assert_not_called()
+        mock_enqueue.assert_not_called()
+
+    def test_upload_retry_proceeds_when_probe_inconclusive(self):
+        """Probe exceptions (backend unreachable, offline mode) are not proof of
+        absence — the retry proceeds and the worker adjudicates honestly."""
+        from extractor.task_state import PROCESS_DOCUMENT_TASK
+        from extractor.views.view_upload import _retry_failed_doc
+
+        request = RequestFactory().post("/upload/")
+        request.user = self.user
+        doc_uuid = "doc-probe-inconclusive"
+        existing_doc = {
+            "doc_uuid": doc_uuid,
+            "status": "FAILED",
+            "retry_count": 0,
+            "pending_operation": "",
+            "file": "raw/ephemeral/u1/slug/file.bin",
+            "uploaded_by_id": str(self.user.id),
+        }
+        doc_ref = {"doc_uuid": doc_uuid, "status": "PENDING"}
+        with (
+            patch("extractor.views.view_upload._probe_raw_object_exists", return_value=None),
+            patch("extractor.surreal_db.update_document_cas", return_value=doc_ref),
+            patch("extractor.tasks.cloud_tasks.enqueue_document_task") as mock_enqueue,
+            patch("extractor.views.view_upload.broadcast_status_change"),
+            patch("extractor.views.view_common.invalidate_doc_rag_caches"),
+        ):
+            result = _retry_failed_doc(request, existing_doc, "maybe.bin")
+
+        self.assertEqual(result["status"], "success")
+        mock_enqueue.assert_called_once_with(
+            PROCESS_DOCUMENT_TASK, offline_doc=doc_ref, surreal_uuid=doc_uuid, preassigned_task_name=ANY
+        )
+
+    def test_upload_retry_reembed_exempt_from_object_probe(self):
+        """Reembed-only retries read the edited markdown from the database and
+        never touch the raw object — the probe must not gate them at all."""
+        from extractor.task_state import REEMBED_DOCUMENT_TASK
+        from extractor.views.view_upload import _retry_failed_doc
+
+        request = RequestFactory().post("/upload/")
+        request.user = self.user
+        doc_uuid = "doc-reembed-no-object"
+        existing_doc = {
+            "doc_uuid": doc_uuid,
+            "status": "FAILED",
+            "retry_count": 0,
+            "pending_operation": "reembed",
+            "file": "raw/ephemeral/u1/slug/file.bin",
+            "uploaded_by_id": str(self.user.id),
+        }
+        doc_ref = {"doc_uuid": doc_uuid, "status": "PENDING", "pending_operation": "reembed"}
+        with (
+            patch("extractor.views.view_upload._probe_raw_object_exists", return_value=False) as mock_probe,
+            patch("extractor.surreal_db.update_document_cas", return_value=doc_ref),
+            patch("extractor.tasks.cloud_tasks.enqueue_document_task") as mock_enqueue,
+            patch("extractor.views.view_upload.broadcast_status_change"),
+            patch("extractor.views.view_common.invalidate_doc_rag_caches"),
+        ):
+            result = _retry_failed_doc(request, existing_doc, "edited.txt")
+
+        self.assertEqual(result["status"], "success")
+        mock_probe.assert_not_called()
+        mock_enqueue.assert_called_once_with(
+            REEMBED_DOCUMENT_TASK, offline_doc=doc_ref, surreal_uuid=doc_uuid, preassigned_task_name=ANY
+        )
+
     @override_settings(SURREALDB_OFFLINE=True)
     def test_offline_worker_update_rechecks_task_fence_under_lock(self):
         doc = SourceDocument.objects.create(
