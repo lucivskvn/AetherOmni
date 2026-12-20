@@ -1023,6 +1023,12 @@ describe('initializeRAGSearch Flow', () => {
 
       expect(document.querySelector('.alert-container')?.textContent).toContain('stalled');
       expect(document.getElementById('rag-loader').style.display).not.toBe('block');
+      // Truncation symmetry (T13-U1): the partial token must not read as a
+      // complete short answer — the stall path annotates fragments exactly
+      // like the clean-close-without-done path does, rather than clearing
+      // them (they may still be useful) or leaving them bare.
+      expect(document.getElementById('rag-answer').textContent).toContain('partial');
+      expect(document.getElementById('rag-answer').textContent).toContain('may be incomplete');
     } finally {
       vi.useRealTimers();
     }
