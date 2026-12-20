@@ -1062,6 +1062,71 @@ class SurrealLiveContractTests(SimpleTestCase):
         self.assertIsNotNone(rows[0].get("embedding"))
         self.assertGreaterEqual(count, 1)
 
+    def test_legacy_unstamped_row_survives_non_stamping_writes(self) -> None:
+        """Production-incident regression pin (2026-12-20): embedding_model was
+        first deployed as `TYPE string` — but SurrealDB validates the final row
+        state on EVERY write, an absent field reads as NONE, and NONE is not a
+        string, so any write not touching embedding_model (the cross-model
+        adoption UPDATE, the pending-marker write, status flips) failed
+        coercion on every pre-stamp row fleet-wide. Rows created under the full
+        schema never reproduce this because CREATE materializes the "" default
+        — the honest legacy shape requires creating the row while the field
+        definition does not exist. Pin: a truly field-absent row must survive
+        non-stamping writes under the shipped schema (option<string>)."""
+        legacy_id = f"anc-nostamp-{uuid.uuid4().hex[:8]}"
+        try:
+            sdb.check_surreal_error(sdb.run("REMOVE FIELD embedding_model ON anchor;"))
+            sdb.check_surreal_error(
+                sdb.run(
+                    "CREATE anchor CONTENT $c;",
+                    {
+                        "c": {
+                            "anchor_id": legacy_id,
+                            "source_id": f"src-ns-{uuid.uuid4().hex[:6]}",
+                            "owner_id": self.owner_a,
+                            "doc_slug": f"doc-ns-{uuid.uuid4().hex[:6]}",
+                            "quote": "unstamped legacy fact",
+                            "status": "active",
+                            "embedding": [0.1] * 768,
+                        }
+                    },
+                )
+            )
+        finally:
+            # Restore the definition by re-applying the exact statement the
+            # shipped schema.surql declares — the pin thereby validates the
+            # PRODUCTION definition's behavior on legacy rows: a regression to
+            # non-option `TYPE string` in the schema file makes the write below
+            # fail coercion exactly as it did in production.
+            schema_sql = SCHEMA_PATH.read_text()
+            stmt = next(
+                line
+                for line in schema_sql.splitlines()
+                if line.startswith("DEFINE FIELD") and "embedding_model" in line and " ON anchor " in line
+            )
+            sdb.check_surreal_error(sdb.run(stmt))
+        pre = sdb.first_result(sdb.run("SELECT embedding_model FROM anchor WHERE anchor_id = $a;", {"a": legacy_id}))
+        self.assertIsNone(pre[0].get("embedding_model"), "row must be honestly field-absent for this pin")
+
+        # The exact production failing write shapes: cross-model adoption and
+        # the pending-marker write — neither stamps embedding_model.
+        sdb.check_surreal_error(
+            sdb.run(
+                "UPDATE anchor SET embedding = NONE, embedding_pending = true"
+                " WHERE status = 'active' AND embedding != NONE"
+                " AND embedding_model != $current_model AND anchor_id = $a;",
+                {"current_model": "gemini-embedding-001", "a": legacy_id},
+            )
+        )
+        rows = sdb.first_result(
+            sdb.run(
+                "SELECT embedding, embedding_pending, embedding_model FROM anchor WHERE anchor_id = $a;",
+                {"a": legacy_id},
+            )
+        )
+        self.assertIsNone(rows[0].get("embedding"))
+        self.assertTrue(rows[0]["embedding_pending"])
+
     def test_chunk_embed_backfill_live_repairs_sentinel_and_fences_cas(self) -> None:
         """P2-5 live pin: a NULL-sentinel chunk on a quiescent document is
         re-embedded in place with the current model stamp; the embedding=NONE
