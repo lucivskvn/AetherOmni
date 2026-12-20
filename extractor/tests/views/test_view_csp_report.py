@@ -224,6 +224,27 @@ class CspReportViewTests(TestCase):
         self.assertNotIn("tok=1", line)
         self.assertIn("//korda.example.com/x", line)
 
+    def test_control_characters_neutralized_against_log_injection(self):
+        """CodeRabbit #522 CWE-117: embedded newlines in attacker-controlled
+        fields must never forge additional log lines."""
+        payload = _legacy_payload(
+            **{
+                "script-sample": "safe\n[WARNING] forged event",
+                "effective-directive": "style-src-attr\nFAKE-DIRECTIVE",
+            }
+        )
+        with self.assertLogs("extractor.views", level="WARNING") as captured:
+            response = self._post(payload)
+        self.assertEqual(response.status_code, 204)
+        # Exactly one log record, and the record itself carries no real newline:
+        # the escaped form is backslash + 'n' as two visible characters.
+        self.assertEqual(len(captured.output), 1)
+        line = captured.output[0]
+        self.assertNotIn("\n[WARNING]", line)
+        backslash = chr(92)
+        self.assertIn("safe" + backslash + "n[WARNING]", line)
+        self.assertIn("style-src-attr" + backslash + "nFAKE-DIRECTIVE", line)
+
     def test_csrf_not_required(self):
         """The test client enforces CSRF only when the check is enabled; verify
         the view processes a tokenless POST without 403 (browsers never send one)."""
