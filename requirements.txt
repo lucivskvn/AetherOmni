@@ -452,9 +452,9 @@ grpcio==1.85.3 \
     #   googleapis-common-protos
     #   grpc-google-iam-v1
     #   grpcio-status
-grpcio-status==1.85.3 \
-    --hash=sha256:136632e7ac60a133e5299cd970426690200b3dbda370eca407e259b28de0f4a2 \
-    --hash=sha256:8b839a050917958ba7d21c2319a8797fe2b494a8e5d9109452dd68214d3e46b6
+grpcio-status==1.86.0 \
+    --hash=sha256:a7d261bb492c9a27ba6b9e2eacaade019e7420b16c4bf8bf26ad1235e786bc60 \
+    --hash=sha256:e3610b6908dd5e691dd1fc208124974d584be573db427fb59f374954289c10ef
     # via google-api-core
 gunicorn==26.1.0 \
     --hash=sha256:1413d777bf99d31ebeb08acd354b01f1ecc44db0aa7b811ae7b86c669232e4f7 \
