@@ -373,7 +373,7 @@ def _decode_json_document(file_path: str) -> Any:
                 if not text:
                     raise ValueError("JSON document is empty")
                 return loads_json_within_budget(text)
-        except (ValueError, RecursionError, UnicodeDecodeError) as e:
+        except (ValueError, RecursionError) as e:  # UnicodeDecodeError derives from ValueError
             last_error = e
     try:
         with open(file_path, "rb") as raw:

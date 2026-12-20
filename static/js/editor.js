@@ -209,12 +209,15 @@ function editorDraftKey(editorForm) {
 // \x85 (NEL) which JavaScript trim() lacks, and trim() strips \uFEFF which
 // Python preserves — either drift desynchronizes the save-landed comparison
 // (a false restore loop, or worse a false match discarding an unsaved edit).
-const PYTHON_STRIP_EDGE_RE = /^[\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g;
+// Sequential anchored passes, never one alternated regex: the /^(cls)|(cls)$/
+// shape backtracks super-linearly on whitespace-free strings.
+const PYTHON_STRIP_LEADING_RE = /^[\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
+const PYTHON_STRIP_TRAILING_RE = /[\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/;
 
 function normalizeEditorDraftForComparison(value) {
     // Mirrors the server-side save normalization: NUL stripping plus Python's
     // exact outer-whitespace strip.
-    return value.replace(/\0/g, '').replace(PYTHON_STRIP_EDGE_RE, '');
+    return value.replaceAll('\0', '').replace(PYTHON_STRIP_LEADING_RE, '').replace(PYTHON_STRIP_TRAILING_RE, '');
 }
 
 function restoreEditorDraftIfNeeded(editor, editorForm) {
@@ -357,7 +360,7 @@ function initializeEditorDirtyGuard(editor) {
         if (isDirty()) {
             e.preventDefault();
             // Legacy WebKit/Chrome only honor the returnValue assignment.
-            e.returnValue = '';
+            e.returnValue = ''; // NOSONAR javascript:S1874 -- the deprecated assignment IS the legacy-compat mechanism; there is no modern substitute for pre-standard engines.
         }
     });
     return refreshUnsavedBadge;
