@@ -179,6 +179,80 @@ class VendoredScriptIntegrityTestCase(TestCase):
                 digest = hashlib.sha256(path.read_bytes()).hexdigest()
                 self.assertEqual(digest, expected, f"vendored {filename} drifted from verified upstream bytes")
 
+    def test_curation_panes_nest_inside_workspace_grid(self):
+        """The curation editor/preview panes must parse inside #curation-workspace-grid.
+        Both panes are <section> elements; closing them with </div> makes HTML
+        parsing force-pop the grid itself at the first mismatch, placing the
+        preview pane outside it — silently breaking the two-pane layout and any
+        grid-scoped behavior such as the fullscreen curation toggle."""
+        import html.parser
+
+        void_elements = {
+            "area",
+            "base",
+            "br",
+            "col",
+            "embed",
+            "hr",
+            "img",
+            "input",
+            "link",
+            "meta",
+            "source",
+            "track",
+            "wbr",
+        }
+
+        class NestingProbe(html.parser.HTMLParser):
+            def __init__(self):
+                super().__init__(convert_charrefs=True)
+                self.stack = []
+                self.preview_inside_grid = None
+                self.mismatches = []
+
+            def handle_starttag(self, tag, attrs):
+                if tag in void_elements:
+                    return
+                self.stack.append((tag, dict(attrs)))
+
+            def handle_endtag(self, tag):
+                for i in range(len(self.stack) - 1, -1, -1):
+                    if self.stack[i][0] == tag:
+                        force_popped = [t for t, _ in self.stack[i + 1 :]]
+                        if force_popped:
+                            self.mismatches.append(f"</{tag}> force-popped unclosed: {force_popped}")
+                        del self.stack[i:]
+                        return
+                self.mismatches.append(f"orphan end tag </{tag}>")
+
+            def handle_startendtag(self, tag, attrs):
+                pass
+
+            def handle_data(self, data):
+                pass
+
+        class PreviewProbe(NestingProbe):
+            def handle_starttag(self, tag, attrs):
+                if tag not in void_elements:
+                    d = dict(attrs)
+                    if d.get("id") == "html-preview":
+                        self.preview_inside_grid = any(a.get("id") == "curation-workspace-grid" for _, a in self.stack)
+                super().handle_starttag(tag, attrs)
+
+        raw = (Path(settings.BASE_DIR) / "extractor" / "templates" / "extractor" / "document_detail.html").read_text(
+            encoding="utf-8"
+        )
+        approx = re.sub(r"\{%.*?%\}", "", raw, flags=re.S)
+        approx = re.sub(r"\{\{.*?\}\}", "", approx, flags=re.S)
+        probe = PreviewProbe()
+        probe.feed(approx)
+        probe.close()
+        self.assertEqual(probe.mismatches, [], f"document_detail.html tag misnesting: {probe.mismatches}")
+        self.assertTrue(
+            probe.preview_inside_grid,
+            "#html-preview must parse inside #curation-workspace-grid",
+        )
+
     def test_base_template_loads_vendor_scripts_same_origin(self):
         from pathlib import Path
 

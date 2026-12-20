@@ -640,6 +640,7 @@
         const genAbort = new AbortController();
         const genTimeout = setTimeout(() => genAbort.abort(), 60000);
         let resp;
+        let data;
         try {
             resp = await fetch(genForm.dataset.generateUrl, {
                 method: 'POST',
@@ -647,10 +648,13 @@
                 body: JSON.stringify(buildGenerationPayload(weights, formats)),
                 signal: genAbort.signal,
             });
+            // fetch() resolves when headers arrive — the body budget must cover
+            // resp.json() too or a stalled body still wedges generation forever.
+            // The abort signal propagates into body reads per the fetch spec.
+            data = await resp.json().catch(() => ({}));
         } finally {
             clearTimeout(genTimeout);
         }
-        const data = await resp.json().catch(() => ({}));
         handleGenerationResponse(resp, data, statusEl);
     }
 
