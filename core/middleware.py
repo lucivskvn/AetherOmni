@@ -338,8 +338,13 @@ def build_content_security_policy(supabase_url: str = "", *, debug: bool = False
         "style-src-elem 'self' https://fonts.googleapis.com",
         "style-src-attr 'none'",
         "font-src 'self' https://fonts.gstatic.com data:",
-        "img-src 'self' data: blob: https:",
-        "media-src 'self' blob: https:",
+        # img/media carry no cross-origin network scheme: nothing in the
+        # application embeds remote media (sanitizer strips img tags; signed
+        # GCS URLs are navigation links, which CSP does not govern), so an
+        # https: wildcard would only serve injected markup as a data-
+        # exfiltration channel. data:/blob: are non-network and cannot leak.
+        "img-src 'self' data: blob:",
+        "media-src 'self' blob:",
         "connect-src " + " ".join(dict.fromkeys(connect_sources)),
         "frame-src https://challenges.cloudflare.com",
         "worker-src 'self' blob:",
