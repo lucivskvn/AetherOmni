@@ -22,7 +22,8 @@ import {
   applyPostRenderFeatures,
   initDeepLinkScroll,
   setupScrollSync,
-  copyTextToClipboard
+  copyTextToClipboard,
+  initializeFullscreenToggle
 } from '../../static/js/editor.js';
 
 
@@ -803,5 +804,51 @@ describe('createDebouncedRenderer', () => {
     expect(preview.innerHTML).toBe('');
     vi.advanceTimersByTime(1);
     expect(preview.innerHTML).not.toBe('');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// initializeFullscreenToggle
+// ---------------------------------------------------------------------------
+describe('initializeFullscreenToggle', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('toggles the grid fullscreen class and button state on click, and Escape exits', () => {
+    // Regression pin for the dead-button bug: the toolbar control and the CSS
+    // shipped without any binding, so clicking did nothing. The pin covers the
+    // full contract: class toggling, aria-pressed, active visual state, and
+    // the Escape exit path.
+    document.body.innerHTML = `
+      <div class="editor-grid" id="curation-workspace-grid"></div>
+      <button type="button" id="btn-fullscreen-toggle"></button>
+    `;
+    initializeFullscreenToggle();
+
+    const btn = document.getElementById('btn-fullscreen-toggle');
+    const grid = document.getElementById('curation-workspace-grid');
+    expect(btn.getAttribute('aria-pressed')).toBe('false');
+
+    btn.click();
+    expect(grid.classList.contains('fullscreen')).toBe(true);
+    expect(btn.classList.contains('active')).toBe(true);
+    expect(btn.getAttribute('aria-pressed')).toBe('true');
+
+    btn.click();
+    expect(grid.classList.contains('fullscreen')).toBe(false);
+    expect(btn.getAttribute('aria-pressed')).toBe('false');
+
+    // Re-enter, then Escape must exit.
+    btn.click();
+    expect(grid.classList.contains('fullscreen')).toBe(true);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(grid.classList.contains('fullscreen')).toBe(false);
+    expect(btn.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('is a no-op when the toolbar or grid is absent', () => {
+    document.body.innerHTML = '<div></div>';
+    expect(() => initializeFullscreenToggle()).not.toThrow();
   });
 });

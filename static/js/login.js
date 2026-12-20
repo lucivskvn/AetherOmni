@@ -42,7 +42,11 @@ function exchangeSupabaseToken(config, accessToken) {
             globalThis.showClientSideAlert(data.error || 'OAuth authentication failed.', 'error');
         }
     }).catch(err => {
+        // A transport failure here strands the user on the login page with the
+        // hash already stripped — without a visible message there is no
+        // recovery signal at all, only a silent console line.
         console.error('OAuth session exchange failed:', err);
+        reportClientError('OAuth sign-in could not reach the server. Check your connection and try again.');
     });
 }
 

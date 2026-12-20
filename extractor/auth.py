@@ -147,14 +147,14 @@ def attach_supabase_subject_after_login(sender, user, request, **kwargs) -> None
 
 
 def sync_supabase_user(
-    request: HttpRequest | None,
     resp_data: dict[str, Any],
     username: str | None,
 ) -> User | None:
     """
     Retrieve or create a Django User from a successful Supabase auth response.
     Promotes to superuser/staff if the email matches the ADMIN_EMAIL.
-    Stores the Supabase user_id in the session.
+    The Supabase user_id reaches the session through the user_logged_in
+    receiver (attach_supabase_subject_after_login), not here.
     """
     user_info = resp_data.get("user", {})
     user_email = str(user_info.get("email") or username or "").strip()
@@ -286,7 +286,7 @@ class SupabaseAuthBackend(ModelBackend):
             if not email_confirmed:
                 logger.info("[Auth] Supabase password grant rejected: email unconfirmed.")
                 return None
-        return sync_supabase_user(request, resp_data, target_email)
+        return sync_supabase_user(resp_data, target_email)
 
 
 def _supabase_captcha_allows(captcha_token: str) -> bool:
