@@ -1127,6 +1127,55 @@ class SurrealLiveContractTests(SimpleTestCase):
         self.assertIsNone(rows[0].get("embedding"))
         self.assertTrue(rows[0]["embedding_pending"])
 
+    def test_legacy_pre_marker_row_survives_supersede_write(self) -> None:
+        """Latent-defect regression pin: embedding_pending entered the schema
+        one day after the first production anchors were written, so honestly
+        field-absent rows exist in fleets and backups. Under non-option
+        `TYPE bool` every write not assigning the marker — above all the
+        supersede event's status flip — failed coercion on them, and because
+        DEFINE EVENT executes in-transaction, the failure aborts the triggering
+        CREATE: re-ingesting a document whose prior anchors are legacy-shaped
+        is blocked outright. Pin: a truly embedding_pending-absent row must
+        survive the supersede write shape under the shipped schema."""
+        legacy_id = f"anc-premarker-{uuid.uuid4().hex[:8]}"
+        try:
+            sdb.check_surreal_error(sdb.run("REMOVE FIELD embedding_pending ON anchor;"))
+            sdb.check_surreal_error(
+                sdb.run(
+                    "CREATE anchor CONTENT $c;",
+                    {
+                        "c": {
+                            "anchor_id": legacy_id,
+                            "source_id": f"src-pm-{uuid.uuid4().hex[:6]}",
+                            "owner_id": self.owner_a,
+                            "doc_slug": f"doc-pm-{uuid.uuid4().hex[:6]}",
+                            "quote": "pre-marker legacy fact",
+                            "status": "active",
+                            "embedding": [0.1] * 768,
+                            "embedding_model": "gemini-embedding-001",
+                        }
+                    },
+                )
+            )
+        finally:
+            schema_sql = SCHEMA_PATH.read_text()
+            stmt = next(
+                line
+                for line in schema_sql.splitlines()
+                if line.startswith("DEFINE FIELD") and "embedding_pending" in line and " ON anchor " in line
+            )
+            sdb.check_surreal_error(sdb.run(stmt))
+        pre = sdb.first_result(sdb.run("SELECT embedding_pending FROM anchor WHERE anchor_id = $a;", {"a": legacy_id}))
+        self.assertIsNone(pre[0].get("embedding_pending"), "row must be honestly field-absent for this pin")
+
+        # The supersede event's write shape — a status flip assigning neither
+        # marker nor model stamp.
+        sdb.check_surreal_error(
+            sdb.run("UPDATE anchor SET status = 'superseded' WHERE anchor_id = $a;", {"a": legacy_id})
+        )
+        rows = sdb.first_result(sdb.run("SELECT status FROM anchor WHERE anchor_id = $a;", {"a": legacy_id}))
+        self.assertEqual(rows[0]["status"], "superseded")
+
     def test_chunk_embed_backfill_live_repairs_sentinel_and_fences_cas(self) -> None:
         """P2-5 live pin: a NULL-sentinel chunk on a quiescent document is
         re-embedded in place with the current model stamp; the embedding=NONE

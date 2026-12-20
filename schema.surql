@@ -371,7 +371,13 @@ DEFINE FIELD IF NOT EXISTS embedding       ON anchor TYPE option<array<float>>;
 -- Set when the embedding pass skipped this anchor (cap or budget). The hourly
 -- backfill sweep re-embeds pending rows in budget-respecting batches so the
 -- MAX_ANCHOR_EMBEDDINGS ceiling is a deferral, not permanent vector-invisibility.
-DEFINE FIELD IF NOT EXISTS embedding_pending ON anchor TYPE bool DEFAULT false;
+-- option<bool> is load-bearing for the reason documented on chunks.embedding_model:
+-- this field was introduced one day after the first production anchors were
+-- written, so honestly field-absent rows exist in fleets and backups, and a
+-- non-option type makes every write that does not assign the marker (the
+-- supersede event's status flip above all) fail coercion on them — aborting
+-- the triggering CREATE in-transaction and blocking re-ingestion outright.
+DEFINE FIELD OVERWRITE embedding_pending ON anchor TYPE option<bool> DEFAULT false;
 -- Producing-model stamp mirroring chunks.embedding_model: rows written before
 -- the stamp carry NONE or "", which the backfill sweep's cross-model adoption
 -- treats as legacy (every pre-migration vector is text-embedding-004 — the
