@@ -73,8 +73,13 @@ class TemplateIntegrityTestCase(TestCase):
         # and would additionally be CSP-blocked, so it must fail here first.
         offenders = []
         font_hosts = ("fonts.googleapis.com", "fonts.gstatic.com")
-        remote_import = re.compile(r"@import\s+url\(\s*['\"]?https?://", re.IGNORECASE)
-        css_files = [p for p in self.static_dir.rglob("*.css") if "vendor/fonts" not in str(p)]
+        # Both CSS import forms: url(...) with optional quotes AND the bare
+        # quoted-string form (@import "https://..." is valid CSS). The
+        # vendored fonts.css is deliberately IN scope: its url() targets are
+        # local filenames, so any remote reference inside it is exactly the
+        # regression this gate exists to catch (CodeRabbit #533).
+        remote_import = re.compile(r"@import\s+(?:url\(\s*)?['\"]?https?://", re.IGNORECASE)
+        css_files = list(self.static_dir.rglob("*.css"))
         for path in self.html_files + css_files:
             content = path.read_text(encoding="utf-8")
             for host in font_hosts:
