@@ -37,6 +37,7 @@ from typing import cast
 from extractor.llm.llm_pricing import resolve_realtime_pricing
 from extractor.llm.llm_transport import (
     MODEL_GEMINI_FLASH,
+    MODEL_GEMINI_FLASH_3_5,
     MODEL_GEMINI_FLASH_LITE,
     MODEL_GEMINI_PRO,
     MODEL_OPENROUTER_FREE,
@@ -55,7 +56,7 @@ KNOWN_GEMINI_MODELS: frozenset[str] = frozenset(
         MODEL_GEMINI_FLASH,
         MODEL_GEMINI_FLASH_LITE,
         MODEL_GEMINI_PRO,
-        "gemini-3.5-flash",
+        MODEL_GEMINI_FLASH_3_5,
         "auto",
     }
 )
@@ -89,12 +90,12 @@ def get_cheapest_regional_gemini_model(region: str | None = None, is_vision: boo
         candidates = [
             MODEL_GEMINI_FLASH_LITE,  # 3.5-flash-lite — $0.30/$2.50 per 1M
             MODEL_GEMINI_FLASH,  # 3.8-flash — $0.75/$3.75 intro, $1.50/$7.50 from 2027-01
-            "gemini-3.5-flash",
+            MODEL_GEMINI_FLASH_3_5,
         ]
     else:
         candidates = [
             MODEL_GEMINI_FLASH_LITE,  # 3.5-flash-lite — $0.30/$2.50 per 1M
-            "gemini-3.5-flash",
+            MODEL_GEMINI_FLASH_3_5,
             MODEL_GEMINI_FLASH,  # 3.8-flash — quality tier
         ]
 

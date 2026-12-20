@@ -57,6 +57,7 @@ from extractor.request_utils import APPLICATION_JSON
 logger = logging.getLogger(__name__)
 
 MODEL_GEMINI_FLASH_LITE = "gemini-3.5-flash-lite"
+MODEL_GEMINI_FLASH_3_5 = "gemini-3.5-flash"
 MODEL_GEMINI_FLASH = "gemini-3.8-flash"
 # The pro tier currently maps to the same model as the flash tier: 3.8-flash is
 # Google's designated successor for the entire retired 2.5 family including
