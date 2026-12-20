@@ -214,7 +214,7 @@ def _log_report(raw_report: dict[str, Any]) -> bool:
 
 
 # nosemgrep: python.django.security.audit.csrf-exempt.no-csrf-exempt -- browsers cannot attach CSRF tokens to CSP violation reports; the endpoint mutates nothing (telemetry-only logging), is byte-capped, batch-capped, and per-IP rate-limited, so the abuse surface is bounded log spam.
-@csrf_exempt
+@csrf_exempt  # NOSONAR python:S4502 -- browsers cannot attach CSRF tokens to CSP violation reports; endpoint is telemetry-only (no mutation), byte-capped, batch-capped, per-IP rate-limited
 @require_http_methods(["POST"])
 def csp_report_view(request: HttpRequest) -> HttpResponse:
     """Ingest browser CSP violation reports into structured logs.
@@ -229,7 +229,7 @@ def csp_report_view(request: HttpRequest) -> HttpResponse:
 
     try:
         payload = loads_json_within_budget(raw_body)
-    except UnicodeDecodeError, ValueError, RecursionError:
+    except ValueError, RecursionError:  # UnicodeDecodeError is a ValueError subclass; json.JSONDecodeError likewise
         return HttpResponse(status=400)
 
     raw_reports = _extract_reports(payload)
