@@ -1194,6 +1194,30 @@ class DurableDeliveryTests(SimpleTestCase):
     @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
     @patch("extractor.rag.rag_embeddings.generate_surreal_embeddings")
     @patch("extractor.surreal_db.add_user_memory")
+    def test_store_user_memory_retries_when_distillation_fails(
+        self, mock_add_memory, mock_embeddings, mock_gen, mock_init_client, _spend
+    ):
+        """Distillation failure must propagate so the delivery stays retryable
+        — matching the embedding-unavailable path in the same task. The pre-fix
+        fallback stored the raw query verbatim, bypassing the NONE filter
+        precisely during provider degradation: broad-regex noise ("can you
+        summarize this") then persisted as a 180-day preference and polluted
+        every future RAG context block."""
+        from extractor.tasks.tasks_maintenance import store_user_memory_task
+
+        mock_gen.side_effect = RuntimeError("provider 429")
+
+        with self.assertRaises(RuntimeError):
+            store_user_memory_task({"user_id": "user-uuid-1", "text": "can you summarize this document"})
+
+        mock_embeddings.assert_not_called()
+        mock_add_memory.assert_not_called()
+
+    @patch("extractor.tasks.tasks_maintenance.record_memory_distill_spend")
+    @patch("extractor.llm.llm_stages.init_refinement_client")
+    @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
+    @patch("extractor.rag.rag_embeddings.generate_surreal_embeddings")
+    @patch("extractor.surreal_db.add_user_memory")
     def test_store_user_memory_retries_when_embedding_unavailable(
         self, mock_add_memory, mock_embeddings, mock_gen, mock_init_client, mock_record_spend
     ):
