@@ -191,6 +191,12 @@ class SurrealLiveContractTests(SimpleTestCase):
             },
         )
 
+    def _delete_anchor(self, anchor_id: str) -> None:
+        """Best-effort fixture cleanup for the shared live database — sweep-
+        eligible residue must never leak into sibling tests regardless of
+        where the pin body fails."""
+        sdb.run("DELETE anchor WHERE anchor_id = $a;", {"a": anchor_id})
+
     # ── tests ────────────────────────────────────────────────────────────
 
     def test_rate_limit_atomic_denies_after_quota(self) -> None:
@@ -1074,6 +1080,21 @@ class SurrealLiveContractTests(SimpleTestCase):
         definition does not exist. Pin: a truly field-absent row must survive
         non-stamping writes under the shipped schema (option<string>)."""
         legacy_id = f"anc-nostamp-{uuid.uuid4().hex[:8]}"
+
+        def adoption_write() -> None:
+            # The exact production failing write shape: cross-model adoption —
+            # clears the vector and marks pending without stamping the model.
+            # One closure shared by the must-fail and must-succeed halves so
+            # the shapes can never drift apart.
+            sdb.check_surreal_error(
+                sdb.run(
+                    "UPDATE anchor SET embedding = NONE, embedding_pending = true"
+                    " WHERE status = 'active' AND embedding != NONE"
+                    " AND embedding_model != $current_model AND anchor_id = $a;",
+                    {"current_model": "gemini-embedding-001", "a": legacy_id},
+                )
+            )
+
         try:
             sdb.check_surreal_error(sdb.run("REMOVE FIELD embedding_model ON anchor;"))
             sdb.check_surreal_error(
@@ -1092,6 +1113,19 @@ class SurrealLiveContractTests(SimpleTestCase):
                     },
                 )
             )
+            self.addCleanup(self._delete_anchor, legacy_id)
+            # Recreate the deployed non-option definition — the exact fleet
+            # state the shipped statement must heal. Under it the non-stamping
+            # write must fail coercion on the honestly field-absent row,
+            # byte-for-byte the production incident. The restoration in
+            # finally then re-applies the shipped statement into a slot the
+            # bad definition still occupies: `DEFINE FIELD IF NOT EXISTS`
+            # would no-op there and the post-heal write below would keep
+            # failing, so the pin discriminates the OVERWRITE axis as well as
+            # the option-type axis.
+            sdb.check_surreal_error(sdb.run('DEFINE FIELD OVERWRITE embedding_model ON anchor TYPE string DEFAULT "";'))
+            with self.assertRaises(RuntimeError):
+                adoption_write()
         finally:
             # Restore the definition by re-applying the exact statement the
             # shipped schema.surql declares — the pin thereby validates the
@@ -1108,16 +1142,9 @@ class SurrealLiveContractTests(SimpleTestCase):
         pre = sdb.first_result(sdb.run("SELECT embedding_model FROM anchor WHERE anchor_id = $a;", {"a": legacy_id}))
         self.assertIsNone(pre[0].get("embedding_model"), "row must be honestly field-absent for this pin")
 
-        # The exact production failing write shapes: cross-model adoption and
-        # the pending-marker write — neither stamps embedding_model.
-        sdb.check_surreal_error(
-            sdb.run(
-                "UPDATE anchor SET embedding = NONE, embedding_pending = true"
-                " WHERE status = 'active' AND embedding != NONE"
-                " AND embedding_model != $current_model AND anchor_id = $a;",
-                {"current_model": "gemini-embedding-001", "a": legacy_id},
-            )
-        )
+        # Post-heal: the identical write shape that failed coercion under
+        # the deployed non-option definition must now succeed.
+        adoption_write()
         rows = sdb.first_result(
             sdb.run(
                 "SELECT embedding, embedding_pending, embedding_model FROM anchor WHERE anchor_id = $a;",
@@ -1138,6 +1165,15 @@ class SurrealLiveContractTests(SimpleTestCase):
         is blocked outright. Pin: a truly embedding_pending-absent row must
         survive the supersede write shape under the shipped schema."""
         legacy_id = f"anc-premarker-{uuid.uuid4().hex[:8]}"
+
+        def supersede_write() -> None:
+            # The supersede event's write shape — a status flip assigning
+            # neither marker nor model stamp, shared by both halves so the
+            # shapes can never drift apart.
+            sdb.check_surreal_error(
+                sdb.run("UPDATE anchor SET status = 'superseded' WHERE anchor_id = $a;", {"a": legacy_id})
+            )
+
         try:
             sdb.check_surreal_error(sdb.run("REMOVE FIELD embedding_pending ON anchor;"))
             sdb.check_surreal_error(
@@ -1157,6 +1193,18 @@ class SurrealLiveContractTests(SimpleTestCase):
                     },
                 )
             )
+            self.addCleanup(self._delete_anchor, legacy_id)
+            # Recreate the deployed non-option definition — the exact fleet
+            # state the shipped statement must heal — and assert the supersede
+            # write fails coercion under it. The restoration in finally must
+            # replace the occupied bad definition: an `IF NOT EXISTS`
+            # regression would no-op and the post-heal write would keep
+            # failing, so the pin discriminates both axes.
+            sdb.check_surreal_error(
+                sdb.run("DEFINE FIELD OVERWRITE embedding_pending ON anchor TYPE bool DEFAULT false;")
+            )
+            with self.assertRaises(RuntimeError):
+                supersede_write()
         finally:
             schema_sql = SCHEMA_PATH.read_text()
             stmt = next(
@@ -1168,11 +1216,9 @@ class SurrealLiveContractTests(SimpleTestCase):
         pre = sdb.first_result(sdb.run("SELECT embedding_pending FROM anchor WHERE anchor_id = $a;", {"a": legacy_id}))
         self.assertIsNone(pre[0].get("embedding_pending"), "row must be honestly field-absent for this pin")
 
-        # The supersede event's write shape — a status flip assigning neither
-        # marker nor model stamp.
-        sdb.check_surreal_error(
-            sdb.run("UPDATE anchor SET status = 'superseded' WHERE anchor_id = $a;", {"a": legacy_id})
-        )
+        # Post-heal: the identical supersede shape that failed coercion under
+        # the deployed non-option definition must now succeed.
+        supersede_write()
         rows = sdb.first_result(sdb.run("SELECT status FROM anchor WHERE anchor_id = $a;", {"a": legacy_id}))
         self.assertEqual(rows[0]["status"], "superseded")
 
