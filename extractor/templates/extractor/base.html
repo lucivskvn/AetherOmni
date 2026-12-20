@@ -28,10 +28,12 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 
     <!-- Lucide Icons -->
-    <script src="https://unpkg.com/lucide@0.453.0/dist/umd/lucide.min.js" integrity="sha384-0v3Wh0ZtiQBYCYywQoeMDA5mAw5Z01p0lhorqy0BlwFrcN6u3lmN7K0U/e1uezmr" crossorigin="anonymous"></script>
+    {% static 'vendor/lucide.min.js' as lucide_url %}
+    <script src="{{ lucide_url|cache_bust }}"></script>
 
     <!-- Chart.js -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js" integrity="sha512-ZwR1/gSZM3ai6vCdI+LVF1zSq/5HznD3ZSTk7kajkaj4D292NLuduDCO1c/NT8Id+jE58KYLKT7hXnbtryGmMg==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    {% static 'vendor/chart.umd.js' as chartjs_url %}
+    <script src="{{ chartjs_url|cache_bust }}"></script>
 
     <!-- Centralized Stylesheet -->
     {% static 'css/main.css' as main_css_url %}
@@ -41,7 +43,8 @@
 
     <!-- Conditionally load Supabase Realtime client if credentials exist -->
     {% if SUPABASE_URL and SUPABASE_PUBLIC_KEY %}
-    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.112.3/dist/umd/supabase.js" integrity="sha384-qafw21c/iciq0VXsi9FzkfoQv5I/V0iqE4lSNcKXPnW9/UTJLnv5CcN4FHxVLnKg" crossorigin="anonymous"></script>
+    {% static 'vendor/supabase.js' as supabase_js_url %}
+    <script src="{{ supabase_js_url|cache_bust }}"></script>
     {% endif %}
 
     {% if CF_TURNSTILE_SITE_KEY %}

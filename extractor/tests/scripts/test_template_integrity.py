@@ -125,3 +125,36 @@ class TemplateIntegrityTestCase(TestCase):
         self.assertIn("if (!rateUrl || !sessionId || ratingRequestInFlight) return;", content)
         self.assertIn("ratingBtns.forEach((b) => { b.disabled = true; });", content)
         self.assertIn("ratingBtns.forEach((b) => { b.disabled = false; });", content)
+
+
+class VendoredScriptIntegrityTestCase(TestCase):
+    """The vendored runtime libraries must stay byte-identical to the upstream
+    artifacts verified against their former SRI hashes — a silent substitution
+    of a vendored file would defeat the strict-CSP purpose of vendoring."""
+
+    VENDOR_DIGESTS = {
+        "lucide.min.js": "b6df08e7a739c8f5b4ccccdbc453fc6d0c84003a96970ec5a583ee4627e6face",
+        "chart.umd.js": "74401d738dd3e03ee5dfb3b6841210fe2c4ead8a960c4011ca4ba0b78a9fd8f3",
+        "supabase.js": "ec004176d101aec77aeef266aa1c94411287fe2039c65ea5f6c72f5e14b3847d",
+    }
+
+    def test_vendored_files_match_upstream_digests(self):
+        import hashlib
+        from pathlib import Path
+
+        vendor_dir = Path(__file__).resolve().parents[3] / "static" / "vendor"
+        for filename, expected in self.VENDOR_DIGESTS.items():
+            path = vendor_dir / filename
+            with self.subTest(file=filename):
+                self.assertTrue(path.exists(), f"missing vendored file: {filename}")
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                self.assertEqual(digest, expected, f"vendored {filename} drifted from verified upstream bytes")
+
+    def test_base_template_loads_vendor_scripts_same_origin(self):
+        from pathlib import Path
+
+        base = (Path(__file__).resolve().parents[3] / "extractor" / "templates" / "extractor" / "base.html").read_text()
+        for public_cdn in ("unpkg.com", "cdnjs.cloudflare.com", "cdn.jsdelivr.net"):
+            self.assertNotIn(public_cdn, base)
+        for vendored in ("vendor/lucide.min.js", "vendor/chart.umd.js", "vendor/supabase.js"):
+            self.assertIn(vendored, base)

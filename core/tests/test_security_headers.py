@@ -46,6 +46,19 @@ class ContentSecurityPolicyTests(SimpleTestCase):
         connect_directive = next(d for d in policy.split("; ") if d.startswith("connect-src "))
         self.assertNotIn("https:", connect_directive.split()[1:])
 
+    def test_script_src_excludes_public_cdn_host_sources(self):
+        # unpkg/jsdelivr serve arbitrary attacker-published npm packages: as
+        # script-src host-sources they would defeat strict-CSP against any
+        # HTML-injection primitive. Lucide, Chart.js, and supabase-js are
+        # vendored same-origin in static/vendor/ — only the inherently
+        # vendor-hosted Turnstile loader remains.
+        policy = build_content_security_policy(debug=False)
+
+        script_directive = next(d for d in policy.split("; ") if d.startswith("script-src "))
+        for cdn_host in ("unpkg.com", "cdnjs.cloudflare.com", "cdn.jsdelivr.net"):
+            self.assertNotIn(cdn_host, script_directive)
+        self.assertIn("https://challenges.cloudflare.com", script_directive)
+
     def test_script_src_drops_unsafe_inline_for_the_hashed_bootstrap(self):
         policy = build_content_security_policy(debug=False)
 
