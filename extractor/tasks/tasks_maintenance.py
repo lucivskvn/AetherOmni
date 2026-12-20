@@ -49,6 +49,7 @@ from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import (
     BACKFILL_ANCHOR_EMBEDDINGS_TASK,
     BACKFILL_CHUNK_EMBEDDINGS_TASK,
+    BACKFILL_MEMORY_EMBEDDINGS_TASK,
     CANCEL_REQUESTED,
     CLOUD_TASK_NAME,
     IN_FLIGHT_STATUSES,
@@ -183,6 +184,13 @@ def _chain_dispatch_backfill_sweeps() -> None:
         cloud_tasks.enqueue(BACKFILL_CHUNK_EMBEDDINGS_TASK, {})
     except Exception as exc:
         logger.warning("[Cron] Chunk embedding backfill dispatch failed: %s", exc)
+
+    try:
+        import extractor.tasks.cloud_tasks as cloud_tasks
+
+        cloud_tasks.enqueue(BACKFILL_MEMORY_EMBEDDINGS_TASK, {})
+    except Exception as exc:
+        logger.warning("[Cron] Memory embedding backfill dispatch failed: %s", exc)
 
 
 def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:
@@ -672,6 +680,34 @@ def _adopt_cross_model_anchor_vectors() -> None:
     )
 
 
+def _adopt_cross_model_memory_vectors() -> None:
+    """Clear stale-generation memory vectors into the pending marker universe.
+
+    Mirrors the anchor lane exactly: cross-space cosine similarity is
+    meaningless, so vectors written by any other model generation must leave
+    the HNSW index or recall silently degrades — and memories are the one
+    vector lane whose retrieval filter (embedding_model strict) already hides
+    them, so without adoption they would sit invisible-but-unhealed until the
+    180-day TTL while count_user_memories keeps suppressing mirror resync.
+    Field-absent legacy rows satisfy ``!=`` because NONE != value is true in
+    SurrealQL, so every pre-stamp vector is adopted exactly once. Same
+    empty/blank-selector guard as the other lanes.
+    """
+    from extractor import surreal_db
+
+    selector = adoption_safe_selector()
+    if selector is None:
+        logger.warning("[Sweep] Skipping memory cross-model adoption: embedding model selector is empty/blank.")
+        return
+    surreal_db.check_surreal_error(
+        surreal_db.run(
+            "UPDATE user_memories SET embedding = NONE, embedding_pending = true"
+            " WHERE embedding != NONE AND embedding_model != $current_model;",
+            {"current_model": selector},
+        )
+    )
+
+
 def _adopt_cross_model_chunk_vectors() -> None:
     """Clear stale-generation chunk vectors to the sweep's null sentinel.
 
@@ -804,6 +840,79 @@ def _backfill_pending_anchor_embeddings_offline(llm_stages) -> int:
             row["embedding_model"] = current_embedding_model()
             row["embedding_pending"] = False
             embedded += 1
+    return embedded
+
+
+_MEMORY_EMBED_BACKFILL_BATCH = 20
+
+
+def backfill_pending_memory_embeddings(_payload: TaskPayload | None = None) -> int:
+    """Re-embed user memories whose vectors the adoption sweep cleared.
+
+    No legacy-adoption pass is needed here (unlike anchors): memory writes
+    always embed inline, so the only NONE-embedding rows that can exist are
+    adoption-cleared ones, which already carry the pending marker. Budget
+    exhaustion breaks the pass early — remaining rows keep their marker for
+    the next hourly run. Returns the number of memories embedded this pass.
+    """
+    from extractor import surreal_db
+    from extractor.llm import llm_stages
+    from extractor.llm.llm_gateway import BudgetExceededException, enforce_monthly_budget
+
+    if is_offline():
+        # Offline memory writes are canned-success no-ops and no offline store
+        # exists, so there are never offline rows to backfill — the lane is
+        # empty by construction, not by omission.
+        return 0
+
+    _adopt_cross_model_memory_vectors()
+
+    rows = surreal_db.first_result(
+        surreal_db.run(
+            "SELECT id, memory_text FROM user_memories"
+            " WHERE embedding_pending = true AND embedding = NONE"
+            " ORDER BY created_at ASC LIMIT $batch;",
+            {"batch": _MEMORY_EMBED_BACKFILL_BATCH},
+        )
+    )
+    if not rows:
+        return 0
+
+    embedded = 0
+    for row in rows:
+        memory_text = str(row.get("memory_text") or "").strip()
+        record_id = row.get("id")
+        if not record_id:
+            continue
+        if not memory_text:
+            # Unembeddable by construction: deterministic selection would
+            # reselect the same dead rows every pass and starve every valid
+            # memory behind them — same starvation defense as the anchor lane.
+            surreal_db.execute_write_transaction(
+                "UPDATE user_memories SET embedding_pending = false"
+                " WHERE id = $rid AND embedding_pending = true AND memory_text = $selected_text;",
+                {"rid": record_id, "selected_text": str(row.get("memory_text") or "")},
+            )
+            continue
+        try:
+            enforce_monthly_budget()
+        except BudgetExceededException:
+            logger.info("[MemoryEmbedBackfill] Budget exhausted after %d memories; remainder stay pending.", embedded)
+            break
+        emb = llm_stages.generate_query_embedding(memory_text)
+        if not emb:
+            continue
+        # CAS on the pending marker: a concurrent fresh memory write already
+        # carrying a vector must not be overwritten, and a cleared marker
+        # means the row was resolved elsewhere.
+        surreal_db.execute_write_transaction(
+            "UPDATE user_memories SET embedding = $emb, embedding_model = $emb_model, embedding_pending = false"
+            " WHERE id = $rid AND embedding_pending = true AND embedding = NONE;",
+            {"emb": emb, "emb_model": current_embedding_model(), "rid": record_id},
+        )
+        embedded += 1
+    if embedded:
+        logger.info("[MemoryEmbedBackfill] Embedded %d pending memories this pass.", embedded)
     return embedded
 
 

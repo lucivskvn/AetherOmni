@@ -223,8 +223,15 @@ DEFINE FIELD IF NOT EXISTS user_id          ON user_memories TYPE string;
 DEFINE FIELD IF NOT EXISTS memory_text      ON user_memories TYPE string;
 DEFINE FIELD IF NOT EXISTS category         ON user_memories TYPE string DEFAULT "general";
 DEFINE FIELD IF NOT EXISTS confidence       ON user_memories TYPE float DEFAULT 1.0;
-DEFINE FIELD IF NOT EXISTS embedding        ON user_memories TYPE array<float>;
+-- option<> + OVERWRITE are load-bearing in the same way as the anchor lane:
+-- the cross-model adoption sweep clears stale vectors to NONE (impossible
+-- under a non-option type), and IF NOT EXISTS would skip the widening on
+-- already-bootstrapped fleets forever.
+DEFINE FIELD OVERWRITE embedding        ON user_memories TYPE option<array<float>>;
 DEFINE FIELD OVERWRITE embedding_model ON user_memories TYPE option<string> DEFAULT "";
+-- Set when the cross-model adoption sweep clears a stale-generation vector;
+-- the hourly backfill re-embeds memory_text in the current space.
+DEFINE FIELD OVERWRITE embedding_pending ON user_memories TYPE option<bool> DEFAULT false;
 DEFINE FIELD IF NOT EXISTS last_accessed_at ON user_memories TYPE datetime DEFAULT time::now();
 DEFINE FIELD IF NOT EXISTS created_at       ON user_memories TYPE datetime DEFAULT time::now();
 DEFINE FIELD IF NOT EXISTS expires_at       ON user_memories TYPE option<datetime>;

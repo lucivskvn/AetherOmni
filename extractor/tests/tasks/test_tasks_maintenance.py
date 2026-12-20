@@ -317,6 +317,106 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         scan_sql = mock_run.call_args_list[1].args[0]
         self.assertIn("embedding = NONE", scan_sql)
 
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_memory_backfill_adopts_cross_model_rows_before_scan(self):
+        """Rotation-convergence pin: memories are the one vector lane whose
+        retrieval filter hides stale-stamp rows without any healing path —
+        the adoption UPDATE must clear mismatched vectors to NONE and mark
+        them pending, and it must run before the pending scan so freshly
+        adopted rows are eligible this same pass."""
+        from extractor.tasks import tasks_maintenance
+
+        with (
+            patch.object(tasks_maintenance.surreal_db, "run") as mock_run,
+            patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
+            patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[0.1] * 768),
+        ):
+            mock_run.return_value = []
+            tasks_maintenance.backfill_pending_memory_embeddings()
+        adopt_sql = mock_run.call_args_list[0].args[0]
+        self.assertIn("UPDATE user_memories SET embedding = NONE, embedding_pending = true", adopt_sql)
+        self.assertIn("embedding != NONE", adopt_sql)
+        self.assertIn("embedding_model != $current_model", adopt_sql)
+        adopt_params = mock_run.call_args_list[0].args[1]
+        self.assertIn("current_model", adopt_params)
+        scan_sql = mock_run.call_args_list[1].args[0]
+        self.assertIn("embedding_pending = true", scan_sql)
+        self.assertIn("embedding = NONE", scan_sql)
+
+    @override_settings(SURREALDB_OFFLINE=False, GEMINI_EMBEDDING_MODEL="")
+    def test_memory_backfill_skips_adoption_on_empty_selector(self):
+        """Empty-selector guard parity with the anchor/chunk lanes: adoption
+        under a blank model name would clear the memory vector fleet into a
+        re-embed dependency the provider can never satisfy."""
+        from extractor.tasks import tasks_maintenance
+
+        with (
+            patch.object(tasks_maintenance.surreal_db, "run") as mock_run,
+            patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
+            patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[0.1] * 768),
+        ):
+            mock_run.return_value = []
+            tasks_maintenance.backfill_pending_memory_embeddings()
+        first_sql = mock_run.call_args_list[0].args[0]
+        self.assertNotIn("UPDATE user_memories SET embedding = NONE, embedding_pending = true", first_sql)
+        self.assertIn("SELECT", first_sql)
+
+    def _run_memory_backfill_capture_writes(self, rows):
+        """Run the memory backfill lane against the given scan rows, capturing
+        write-transaction SQL in order. Returns (embedded, write_sql, mock_embed).
+        Shared harness so the lane's pins assert behavior rather than repeating
+        the six-patcher matrix."""
+        from extractor.tasks import tasks_maintenance
+
+        write_sql_statements = []
+
+        def fake_execute_write(sql, params=None):
+            write_sql_statements.append(sql)
+            return []
+
+        with (
+            patch.object(tasks_maintenance.surreal_db, "run", return_value=[rows] if rows else []),
+            patch.object(
+                tasks_maintenance.surreal_db, "first_result", side_effect=lambda res: rows if res and rows else []
+            ),
+            patch.object(tasks_maintenance.surreal_db, "execute_write_transaction", side_effect=fake_execute_write),
+            patch.object(tasks_maintenance.surreal_db, "check_surreal_error", return_value=None),
+            patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
+            patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[0.1] * 768) as mock_embed,
+        ):
+            embedded = tasks_maintenance.backfill_pending_memory_embeddings()
+        return embedded, write_sql_statements, mock_embed
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_memory_backfill_embeds_pending_rows_with_marker_cas(self):
+        """The re-embed write must CAS on the pending marker and absent vector:
+        a concurrent fresh memory write already carries a current-model vector
+        and must never be overwritten by the sweep's stale-computed embedding."""
+        embedded, write_sql_statements, _ = self._run_memory_backfill_capture_writes(
+            [{"id": "user_memories:abc", "memory_text": "prefers terse answers"}]
+        )
+        self.assertEqual(embedded, 1)
+        self.assertTrue(any("embedding_pending = false" in sql for sql in write_sql_statements))
+        self.assertTrue(
+            any(
+                "WHERE id = $rid AND embedding_pending = true AND embedding = NONE" in sql
+                for sql in write_sql_statements
+            )
+        )
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_memory_backfill_clears_dead_rows_out_of_selection(self):
+        """Empty-memory_text rows are unembeddable by construction; under
+        deterministic created_at ordering they would sit at the head of every
+        batch forever and starve valid rows — same starvation defense as the
+        anchor lane."""
+        embedded, write_sql_statements, mock_embed = self._run_memory_backfill_capture_writes(
+            [{"id": "user_memories:dead", "memory_text": "   "}]
+        )
+        self.assertEqual(embedded, 0)
+        mock_embed.assert_not_called()
+        self.assertTrue(any("embedding_pending = false" in sql for sql in write_sql_statements))
+
     @override_settings(SURREALDB_OFFLINE=False, GEMINI_EMBEDDING_MODEL="")
     def test_chunk_backfill_skips_adoption_on_empty_selector(self):
         """Empty-selector regression pin: an empty GEMINI_EMBEDDING_MODEL is the
@@ -766,18 +866,27 @@ class BackfillChainingTestCase(TestCase):
         and the cleanup request answers to Cloud Scheduler's 3-minute default
         deadline — an inline sweep can push the response past it and cause
         retries of the already-durable cleanup."""
-        from extractor.task_state import BACKFILL_ANCHOR_EMBEDDINGS_TASK, BACKFILL_CHUNK_EMBEDDINGS_TASK
+        from extractor.task_state import (
+            BACKFILL_ANCHOR_EMBEDDINGS_TASK,
+            BACKFILL_CHUNK_EMBEDDINGS_TASK,
+            BACKFILL_MEMORY_EMBEDDINGS_TASK,
+        )
         from extractor.tasks.tasks_maintenance import cleanup_expired_documents_task
 
         cleanup_expired_documents_task()
-        # Both sweeps dispatch as their own tasks: the anchor lane (pre-existing)
-        # and the chunk sentinel repair lane (P2-5). Neither may run inline —
-        # provider backoff would push the cleanup past the Scheduler deadline.
+        # All three sweep lanes dispatch as their own tasks: anchor, chunk
+        # sentinel repair, and memory cross-model adoption/backfill. None may
+        # run inline — provider backoff would push the cleanup past the
+        # Scheduler deadline.
         from unittest.mock import call
 
         self.assertEqual(
             mock_enqueue.call_args_list,
-            [call(BACKFILL_ANCHOR_EMBEDDINGS_TASK, {}), call(BACKFILL_CHUNK_EMBEDDINGS_TASK, {})],
+            [
+                call(BACKFILL_ANCHOR_EMBEDDINGS_TASK, {}),
+                call(BACKFILL_CHUNK_EMBEDDINGS_TASK, {}),
+                call(BACKFILL_MEMORY_EMBEDDINGS_TASK, {}),
+            ],
         )
 
     @patch("extractor.tasks.tasks_maintenance._reconcile_source_assets")

@@ -967,6 +967,88 @@ class SurrealLiveContractTests(SimpleTestCase):
         anchor_rows = sdb.first_result(sdb.run("SELECT status FROM anchor WHERE anchor_id = $aid;", {"aid": anc_a}))
         self.assertEqual(anchor_rows[0]["status"], "active")
 
+    def test_memory_backfill_live_adopts_stale_vector_and_reembeds(self) -> None:
+        """Live-engine pin for the memory rotation lane: a row stamped by a
+        retired model must be adopted (vector cleared, pending marked) and then
+        re-embedded with the marker cleared — all through real SurrealQL
+        against the widened option<array<float>> schema. A same-pass fresh
+        UPSERT of the same deterministic row must clear the marker rather than
+        leave it stale."""
+        import hashlib as _hl
+        from unittest.mock import patch as _patch
+
+        from extractor.tasks import tasks_maintenance
+
+        mem_key = _hl.sha256(b"user-live\x00adopt me").hexdigest()
+        # Stale-generation row: has a vector, stamped by a retired model, and
+        # no embedding_pending field at all (pre-marker-era shape).
+        sdb.check_surreal_error(
+            sdb.run(
+                "CREATE type::record('user_memories', $k) CONTENT { "
+                "user_id: 'user-live', memory_text: 'adopt me', embedding: $emb, "
+                "embedding_model: 'retired-model', category: 'general', confidence: 1.0, "
+                "created_at: time::now(), last_accessed_at: time::now(), "
+                "expires_at: time::now() + 30d };",
+                {"k": mem_key, "emb": [0.2] * 768},
+            )
+        )
+
+        with (
+            _patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[0.3] * 768),
+            _patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
+        ):
+            count = tasks_maintenance.backfill_pending_memory_embeddings()
+
+        self.assertEqual(count, 1)
+        # Record ids never compare equal to plain strings in SurrealQL — the
+        # lookup must go through type::record, exactly like the write path.
+        rows = sdb.first_result(
+            sdb.run(
+                "SELECT embedding, embedding_model, embedding_pending FROM user_memories"
+                " WHERE id = type::record('user_memories', $k);",
+                {"k": mem_key},
+            )
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertFalse(rows[0]["embedding_pending"])
+        self.assertNotEqual(rows[0]["embedding_model"], "retired-model")
+        self.assertTrue(rows[0]["embedding_model"])
+        self.assertIsNotNone(rows[0].get("embedding"))
+        self.assertEqual(len(rows[0]["embedding"]), 768)
+
+    def test_memory_upsert_live_clears_stale_pending_marker(self) -> None:
+        """Re-stating an adoption-cleared memory hits the same deterministic
+        record id: the UPSERT must write the fresh vector AND clear the marker
+        atomically — a stale true on a vector-bearing row is permanent drift."""
+        import hashlib as _hl
+
+        from extractor.surreal import surreal_memory
+
+        mem_key = _hl.sha256(b"user-live\x00restated memory").hexdigest()
+        sdb.check_surreal_error(
+            sdb.run(
+                "CREATE type::record('user_memories', $k) CONTENT { "
+                "user_id: 'user-live', memory_text: 'restated memory', embedding: NONE, "
+                "embedding_model: '', embedding_pending: true, category: 'general', confidence: 1.0, "
+                "created_at: time::now(), last_accessed_at: time::now(), "
+                "expires_at: time::now() + 30d };",
+                {"k": mem_key},
+            )
+        )
+
+        surreal_memory.add_user_memory("user-live", "restated memory", [0.4] * 768)
+
+        rows = sdb.first_result(
+            sdb.run(
+                "SELECT embedding, embedding_pending FROM user_memories WHERE id = type::record('user_memories', $k);",
+                {"k": mem_key},
+            )
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertFalse(rows[0]["embedding_pending"])
+        self.assertIsNotNone(rows[0].get("embedding"))
+        self.assertEqual(len(rows[0]["embedding"]), 768)
+
     def test_backfill_sweep_live_clears_dead_rows_and_embeds_valid(self) -> None:
         """Live-engine pin for the sweep: dead (whitespace-quote) rows must be
         resolved without an embedding write, valid rows must embed and clear —
