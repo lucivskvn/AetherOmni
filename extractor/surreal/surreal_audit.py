@@ -232,20 +232,45 @@ def flush_document_cost(doc: DocumentRecord) -> bool:
         return False
 
 
-def list_audit_logs(*, user_id: str | None = None, limit: int = 500) -> list[AuditLogRecord]:
+def list_audit_logs(
+    *,
+    user_id: str | None = None,
+    limit: int = 500,
+    cursor_ts: str | None = None,
+    cursor_id=None,
+) -> list[AuditLogRecord]:
     """Newest-first ``audit_logs`` rows, optionally scoped to a single actor.
 
     SurrealDB leg only — offline audit reads go through the Django ORM view
     path, matching ``insert_audit_log_row``'s offline early-return.
+
+    ``cursor_ts``/``cursor_id`` paginate backwards in time as a strict
+    compound keyset cursor: rows strictly after the cursor position in the
+    (timestamp, id) total order, newest-first. Strictness means pages never
+    overlap and never lose rows, however large a same-timestamp collision
+    group grows.
     """
     from extractor import surreal_db
 
     sql = "SELECT * FROM audit_logs"
     params: dict[str, str | int] = {}
+    clauses = []
     if user_id is not None:
-        sql += " WHERE user_id = $user_id"
+        clauses.append("user_id = $user_id")
         params["user_id"] = str(user_id)
-    sql += " ORDER BY timestamp DESC LIMIT $limit;"
+    if cursor_ts is not None and cursor_id is not None:
+        # Strict compound keyset cursor: (timestamp, id) is a total order, so
+        # strict inequality paginates without overlap AND without loss — rows
+        # sharing one nanosecond timestamp (same-batch writes) cannot stall
+        # or repeat pages regardless of collision-group size. The id must be
+        # passed through as its typed record-id object: stringified re-binding
+        # would compare across types and silently corrupt ordering semantics.
+        clauses.append("[timestamp, id] < [<datetime> $cursor_ts, $cursor_id]")
+        params["cursor_ts"] = str(cursor_ts)
+        params["cursor_id"] = cursor_id
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY timestamp DESC, id DESC LIMIT $limit;"
     params["limit"] = max(1, int(limit))
     return cast(list[AuditLogRecord], surreal_db.first_result(surreal_db.run(sql, params)))
 

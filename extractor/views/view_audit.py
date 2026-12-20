@@ -88,9 +88,9 @@ AUDIT_ACTION_ALIASES = {
     "PURGE_ALL_RECORDS": AuditAction.PURGE_ALL,
 }
 
-# The SurrealDB path fetches up to 5000 rows so post-fetch filters stay
-# correct (AUD-313), but the template renders every entry — cap the display
-# list so a broad staff search cannot emit a multi-thousand-row page.
+# Filtered SurrealDB scans paginate backwards to completeness (AUD-313 root
+# cause), so matches anywhere in the table are reachable — cap only the
+# display list so a broad staff search cannot emit a multi-thousand-row page.
 AUDIT_LOG_DISPLAY_LIMIT = 500
 
 
@@ -107,9 +107,16 @@ def _get_offline_audit_logs(request, is_staff_or_superuser, action_filter, user_
         logs_qs = AuditLog.objects.filter(user=request.user).select_related("user", "document")
 
     if action_filter:
-        # Audit records are immutable and older deployments may have used a
-        # different case. Canonicalize the request and match case-insensitively.
-        logs_qs = logs_qs.filter(action__iexact=action_filter)
+        # Audit records are immutable and older deployments wrote legacy
+        # aliases (DELETE_DOCUMENT for DELETE, PIPELINE_STARTED for
+        # EXTRACTION_START, …). Match every variant normalizing to the
+        # requested canonical action — parity with the Surreal path's
+        # row-side normalize_audit_action (T12-C1).
+        action_q = Q()
+        for variant, canonical in AUDIT_ACTION_ALIASES.items():
+            if canonical == action_filter:
+                action_q |= Q(action__iexact=variant)
+        logs_qs = logs_qs.filter(Q(action__iexact=action_filter) | action_q)
     if is_staff_or_superuser and user_query:
         logs_qs = logs_qs.filter(user__username__icontains=user_query)
     if search_query:
@@ -251,43 +258,128 @@ def _build_audit_docs_map(raw_logs: list[AuditLogRecord]) -> dict[str, DocumentR
     return docs_map
 
 
+# Cursor-pagination page size for the deepening filtered scan. Smaller pages
+# round-trip more often; larger pages over-fetch rows past the match horizon.
+_AUDIT_SCAN_PAGE = 500
+
+# Absolute scan-volume safety valve for filtered deepening. The scan is
+# match-terminated in practice — this bound exists so a pathological table
+# can never turn one staff search into an unbounded round-trip loop, and the
+# boundedness disclosure stays honest when it trips. At 500 rows/page this
+# is 100 pages of scanning, orders of magnitude beyond any plausible audit
+# volume for this product's lifecycle.
+_AUDIT_SCAN_HARD_LIMIT = 50_000
+
+
+def _audit_cursor_timestamp(row) -> str:
+    """Normalize a row's timestamp into the ISO string form the ``<datetime>``
+    cast accepts. The wire transport may deliver native datetime objects or
+    ISO strings depending on decode paths; both must round-trip."""
+    ts = row.get("timestamp")
+    if ts is None:
+        return ""
+    if isinstance(ts, datetime.datetime):
+        return ts.isoformat()
+    return str(ts)
+
+
+def _parse_audit_scan_page(fresh, request, actor_id):
+    """Parse one deepening-scan page into display entries, batching the user
+    and document lookups for just this page's rows."""
+    user_ids = {row.get("user_id") for row in fresh if row.get("user_id")}
+    users_map = view_common.build_users_map(user_ids, fallback_user=request.user)
+    if actor_id:
+        users_map[actor_id] = request.user
+    docs_map = _build_audit_docs_map(fresh)
+    parsed = []
+    for raw_log in fresh:
+        a = _parse_surreal_audit_log(raw_log, users_map, docs_map=docs_map)
+        if a:
+            parsed.append(a)
+    return parsed
+
+
+def _scan_audit_logs_filtered(request, audit_user_id, is_staff_or_superuser, action_filter, user_query, search_query):
+    """Deepening newest-first scan applying the display predicates during the
+    scan, so matches anywhere in the table are reachable (AUD-313 root cause).
+
+    The scan paginates backwards with a strict compound (timestamp, id)
+    keyset cursor until it collects one past the display slice (truncation
+    stays detectable), the table exhausts, or the hard scan-volume valve
+    trips. Strict keyset pagination is lossless and overlap-free however
+    large a same-timestamp collision group grows, so no scan-layer dedupe
+    exists to get wrong. Filter semantics are byte-identical to the in-Python
+    predicates — no SQL filter pushdown — so the scan cannot drift from what
+    the template would have rendered.
+    """
+    matched: list = []
+    scanned = 0
+    cursor_ts = None
+    cursor_id = None
+    exhausted = False
+    actor_id = view_common.get_request_actor_id(request)
+
+    while len(matched) <= AUDIT_LOG_DISPLAY_LIMIT and scanned < _AUDIT_SCAN_HARD_LIMIT:
+        page = surreal_db.list_audit_logs(
+            user_id=audit_user_id, limit=_AUDIT_SCAN_PAGE, cursor_ts=cursor_ts, cursor_id=cursor_id
+        )
+        if not page:
+            exhausted = True
+            break
+        scanned += len(page)
+        parsed_page = _parse_audit_scan_page(page, request, actor_id)
+        matched.extend(_filter_audit_logs(parsed_page, is_staff_or_superuser, action_filter, user_query, search_query))
+
+        cursor_ts = _audit_cursor_timestamp(page[-1])
+        # The typed record id must pass through unstringified — the compound
+        # cursor comparison depends on record-id typing at the engine.
+        cursor_id = page[-1].get("id")
+        exhausted = len(page) < _AUDIT_SCAN_PAGE
+        if exhausted or not cursor_ts or cursor_id is None:
+            break
+    return matched, scanned, exhausted
+
+
 def _get_surreal_audit_logs(request, is_staff_or_superuser, action_filter, user_query, search_query):
     audit_user_id = None if is_staff_or_superuser else view_common.get_request_actor_id(request)
     # Filter actions after normalizing legacy ledger values. This keeps old,
     # immutable entries discoverable while all new writes remain canonical.
-    # Action/user/search predicates are applied in Python after the fetch, so
-    # widen the window when filters are active — otherwise matches beyond the
-    # newest rows are silently invisible (AUD-313).
+    # Filtered scans deepen backwards through time until the display slice is
+    # saturated or the table exhausts — matches beyond a fixed fetch window
+    # are no longer invisible (AUD-313 root-cause lane).
     # Over-fetch by one past the display slice: an exact-limit SQL cap would
     # make truncation structurally undetectable (len can never exceed it).
     filters_active = bool(action_filter or user_query or search_query)
-    row_limit = 5001 if filters_active else AUDIT_LOG_DISPLAY_LIMIT + 1
 
-    raw_logs = surreal_db.list_audit_logs(user_id=audit_user_id, limit=row_limit)
+    if not filters_active:
+        row_limit = AUDIT_LOG_DISPLAY_LIMIT + 1
+        raw_logs = surreal_db.list_audit_logs(user_id=audit_user_id, limit=row_limit)
 
-    # A saturated filtered window means the scan stopped at the newest
-    # row_limit raw rows BEFORE predicates applied: matches older than the
-    # window are invisible no matter how few rows end up displayed, and no
-    # filter refinement can reach them — the scan boundary is on raw rows.
-    # Without this disclosure a sparse filtered result reads as a complete
-    # trail, which on a security-audit surface is a false-negative assurance.
-    scan_window_bounded = filters_active and len(raw_logs) >= row_limit
+        user_ids = {raw_log.get("user_id") for raw_log in raw_logs if raw_log.get("user_id")}
+        users_map = view_common.build_users_map(user_ids, fallback_user=request.user)
+        actor_id = view_common.get_request_actor_id(request)
+        if actor_id:
+            users_map[actor_id] = request.user
 
-    user_ids = {raw_log.get("user_id") for raw_log in raw_logs if raw_log.get("user_id")}
-    users_map = view_common.build_users_map(user_ids, fallback_user=request.user)
-    actor_id = view_common.get_request_actor_id(request)
-    if actor_id:
-        users_map[actor_id] = request.user
+        docs_map = _build_audit_docs_map(raw_logs)
 
-    docs_map = _build_audit_docs_map(raw_logs)
+        logs = []
+        for raw_log in raw_logs:
+            a = _parse_surreal_audit_log(raw_log, users_map, docs_map=docs_map)
+            if a:
+                logs.append(a)
+        scan_window_bounded = False
+        scan_window_size = row_limit
+    else:
+        logs, scanned, exhausted = _scan_audit_logs_filtered(
+            request, audit_user_id, is_staff_or_superuser, action_filter, user_query, search_query
+        )
+        # The scan is complete unless the hard volume valve tripped — the
+        # disclosure distinguishes an exhaustive scan from a bounded one, so a
+        # sparse filtered result never reads as false-negative assurance.
+        scan_window_bounded = not exhausted
+        scan_window_size = scanned
 
-    logs = []
-    for raw_log in raw_logs:
-        a = _parse_surreal_audit_log(raw_log, users_map, docs_map=docs_map)
-        if a:
-            logs.append(a)
-
-    logs = _filter_audit_logs(logs, is_staff_or_superuser, action_filter, user_query, search_query)
     return {
         "logs": logs,
         "action_choices": AUDIT_ACTION_CHOICES,
@@ -295,7 +387,7 @@ def _get_surreal_audit_logs(request, is_staff_or_superuser, action_filter, user_
         "selected_user": user_query if is_staff_or_superuser else "",
         "search_query": search_query,
         "scan_window_bounded": scan_window_bounded,
-        "scan_window_size": row_limit,
+        "scan_window_size": scan_window_size,
     }
 
 

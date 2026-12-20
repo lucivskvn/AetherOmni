@@ -11,6 +11,7 @@ and applies ``schema.surql``; it never touches a remote database.
 
 from __future__ import annotations
 
+import datetime
 import os
 import shutil
 import socket
@@ -1421,6 +1422,58 @@ class SurrealLiveContractTests(SimpleTestCase):
         )
         self.assertEqual(len(rows), 1)
         self.assertEqual(float(rows[0]["cost_usd"]), 1.25)
+
+    def test_list_audit_logs_cursor_pagination_covers_table_without_loss(self) -> None:
+        """Transport-level pin for the deepening scan's cursor primitive
+        (AUD-313 root cause): cursor-keyed pages must be non-increasing in
+        timestamp order and jointly cover every row — including a collision
+        group of rows sharing one timestamp straddling the page boundary.
+        Strict keyset semantics mean neither overlap nor loss: each row must
+        appear exactly once across the full walk."""
+        import json as json_mod
+
+        from extractor.surreal import surreal_audit
+
+        suffix = uuid.uuid4().hex[:8]
+        owner = f"cursor-owner-{suffix}"
+        boundary = "2026-12-20T12:00:02.000000Z"
+        specs = [
+            ("2026-12-20T12:00:04.000000Z", "r6"),
+            ("2026-12-20T12:00:03.000000Z", "r5"),
+            (boundary, "r4"),
+            (boundary, "r3"),
+            (boundary, "r2"),
+            ("2026-12-20T12:00:01.000000Z", "r1"),
+            ("2026-12-20T12:00:00.000000Z", "r0"),
+        ]
+        for row_ts, marker in specs:
+            sdb.check_surreal_error(
+                sdb.run(
+                    "CREATE audit_logs SET action = 'UPLOAD', user_id = $uid, doc_uuid = NONE,"
+                    " metadata = $meta, ip_address = '', timestamp = <datetime> $ts;",
+                    {"uid": owner, "meta": json_mod.dumps({"details": marker}), "ts": row_ts},
+                )
+            )
+
+        page_size = 3
+        seen_ids: list = []
+        cursor_ts: str | None = None
+        cursor_id = None
+        pages = 0
+        while pages < 10:
+            page = surreal_audit.list_audit_logs(
+                user_id=owner, limit=page_size, cursor_ts=cursor_ts, cursor_id=cursor_id
+            )
+            if not page:
+                break
+            pages += 1
+            seen_ids.extend(str(row["id"]) for row in page)
+            ts = page[-1]["timestamp"]
+            cursor_ts = ts.isoformat() if isinstance(ts, datetime.datetime) else str(ts)
+            cursor_id = page[-1]["id"]
+        self.assertEqual(len(seen_ids), len(specs))
+        self.assertEqual(len(set(seen_ids)), len(specs))
+        self.assertLessEqual(pages, 5)
 
     def test_purge_expired_rag_cache_reaps_expired_rows(self) -> None:
         """The reap path must still delete genuinely expired rows — the NONE
