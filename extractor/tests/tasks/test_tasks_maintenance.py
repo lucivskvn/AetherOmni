@@ -625,6 +625,45 @@ class ChunkEmbedBackfillTestCase(TestCase):
 
         self.assertEqual(count, _CHUNK_EMBED_BACKFILL_BATCH)
 
+    def test_persistent_write_conflict_defers_row_instead_of_raising(self):
+        """A hot row (concurrent re-embed/mutation) must skip retryably — a
+        raised conflict would abort the sweep for every remaining row. The
+        error text below is the exact commit-time conflict shape emitted by
+        the engine (see is_transient_write_conflict)."""
+        from extractor.tasks.tasks_maintenance import _chunk_backfill_embed_row
+
+        stages = MagicMock()
+        stages.generate_query_embedding.return_value = [0.1] * 768
+        row = {"id": "chunks:abc", "doc_uuid": "doc-1", "content": "alpha"}
+        conflict = RuntimeError("SurrealDB query failed: Transaction conflict: Write conflict, retry the transaction")
+        with patch("extractor.surreal_db.execute_write_transaction", side_effect=conflict):
+            self.assertFalse(_chunk_backfill_embed_row(row, stages))
+
+    def test_non_conflict_write_error_still_raises(self):
+        """Genuine write failures (schema drift, auth) must propagate — only
+        the transient conflict class is retryable."""
+        from extractor.tasks.tasks_maintenance import _chunk_backfill_embed_row
+
+        stages = MagicMock()
+        stages.generate_query_embedding.return_value = [0.1] * 768
+        row = {"id": "chunks:abc", "doc_uuid": "doc-1", "content": "alpha"}
+        with (
+            patch("extractor.surreal_db.execute_write_transaction", side_effect=RuntimeError("permission denied")),
+            self.assertRaises(RuntimeError),
+        ):
+            _chunk_backfill_embed_row(row, stages)
+
+    def test_successful_cas_write_returns_true(self):
+        from extractor.tasks.tasks_maintenance import _chunk_backfill_embed_row
+
+        stages = MagicMock()
+        stages.generate_query_embedding.return_value = [0.1] * 768
+        row = {"id": "chunks:abc", "doc_uuid": "doc-1", "content": "alpha"}
+        written = [{"result": [{"id": "chunks:abc"}], "status": "OK"}]
+        with patch("extractor.surreal_db.execute_write_transaction", return_value=written) as write_mock:
+            self.assertTrue(_chunk_backfill_embed_row(row, stages))
+        write_mock.assert_called_once()
+
 
 class BackfillChainingTestCase(TestCase):
     """The scheduler-triggered cleanup is the backfill sweep's only production
