@@ -24,7 +24,10 @@ class SurrealDBSearchTestCase(TestCase):
         mock_resp.embeddings = [mock_emb_val]
         mock_execute.return_value = mock_resp
 
-        with self.assertRaises((GeminiProcessingError, ValueError)) as ctx:
+        # Precisely GeminiProcessingError: a plain ValueError would be
+        # misreported by the synchronous view as HTTP 400 "invalid search
+        # parameters" for what is actually a provider failure.
+        with self.assertRaises(GeminiProcessingError) as ctx:
             get_query_embedding("test query")
         self.assertIn("3072", str(ctx.exception))
 

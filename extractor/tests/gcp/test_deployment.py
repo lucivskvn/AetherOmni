@@ -499,16 +499,29 @@ class ProductionDeploymentContractTestCase(TestCase):
         cloudbuild_doc = self._repo_yaml("infra", "gcp", "cloudbuild.yaml")
         worker_manifest = self._repo_yaml("infra", "gcp", "service-worker.yaml")
 
+        # Scope to the worker surfaces specifically: an accidental placement on
+        # the web sizing or the deploy-web step must not satisfy these assertions.
+        def _is_worker_sizing_call(node):
+            if not isinstance(node, ast.Call):
+                return False
+            args = {kw.arg: kw.value for kw in node.keywords}
+            timeout = args.get("timeout")
+            return isinstance(timeout, ast.Constant) and timeout.value == "1800s"
+
+        worker_sizing_calls = [node for node in ast.walk(pulumi_tree) if _is_worker_sizing_call(node)]
+        self.assertTrue(worker_sizing_calls, "worker sizing call not found in pulumi")
         self.assertTrue(
             any(
                 kw.arg == "concurrency" and isinstance(kw.value, ast.Constant) and kw.value.value == 4
-                for node in ast.walk(pulumi_tree)
-                if isinstance(node, ast.Call)
+                for node in worker_sizing_calls
                 for kw in node.keywords
             ),
             "worker sizing must set concurrency=4 in pulumi",
         )
-        self.assertEqual(self._count_in_yaml(cloudbuild_doc, "--concurrency=4"), 1)
+        steps = cloudbuild_doc.get("steps", [])
+        worker_step = next((s for s in steps if s.get("id") == "deploy-worker"), None)
+        self.assertIsNotNone(worker_step, "deploy-worker step missing from cloudbuild.yaml")
+        self.assertIn("--concurrency=4", str(worker_step.get("args", "")))
 
         spec = worker_manifest.get("spec", {}).get("template", {}).get("spec", {})
         self.assertEqual(spec.get("containerConcurrency"), 4)

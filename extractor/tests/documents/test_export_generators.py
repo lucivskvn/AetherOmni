@@ -684,3 +684,33 @@ class SurrealDocsTestCase(TestCase):
         docs = _get_surreal_docs(batch_ids, user, actor_id=str(user.id))
         self.assertEqual(mock_get_docs.call_count, 2)
         self.assertEqual(len(docs), _EXPORT_FETCH_BATCH_SIZE + 1)
+
+    @patch("extractor.surreal_db.get_documents")
+    def test_get_surreal_docs_dedupes_repeated_selection_across_batches(self, mock_get_docs):
+        """Selection ids are not unique (the POST handler preserves repeats).
+        The pre-batching single IN query returned each row once; a repeated id
+        spanning two batches must still yield the document exactly once."""
+        from django.contrib.auth.models import User
+
+        from extractor.documents.export_generators import _EXPORT_FETCH_BATCH_SIZE, _get_surreal_docs
+
+        user = User.objects.create_user(username="dupuser", password="password123")
+
+        def make_batch(ids):
+            return [
+                {
+                    "id": i,
+                    "title": "T",
+                    "uploaded_by_id": str(user.id),
+                    "status": "COMPLETED",
+                    "raw_markdown": "x",
+                }
+                for i in ids
+            ]
+
+        mock_get_docs.side_effect = lambda ids: make_batch(ids)
+        # The same id appears once in batch one and once in batch two.
+        repeated = "doc-shared"
+        ids = [repeated] * _EXPORT_FETCH_BATCH_SIZE + [repeated]
+        docs = _get_surreal_docs(ids, user, actor_id=str(user.id))
+        self.assertEqual(len(docs), 1)

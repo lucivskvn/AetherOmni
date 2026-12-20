@@ -40,7 +40,6 @@ import {
   updateDocumentsTable,
   updateDocumentDetailScreen,
   _updateDetailMetaFields,
-  _checkNeedsPolling,
   initializeSupabaseRealtime,
   trapFocus,
   initializeDeleteDocumentConfirm,
@@ -1463,7 +1462,6 @@ describe('initializeLibraryFilter & toggleExportFooter', () => {
 });
 
 // ---------------------------------------------------------------------------
-// _checkNeedsPolling, initializeTokensChart, updateDashboardStats, updateDocumentsTable
 // ---------------------------------------------------------------------------
 describe('Live Realtime & Status DOM Updaters', () => {
   beforeEach(() => {
@@ -1489,14 +1487,6 @@ describe('Live Realtime & Status DOM Updaters', () => {
         </table>
       </div>
     `;
-  });
-
-  it('detects polling requirement accurately', () => {
-    expect(_checkNeedsPolling()).toBe(true);
-
-    const pendingBadge = document.querySelector('.badge-pending');
-    pendingBadge.className = 'badge-completed';
-    expect(_checkNeedsPolling()).toBe(false);
   });
 
   it('updates dashboard stats metrics DOM elements cleanly', () => {

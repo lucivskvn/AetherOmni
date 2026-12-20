@@ -260,6 +260,7 @@ def _get_surreal_docs(document_ids, user, actor_id: str | None = None):
 
     docs_list = []
     total_bytes = 0
+    seen_uuids: set[str] = set()
     for batch_start in range(0, len(document_ids), _EXPORT_FETCH_BATCH_SIZE):
         batch = document_ids[batch_start : batch_start + _EXPORT_FETCH_BATCH_SIZE]
         raw_docs = surreal_db.get_documents(batch)
@@ -270,6 +271,15 @@ def _get_surreal_docs(document_ids, user, actor_id: str | None = None):
             doc = _surreal_doc_to_export(raw_doc, user, actor_id, users_map)
             if doc is None:
                 continue
+            # Selection ids are not unique — the POST handler preserves repeats.
+            # The pre-batching single IN query returned each row once; across
+            # batches the same document can surface once per batch, so dedup
+            # canonically before charging bytes or appending (CSV would repeat
+            # rows and the SQLite export violates its doc_uuid uniqueness).
+            doc_uuid = _doc_export_uuid(doc)
+            if doc_uuid in seen_uuids:
+                continue
+            seen_uuids.add(doc_uuid)
             total_bytes += _doc_export_content_bytes(doc)
             if total_bytes > EXPORT_MAX_TOTAL_CONTENT_BYTES:
                 # Reject before fetching the remaining batches: an over-budget
