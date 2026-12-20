@@ -23,10 +23,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="description" content="KORDA · Knowledge Operations Workspace.">
     <title>{% block title %}Dashboard{% endblock %} | KORDA · Knowledge Operations Workspace</title>
-    <!-- Google Fonts -->
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-
     <!-- Lucide Icons -->
     {% static 'vendor/lucide.min.js' as lucide_url %}
     <script src="{{ lucide_url|cache_bust }}"></script>
@@ -34,6 +30,10 @@
     <!-- Chart.js -->
     {% static 'vendor/chart.umd.js' as chartjs_url %}
     <script src="{{ chartjs_url|cache_bust }}"></script>
+
+    <!-- Self-hosted font faces (vendored — no third-party font hosts) -->
+    {% static 'vendor/fonts/fonts.css' as fonts_css_url %}
+    <link rel="stylesheet" href="{{ fonts_css_url|cache_bust }}">
 
     <!-- Centralized Stylesheet -->
     {% static 'css/main.css' as main_css_url %}

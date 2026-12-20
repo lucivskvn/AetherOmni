@@ -91,8 +91,10 @@ class ContentSecurityPolicyTests(SimpleTestCase):
         # inventory gate fails any template <style> block — so elements strict.
         elem_directive = next(d for d in policy.split("; ") if d.startswith("style-src-elem "))
         self.assertNotIn("'unsafe-inline'", elem_directive)
-        self.assertIn("'self'", elem_directive)
-        self.assertIn("https://fonts.googleapis.com", elem_directive)
+        # Fonts are vendored same-origin — the directive must be exactly
+        # style-src-elem + 'self': substring assertions alone would pass a
+        # wildcard (*) or schemeless host-source regression (CodeRabbit #533).
+        self.assertEqual(elem_directive.split(), ["style-src-elem", "'self'"])
         # Attributes are fully migrated to classes and extracted rules — the
         # inventory gate fails any template style attribute and any JS
         # cssText/setAttribute('style') write — so the directive is 'none',
@@ -104,6 +106,21 @@ class ContentSecurityPolicyTests(SimpleTestCase):
         attr_directive = next(d for d in policy.split("; ") if d.startswith("style-src-attr "))
         self.assertIn("'none'", attr_directive)
         self.assertNotIn("'unsafe-inline'", attr_directive)
+
+    def test_font_src_is_strictly_same_origin(self):
+        # Regression pin for the font self-hosting migration: every woff2 is
+        # vendored under static/vendor/fonts/, so font-src needs no third-party
+        # host-source. Removal of fonts.gstatic.com means a visitor's browser
+        # never discloses their IP to Google for font delivery; data: is
+        # unused by any application asset (verified by inventory) and dropped.
+        policy = build_content_security_policy(debug=False)
+        font_directive = next(d for d in policy.split("; ") if d.startswith("font-src "))
+        self.assertEqual(font_directive.split(), ["font-src", "'self'"])
+        # Defence in depth across the whole policy: neither font host may
+        # survive in ANY directive — a stray reintroduction in style-src or
+        # the legacy fallback would re-couple rendering to Google.
+        self.assertNotIn("fonts.googleapis.com", policy)
+        self.assertNotIn("fonts.gstatic.com", policy)
 
     def test_script_src_hash_matches_the_template_bootstrap_bytes(self):
         import base64
