@@ -276,11 +276,11 @@ class LLMGatewayVertexFallbackTestCase(TestCase):
         )
 
         self.assertEqual(response, mock_ai_studio_response)
-        # regions in fallback chain * 5 retry attempts per region
-        from django.conf import settings
-
+        # regions in fallback chain * 5 retry attempts per region — the count
+        # must derive from the MOCKED chain: reading the real settings here
+        # passed only while the production default happened to be 4 entries.
         self.assertEqual(
-            mock_vertex_client.models.embed_content.call_count, len(settings.VERTEX_REGION_FALLBACK_CHAIN) * 5
+            mock_vertex_client.models.embed_content.call_count, len(mock_settings.VERTEX_REGION_FALLBACK_CHAIN) * 5
         )
         mock_ai_studio_client.models.embed_content.assert_called_once()
 
