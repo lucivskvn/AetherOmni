@@ -1506,6 +1506,7 @@ function initializeRAGSearch() {
         // token. Transport-level cuts (worker timeout, proxy reset, scale-down)
         // end the reader without it — without tracking, a truncated answer is
         // indistinguishable from a complete one.
+        const truncationNote = '[This answer may be incomplete — the response stream ended early. Please retry if needed.]';
         let sawDoneEvent = false;
         try {
             await executeRagStream(buildRagUrl(query, true), event => {
@@ -1532,12 +1533,24 @@ function initializeRAGSearch() {
                 // signal; its absence means truncation regardless of how much
                 // text arrived — including none (a cut after the sources frame
                 // would otherwise show a bare source list with no error sign).
-                const truncationNote = '[This answer may be incomplete — the response stream ended early. Please retry if needed.]';
                 ragAnswer.textContent = ragAnswer.textContent ? `${ragAnswer.textContent}\n\n${truncationNote}` : truncationNote;
             }
             _announceRagAnswerComplete();
         } catch (streamError) {
-            if (!(streamError instanceof RagStreamUnavailableError)) throw streamError;
+            if (!(streamError instanceof RagStreamUnavailableError)) {
+                // Transport failure mid-stream (stall timeout, reset, offline):
+                // tokens already appended are truncated output, yet nothing in
+                // the pane marks them — the clean-close path appends the note,
+                // and the server-error path clears partials, so a stall was
+                // the only outcome leaving fragments reading as a complete
+                // short answer. Annotate rather than clear: partial content
+                // may still be useful, and the error alert communicates the
+                // failure itself.
+                if (!sawDoneEvent && ragAnswer.textContent) {
+                    ragAnswer.textContent += `\n\n${truncationNote}`;
+                }
+                throw streamError;
+            }
             // The fallback is a silent up-to-30s fetch — restore the loader
             // for its duration so the user is not staring at a static pane.
             ragLoader.style.display = 'block';
