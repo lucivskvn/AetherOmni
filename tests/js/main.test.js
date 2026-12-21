@@ -115,12 +115,46 @@ describe('Dashboard refresh recovery', () => {
   });
 
   it('recovers after a status request times out', async () => {
+    // The watchdog aborts the stalled request at 15s; failure backoff means
+    // the retry lands one backoff step later (10s) rather than on the fixed
+    // 5s cadence — recovery is slower by design, but it must arrive.
     fetch.mockImplementationOnce((_url, { signal }) => new Promise((_resolve, reject) => {
       signal.addEventListener('abort', () => reject(new Error('Request aborted')));
     }));
     poller = initializeSupabaseRealtime();
     await vi.advanceTimersByTimeAsync(15000);
+    expect(fetch.mock.calls.length).toBe(1);
+    await vi.advanceTimersByTimeAsync(11000);
     expect(fetch.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it('backs off exponentially on consecutive failures and resets on success', async () => {
+    // Two consecutive failures up front: cadence doubles per failure — second
+    // poll at +10s, third at +30s — and the first success re-anchors to 5s.
+    fetch
+      .mockImplementationOnce(() => Promise.reject(new Error('backend down')))
+      .mockImplementationOnce(() => Promise.reject(new Error('backend down')));
+    poller = initializeSupabaseRealtime();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    // Fixed-cadence behavior would repoll at +5s; backoff must not.
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    // +10s: first backoff step fires and fails again.
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(fetch).toHaveBeenCalledTimes(2);
+
+    // Second consecutive failure: next poll at +30s, so nothing by +25s.
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    // +30s: second backoff step fires — and succeeds (default mock).
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(fetch).toHaveBeenCalledTimes(3);
+
+    // Success re-anchors: the next poll fires exactly +5s later.
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(fetch).toHaveBeenCalledTimes(4);
   });
 
   it('does not prune documents from an incomplete snapshot', () => {
@@ -1175,6 +1209,156 @@ describe('initializeExportActions Flow', () => {
     confirmSpy.mockRestore();
   });
 
+  it('blocks export submission when every selected document is shared-owned', () => {
+    // All-shared selections can never produce export content: the submission
+    // is blocked client-side with the ownership explanation rather than
+    // round-tripping into the server error.
+    document.body.innerHTML = `
+      <form id="export-form" method="post" action="/export/">
+        <input type="checkbox" class="doc-selector" value="a" checked data-exportable="false">
+        <input type="checkbox" class="doc-selector" value="b" checked data-exportable="false">
+      </form>
+    `;
+    const form = document.getElementById('export-form');
+    initializeExportActions();
+
+    const evt = new Event('submit', { bubbles: true, cancelable: true });
+    form.dispatchEvent(evt);
+
+    expect(evt.defaultPrevented).toBe(true);
+    expect(document.body.textContent).toContain('Only your own uploads can be exported');
+  });
+
+  it('never submits when the all-shared block fires', () => {
+    document.body.innerHTML = `
+      <form id="export-form" method="post" action="/export/">
+        <input type="checkbox" class="doc-selector" value="a" checked data-exportable="false">
+      </form>
+    `;
+    const form = document.getElementById('export-form');
+    const submitSpy = vi.fn();
+    form.submit = submitSpy;
+    initializeExportActions();
+
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    expect(submitSpy).not.toHaveBeenCalled();
+  });
+
+  it('accepted exports activate the loading lifecycle', () => {
+    // The manual orchestration bypasses the spinner listener's submit event —
+    // the loading lifecycle must be invoked directly or accepted exports
+    // silently lose the "Preparing Export" feedback they had before scoping.
+    document.body.innerHTML = `
+      <form id="export-form" method="post" action="/export/">
+        <input type="checkbox" class="doc-selector" value="a" checked>
+        <button type="submit">Export</button>
+      </form>
+    `;
+    const form = document.getElementById('export-form');
+    form.submit = vi.fn();
+    initializeExportActions();
+
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+
+    const btn = form.querySelector('button[type="submit"]');
+    expect(btn.disabled).toBe(true);
+    expect(btn.getAttribute('aria-disabled')).toBe('true');
+    expect(btn.innerHTML).toContain('svg');
+  });
+
+  it('all-shared rejections leave the submit button idle', () => {
+    document.body.innerHTML = `
+      <form id="export-form" method="post" action="/export/">
+        <input type="checkbox" class="doc-selector" value="a" checked data-exportable="false">
+        <button type="submit">Export</button>
+      </form>
+    `;
+    const form = document.getElementById('export-form');
+    form.submit = vi.fn();
+    initializeExportActions();
+
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+
+    const btn = form.querySelector('button[type="submit"]');
+    expect(btn.disabled).toBe(false);
+    expect(btn.innerHTML).not.toContain('svg');
+  });
+
+  it('warns but proceeds when only some selected documents are shared-owned', () => {
+    document.body.innerHTML = `
+      <form id="export-form" method="post" action="/export/">
+        <input type="checkbox" class="doc-selector" value="a" checked>
+        <input type="checkbox" class="doc-selector" value="b" checked data-exportable="false">
+      </form>
+    `;
+    const form = document.getElementById('export-form');
+    // The handler orchestrates submission manually (visible-row scoping), so
+    // the event is always prevented and the real submit goes through
+    // form.submit() — jsdom cannot navigate, so the pin observes the call.
+    const submitSpy = vi.fn();
+    form.submit = submitSpy;
+    initializeExportActions();
+
+    const evt = new Event('submit', { bubbles: true, cancelable: true });
+    form.dispatchEvent(evt);
+
+    expect(evt.defaultPrevented).toBe(true);
+    expect(submitSpy).toHaveBeenCalled();
+    expect(document.body.textContent).toContain('1 shared document');
+    expect(document.body.textContent).toContain('will be excluded');
+  });
+
+  it('excludes hidden-by-filter checked rows from the export submission', () => {
+    // Checked rows hidden by the library filter are preserved for restoration
+    // but must not ghost into the export scope — the same scoping RAG
+    // collection and the footer count already apply.
+    // The template nests the library table inside the export form, so the
+    // checkboxes are form descendants — the pin mirrors that structure.
+    document.body.innerHTML = `
+      <form id="export-form" method="post" action="/export/">
+        <table><tbody>
+          <tr data-doc-id="vis"><td><input type="checkbox" class="doc-selector" value="a" checked></td></tr>
+          <tr data-doc-id="hid" style="display:none"><td><input type="checkbox" class="doc-selector" value="b" checked></td></tr>
+        </tbody></table>
+      </form>
+    `;
+    const form = document.getElementById('export-form');
+    const visibleCb = document.querySelector('tr[data-doc-id="vis"] .doc-selector');
+    const hiddenCb = document.querySelector('tr[data-doc-id="hid"] .doc-selector');
+    const serialization = [];
+    form.submit = () => {
+      serialization.push({ hiddenDisabled: hiddenCb.disabled, visibleDisabled: visibleCb.disabled });
+    };
+    initializeExportActions();
+
+    const evt = new Event('submit', { bubbles: true, cancelable: true });
+    form.dispatchEvent(evt);
+
+    expect(serialization).toEqual([{ hiddenDisabled: true, visibleDisabled: false }]);
+    // The suppression is lifted synchronously after serialization: download
+    // responses never navigate, so the user's selection state must survive.
+    expect(hiddenCb.disabled).toBe(false);
+    expect(visibleCb.disabled).toBe(false);
+  });
+
+  it('raises no exclusion copy for own-only selections', () => {
+    document.body.innerHTML = `
+      <form id="export-form" method="post" action="/export/">
+        <input type="checkbox" class="doc-selector" value="a" checked>
+      </form>
+    `;
+    const form = document.getElementById('export-form');
+    form.submit = vi.fn();
+    initializeExportActions();
+
+    const evt = new Event('submit', { bubbles: true, cancelable: true });
+    form.dispatchEvent(evt);
+
+    expect(evt.defaultPrevented).toBe(true);
+    expect(form.submit).toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain('will be excluded');
+  });
+
   it('submits bulk delete with action=delete when confirmed', () => {
     const confirmSpy = vi.spyOn(globalThis, 'confirm').mockReturnValue(true);
     initializeExportActions();
@@ -1200,6 +1384,35 @@ describe('initializeExportActions Flow', () => {
     expect(confirmSpy).toHaveBeenCalled();
     // exportForm.action should not be changed to https://malicious.test/api
     expect(exportForm.action).not.toContain('malicious.test');
+    confirmSpy.mockRestore();
+  });
+
+  it('scopes bulk delete to visible rows — hidden checked rows survive', () => {
+    // Delete is destructive and irreversible: its scope must be exactly what
+    // the footer count presents as selected, never ghost rows the filter hid.
+    document.body.innerHTML = `
+      <form id="export-form" method="post" action="/export/">
+        <table><tbody>
+          <tr data-doc-id="vis"><td><input type="checkbox" class="doc-selector" value="a" checked></td></tr>
+          <tr data-doc-id="hid" style="display:none"><td><input type="checkbox" class="doc-selector" value="b" checked></td></tr>
+        </tbody></table>
+        <button type="button" id="btn-bulk-delete" data-action-url="/bulk-action/">Delete</button>
+      </form>
+    `;
+    const visibleCb = document.querySelector('tr[data-doc-id="vis"] .doc-selector');
+    const hiddenCb = document.querySelector('tr[data-doc-id="hid"] .doc-selector');
+    const form = document.getElementById('export-form');
+    const serialization = [];
+    form.submit = () => {
+      serialization.push({ hiddenDisabled: hiddenCb.disabled, visibleDisabled: visibleCb.disabled });
+    };
+    const confirmSpy = vi.spyOn(globalThis, 'confirm').mockReturnValue(true);
+    initializeExportActions();
+
+    document.getElementById('btn-bulk-delete').click();
+
+    expect(serialization).toEqual([{ hiddenDisabled: true, visibleDisabled: false }]);
+    expect(hiddenCb.disabled).toBe(false);
     confirmSpy.mockRestore();
   });
 });
@@ -2181,6 +2394,79 @@ describe('fetchJsonWithTimeout', () => {
     // failure rather than a transport error.
     stubNonJsonBodyFetch();
     await expect(executeRagFetch('/rag')).rejects.toThrow('An error occurred during vector search.');
+  });
+});
+
+function wireCompileButton() {
+  document.body.innerHTML = `
+    <form id="rag-search-form"><input id="rag-query"></form>
+    <div id="rag-results"></div>
+    <button class="btn-compile-kb" data-compile-url="/api/v1/compile-markdown/">Compile</button>
+  `;
+  initializeRAGSearch();
+}
+
+describe('compile-KB multi-part download', () => {
+  // Captured at module evaluation, before any suite runs: several suites
+  // replace globalThis.location with incomplete fakes and the restore chain
+  // is not airtight, so ambient location is not a safe dependency.
+  const pristineLocation = globalThis.location;
+
+  beforeEach(() => {
+    // The stall-pin suites arm fake timers; the compile handler awaits a real
+    // fetch round-trip, so this suite must pin real timers explicitly.
+    vi.useRealTimers();
+    delete globalThis.location;
+    globalThis.location = pristineLocation;
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    document.body.innerHTML = '';
+  });
+
+  // Shared harness: fetch stubbed to the given bundle metadata plus a click
+  // recorder on dynamically created anchors (the download mechanism).
+  async function clickCompileAndCaptureDownloads(bundleCount) {
+    wireCompileButton();
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ status: 'ok', bundle_count: bundleCount, bundles: [] }),
+    })));
+    const clicks = [];
+    const realCreate = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation((tag) => {
+      const el = realCreate(tag);
+      if (tag === 'a') {
+        el.click = () => clicks.push({ href: el.href, download: el.download });
+      }
+      return el;
+    });
+
+    document.querySelector('.btn-compile-kb').click();
+    await new Promise(r => setTimeout(r, 50));
+    document.createElement.mockRestore();
+    return clicks;
+  }
+
+  it('downloads a single zip archive for multi-part bundles', async () => {
+    // Browser multi-download protection silently drops programmatic downloads
+    // beyond the first — a multi-part bundle must be exactly one zip click.
+    const clicks = await clickCompileAndCaptureDownloads(3);
+
+    expect(clicks.length).toBe(1);
+    expect(clicks[0].download).toBe('korda_kb_bundle.zip');
+    expect(clicks[0].href).toContain('part=all');
+  });
+
+  it('keeps the plain markdown download for single-part bundles', async () => {
+    const clicks = await clickCompileAndCaptureDownloads(1);
+
+    expect(clicks.length).toBe(1);
+    expect(clicks[0].download).toBe('korda_kb_part_1.md');
+    expect(clicks[0].href).toContain('part=1');
+    expect(clicks[0].href).not.toContain('part=all');
   });
 });
 

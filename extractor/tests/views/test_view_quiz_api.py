@@ -424,6 +424,37 @@ class QuizApiClientTests(TestCase):
         self.assertIn("text/markdown", response["Content-Type"])
         self.assertIn("attachment", response["Content-Disposition"])
 
+    def test_compile_markdown_download_all_returns_zip_with_every_part(self):
+        # Multi-part bundles must arrive as a single archive: sequential
+        # programmatic downloads are silently dropped by browser multi-
+        # download protection for parts >=2.
+        patches = [
+            patch("extractor.surreal_db.list_crystals_with_anchors", return_value=[]),
+            patch(
+                "extractor.documents.markdown_compiler.compile_markdown_bundles",
+                return_value=["# Part one", "# Part two", "# Part three"],
+            ),
+        ]
+        response = _get(
+            self.client,
+            "compile_markdown",
+            {"download": "1", "part": "all"},
+            patches=patches,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("application/zip", response["Content-Type"])
+        self.assertIn("korda_kb_bundle.zip", response["Content-Disposition"])
+
+        import io
+        import zipfile
+
+        with zipfile.ZipFile(
+            io.BytesIO(b"".join(response.streaming_content) if response.streaming else response.content)
+        ) as zf:
+            names = zf.namelist()
+            self.assertEqual(names, ["korda_kb_part_1.md", "korda_kb_part_2.md", "korda_kb_part_3.md"])
+            self.assertEqual(zf.read("korda_kb_part_2.md").decode(), "# Part two")
+
     def test_compile_markdown_part_out_of_range_returns_404(self):
         response = _get(
             self.client,

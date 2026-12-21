@@ -77,8 +77,10 @@ async function loadPairsIntoModal(previewBtn, modalBody) {
         } catch (parseErr) {
             // An aborting watchdog mid-body must not be mistranslated into an
             // HTTP artifact — rethrow and let the outer catch surface the
-            // timeout copy. Genuine non-JSON bodies keep the HTTP fallback.
-            if (controller.signal.aborted) throw parseErr;
+            // timeout copy. Mid-body network failures (non-SyntaxError
+            // rejections) propagate the same way: only genuine non-JSON
+            // bodies keep the HTTP fallback.
+            if (controller.signal.aborted || !(parseErr instanceof SyntaxError)) throw parseErr;
             throw new Error(`Server returned HTTP ${resp.status}`);
         }
         if (!resp.ok) {
@@ -94,6 +96,11 @@ async function loadPairsIntoModal(previewBtn, modalBody) {
         // is the watchdog firing on a stalled server.
         if (controller.signal.aborted) {
             showModalError(modalBody, new Error('Preview timed out — the server stopped responding. Please retry.'));
+        } else if (err instanceof TypeError) {
+            // Mid-body network failures surface as TypeError in every browser
+            // with vendor-specific text — translate to curated copy rather
+            // than rendering transport jargon in the modal.
+            showModalError(modalBody, new Error('Network unavailable — check your connection and retry.'));
         } else {
             showModalError(modalBody, err);
         }

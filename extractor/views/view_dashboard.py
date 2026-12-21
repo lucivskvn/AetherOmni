@@ -36,6 +36,7 @@ import extractor.views.view_common as view_common
 from extractor import surreal_db
 from extractor.currency import CurrencyDetails, format_localized_cost, get_locale_currency_details
 from extractor.document_record import DocumentAggregatesRecord, DocumentRecord
+from extractor.documents.document_projection import is_document_owner_or_staff
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
 
@@ -253,8 +254,17 @@ class DashboardView(LoginRequiredMixin, View):
         docs = _filter_dashboard_docs(stats["docs"], request.GET.get("q", "").strip())
         sorted_docs = _sort_dashboard_docs(docs, sort_by)
 
+        actor_id = view_common.get_request_actor_id(request)
         list_docs = [
-            {"obj": d, **view_common.document_row_display_fields(d, stats["currency_details"])}
+            {
+                "obj": d,
+                # Exportability is the canonical owner-or-staff rule: shared
+                # (is_public) rows are visible in the library but not exportable
+                # by non-owners, and the UI must make that distinction visible
+                # rather than letting users discover it through silent drops.
+                "exportable": is_document_owner_or_staff(request.user, actor_id, d, offline=is_offline()),
+                **view_common.document_row_display_fields(d, stats["currency_details"]),
+            }
             for d in sorted_docs[:50]
         ]
 

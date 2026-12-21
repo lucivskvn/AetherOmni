@@ -21,7 +21,15 @@ function createRegisterSupabaseClient() {
         return null;
     }
 
-    const client = globalThis.supabase ? globalThis.supabase.createClient(supabaseUrl, supabaseKey) : null;
+    // PKCE explicit — see login.js: the vendored bundle defaults to implicit,
+    // whose callback tokens are not bound to the initiating browser (login
+    // CSRF). Registration and login share the same callback consumption on
+    // the login page, so both initiations must use the same flow.
+    const client = globalThis.supabase
+        ? globalThis.supabase.createClient(supabaseUrl, supabaseKey, {
+            auth: { flowType: 'pkce', detectSessionInUrl: false },
+        })
+        : null;
     if (!client) {
         reportRegisterError('Supabase SDK failed to load.');
     }

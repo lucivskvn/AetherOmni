@@ -17,7 +17,12 @@ class ExportGeneratorsTestCase(TestCase):
         user = MagicMock(id=7, is_staff=False, is_superuser=False)
         raw_doc = {"status": "COMPLETED", "uploaded_by_id": "7"}
 
-        self.assertIsNone(export_generators._surreal_doc_to_export(raw_doc, user, "", {}))
+        # Ownership exclusions return the sentinel so the batch fetch can
+        # distinguish them from status exclusions for honest error reporting.
+        self.assertIs(
+            export_generators._surreal_doc_to_export(raw_doc, user, "", {}),
+            export_generators._EXPORT_EXCLUDED_UNOWNED,
+        )
 
     @patch("extractor.documents.document_projection.wrap_surreal_doc", return_value="wrapped")
     @patch("extractor.documents.export_generators.is_offline", return_value=True)
@@ -26,6 +31,49 @@ class ExportGeneratorsTestCase(TestCase):
         raw_doc = {"status": "COMPLETED", "uploaded_by_id": "7"}
 
         self.assertEqual(export_generators._surreal_doc_to_export(raw_doc, user, "7", {}), "wrapped")
+
+    @patch("extractor.surreal_db")
+    @patch("extractor.documents.export_generators.is_offline", return_value=False)
+    def test_shared_only_selection_raises_honest_error_surreal(self, _mock_offline, mock_surreal):
+        # A selection whose completed rows are all owned by others must surface
+        # the ownership exclusion, not the misleading "no completed documents".
+        user = MagicMock(id=7, is_staff=False, is_superuser=False)
+        mock_surreal.get_documents.return_value = [
+            {"status": "COMPLETED", "uploaded_by_id": "other-user", "doc_uuid": "u1"}
+        ]
+
+        with self.assertRaises(ValueError) as ctx:
+            export_generators._get_surreal_docs(["u1"], user, actor_id="7")
+        self.assertEqual(str(ctx.exception), export_generators.EXPORT_SHARED_ONLY_MSG)
+
+    @patch("extractor.surreal_db")
+    @patch("extractor.documents.export_generators.is_offline", return_value=False)
+    def test_noncompleted_unowned_selection_keeps_status_error_surreal(self, _mock_offline, mock_surreal):
+        # No completed rows at all: the fetch stays empty without the ownership
+        # error, leaving NO_COMPLETED_DOCS_MSG to the generator layer.
+        user = MagicMock(id=7, is_staff=False, is_superuser=False)
+        mock_surreal.get_documents.return_value = [
+            {"status": "PENDING", "uploaded_by_id": "other-user", "doc_uuid": "u1"}
+        ]
+
+        self.assertEqual(export_generators._get_surreal_docs(["u1"], user, actor_id="7"), [])
+
+    def test_shared_only_selection_raises_honest_error_offline(self):
+        # Offline leg parity: ownership-excluded empty results surface the
+        # ownership cause rather than the status-shaped message.
+        user = MagicMock(id=7, is_staff=False, is_superuser=False)
+        with (
+            patch("extractor.documents.export_generators.is_staff_or_admin", return_value=False),
+            patch("extractor.models.SourceDocument.objects") as mock_objects,
+        ):
+            mock_qs = mock_objects.filter.return_value
+            mock_qs.exists.return_value = True
+            mock_owned = mock_qs.filter.return_value
+            mock_owned.exists.return_value = False
+
+            with self.assertRaises(ValueError) as ctx:
+                export_generators._get_offline_docs(["1"], user)
+            self.assertEqual(str(ctx.exception), export_generators.EXPORT_SHARED_ONLY_MSG)
 
     @patch("extractor.documents.export_generators.slugify")
     def test_process_zip_doc(self, mock_slugify):

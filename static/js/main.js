@@ -717,38 +717,47 @@ function initializeDeleteDocumentConfirm() {
  * Attaches real-time, context-specific loading spinners to standard form submission buttons
  * across authentication and security credentials views with bfcache restoration support.
  */
+function restoreSubmitButton(form) {
+    const btn = form.querySelector('button[type="submit"]')
+        || (form.id ? document.querySelector(`button[type="submit"][form="${form.id}"]`) : null);
+    if (btn?.dataset?.originalHtml) {
+        btn.innerHTML = btn.dataset.originalHtml;
+        btn.removeAttribute('aria-disabled');
+        btn.disabled = btn.dataset.originalDisabled === 'true';
+        btn.style.pointerEvents = '';
+        btn.style.opacity = '';
+    }
+}
+
+function activateExportLoadingState(form) {
+    // Shared by the spinner listener and the export orchestration alike: the
+    // export submission is manually orchestrated (visible-row scoping), so the
+    // submit event never reaches the spinner listener — the loading lifecycle
+    // must be invoked directly or accepted exports lose their feedback.
+    setFormSubmitLoadingState(form);
+    // Export answers with a Content-Disposition attachment — the browser
+    // downloads in place and never navigates, so neither the bfcache restore
+    // nor a fresh render ever resets the button. Restore it on a bounded
+    // delay: the feedback window covers the generation of most archives, and
+    // a re-click while a large export still runs is answered honestly by the
+    // server-side per-actor single-flight lock (BUSY) — the lock, not the
+    // button state, is the authoritative duplicate guard.
+    setTimeout(() => restoreSubmitButton(form), 15000);
+}
+
 function initializeFormSubmitSpinners() {
     const forms = document.querySelectorAll(
         '.login-card form, .register-card form, .forgot-card form, .password-change-card form, #editor-form, #settings-form, .confirm-card form, #purge-all-form, #delete-document-form, form[data-action="purge"], #export-form, #deploy-scaling-form'
     );
 
-    const restoreSubmitButton = (form) => {
-        const btn = form.querySelector('button[type="submit"]')
-            || (form.id ? document.querySelector(`button[type="submit"][form="${form.id}"]`) : null);
-        if (btn?.dataset?.originalHtml) {
-            btn.innerHTML = btn.dataset.originalHtml;
-            btn.removeAttribute('aria-disabled');
-            btn.disabled = btn.dataset.originalDisabled === 'true';
-            btn.style.pointerEvents = '';
-            btn.style.opacity = '';
-        }
-    };
-
     forms.forEach(form => {
         form.addEventListener('submit', event => {
             if (event.defaultPrevented) return;
-            setFormSubmitLoadingState(form);
             if (form.id === 'export-form') {
-                // Export answers with a Content-Disposition attachment — the
-                // browser downloads in place and never navigates, so neither
-                // the bfcache restore nor a fresh render ever resets the
-                // button. Restore it on a bounded delay: the feedback window
-                // covers the generation of most archives, and a re-click while
-                // a large export still runs is answered honestly by the
-                // server-side per-actor single-flight lock (BUSY) — the lock,
-                // not the button state, is the authoritative duplicate guard.
-                setTimeout(() => restoreSubmitButton(form), 15000);
+                activateExportLoadingState(form);
+                return;
             }
+            setFormSubmitLoadingState(form);
         });
     });
 
@@ -1059,7 +1068,7 @@ function initializeExportActions() {
     // Dynamic multi-format export action routing based on format selector
     const exportFormatSelect = document.getElementById('export-format');
     if (exportForm) {
-        exportForm.addEventListener('submit', () => {
+        exportForm.addEventListener('submit', (e) => {
             const staleActionInput = exportForm.querySelector('input[name="action"]');
             if (staleActionInput) {
                 staleActionInput.remove();
@@ -1070,6 +1079,32 @@ function initializeExportActions() {
             } else {
                 exportForm.action = '/export/';
             }
+            // Shared-corpus rows are visible but not exportable by non-owners.
+            // Surface the exclusion before submission rather than letting the
+            // user discover it as a silently smaller archive — and block the
+            // meaningless all-shared submission outright rather than round-
+            // tripping to the server error. The evaluation scopes to visible
+            // rows, the same set the submission acts on.
+            const allChecked = Array.from(document.querySelectorAll('.doc-selector:checked'));
+            const selected = allChecked.filter(isDocCheckboxVisible);
+            const excludedCount = selected.filter(cb => cb.dataset.exportable === 'false').length;
+            if (selected.length && excludedCount === selected.length) {
+                e.preventDefault();
+                showClientSideAlert(
+                    'Only your own uploads can be exported — every selected document is a shared corpus row owned by other users.',
+                    'error'
+                );
+                return;
+            }
+            if (excludedCount) {
+                showClientSideAlert(
+                    `${excludedCount} shared document${excludedCount === 1 ? '' : 's'} will be excluded from the export — only your own uploads are exportable.`,
+                    'warning'
+                );
+            }
+            e.preventDefault();
+            activateExportLoadingState(exportForm);
+            submitFormScopingVisible(exportForm);
         });
     }
 
@@ -1095,7 +1130,7 @@ function initializeExportActions() {
                 if (actionUrl && actionUrl.startsWith('/') && !actionUrl.startsWith('//')) {
                     exportForm.action = actionUrl;
                 }
-                exportForm.submit();
+                submitFormScopingVisible(exportForm);
             }
         });
     }
@@ -1120,7 +1155,7 @@ function initializeExportActions() {
                 if (actionUrl && actionUrl.startsWith('/') && !actionUrl.startsWith('//')) {
                     exportForm.action = actionUrl;
                 }
-                exportForm.submit();
+                submitFormScopingVisible(exportForm);
             }
         });
     }
@@ -1160,6 +1195,25 @@ function initializeExportActions() {
 function isDocCheckboxVisible(cb) {
     const row = cb.closest('tr');
     return !row || row.style.display !== 'none';
+}
+
+function submitFormScopingVisible(form) {
+    // Checked rows hidden by the library filter are preserved for restoration
+    // but are not part of any submission scope — export, restart, and delete
+    // must act on exactly what the footer count presents as selected.
+    // form.submit() serializes synchronously, so the suppression lifts
+    // immediately after the call; download responses never navigate, and
+    // redirect responses rebuild the page either way.
+    const hiddenChecked = Array.from(form.querySelectorAll('.doc-selector:checked'))
+        .filter(cb => !isDocCheckboxVisible(cb));
+    hiddenChecked.forEach(cb => { cb.disabled = true; });
+    try {
+        form.submit();
+    } finally {
+        // The suppression must never outlive the serialization even if the
+        // submit itself fails — disabled inputs would corrupt later actions.
+        hiddenChecked.forEach(cb => { cb.disabled = false; });
+    }
 }
 
 function toggleExportFooter() {
@@ -1503,17 +1557,20 @@ function initializeRAGSearch() {
                     showClientSideAlert('No verified crystals available to compile yet. Synthesize a crystal first.', 'warning');
                     return;
                 }
-                for (let part = 1; part <= count; part += 1) {
-                    const dlUrl = new URL(baseUrl.pathname, globalThis.location.origin);
-                    dlUrl.searchParams.set('download', '1');
-                    dlUrl.searchParams.set('part', String(part));
-                    const link = document.createElement('a');
-                    link.href = dlUrl.pathname + dlUrl.search;
-                    link.download = `korda_kb_part_${part}.md`;
-                    document.body.appendChild(link);
-                    link.click();
-                    link.remove();
-                }
+                // Multi-part bundles download as one zip archive: a loop of
+                // synchronous programmatic clicks trips the browser's
+                // automatic-multiple-download protection, silently dropping
+                // parts ≥2 for exactly the heavy users multi-part exists for.
+                // A single-part bundle keeps the plain markdown download.
+                const dlUrl = new URL(baseUrl.pathname, globalThis.location.origin);
+                dlUrl.searchParams.set('download', '1');
+                dlUrl.searchParams.set('part', count > 1 ? 'all' : '1');
+                const link = document.createElement('a');
+                link.href = dlUrl.pathname + dlUrl.search;
+                link.download = count > 1 ? 'korda_kb_bundle.zip' : 'korda_kb_part_1.md';
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
             } catch (err) {
                 showClientSideAlert(err.message || 'Markdown compilation failed.', 'error');
             } finally {
@@ -1787,21 +1844,49 @@ function initializeStatusPoller() {
     let pending = false;
     let stopped = false;
     let controller;
+    let consecutiveFailures = 0;
+    let intervalTimer;
+    // Self-scheduling cadence instead of a fixed interval: a backend that is
+    // down must not be hammered at 5s forever. Success keeps the 5s cadence;
+    // failures back off exponentially to a 60s ceiling and reset on the first
+    // healthy response. Manual refresh() and visibility-triggered polls are
+    // unaffected — they are user-signal-driven, not cadence-driven.
+    const POLL_BASE_MS = 5000;
+    const POLL_MAX_MS = 60000;
+    const scheduleNext = () => {
+        if (stopped) return;
+        // Re-arm exactly one timer: manual refresh() calls re-anchor the
+        // cadence, and without clearing, each would spawn a parallel chain.
+        clearTimeout(intervalTimer);
+        const delay = consecutiveFailures === 0
+            ? POLL_BASE_MS
+            : Math.min(POLL_BASE_MS * 2 ** consecutiveFailures, POLL_MAX_MS);
+        intervalTimer = setTimeout(() => {
+            if (document.visibilityState !== 'hidden') void runPoller();
+            else scheduleNext();
+        }, delay);
+    };
     const onVisibilityChange = () => {
         if (document.visibilityState === 'visible') void runPoller();
     };
-    const interval = setInterval(() => {
-        if (document.visibilityState !== 'hidden') void runPoller();
-    }, 5000);
     document.addEventListener('visibilitychange', onVisibilityChange);
     const stop = () => {
         stopped = true;
-        clearInterval(interval);
+        clearTimeout(intervalTimer);
         controller?.abort();
         document.removeEventListener('visibilitychange', onVisibilityChange);
         globalThis.removeEventListener('pagehide', stop);
     };
     globalThis.addEventListener('pagehide', stop);
+
+    const redirectForSnapshotCap = (data) => {
+        if (!data.snapshot_capped) return false;
+        if (new URLSearchParams(globalThis.location.search).has('snapshot_capped')) return false;
+        const url = new URL(globalThis.location.href);
+        url.searchParams.set('snapshot_capped', '1');
+        globalThis.location.assign(url);
+        return true;
+    };
 
     async function runPoller() {
         if (stopped) return;
@@ -1813,6 +1898,7 @@ function initializeStatusPoller() {
         pending = false;
         controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 15000);
+        let succeeded = false;
         try {
             const res = await fetch(`/api/documents/status/${globalThis.location.search}`, { signal: controller.signal });
             if (!res.ok) {
@@ -1822,14 +1908,10 @@ function initializeStatusPoller() {
             const data = await res.json();
             updateDashboardStats(data.stats);
             if (stopped) return;
-            if (data.snapshot_capped && !new URLSearchParams(globalThis.location.search).has('snapshot_capped')) {
-                const url = new URL(globalThis.location.href);
-                url.searchParams.set('snapshot_capped', '1');
-                globalThis.location.assign(url);
-                return;
-            }
+            if (redirectForSnapshotCap(data)) return;
             updateDocumentsTable(data.documents, data.documents_complete === true, data.dashboard_document_ids);
             updateDocumentDetailScreen(data);
+            succeeded = true;
         } catch (err) {
             if (err?.name !== 'AbortError' && !err?.message?.includes('abort')) {
                 console.error('[Poller] Fetch error:', err);
@@ -1837,6 +1919,8 @@ function initializeStatusPoller() {
         } finally {
             clearTimeout(timeout);
             activePoll = false;
+            consecutiveFailures = succeeded ? 0 : consecutiveFailures + 1;
+            scheduleNext();
             if (pending && !stopped) void runPoller();
         }
     }

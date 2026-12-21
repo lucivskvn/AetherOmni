@@ -3,7 +3,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
-import { stubStalledFetch, stubJsonResponseFetch, stubMidBodyStallFetch } from './fetch_stall_helpers.js';
+import { stubStalledFetch, stubJsonResponseFetch, stubMidBodyStallFetch, stubMidBodyNetworkErrorFetch } from './fetch_stall_helpers.js';
 
 import {
   loadPairsIntoModal,
@@ -56,6 +56,31 @@ describe('loadPairsIntoModal stall-bounded fetch', () => {
     await pending;
     expect(modalBody.textContent).toContain('timed out');
     expect(modalBody.textContent).not.toContain('HTTP 200');
+  });
+
+  it('reports a mid-body network reset as network copy, not an HTTP artifact', async () => {
+    // A connection reset mid-body rejects json() with a TypeError while the
+    // watchdog has not fired. Swallowing it into the HTTP fallback would
+    // render the meaningless "Server returned HTTP 200"; it must surface as
+    // curated network copy instead.
+    stubMidBodyNetworkErrorFetch();
+
+    await loadPairsIntoModal(previewBtn, modalBody);
+    expect(modalBody.textContent).toContain('Network unavailable');
+    expect(modalBody.textContent).not.toContain('HTTP 200');
+  });
+
+  it('keeps the HTTP-status fallback for genuine non-JSON error bodies', async () => {
+    // The narrowed fallback is preserved: a live response whose body is not
+    // JSON (e.g. a proxy error page) still reports the HTTP status surface.
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ({
+      ok: false,
+      status: 502,
+      json: async () => { throw new SyntaxError('Unexpected token < in JSON'); },
+    })));
+
+    await loadPairsIntoModal(previewBtn, modalBody);
+    expect(modalBody.textContent).toContain('HTTP 502');
   });
 
   it('renders pair cards for a responsive fetch', async () => {

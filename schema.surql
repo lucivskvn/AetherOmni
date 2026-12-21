@@ -417,14 +417,25 @@ DEFINE FIELD IF NOT EXISTS title           ON crystal TYPE string;
 DEFINE FIELD IF NOT EXISTS summary         ON crystal TYPE string;
 DEFINE FIELD IF NOT EXISTS status          ON crystal TYPE string DEFAULT "draft" ASSERT $value IN ["draft", "verified", "archived"];
 DEFINE FIELD IF NOT EXISTS tags            ON crystal TYPE array<string> DEFAULT [];
-DEFINE FIELD IF NOT EXISTS embedding       ON crystal TYPE option<array<float>>;
 DEFINE FIELD IF NOT EXISTS created_at      ON crystal TYPE datetime DEFAULT time::now();
 DEFINE FIELD IF NOT EXISTS updated_at      ON crystal TYPE datetime DEFAULT time::now();
 
 DEFINE INDEX IF NOT EXISTS idx_crystal_id       ON crystal FIELDS crystal_id UNIQUE;
 DEFINE INDEX IF NOT EXISTS idx_crystal_verified ON crystal FIELDS owner_id, status, doc_slug;
-DEFINE INDEX IF NOT EXISTS idx_crystal_hnsw     ON crystal FIELDS embedding HNSW DIMENSION 768 TYPE F16 DIST COSINE;
-DEFINE INDEX IF NOT EXISTS idx_crystal_bm25     ON crystal FIELDS summary FULLTEXT ANALYZER korda_bm25 BM25 HIGHLIGHTS;
+-- Retired artifacts: the embedding field, its HNSW index, and the summary
+-- BM25 index were declared for a crystal vector/fulltext search lane that
+-- was never wired — zero writers and zero searchers existed in any release.
+-- The convergent removals keep long-lived databases aligned with fresh ones;
+-- all three are IF EXISTS no-ops once converged. No data loss is possible:
+-- production and archive dumps verified the embedding array was empty on
+-- every row.
+REMOVE FIELD IF EXISTS embedding       ON crystal;
+-- The engine implicitly decomposes array<float> into an embedding.* element
+-- definition; REMOVE FIELD does not cascade to it, so the wildcard needs its
+-- own convergent removal (verified against the pinned engine).
+REMOVE FIELD IF EXISTS embedding.*     ON crystal;
+REMOVE INDEX IF EXISTS idx_crystal_hnsw ON crystal;
+REMOVE INDEX IF EXISTS idx_crystal_bm25 ON crystal;
 
 -- Provenance Graph Edges
 DEFINE TABLE IF NOT EXISTS anchored_in SCHEMAFULL TYPE RELATION FROM anchor TO source;

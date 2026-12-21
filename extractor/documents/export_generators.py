@@ -55,6 +55,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 NO_COMPLETED_DOCS_MSG = "No completed documents selected for export bundle."
+EXPORT_SHARED_ONLY_MSG = (
+    "Only your own uploads can be exported — the completed documents in "
+    "this selection are shared documents owned by other users."
+)
 EXPORT_MAX_DOCUMENTS_LIMIT = 1000
 EXPORT_MAX_LIMIT_MSG = f"Export batch exceeds maximum document limit of {EXPORT_MAX_DOCUMENTS_LIMIT} items."
 # Cumulative uncompressed source-content budget. The document-count cap alone
@@ -234,8 +238,21 @@ def _get_offline_docs(document_ids, user):
 
     docs = SourceDocument.objects.filter(Q(id__in=int_ids) | Q(uuid__in=uuid_strs), status=DocumentStatus.COMPLETED)
     if user and not is_staff_or_admin(user):
-        docs = docs.filter(uploaded_by=user)
+        owned = docs.filter(uploaded_by=user)
+        if not owned.exists() and docs.exists():
+            # The selection resolves to completed rows, just none the user
+            # owns: reporting "no completed documents" here misattributes an
+            # ownership exclusion to a status absence.
+            raise ValueError(EXPORT_SHARED_ONLY_MSG)
+        docs = owned
     return list(docs)
+
+
+# Sentinel distinguishing ownership exclusions from status exclusions in the
+# surreal export fetch: a shared (public) document the user does not own is a
+# visible library row, so silently dropping it and reporting "no completed
+# documents" misattributes the exclusion cause.
+_EXPORT_EXCLUDED_UNOWNED = object()
 
 
 def _surreal_doc_to_export(raw_doc, user, actor_id: str | None, users_map):
@@ -249,17 +266,43 @@ def _surreal_doc_to_export(raw_doc, user, actor_id: str | None, users_map):
     # only the durable Supabase actor id; the local Django pk is an explicit
     # offline compatibility fallback. Unowned docs are excluded.
     if user and not is_document_owner_or_staff(user, actor_id, raw_doc, offline=is_offline()):
-        return None
+        return _EXPORT_EXCLUDED_UNOWNED
 
     return wrap_surreal_doc(raw_doc, users_map)
+
+
+def _accumulate_export_doc(doc, docs_list: list, seen_uuids: set[str], total_bytes: int) -> int:
+    """Dedup and budget-charge one exportable row; returns the byte total.
+
+    Selection ids are not unique — the POST handler preserves repeats. The
+    pre-batching single IN query returned each row once; across batches the
+    same document can surface once per batch, so dedup canonically before
+    charging bytes or appending (CSV would repeat rows and the SQLite export
+    violates its doc_uuid uniqueness).
+    """
+    if doc is None:
+        return total_bytes
+    doc_uuid = _doc_export_uuid(doc)
+    if doc_uuid in seen_uuids:
+        return total_bytes
+    seen_uuids.add(doc_uuid)
+    total_bytes += _doc_export_content_bytes(doc)
+    if total_bytes > EXPORT_MAX_TOTAL_CONTENT_BYTES:
+        # Reject before fetching the remaining batches: an over-budget
+        # selection peaks at roughly one batch past the budget instead of
+        # materializing the entire corpus into web-service memory.
+        raise ValueError(EXPORT_TOO_LARGE_MSG)
+    docs_list.append(doc)
+    return total_bytes
 
 
 def _get_surreal_docs(document_ids, user, actor_id: str | None = None):
     from extractor import surreal_db
     from extractor.documents.document_projection import build_users_map
 
-    docs_list = []
+    docs_list: list = []
     total_bytes = 0
+    excluded_unowned = 0
     seen_uuids: set[str] = set()
     for batch_start in range(0, len(document_ids), _EXPORT_FETCH_BATCH_SIZE):
         batch = document_ids[batch_start : batch_start + _EXPORT_FETCH_BATCH_SIZE]
@@ -269,24 +312,15 @@ def _get_surreal_docs(document_ids, user, actor_id: str | None = None):
 
         for raw_doc in raw_docs:
             doc = _surreal_doc_to_export(raw_doc, user, actor_id, users_map)
-            if doc is None:
+            if doc is _EXPORT_EXCLUDED_UNOWNED:
+                excluded_unowned += 1
                 continue
-            # Selection ids are not unique — the POST handler preserves repeats.
-            # The pre-batching single IN query returned each row once; across
-            # batches the same document can surface once per batch, so dedup
-            # canonically before charging bytes or appending (CSV would repeat
-            # rows and the SQLite export violates its doc_uuid uniqueness).
-            doc_uuid = _doc_export_uuid(doc)
-            if doc_uuid in seen_uuids:
-                continue
-            seen_uuids.add(doc_uuid)
-            total_bytes += _doc_export_content_bytes(doc)
-            if total_bytes > EXPORT_MAX_TOTAL_CONTENT_BYTES:
-                # Reject before fetching the remaining batches: an over-budget
-                # selection peaks at roughly one batch past the budget instead of
-                # materializing the entire corpus into web-service memory.
-                raise ValueError(EXPORT_TOO_LARGE_MSG)
-            docs_list.append(doc)
+            total_bytes = _accumulate_export_doc(doc, docs_list, seen_uuids, total_bytes)
+    if not docs_list and excluded_unowned:
+        # Every completed row in the selection was dropped by the ownership
+        # boundary: surface that cause honestly instead of the status-shaped
+        # "no completed documents" error.
+        raise ValueError(EXPORT_SHARED_ONLY_MSG)
     return docs_list
 
 

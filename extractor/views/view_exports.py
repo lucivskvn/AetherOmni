@@ -38,6 +38,7 @@ from django.views.decorators.cache import never_cache
 import extractor.views.view_common as view_common
 from extractor.documents.export_generators import (
     EXPORT_MAX_LIMIT_MSG,
+    EXPORT_SHARED_ONLY_MSG,
     EXPORT_TOO_LARGE_MSG,
     NO_COMPLETED_DOCS_MSG,
     generate_curated_csv_bundle,
@@ -57,7 +58,9 @@ EXPORT_RATE_LIMIT_MSG = "Export rate limit exceeded. Please wait 60 seconds befo
 EXPORT_FAILURE_MSG = "Export generation failed. Please try again later."
 EXPORT_BUSY_MSG = "Another export is already in progress for your account. Please wait for it to finish."
 
-_CURATED_EXPORT_ERROR_MESSAGES = frozenset({NO_COMPLETED_DOCS_MSG, EXPORT_MAX_LIMIT_MSG, EXPORT_TOO_LARGE_MSG})
+_CURATED_EXPORT_ERROR_MESSAGES = frozenset(
+    {NO_COMPLETED_DOCS_MSG, EXPORT_MAX_LIMIT_MSG, EXPORT_TOO_LARGE_MSG, EXPORT_SHARED_ONLY_MSG}
+)
 
 
 # Export lock states: ACQUIRED means this request owns the kv_cache row and
