@@ -138,11 +138,14 @@ describe('document_detail pair extraction', () => {
   });
 
   it('loadPairsIntoModal handles non-JSON responses', async () => {
+    // A genuine non-JSON body rejects json() with a SyntaxError — that class
+    // alone takes the HTTP-status fallback. Non-SyntaxError rejections are
+    // transport failures and propagate to the network copy instead.
     document.body.innerHTML = '<button id="b" data-preview-url="/p/"></button><div id="m"></div>';
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
       ok: true,
       status: 200,
-      json: async () => { throw new Error('not json'); },
+      json: async () => { throw new SyntaxError('Unexpected token < in JSON'); },
     }));
     await loadPairsIntoModal(document.getElementById('b'), document.getElementById('m'));
     expect(document.getElementById('m').textContent).toContain('HTTP 200');

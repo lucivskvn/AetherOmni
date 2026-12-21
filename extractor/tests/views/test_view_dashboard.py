@@ -255,6 +255,36 @@ class DashboardViewSmokeTests(TestCase):
         self.assertEqual(data["stats"]["COMPLETED"], 1)
         self.assertEqual(data["stats"]["total_docs_count"], 1)
 
+    def test_shared_rows_render_not_exportable_own_rows_exportable(self):
+        # The library shows the public corpus to non-staff users, but only
+        # their own uploads are exportable — the row metadata must carry that
+        # distinction so the UI can surface it instead of silently dropping
+        # shared rows at export time.
+        viewer = User.objects.create_user(username="viewer", email="viewer@example.com", password="password123")
+        other = User.objects.create_user(username="otherowner", email="other@example.com", password="password123")
+        own_doc = SourceDocument.objects.create(
+            original_filename="own.txt",
+            file_hash="own-hash-pin",
+            title="Own Doc",
+            status="COMPLETED",
+            uploaded_by=viewer,
+        )
+        shared_doc = SourceDocument.objects.create(
+            original_filename="shared.txt",
+            file_hash="shared-hash-pin",
+            title="Shared Doc",
+            status="COMPLETED",
+            uploaded_by=other,
+            is_public=True,
+        )
+        self.client.force_login(viewer)
+
+        response = self.client.get(reverse("dashboard"))
+        self.assertEqual(response.status_code, 200)
+        rows = {d["obj"].original_filename: d["exportable"] for d in response.context["documents"]}
+        self.assertIs(rows.get("own.txt"), True)
+        self.assertIs(rows.get("shared.txt"), False)
+
 
 class DocumentStatusApiDisplayTests(TestCase):
     def test_document_status_api_status_display(self):

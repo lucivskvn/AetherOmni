@@ -193,7 +193,7 @@
                                     <td>
                                         <label class="custom-checkbox" for="chk-doc-{{ d.obj.id }}">
                                             {# BUG-16: Use d.obj.uuid (not d.obj.id) so BulkDocumentActionView can look up records in SurrealDB by doc_uuid. Integer IDs caused silent 0-document bulk deletes. #}
-                                            <input type="checkbox" id="chk-doc-{{ d.obj.id }}" name="selected_documents" value="{{ d.obj.uuid }}" class="doc-selector visually-hidden" aria-label="Select {{ d.obj.title }}" data-status="{{ d.obj.status }}">
+                                            <input type="checkbox" id="chk-doc-{{ d.obj.id }}" name="selected_documents" value="{{ d.obj.uuid }}" class="doc-selector visually-hidden" aria-label="Select {{ d.obj.title }}" data-status="{{ d.obj.status }}"{% if not d.exportable %} data-exportable="false"{% endif %}>
                                             <span class="checkmark"></span>
                                         </label>
                                     </td>
@@ -202,6 +202,11 @@
                                             <a href="{% url 'document_detail' d.obj.uuid %}">
                                                 {{ d.obj.title }}
                                             </a>
+                                            {% if not d.exportable %}
+                                                <span class="badge badge-shared" title="Shared corpus document — visible to you through the public corpus, but only your own uploads can be exported.">
+                                                    <i data-lucide="users"></i> Shared
+                                                </span>
+                                            {% endif %}
                                         </div>
                                         <span class="doc-subtitle-text">{{ d.obj.original_filename }}</span>
                                     </td>

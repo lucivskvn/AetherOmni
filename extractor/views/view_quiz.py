@@ -22,6 +22,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import zipfile
+from io import BytesIO
 from typing import Any
 
 from django.contrib.auth.mixins import LoginRequiredMixin
@@ -467,6 +469,17 @@ def _serve_markdown_download(request, bundles: list[str]) -> HttpResponse:
     if not bundles:
         return JsonResponse({"error": "No verified crystals available to compile."}, status=404)
     raw_part = request.GET.get("part")
+    if raw_part == "all":
+        # Multi-part bundles must ship as one archive: N synchronous
+        # programmatic downloads trip the browser's automatic-multiple-
+        # download protection, silently dropping parts ≥2 for exactly the
+        # heaviest users multi-part exists for.
+        zip_buffer = BytesIO()
+        with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+            for idx, bundle in enumerate(bundles, start=1):
+                zf.writestr(f"korda_kb_part_{idx}.md", bundle)
+        resp = HttpResponse(zip_buffer.getvalue(), content_type="application/zip")
+        return _apply_markdown_download_headers(resp, "korda_kb_bundle.zip")
     if raw_part is None:
         part_num = 1
     else:

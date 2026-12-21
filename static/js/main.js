@@ -1059,7 +1059,7 @@ function initializeExportActions() {
     // Dynamic multi-format export action routing based on format selector
     const exportFormatSelect = document.getElementById('export-format');
     if (exportForm) {
-        exportForm.addEventListener('submit', () => {
+        exportForm.addEventListener('submit', (e) => {
             const staleActionInput = exportForm.querySelector('input[name="action"]');
             if (staleActionInput) {
                 staleActionInput.remove();
@@ -1069,6 +1069,25 @@ function initializeExportActions() {
                 exportForm.action = selectedOpt.dataset.action || '/export/';
             } else {
                 exportForm.action = '/export/';
+            }
+            // Shared-corpus rows are visible but not exportable by non-owners.
+            // Surface the exclusion before submission rather than letting the
+            // user discover it as a silently smaller archive — and block the
+            // meaningless all-shared submission outright rather than round-
+            // tripping to the server error.
+            const selected = Array.from(document.querySelectorAll('.doc-selector:checked'));
+            const excludedCount = selected.filter(cb => cb.dataset.exportable === 'false').length;
+            if (selected.length && excludedCount === selected.length) {
+                e.preventDefault();
+                showClientSideAlert(
+                    'Only your own uploads can be exported — every selected document is a shared corpus row owned by other users.',
+                    'error'
+                );
+            } else if (excludedCount) {
+                showClientSideAlert(
+                    `${excludedCount} shared document${excludedCount === 1 ? '' : 's'} will be excluded from the export — only your own uploads are exportable.`,
+                    'warning'
+                );
             }
         });
     }
@@ -1503,17 +1522,20 @@ function initializeRAGSearch() {
                     showClientSideAlert('No verified crystals available to compile yet. Synthesize a crystal first.', 'warning');
                     return;
                 }
-                for (let part = 1; part <= count; part += 1) {
-                    const dlUrl = new URL(baseUrl.pathname, globalThis.location.origin);
-                    dlUrl.searchParams.set('download', '1');
-                    dlUrl.searchParams.set('part', String(part));
-                    const link = document.createElement('a');
-                    link.href = dlUrl.pathname + dlUrl.search;
-                    link.download = `korda_kb_part_${part}.md`;
-                    document.body.appendChild(link);
-                    link.click();
-                    link.remove();
-                }
+                // Multi-part bundles download as one zip archive: a loop of
+                // synchronous programmatic clicks trips the browser's
+                // automatic-multiple-download protection, silently dropping
+                // parts ≥2 for exactly the heavy users multi-part exists for.
+                // A single-part bundle keeps the plain markdown download.
+                const dlUrl = new URL(baseUrl.pathname, globalThis.location.origin);
+                dlUrl.searchParams.set('download', '1');
+                dlUrl.searchParams.set('part', count > 1 ? 'all' : '1');
+                const link = document.createElement('a');
+                link.href = dlUrl.pathname + dlUrl.search;
+                link.download = count > 1 ? 'korda_kb_bundle.zip' : 'korda_kb_part_1.md';
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
             } catch (err) {
                 showClientSideAlert(err.message || 'Markdown compilation failed.', 'error');
             } finally {
@@ -1787,21 +1809,49 @@ function initializeStatusPoller() {
     let pending = false;
     let stopped = false;
     let controller;
+    let consecutiveFailures = 0;
+    let intervalTimer;
+    // Self-scheduling cadence instead of a fixed interval: a backend that is
+    // down must not be hammered at 5s forever. Success keeps the 5s cadence;
+    // failures back off exponentially to a 60s ceiling and reset on the first
+    // healthy response. Manual refresh() and visibility-triggered polls are
+    // unaffected — they are user-signal-driven, not cadence-driven.
+    const POLL_BASE_MS = 5000;
+    const POLL_MAX_MS = 60000;
+    const scheduleNext = () => {
+        if (stopped) return;
+        // Re-arm exactly one timer: manual refresh() calls re-anchor the
+        // cadence, and without clearing, each would spawn a parallel chain.
+        clearTimeout(intervalTimer);
+        const delay = consecutiveFailures === 0
+            ? POLL_BASE_MS
+            : Math.min(POLL_BASE_MS * 2 ** consecutiveFailures, POLL_MAX_MS);
+        intervalTimer = setTimeout(() => {
+            if (document.visibilityState !== 'hidden') void runPoller();
+            else scheduleNext();
+        }, delay);
+    };
     const onVisibilityChange = () => {
         if (document.visibilityState === 'visible') void runPoller();
     };
-    const interval = setInterval(() => {
-        if (document.visibilityState !== 'hidden') void runPoller();
-    }, 5000);
     document.addEventListener('visibilitychange', onVisibilityChange);
     const stop = () => {
         stopped = true;
-        clearInterval(interval);
+        clearTimeout(intervalTimer);
         controller?.abort();
         document.removeEventListener('visibilitychange', onVisibilityChange);
         globalThis.removeEventListener('pagehide', stop);
     };
     globalThis.addEventListener('pagehide', stop);
+
+    const redirectForSnapshotCap = (data) => {
+        if (!data.snapshot_capped) return false;
+        if (new URLSearchParams(globalThis.location.search).has('snapshot_capped')) return false;
+        const url = new URL(globalThis.location.href);
+        url.searchParams.set('snapshot_capped', '1');
+        globalThis.location.assign(url);
+        return true;
+    };
 
     async function runPoller() {
         if (stopped) return;
@@ -1813,6 +1863,7 @@ function initializeStatusPoller() {
         pending = false;
         controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 15000);
+        let succeeded = false;
         try {
             const res = await fetch(`/api/documents/status/${globalThis.location.search}`, { signal: controller.signal });
             if (!res.ok) {
@@ -1822,14 +1873,10 @@ function initializeStatusPoller() {
             const data = await res.json();
             updateDashboardStats(data.stats);
             if (stopped) return;
-            if (data.snapshot_capped && !new URLSearchParams(globalThis.location.search).has('snapshot_capped')) {
-                const url = new URL(globalThis.location.href);
-                url.searchParams.set('snapshot_capped', '1');
-                globalThis.location.assign(url);
-                return;
-            }
+            if (redirectForSnapshotCap(data)) return;
             updateDocumentsTable(data.documents, data.documents_complete === true, data.dashboard_document_ids);
             updateDocumentDetailScreen(data);
+            succeeded = true;
         } catch (err) {
             if (err?.name !== 'AbortError' && !err?.message?.includes('abort')) {
                 console.error('[Poller] Fetch error:', err);
@@ -1837,6 +1884,8 @@ function initializeStatusPoller() {
         } finally {
             clearTimeout(timeout);
             activePoll = false;
+            consecutiveFailures = succeeded ? 0 : consecutiveFailures + 1;
+            scheduleNext();
             if (pending && !stopped) void runPoller();
         }
     }

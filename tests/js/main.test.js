@@ -115,12 +115,46 @@ describe('Dashboard refresh recovery', () => {
   });
 
   it('recovers after a status request times out', async () => {
+    // The watchdog aborts the stalled request at 15s; failure backoff means
+    // the retry lands one backoff step later (10s) rather than on the fixed
+    // 5s cadence — recovery is slower by design, but it must arrive.
     fetch.mockImplementationOnce((_url, { signal }) => new Promise((_resolve, reject) => {
       signal.addEventListener('abort', () => reject(new Error('Request aborted')));
     }));
     poller = initializeSupabaseRealtime();
     await vi.advanceTimersByTimeAsync(15000);
+    expect(fetch.mock.calls.length).toBe(1);
+    await vi.advanceTimersByTimeAsync(11000);
     expect(fetch.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it('backs off exponentially on consecutive failures and resets on success', async () => {
+    // Two consecutive failures up front: cadence doubles per failure — second
+    // poll at +10s, third at +30s — and the first success re-anchors to 5s.
+    fetch
+      .mockImplementationOnce(() => Promise.reject(new Error('backend down')))
+      .mockImplementationOnce(() => Promise.reject(new Error('backend down')));
+    poller = initializeSupabaseRealtime();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    // Fixed-cadence behavior would repoll at +5s; backoff must not.
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    // +10s: first backoff step fires and fails again.
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(fetch).toHaveBeenCalledTimes(2);
+
+    // Second consecutive failure: next poll at +30s, so nothing by +25s.
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    // +30s: second backoff step fires — and succeeds (default mock).
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(fetch).toHaveBeenCalledTimes(3);
+
+    // Success re-anchors: the next poll fires exactly +5s later.
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(fetch).toHaveBeenCalledTimes(4);
   });
 
   it('does not prune documents from an incomplete snapshot', () => {
@@ -1175,6 +1209,60 @@ describe('initializeExportActions Flow', () => {
     confirmSpy.mockRestore();
   });
 
+  it('blocks export submission when every selected document is shared-owned', () => {
+    // All-shared selections can never produce export content: the submission
+    // is blocked client-side with the ownership explanation rather than
+    // round-tripping into the server error.
+    document.body.innerHTML = `
+      <form id="export-form" method="post" action="/export/">
+        <input type="checkbox" class="doc-selector" value="a" checked data-exportable="false">
+        <input type="checkbox" class="doc-selector" value="b" checked data-exportable="false">
+      </form>
+    `;
+    const form = document.getElementById('export-form');
+    initializeExportActions();
+
+    const evt = new Event('submit', { bubbles: true, cancelable: true });
+    form.dispatchEvent(evt);
+
+    expect(evt.defaultPrevented).toBe(true);
+    expect(document.body.textContent).toContain('Only your own uploads can be exported');
+  });
+
+  it('warns but proceeds when only some selected documents are shared-owned', () => {
+    document.body.innerHTML = `
+      <form id="export-form" method="post" action="/export/">
+        <input type="checkbox" class="doc-selector" value="a" checked>
+        <input type="checkbox" class="doc-selector" value="b" checked data-exportable="false">
+      </form>
+    `;
+    const form = document.getElementById('export-form');
+    initializeExportActions();
+
+    const evt = new Event('submit', { bubbles: true, cancelable: true });
+    form.dispatchEvent(evt);
+
+    expect(evt.defaultPrevented).toBe(false);
+    expect(document.body.textContent).toContain('1 shared document');
+    expect(document.body.textContent).toContain('will be excluded');
+  });
+
+  it('raises no exclusion copy for own-only selections', () => {
+    document.body.innerHTML = `
+      <form id="export-form" method="post" action="/export/">
+        <input type="checkbox" class="doc-selector" value="a" checked>
+      </form>
+    `;
+    const form = document.getElementById('export-form');
+    initializeExportActions();
+
+    const evt = new Event('submit', { bubbles: true, cancelable: true });
+    form.dispatchEvent(evt);
+
+    expect(evt.defaultPrevented).toBe(false);
+    expect(document.body.textContent).not.toContain('will be excluded');
+  });
+
   it('submits bulk delete with action=delete when confirmed', () => {
     const confirmSpy = vi.spyOn(globalThis, 'confirm').mockReturnValue(true);
     initializeExportActions();
@@ -2181,6 +2269,79 @@ describe('fetchJsonWithTimeout', () => {
     // failure rather than a transport error.
     stubNonJsonBodyFetch();
     await expect(executeRagFetch('/rag')).rejects.toThrow('An error occurred during vector search.');
+  });
+});
+
+describe('compile-KB multi-part download', () => {
+  // Captured at module evaluation, before any suite runs: several suites
+  // replace globalThis.location with incomplete fakes and the restore chain
+  // is not airtight, so ambient location is not a safe dependency.
+  const pristineLocation = globalThis.location;
+
+  beforeEach(() => {
+    // The stall-pin suites arm fake timers; the compile handler awaits a real
+    // fetch round-trip, so this suite must pin real timers explicitly.
+    vi.useRealTimers();
+    delete globalThis.location;
+    globalThis.location = pristineLocation;
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    document.body.innerHTML = '';
+  });
+
+  function wireCompileButton() {
+    document.body.innerHTML = `
+      <form id="rag-search-form"><input id="rag-query"></form>
+      <div id="rag-results"></div>
+      <button class="btn-compile-kb" data-compile-url="/api/v1/compile-markdown/">Compile</button>
+    `;
+    initializeRAGSearch();
+  }
+
+  // Shared harness: fetch stubbed to the given bundle metadata plus a click
+  // recorder on dynamically created anchors (the download mechanism).
+  async function clickCompileAndCaptureDownloads(bundleCount) {
+    wireCompileButton();
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ status: 'ok', bundle_count: bundleCount, bundles: [] }),
+    })));
+    const clicks = [];
+    const realCreate = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation((tag) => {
+      const el = realCreate(tag);
+      if (tag === 'a') {
+        el.click = () => clicks.push({ href: el.href, download: el.download });
+      }
+      return el;
+    });
+
+    document.querySelector('.btn-compile-kb').click();
+    await new Promise(r => setTimeout(r, 50));
+    document.createElement.mockRestore();
+    return clicks;
+  }
+
+  it('downloads a single zip archive for multi-part bundles', async () => {
+    // Browser multi-download protection silently drops programmatic downloads
+    // beyond the first — a multi-part bundle must be exactly one zip click.
+    const clicks = await clickCompileAndCaptureDownloads(3);
+
+    expect(clicks.length).toBe(1);
+    expect(clicks[0].download).toBe('korda_kb_bundle.zip');
+    expect(clicks[0].href).toContain('part=all');
+  });
+
+  it('keeps the plain markdown download for single-part bundles', async () => {
+    const clicks = await clickCompileAndCaptureDownloads(1);
+
+    expect(clicks.length).toBe(1);
+    expect(clicks[0].download).toBe('korda_kb_part_1.md');
+    expect(clicks[0].href).toContain('part=1');
+    expect(clicks[0].href).not.toContain('part=all');
   });
 });
 

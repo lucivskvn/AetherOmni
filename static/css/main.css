@@ -1165,6 +1165,15 @@ tr:hover td {
     border: 1px solid rgba(239, 68, 68, 0.3);
 }
 
+.badge-shared {
+    background-color: var(--status-processing-bg);
+    color: var(--status-processing-fg);
+    border: 1px solid rgba(99, 102, 241, 0.3);
+    font-size: 0.7rem;
+    padding: 2px 8px;
+    vertical-align: middle;
+}
+
 .spinner {
     animation: spin-loader 1.5s linear infinite;
 }
