@@ -227,14 +227,22 @@ class ProvenanceIngestTests(TestCase):
         # the task deadline on a lane designed to be abandoned.
         flex_client.models.generate_content.assert_called_once()
 
-    def test_extraction_flex_terminal_error_raises_without_cascading(self):
-        """Structural client errors (auth/validation) fail identically on every
-        endpoint — cascading them would burn the region matrix for nothing, so
-        the flex lane must raise rather than fall through."""
+    def test_extraction_flex_authz_failure_falls_through_to_standard(self):
+        """A flex-lane permission failure can be flex-specific (project without
+        flex access) or independent of the standard path's credentials — it must
+        fall through rather than kill an extraction the standard tier can serve.
+        Genuine validation failures re-fail fast in the cascade, which owns
+        terminality classification."""
+        import json as jsonlib
+
+        mock_response = MagicMock()
+        mock_response.text = jsonlib.dumps({"title": "T", "anchors": [{"quote": "q", "page_num": 1}]})
+        mock_response.usage_metadata = None
+
         flex_client = MagicMock()
-        terminal = RuntimeError("403 PERMISSION_DENIED")
-        flex_client.models.generate_content.side_effect = terminal
+        flex_client.models.generate_content.side_effect = RuntimeError("403 PERMISSION_DENIED")
         primary_client = MagicMock()
+        primary_client.models.generate_content.return_value = mock_response
         with (
             patch("extractor.llm.llm_stages.get_ocr_vertex_client", return_value=primary_client),
             patch("extractor.llm.llm_stages_anchors._llm.get_vertex_flex_client", return_value=flex_client),
@@ -242,11 +250,11 @@ class ProvenanceIngestTests(TestCase):
         ):
             from extractor.llm.llm_stages_anchors import extract_anchors_from_gcs_uri
 
-            with self.assertRaises(RuntimeError):
-                extract_anchors_from_gcs_uri(
-                    "gs://bucket/raw/ephemeral/o/s/f.txt", mime_type="text/plain", doc_slug="s", access_uri="https://x"
-                )
-        primary_client.models.generate_content.assert_not_called()
+            result = extract_anchors_from_gcs_uri(
+                "gs://bucket/raw/ephemeral/o/s/f.txt", mime_type="text/plain", doc_slug="s", access_uri="https://x"
+            )
+        self.assertEqual(result["anchors"][0]["quote"], "q")
+        primary_client.models.generate_content.assert_called_once()
 
     def test_extraction_terminal_error_skips_region_cascade(self):
         class TerminalClientError(Exception):

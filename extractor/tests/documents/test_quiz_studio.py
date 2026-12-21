@@ -1,7 +1,7 @@
 import json
 from unittest.mock import MagicMock, patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 from extractor.documents import quiz_studio
 from extractor.surreal import surreal_offline_store
@@ -86,6 +86,7 @@ class QuizStudioTests(SimpleTestCase):
         self.assertIn("untrusted user-authored data", prompt)
         self.assertIn("<crystal_context>", prompt)
 
+    @override_settings(GEMINI_MODEL_LITE="gemini-3.5-flash-lite")
     def test_generate_quiz_caps_thinking_at_family_floor(self):
         """Thinking tokens bill as output: the structured-output quiz lane must
         cap deliberation — MINIMAL on lite, LOW on the 3.8-class floor — or

@@ -682,7 +682,10 @@ def store_user_memory_task(payload: TaskPayload) -> None:
 
         from extractor.llm.llm_gateway import capped_thinking_config_kwargs
 
-        distill_kwargs = capped_thinking_config_kwargs(model)
+        # cascade_safe: the config object is reused across fallback cascade
+        # candidates — a lite-tuned MINIMAL would hard-fail the 3.8-class
+        # fallbacks and loop the delivery retryably.
+        distill_kwargs = capped_thinking_config_kwargs(model, cascade_safe=True)
         distill_config = genai_types.GenerateContentConfig(**distill_kwargs) if distill_kwargs else None
         response, model_used = execute_generate_content_with_fallback(
             client, model, contents=[distill_prompt], config=distill_config, flex_first=True

@@ -153,11 +153,12 @@ def _attempt_flex_extraction(model_name: str, part: Any, prompt: str, config_kwa
     in place defeats the design — the correct response to a shedded lane is
     falling through to the standard tier fast. Transient flakes costing the
     flex lane are trivially absorbed by the cascade, which carries its own
-    backoff. Terminality is narrower than the cascade's: quota-cap heuristics
-    must not raise from the flex lane — capacity shedding vocabulary is not yet
-    fully characterized across providers, and a misclassified shed would kill
-    the extraction despite the standard tier serving. Only structural client
-    errors (auth/validation, failing identically everywhere) justify raising.
+    backoff. No failure raises from this lane, not even auth/validation
+    classes: ADC permission failures can be flex-specific (projects without
+    flex access), and genuine request-validation failures re-fail fast in the
+    cascade, which applies the correct terminality classification itself — a
+    flex-lane raise would kill extractions the standard tier could serve for
+    zero benefit beyond one saved fast failure.
     """
     flex_client = _llm.get_vertex_flex_client()
     if flex_client is None:
@@ -171,8 +172,6 @@ def _attempt_flex_extraction(model_name: str, part: Any, prompt: str, config_kwa
         logger.info("[VertexURI] Extraction served on flex tier for model %s", model_name)
         return outcome
     except Exception as flex_exc:
-        if not _llm.is_cascadable_error(flex_exc):
-            raise
         logger.info("[VertexURI] Flex attempt failed (%s); cascading at standard tier", flex_exc)
         return None
 

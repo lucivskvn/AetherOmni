@@ -223,11 +223,14 @@ def _attempt_flex_first(
     Exactly one attempt with no in-place retry: shedding presents as the same
     rate-limit signal backoff would retry, but retrying a shedded lane defeats
     the design — the correct response is falling through fast, and the standard
-    cascade below carries its own backoff. Only structural client errors
-    (auth/validation, failing identically everywhere) raise: quota-cap
-    heuristics must not, because flex shedding presents as resource exhaustion
-    and misclassifying it would kill the lane despite standard tier serving —
-    the cascade applies its own cap classification per region.
+    cascade below carries its own backoff. No failure raises from this lane,
+    not even auth/validation classes: ADC permission failures can be
+    flex-specific (projects without flex access), the configured standard
+    client may carry independent credentials the flex lane does not (the AI
+    Studio API-key shape outside Cloud Run — a flex 403 must not kill a path
+    that would have succeeded), and genuine request-validation failures re-fail
+    fast in the cascade, which applies the correct per-backend terminality
+    classification itself.
     """
     flex_client = _llm.get_vertex_flex_client()
     if flex_client is None:
@@ -242,8 +245,6 @@ def _attempt_flex_first(
         logger.info("[Gateway] Generation served on flex tier for model %s", model_name)
         return GenerateContentOutcome(flex_response, model_name)
     except Exception as flex_exc:
-        if not _llm.is_cascadable_error(flex_exc):
-            raise
         logger.info("[Gateway] Flex attempt failed (%s); continuing at standard tier", flex_exc)
         return None
 

@@ -245,7 +245,7 @@ def get_vertex_flex_client() -> Any | None:
         return None
 
 
-def capped_thinking_config_kwargs(model_name: str) -> dict[str, Any]:
+def capped_thinking_config_kwargs(model_name: str, *, cascade_safe: bool = False) -> dict[str, Any]:
     """ThinkingConfig kwargs capping deliberation on structured-output lanes.
 
     Thinking tokens bill as output, and JSON-shaped generation (extraction,
@@ -255,10 +255,18 @@ def capped_thinking_config_kwargs(model_name: str) -> dict[str, Any]:
     3.8-class family hard-fails it and floors at LOW. Ungated families return
     empty kwargs deliberately: a future generation must be probed before its
     floor is assumed, and omitting the cap is the safe default.
+
+    ``cascade_safe`` is mandatory when the config travels the model-cascading
+    fallback machinery (``execute_generate_content_with_fallback``): the same
+    config object is reused across cascade candidates, so a lite-tuned MINIMAL
+    would hard-fail the 3.8-class fallbacks with 400 INVALID_ARGUMENT and kill
+    the lane exactly when the primary model degraded. LOW is accepted family-
+    wide (it is lite-valid and the 3.8 floor), trading a little lite-side
+    savings for cascade correctness.
     """
     if "gemini-3" not in model_name or not hasattr(types, "ThinkingConfig"):
         return {}
-    level = types.ThinkingLevel.MINIMAL if "lite" in model_name else types.ThinkingLevel.LOW
+    level = types.ThinkingLevel.LOW if cascade_safe or "lite" not in model_name else types.ThinkingLevel.MINIMAL
     return {"thinking_config": types.ThinkingConfig(thinking_level=level)}
 
 
