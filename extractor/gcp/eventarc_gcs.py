@@ -209,10 +209,10 @@ def _attach_anchor_embeddings(anchors: list[dict[str, Any]], llm_stages) -> None
                 anc[ANCHOR_EMBEDDING_PENDING_KEY] = True
 
 
-def _record_eventarc_spend(model_used: str, input_tokens: int, output_tokens: int) -> None:
+def _record_eventarc_spend(model_used: str, input_tokens: int, output_tokens: int, served_flex: bool = False) -> None:
     from extractor.llm.llm_gateway import record_llm_spend
 
-    record_llm_spend(model_used, input_tokens, output_tokens, log_tag="[KORDA Spend]")
+    record_llm_spend(model_used, input_tokens, output_tokens, log_tag="[KORDA Spend]", served_flex=served_flex)
 
 
 _ID_SAFE_RE = re.compile(r"^[A-Za-z0-9_.:@-]{1,128}$")
@@ -603,6 +603,7 @@ def _digitalize_gcs_object(payload: dict[str, Any], bucket_name: str, object_nam
         str(extracted.get("model_used") or settings.GEMINI_MODEL_LITE),
         int(extracted.get("input_tokens") or 0),
         int(extracted.get("output_tokens") or 0),
+        served_flex=bool(extracted.get("served_flex")),
     )
     anchors = (extracted.get("anchors") or [])[:MAX_ANCHORS_PER_OBJECT]
     _attach_anchor_embeddings(anchors, llm_stages)

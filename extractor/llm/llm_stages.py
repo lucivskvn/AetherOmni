@@ -212,12 +212,49 @@ def _attempt_generate_content(
         raise
 
 
+def _attempt_flex_first(
+    model_name: str, contents: list[Any], config: Any, file_path_for_vertex: str | None
+) -> GenerateContentOutcome | None:
+    """One half-price flex-tier attempt on the global endpoint, or None to fall through.
+
+    Flex trades minutes-scale latency and sheddable availability for the 50%
+    discount — tolerable inside async pipeline task deadlines, never correct
+    for interactive lanes (RAG, quiz), which is why callers opt in explicitly.
+    Exactly one attempt with no in-place retry: shedding presents as the same
+    rate-limit signal backoff would retry, but retrying a shedded lane defeats
+    the design — the correct response is falling through fast, and the standard
+    cascade below carries its own backoff. Only structural client errors
+    (auth/validation, failing identically everywhere) raise: quota-cap
+    heuristics must not, because flex shedding presents as resource exhaustion
+    and misclassifying it would kill the lane despite standard tier serving —
+    the cascade applies its own cap classification per region.
+    """
+    flex_client = _llm.get_vertex_flex_client()
+    if flex_client is None:
+        return None
+    try:
+        # Vertex cannot resolve AI Studio file references — apply the same
+        # inline-bytes conversion the regional fallback uses so a future lane
+        # passing upload handles does not fail the flex attempt for a reason
+        # unrelated to flex capacity.
+        flex_contents = _prepare_vertex_contents(contents, file_path_for_vertex)
+        flex_response = flex_client.models.generate_content(model=model_name, contents=flex_contents, config=config)
+        logger.info("[Gateway] Generation served on flex tier for model %s", model_name)
+        return GenerateContentOutcome(flex_response, model_name)
+    except Exception as flex_exc:
+        if not _llm.is_cascadable_error(flex_exc):
+            raise
+        logger.info("[Gateway] Flex attempt failed (%s); continuing at standard tier", flex_exc)
+        return None
+
+
 def execute_generate_content_with_fallback(
     client: Any,
     model_name: str,
     contents: list[Any],
     config: Any = None,
     file_path_for_vertex: str | None = None,
+    flex_first: bool = False,
 ) -> GenerateContentOutcome:
     """
     Executes client.models.generate_content with fallback candidates
@@ -230,11 +267,13 @@ def execute_generate_content_with_fallback(
     if model_name == "auto":
         model_name = _llm.MODEL_GEMINI_FLASH
 
-    fallback_list = []
     # Fallback priority: chosen model -> stable Flash -> stable Flash-Lite.
-    for candidate in [model_name, _llm.MODEL_GEMINI_FLASH, _llm.MODEL_GEMINI_FLASH_LITE]:
-        if candidate not in fallback_list:
-            fallback_list.append(candidate)
+    fallback_list = list(dict.fromkeys([model_name, _llm.MODEL_GEMINI_FLASH, _llm.MODEL_GEMINI_FLASH_LITE]))
+
+    if flex_first:
+        flex_outcome = _attempt_flex_first(model_name, contents, config, file_path_for_vertex)
+        if flex_outcome is not None:
+            return flex_outcome
 
     last_error = None
     ai_studio_rate_limited = False

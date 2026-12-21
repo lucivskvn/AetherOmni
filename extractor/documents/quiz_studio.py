@@ -399,14 +399,19 @@ def generate_and_persist_quiz(request: QuizGenerationRequest) -> list[ExamItemRe
         f"<crystal_context>\n{context_json}\n</crystal_context>"
     )
 
+    quiz_config_kwargs: dict = {
+        "temperature": 0.2,
+        "response_mime_type": llm_gateway.APPLICATION_JSON,
+    }
+    # Structured JSON generation does not need deep deliberation, and thinking
+    # tokens bill as output — uncapped thinking is the dominant marginal cost
+    # of the lane. Family floors are owned by the shared helper.
+    quiz_config_kwargs.update(llm_gateway.capped_thinking_config_kwargs(model_name))
     response = llm_gateway.execute_with_backoff(
         client.models.generate_content,
         model=model_name,
         contents=[prompt],
-        config=llm_gateway.types.GenerateContentConfig(
-            temperature=0.2,
-            response_mime_type=llm_gateway.APPLICATION_JSON,
-        ),
+        config=llm_gateway.types.GenerateContentConfig(**quiz_config_kwargs),
     )
     _record_quiz_generation_spend(model_name, response)
     try:

@@ -122,6 +122,7 @@ def _parse_anchor_extraction_response(
         model_used=model_name,
         input_tokens=usage_token_counts(usage)[0],
         output_tokens=usage_token_counts(usage)[1],
+        served_flex=_llm.usage_traffic_type(response) == _llm.TRAFFIC_TYPE_FLEX,
     )
 
 
@@ -144,6 +145,38 @@ def _extraction_error_is_terminal(err: Exception) -> bool:
     return not _llm.is_cascadable_error(err)
 
 
+def _attempt_flex_extraction(model_name: str, part: Any, prompt: str, config_kwargs: dict[str, Any]) -> Any | None:
+    """One half-price flex-tier extraction attempt on the global endpoint, or None.
+
+    Exactly one attempt with no internal backoff: shedding presents as the same
+    rate-limit signal execute_with_backoff retries in place, but retrying flex
+    in place defeats the design — the correct response to a shedded lane is
+    falling through to the standard tier fast. Transient flakes costing the
+    flex lane are trivially absorbed by the cascade, which carries its own
+    backoff. Terminality is narrower than the cascade's: quota-cap heuristics
+    must not raise from the flex lane — capacity shedding vocabulary is not yet
+    fully characterized across providers, and a misclassified shed would kill
+    the extraction despite the standard tier serving. Only structural client
+    errors (auth/validation, failing identically everywhere) justify raising.
+    """
+    flex_client = _llm.get_vertex_flex_client()
+    if flex_client is None:
+        return None
+    try:
+        outcome = flex_client.models.generate_content(
+            model=model_name,
+            contents=[part, prompt],
+            config=types.GenerateContentConfig(**config_kwargs),
+        )
+        logger.info("[VertexURI] Extraction served on flex tier for model %s", model_name)
+        return outcome
+    except Exception as flex_exc:
+        if not _llm.is_cascadable_error(flex_exc):
+            raise
+        logger.info("[VertexURI] Flex attempt failed (%s); cascading at standard tier", flex_exc)
+        return None
+
+
 def _generate_with_region_cascade(
     primary_client: Any, model_name: str, part: Any, prompt: str, config_kwargs: dict[str, Any]
 ) -> Any:
@@ -153,6 +186,16 @@ def _generate_with_region_cascade(
     every production extraction with a 404 once signing was fixed. Cascading
     regions mirrors ``_execute_vertex_fallback`` semantics with the extraction
     model held fixed (cost/shape are deliberate)."""
+    # Flex-first: the extraction pipeline is async with a 1740s task deadline,
+    # inside flex's minutes-scale latency envelope, so the first attempt rides
+    # the half-price tier on the global endpoint. Shedding, unavailability, or
+    # any failure falls through to the standard regional cascade unchanged —
+    # the worst case adds one fast failure before today's behavior. Terminal
+    # client errors (auth/validation) fail identically everywhere and skip the
+    # cascade as before.
+    flex_outcome = _attempt_flex_extraction(model_name, part, prompt, config_kwargs)
+    if flex_outcome is not None:
+        return flex_outcome
     try:
         return _attempt_extraction(primary_client, model_name, part, prompt, config_kwargs)
     except Exception as primary_exc:
@@ -210,14 +253,11 @@ def extract_anchors_from_gcs_uri(
         "temperature": 0.1,
         "response_mime_type": _llm.APPLICATION_JSON,
     }
-    if not dense_mode and "gemini-3" in model_name and hasattr(types, "ThinkingConfig"):
-        # Thinking levels are model-family-specific, verified by live probe
-        # 2026-12-20: gemini-3.5-flash-lite accepts MINIMAL, but 3.8-flash
-        # hard-fails it with 400 INVALID_ARGUMENT (its floor is LOW). An env
-        # override pointing the lite tier at a 3.8-class model must degrade
-        # to the family floor instead of erroring every extraction.
-        _level = types.ThinkingLevel.MINIMAL if "lite" in model_name else types.ThinkingLevel.LOW
-        config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level=_level)
+    if not dense_mode:
+        # Dense mode is the deliberate uncapped-deliberation lane; everything
+        # else caps at the family floor (levels probe-verified 2026-12-20 —
+        # the shared helper owns the floor knowledge).
+        config_kwargs.update(_llm.capped_thinking_config_kwargs(model_name))
 
     response = _generate_with_region_cascade(client, model_name, part, prompt, config_kwargs)
     return _parse_anchor_extraction_response(response, model_name, doc_slug, gcs_uri)

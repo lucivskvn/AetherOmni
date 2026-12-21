@@ -159,7 +159,7 @@ def run_ocr_vertex(client: Any, file_path: str, model_name: str, ocr_prompt: str
 
     contents = [types.Part.from_bytes(data=file_bytes, mime_type=mime_type), ocr_prompt]
     return llm_stages.execute_generate_content_with_fallback(
-        client, model_name, contents=contents, file_path_for_vertex=file_path
+        client, model_name, contents=contents, file_path_for_vertex=file_path, flex_first=True
     )
 
 
@@ -247,7 +247,9 @@ def run_stage1_multimodal_ocr(file_path: str, model_name: str = _llm.MODEL_GEMIN
         response, actual_model = _run_ocr_with_upload(client, file_path, model_name, ocr_prompt)
 
     input_toks, output_toks = usage_token_counts(getattr(response, "usage_metadata", None))
-    cost = calculate_gemini_cost(actual_model, input_toks, output_toks)
+    cost = calculate_gemini_cost(
+        actual_model, input_toks, output_toks, served_flex=_llm.usage_traffic_type(response) == _llm.TRAFFIC_TYPE_FLEX
+    )
 
     raw_markdown = response.text or ""
     if not raw_markdown:
@@ -276,11 +278,13 @@ def run_stage2_editorial_refinement(raw_markdown: str, model_name: str = _llm.MO
     client = llm_stages.init_refinement_client()
 
     response, actual_model = llm_stages.execute_generate_content_with_fallback(
-        client, model_name, contents=[_REFINEMENT_PROMPT, raw_markdown]
+        client, model_name, contents=[_REFINEMENT_PROMPT, raw_markdown], flex_first=True
     )
 
     input_toks, output_toks = usage_token_counts(getattr(response, "usage_metadata", None))
-    cost = calculate_gemini_cost(actual_model, input_toks, output_toks)
+    cost = calculate_gemini_cost(
+        actual_model, input_toks, output_toks, served_flex=_llm.usage_traffic_type(response) == _llm.TRAFFIC_TYPE_FLEX
+    )
 
     refined_markdown, yaml_metadata, qa_dataset = parse_refinement_output(response.text)
 

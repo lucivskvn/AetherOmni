@@ -13,6 +13,13 @@ from extractor.surreal import surreal_offline_store
 class ProvenanceIngestTests(TestCase):
     def setUp(self):
         self.factory = RequestFactory()
+        # Isolate the flex lane by default: on a credential-bearing developer
+        # machine the unpatched factory builds a real client and the lane fires
+        # a live network call before the mocked primary. The two flex-specific
+        # pins override this with their own local patch.
+        flex_patcher = patch("extractor.llm.llm_stages_anchors._llm.get_vertex_flex_client", return_value=None)
+        flex_patcher.start()
+        self.addCleanup(flex_patcher.stop)
 
     def test_extraction_cascades_to_fallback_region_on_model_unavailable(self):
         import json as jsonlib
@@ -155,6 +162,91 @@ class ProvenanceIngestTests(TestCase):
             GEMINI_MODEL_LITE="gemini-3.8-flash", GEMINI_MODEL_PRO="gemini-3.8-flash"
         )
         self.assertEqual(config.thinking_config.thinking_level.name, "LOW")
+
+    def test_extraction_flex_lane_leads_and_reports_tier(self):
+        """Flex-first ordering pin: the async extraction lane attempts the
+        half-price flex tier on the global endpoint before any standard-tier
+        traffic, and the served tier propagates into the result for spend
+        accounting."""
+        import json as jsonlib
+
+        mock_response = MagicMock()
+        mock_response.text = jsonlib.dumps({"title": "T", "anchors": [{"quote": "q", "page_num": 1}]})
+        flex_usage = MagicMock()
+        flex_usage.traffic_type = "ON_DEMAND_FLEX"
+        flex_usage.prompt_token_count = 10
+        flex_usage.candidates_token_count = 5
+        mock_response.usage_metadata = flex_usage
+
+        flex_client = MagicMock()
+        flex_client.models.generate_content.return_value = mock_response
+        primary_client = MagicMock()
+        with (
+            patch("extractor.llm.llm_stages.get_ocr_vertex_client", return_value=primary_client),
+            patch("extractor.llm.llm_stages_anchors._llm.get_vertex_flex_client", return_value=flex_client),
+        ):
+            from extractor.llm.llm_stages_anchors import extract_anchors_from_gcs_uri
+
+            result = extract_anchors_from_gcs_uri(
+                "gs://bucket/raw/ephemeral/o/s/f.txt", mime_type="text/plain", doc_slug="s", access_uri="https://x"
+            )
+        self.assertTrue(result.get("served_flex"), "flex-served extraction must report the tier for spend accounting")
+        flex_client.models.generate_content.assert_called_once()
+        primary_client.models.generate_content.assert_not_called()
+
+    def test_extraction_flex_shedding_cascades_to_standard(self):
+        """A shedded flex attempt must not kill the extraction: the standard
+        regional path serves exactly as before, at one fast failure's cost."""
+        import json as jsonlib
+
+        mock_response = MagicMock()
+        mock_response.text = jsonlib.dumps({"title": "T", "anchors": [{"quote": "q", "page_num": 1}]})
+        mock_response.usage_metadata = None
+
+        flex_client = MagicMock()
+        flex_client.models.generate_content.side_effect = RuntimeError("429 flex capacity shed")
+        primary_client = MagicMock()
+        primary_client.models.generate_content.return_value = mock_response
+        with (
+            patch("extractor.llm.llm_stages.get_ocr_vertex_client", return_value=primary_client),
+            patch("extractor.llm.llm_stages_anchors._llm.get_vertex_flex_client", return_value=flex_client),
+            patch(
+                "extractor.llm.llm_stages_anchors._llm.is_cascadable_error",
+                return_value=True,
+            ),
+        ):
+            from extractor.llm.llm_stages_anchors import extract_anchors_from_gcs_uri
+
+            result = extract_anchors_from_gcs_uri(
+                "gs://bucket/raw/ephemeral/o/s/f.txt", mime_type="text/plain", doc_slug="s", access_uri="https://x"
+            )
+        self.assertEqual(result["anchors"][0]["quote"], "q")
+        self.assertFalse(result.get("served_flex"), "standard-served extraction must not report flex")
+        primary_client.models.generate_content.assert_called_once()
+        # Shedding must not retry in place: a backoff-retrying flex lane burns
+        # the task deadline on a lane designed to be abandoned.
+        flex_client.models.generate_content.assert_called_once()
+
+    def test_extraction_flex_terminal_error_raises_without_cascading(self):
+        """Structural client errors (auth/validation) fail identically on every
+        endpoint — cascading them would burn the region matrix for nothing, so
+        the flex lane must raise rather than fall through."""
+        flex_client = MagicMock()
+        terminal = RuntimeError("403 PERMISSION_DENIED")
+        flex_client.models.generate_content.side_effect = terminal
+        primary_client = MagicMock()
+        with (
+            patch("extractor.llm.llm_stages.get_ocr_vertex_client", return_value=primary_client),
+            patch("extractor.llm.llm_stages_anchors._llm.get_vertex_flex_client", return_value=flex_client),
+            patch("extractor.llm.llm_stages_anchors._llm.is_cascadable_error", return_value=False),
+        ):
+            from extractor.llm.llm_stages_anchors import extract_anchors_from_gcs_uri
+
+            with self.assertRaises(RuntimeError):
+                extract_anchors_from_gcs_uri(
+                    "gs://bucket/raw/ephemeral/o/s/f.txt", mime_type="text/plain", doc_slug="s", access_uri="https://x"
+                )
+        primary_client.models.generate_content.assert_not_called()
 
     def test_extraction_terminal_error_skips_region_cascade(self):
         class TerminalClientError(Exception):
