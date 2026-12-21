@@ -256,6 +256,40 @@ class HybridRAGTestCase(TestCase):
         self.assertIsNone(final_embeddings[2])
 
     @override_settings(SURREALDB_OFFLINE=False)
+    @patch("extractor.llm.llm_gateway.enforce_monthly_budget")
+    @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")
+    def test_fill_missing_fallbacks_degrades_on_budget_read_outage(self, mock_embed, mock_enforce):
+        """Fail-closed budget reads must degrade the enhancement leg, not kill the task.
+
+        Regression: enforce_monthly_budget raises RuntimeError when the spend
+        snapshot is unreadable — after the document's paid extraction legs have
+        already completed. Propagation failed the whole pipeline task, and each
+        redelivery re-spent extraction while the ledger was the broken part.
+        The fence must stop the pass instead: remaining chunks store sentinels,
+        which the hourly null-chunk backfill sweep heals once the ledger recovers.
+        """
+        from extractor.rag.rag_embeddings import _fill_missing_fallbacks
+
+        state = {"checks": 0}
+
+        def enforce_side_effect():
+            state["checks"] += 1
+            if state["checks"] > 1:
+                raise RuntimeError("Monthly spend read is incomplete; failing closed on budget check.")
+
+        mock_enforce.side_effect = enforce_side_effect
+        mock_embed.return_value = MagicMock(embeddings=[MagicMock(values=[0.1] * 768)])
+
+        final_embeddings = [None, None, None]
+        # Must not raise.
+        _fill_missing_fallbacks(final_embeddings, ["a", "b", "c"], "text-embedding-004")
+
+        self.assertEqual(mock_embed.call_count, 1)
+        self.assertEqual(final_embeddings[0], [0.1] * 768)
+        self.assertIsNone(final_embeddings[1])
+        self.assertIsNone(final_embeddings[2])
+
+    @override_settings(SURREALDB_OFFLINE=False)
     @patch("extractor.rag.rag_embeddings._lookup_cached_embeddings", return_value=([None], [0], ["Test chunk"]))
     @patch("extractor.rag.rag_embeddings._fetch_missing_embeddings", return_value={})
     @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback", side_effect=RuntimeError("API Error"))

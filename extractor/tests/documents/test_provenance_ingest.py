@@ -243,6 +243,47 @@ class ProvenanceIngestTests(TestCase):
         self.assertIn("embedding", anchors[1])
         self.assertNotIn("embedding", anchors[2])
 
+    def test_anchor_embedding_loop_degrades_on_budget_read_outage(self):
+        """Fail-closed budget reads must not propagate past the enhancement leg.
+
+        Regression: enforce_monthly_budget raises RuntimeError (not
+        BudgetExceededException) when the spend snapshot is unreadable. The
+        anchor extraction has already been paid for at that point, so letting
+        the error reach the webhook's retryable 503 re-ran the billed
+        extraction on every redelivery for the retention window. The leg must
+        degrade instead: stop the pass, mark the remaining anchors pending for
+        the healing sweep, and let the provenance write complete exactly once.
+        """
+        from extractor.gcp.eventarc_gcs import _attach_anchor_embeddings
+
+        anchors = [{"quote": f"fact {i}"} for i in range(4)]
+        embedded_calls = []
+
+        class FakeStages:
+            @staticmethod
+            def generate_query_embedding(text):
+                embedded_calls.append(text)
+                return [0.1] * 768
+
+        state = {"calls": 0}
+
+        def fake_enforce():
+            state["calls"] += 1
+            if state["calls"] > 2:
+                raise RuntimeError("Monthly spend read is incomplete; failing closed on budget check.")
+
+        with patch("extractor.llm.llm_gateway.enforce_monthly_budget", side_effect=fake_enforce):
+            # Must not raise — degradation converts the outage into a pass-stop.
+            _attach_anchor_embeddings(anchors, FakeStages)
+
+        # Two embeddings completed before the outage; the rest are pending-marked.
+        self.assertEqual(len(embedded_calls), 2)
+        self.assertIn("embedding", anchors[0])
+        self.assertIn("embedding", anchors[1])
+        self.assertNotIn("embedding", anchors[2])
+        self.assertTrue(anchors[2].get("embedding_pending"))
+        self.assertTrue(anchors[3].get("embedding_pending"))
+
     def test_embedding_cap_marks_skipped_anchors_pending(self):
         """B1: the cap is a deferral, not permanent vector-invisibility —
         anchors skipped by the ceiling must carry embedding_pending so the

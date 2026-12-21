@@ -82,6 +82,38 @@ class ReembeddingTestCase(TestCase):
         self.assertEqual(doc.status, "COMPLETED")
         mock_invalidate.assert_called_once_with(str(doc.id))
 
+    @patch("extractor.surreal_db.invalidate_document_rag_caches")
+    @patch("extractor.surreal_db.update_document", return_value={"doc_uuid": "u1", "status": "COMPLETED"})
+    def test_full_pipeline_completion_purges_window_straddler_caches(self, mock_update, mock_invalidate):
+        """Regression pin: the full-pipeline completion write must close the staleness window.
+
+        Restarted documents keep their pre-restart chunks queryable until the
+        stage-3 recreate, and the requeue-time purge cannot reach RAG cache
+        entries written mid-processing. The owner scope key hashes the uuid SET
+        — unchanged by an in-place re-completion — so without a completion purge
+        those stale-grounded entries serve for the 7-day TTL. The re-embed path
+        already closes this window; the full pipeline must too.
+        """
+        from extractor.tasks.tasks_pipeline import _finalize_stage3_completion
+
+        result = _finalize_stage3_completion("u1", 3, 30)
+
+        self.assertIsNotNone(result)
+        mock_invalidate.assert_called_once_with("u1")
+
+    @patch("extractor.surreal_db.invalidate_document_rag_caches")
+    @patch("extractor.surreal_db.update_document", return_value=None)
+    def test_full_pipeline_failed_completion_write_skips_purge(self, mock_update, mock_invalidate):
+        """A completion write that did not land must not purge: the fresh chunks
+        are not authoritative, so existing cache entries remain the best truth
+        available and purging would only amplify the outage into cache misses."""
+        from extractor.tasks.tasks_pipeline import _finalize_stage3_completion
+
+        result = _finalize_stage3_completion("u1", 3, 30)
+
+        self.assertIsNone(result)
+        mock_invalidate.assert_not_called()
+
     @patch("extractor.tasks.tasks_entry.enforce_monthly_budget")
     @patch("extractor.surreal_db.recreate_chunks")
     def test_reembed_edited_document_budget_exceeded(self, mock_recreate, mock_budget):

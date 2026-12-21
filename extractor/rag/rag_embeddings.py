@@ -204,6 +204,21 @@ def _budget_allows_embedding(idx: int) -> bool:
             idx,
         )
         return False
+    except Exception as budget_read_exc:
+        # The fail-closed RuntimeError means the spend snapshot is unreadable —
+        # and by this point the paid extraction/refinement legs have ALREADY
+        # completed for this document. Propagating fails the whole task, and
+        # every redelivery re-spends those legs while the ledger is the broken
+        # component. Degrade instead: sentinel chunks are exactly what the
+        # hourly null-chunk backfill sweep heals once the ledger recovers, so
+        # the document completes once and the vectors converge later. No spend
+        # is skipped — the embedding calls simply never happen.
+        logger.warning(
+            "[Embeddings] Budget check unavailable mid-pass at chunk %s (%s) — remaining chunks store sentinels.",
+            idx,
+            budget_read_exc,
+        )
+        return False
     return True
 
 

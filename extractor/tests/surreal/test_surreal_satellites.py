@@ -508,7 +508,7 @@ class DocumentUuidListingTests(SimpleTestCase):
     """``list_document_uuids``/``list_completed_document_uuids`` scope composition."""
 
     @override_settings(SURREALDB_OFFLINE=False)
-    def test_staff_scope_selects_all_uuids_without_clause(self):
+    def test_staff_scope_adds_no_visibility_clause(self):
         with (
             patch("extractor.surreal_db.run", return_value=[]) as mock_run,
             patch("extractor.surreal_db.first_result", return_value=[{"doc_uuid": "u1"}]),
@@ -517,7 +517,21 @@ class DocumentUuidListingTests(SimpleTestCase):
         self.assertEqual(result, ["u1"])
         sql = mock_run.call_args[0][0]
         self.assertIn("SELECT doc_uuid FROM documents", sql)
-        self.assertNotIn("WHERE", sql)
+        self.assertNotIn("uploaded_by_id", sql)
+        self.assertNotIn("is_public", sql)
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_every_scope_carries_completed_predicate(self):
+        """Retrieval-quality boundary: in-flight chunks are a partial extraction
+        and FAILED chunks are grounded in adjudicated-broken content — neither
+        may ground answers in any scope, including an explicit staff selection."""
+        for kwargs in ({}, {"anonymous": True}, {"user_id": "42"}, {"document_uuids": ["u9"]}):
+            with (
+                patch("extractor.surreal_db.run", return_value=[]) as mock_run,
+                patch("extractor.surreal_db.first_result", return_value=[]),
+            ):
+                surreal_documents.list_document_uuids(**kwargs)
+            self.assertIn("status = 'COMPLETED'", mock_run.call_args[0][0], f"kwargs={kwargs}")
 
     @override_settings(SURREALDB_OFFLINE=False)
     def test_anonymous_scope_restricts_to_public_corpus(self):

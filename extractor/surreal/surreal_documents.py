@@ -1044,12 +1044,23 @@ def list_document_uuids(
     user_id: str | None = None,
     document_uuids: list[str] | None = None,
 ) -> list[str]:
-    """Return ``doc_uuid`` strings for documents in the requested visibility scope.
+    """Return ``doc_uuid`` strings for COMPLETED documents in the requested visibility scope.
 
     ``anonymous=True`` restricts to the public corpus (``is_public = true``);
     ``user_id`` applies the own + public visibility clause; neither returns
     every document (staff scope). ``document_uuids`` adds an exact-id filter —
     an empty list matches nothing rather than widening the result.
+
+    The COMPLETED predicate is a retrieval-quality boundary, not a visibility
+    rule: chunks of in-flight documents are a partial extraction (created
+    mid-stage-3 before the completion write), and chunks of FAILED documents
+    are grounded in content the pipeline itself adjudicated as broken — both
+    must not ground answers, even when the owner explicitly selects the row.
+    Completion therefore repartitions the RAG cache scope key for scoped
+    users (the uuid set changes), which compounds the explicit completion
+    purge as defense-in-depth. Staff running an unscoped query never reach
+    this function — the caller short-circuits to the unfiltered ``None``
+    scope first.
     """
 
     from extractor import surreal_db
@@ -1057,7 +1068,7 @@ def list_document_uuids(
     if is_offline():
         from extractor.models import SourceDocument
 
-        qs = SourceDocument.objects.all()
+        qs = SourceDocument.objects.filter(status=STATUS_COMPLETED)
         if anonymous:
             qs = qs.filter(anonymous_document_visibility_q())
         elif user_id is not None:
@@ -1066,7 +1077,7 @@ def list_document_uuids(
             qs = qs.filter(uuid__in=[str(u) for u in document_uuids])
         return [str(doc.uuid) for doc in qs]
 
-    where_clauses: list[str] = []
+    where_clauses: list[str] = [f"status = '{STATUS_COMPLETED}'"]
     params: dict[str, Any] = {}
     if anonymous:
         where_clauses.append(surreal_public_clause())
@@ -1077,11 +1088,7 @@ def list_document_uuids(
         where_clauses.append("doc_uuid INSIDE $document_ids")
         params["document_ids"] = [str(u) for u in document_uuids]
 
-    sql = "SELECT doc_uuid FROM documents"
-    if where_clauses:
-        sql += " WHERE " + " AND ".join(where_clauses) + ";"
-    else:
-        sql += ";"
+    sql = "SELECT doc_uuid FROM documents WHERE " + " AND ".join(where_clauses) + ";"  # nosec B608 # noqa: S608 -- constant literal clauses; values bind through params
     rows = surreal_db.first_result(surreal_db.run(sql, params))
     return [str(r["doc_uuid"]) for r in rows if isinstance(r, dict) and r.get("doc_uuid")]
 

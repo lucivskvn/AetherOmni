@@ -386,75 +386,51 @@ def get_service_config(service_name: str) -> dict[str, Any] | None:
             raise
 
 
-def _clean_read_only_metadata(service_json):
-    if "metadata" in service_json:
-        metadata = service_json["metadata"]
-        metadata.pop("generation", None)
-        metadata.pop("resourceVersion", None)
-        metadata.pop("selfLink", None)
-        metadata.pop("uid", None)
-        metadata.pop("creationTimestamp", None)
-        if "annotations" in metadata:
-            annotations = metadata["annotations"]
-            annotations.pop("run.googleapis.com/urls", None)
-            annotations.pop("run.googleapis.com/operation-id", None)
-            annotations.pop("run.googleapis.com/ingress-status", None)
-            annotations.pop("serving.knative.dev/creator", None)
-            annotations.pop("serving.knative.dev/lastModifier", None)
-
-    if "status" in service_json:
-        service_json.pop("status")
-
-
-def _ensure_annotations_spec(service_json):
-    try:
-        return service_json["spec"]["template"]["metadata"]["annotations"]
-    except KeyError:
-        if "template" not in service_json["spec"]:
-            service_json["spec"]["template"] = {}
-        if "metadata" not in service_json["spec"]["template"]:
-            service_json["spec"]["template"]["metadata"] = {}
-        service_json["spec"]["template"]["metadata"]["annotations"] = {}
-        return service_json["spec"]["template"]["metadata"]["annotations"]
-
-
 def update_service_scale(service_name: str, min_scale: int, max_scale: int) -> dict[str, Any] | None:
     """
     Updates the scaling settings of a Cloud Run service (min and max scale).
-    Uses GCP REST PUT API in production or falls back to local gcloud updates.
+    Uses the field-masked GCP REST v2 PATCH in production or falls back to local gcloud updates.
     """
     ctx = _resolved_gcp_context(service_name)
 
-    service_json = get_service_config(ctx.service)
-    if not service_json:
-        raise RuntimeError("service configuration unavailable")
-
-    # Clean read-only status and metadata fields GCP rejects on PUT
-    _clean_read_only_metadata(service_json)
-
-    # Inject annotations in spec template
-    annotations = _ensure_annotations_spec(service_json)
-
-    annotations[KNATIVE_MIN_SCALE] = str(min_scale)
-    annotations[KNATIVE_MAX_SCALE] = str(max_scale)
-    annotations["run.googleapis.com/minScale"] = str(min_scale)
-    annotations["run.googleapis.com/maxScale"] = str(max_scale)
-
     if ctx.token:
-        # GCP REST API (Knative PUT update)
-        url = _knative_service_url(ctx)
+        # GCP REST API — v2 field-masked PATCH, never the v1 full-object PUT.
+        # Live-verified against the production endpoint (2026-12-21): the v1
+        # Knative PUT accepts resourceVersion in the body but does NOT enforce
+        # it — a replay with a stale version succeeds, so the PUT is an
+        # unfenced last-writer-wins replace of the ENTIRE service spec. Any
+        # concurrent change in the read→write window (a deploy train advancing
+        # the image digest, a console edit, another scaling action) is silently
+        # reverted. The v1 endpoint does not support PATCH at all (404). The v2
+        # PATCH with updateMask is the only partial-update mechanism: the mask
+        # structurally confines the mutation to the two scaling fields — write
+        # effectiveness verified live (readback 5→4→5) with the image digest
+        # and env surface untouched throughout.
+        url = (
+            f"https://run.googleapis.com/v2/projects/{ctx.project_id}"
+            f"/locations/{ctx.region}/services/{ctx.service}"
+            "?updateMask=template.scaling.minInstanceCount,template.scaling.maxInstanceCount"
+        )
+        patch_body = {
+            "template": {
+                "scaling": {
+                    "minInstanceCount": int(min_scale),
+                    "maxInstanceCount": int(max_scale),
+                }
+            }
+        }
         try:
             return cast(
                 dict[str, Any] | None,
                 http_utils.request_json(
-                    "PUT",
+                    "PATCH",
                     url,
                     headers={
                         "Authorization": f"Bearer {ctx.token}",
                         "Content-Type": APPLICATION_JSON,
                         "Accept": APPLICATION_JSON,
                     },
-                    json_body=service_json,
+                    json_body=patch_body,
                     timeout=10,
                 ),
             )

@@ -124,6 +124,24 @@ def _embed_one_anchor(anc: dict[str, Any], llm_stages, embedded_so_far: int) -> 
             embedded_so_far,
         )
         return False
+    except Exception as budget_read_exc:
+        # enforce_monthly_budget also fails closed with RuntimeError when the
+        # spend snapshot is unreadable — and at this point the paid anchor
+        # extraction has ALREADY completed. Letting that propagate to the
+        # webhook's 503 redelivers the immutable event, re-running the billed
+        # extraction on every retry for the whole retention window while the
+        # ledger is the broken component. The enhancement leg degrades instead:
+        # stopping the pass marks the remaining anchors embedding_pending, the
+        # provenance write completes exactly once, and the hourly sweep heals
+        # the vectors when the ledger recovers. No spend is skipped — the
+        # embedding calls simply never happen.
+        logger.warning(
+            "[Eventarc] Budget check unavailable mid-embedding pass after %d anchors (%s); "
+            "remaining anchors persist keyword-only pending sweep healing.",
+            embedded_so_far,
+            budget_read_exc,
+        )
+        return False
     emb = llm_stages.generate_query_embedding(str(anc["quote"]))
     if emb:
         anc["embedding"] = emb

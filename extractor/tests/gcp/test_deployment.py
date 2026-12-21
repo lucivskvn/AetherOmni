@@ -155,26 +155,28 @@ class DeploymentFunctionsTestCase(TestCase):
             "worker_service": "korda-worker",
         }
         mock_get_token.return_value = "mock-token"
-        mock_get_config.return_value = {
-            "metadata": {"name": "worker", "uid": "123", "resourceVersion": "abc"},
-            "spec": {"template": {"metadata": {"annotations": {}}}},
-            "status": {"ready": True},
-        }
         mock_request.return_value = json_response({"status": "success"})
 
         res = update_service_scale("worker", 1, 5)
         self.assertEqual(res, {"status": "success"})
 
-        # Verify PUT body removed restricted fields
-        config_sent = mock_request.call_args.kwargs["json_body"]
-        self.assertNotIn("status", config_sent)
-        self.assertNotIn("uid", config_sent["metadata"])
-        self.assertEqual(
-            config_sent["spec"]["template"]["metadata"]["annotations"]["autoscaling.knative.dev/minScale"], "1"
-        )
-        self.assertEqual(
-            config_sent["spec"]["template"]["metadata"]["annotations"]["autoscaling.knative.dev/maxScale"], "5"
-        )
+        # The v2 field-masked PATCH contract: the request must carry ONLY the
+        # scaling fields — never the full service spec. The v1 PUT this
+        # replaces was an unfenced last-writer-wins replace: a deploy train
+        # landing in the read→write window was silently reverted (verified
+        # live: v1 accepts but ignores resourceVersion; v1 PATCH is 404).
+        call = mock_request.call_args
+        self.assertEqual(call.args[0] if call.args else call.kwargs.get("method"), "PATCH")
+        url = call.kwargs.get("url") or (call.args[1] if len(call.args) > 1 else "")
+        self.assertIn("/v2/projects/test-project/locations/asia-southeast1/services/worker", url)
+        self.assertIn("updateMask=template.scaling.minInstanceCount,template.scaling.maxInstanceCount", url)
+        body = call.kwargs["json_body"]
+        self.assertEqual(body, {"template": {"scaling": {"minInstanceCount": 1, "maxInstanceCount": 5}}})
+        # Nothing outside the scaling object may ride the mutation.
+        self.assertNotIn("metadata", body)
+        import json as _json
+
+        self.assertNotIn("image", _json.dumps(body))
 
     @patch("extractor.gcp.deployment.get_gcp_project_details")
     @patch("extractor.gcp.deployment.get_gcp_access_token")
