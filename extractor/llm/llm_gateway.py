@@ -205,8 +205,16 @@ def _stream_gemini_with_spend(
         # Usage metadata without any yielded chunk is real provider spend too:
         # a blocked or empty completion still consumed the input tokens, and
         # skipping the ledger here would make that whole class invisible to
-        # the monthly budget.
-        if streamed or usage_sink.get("usage"):
+        # the monthly budget. The carry tokens matter as much as fresh usage:
+        # when every failover leg dies before its first emission, the sink
+        # holds ONLY folded carry tokens — a guard blind to them drops the
+        # whole cascade's input-token spend exactly when the outage was worst.
+        if (
+            streamed
+            or usage_sink.get("usage")
+            or usage_sink.get(_transport.CARRY_INPUT_TOKENS_KEY)
+            or usage_sink.get(_transport.CARRY_OUTPUT_TOKENS_KEY)
+        ):
             # Streamed tokens bypass the non-streaming cost accounting path.
             # The finally placement matters: a client disconnect raises
             # GeneratorExit at the yield, skipping any post-loop recording —
@@ -220,8 +228,8 @@ def _stream_gemini_with_spend(
                     usage_sink.get("usage"),
                     approx_input_chars=len(prompt) + len(system_instruction or ""),
                     approx_output_chars=emitted_chars,
-                    extra_input_tokens=int(usage_sink.get("carry_input_tokens", 0) or 0),
-                    extra_output_tokens=int(usage_sink.get("carry_output_tokens", 0) or 0),
+                    extra_input_tokens=int(usage_sink.get(_transport.CARRY_INPUT_TOKENS_KEY, 0) or 0),
+                    extra_output_tokens=int(usage_sink.get(_transport.CARRY_OUTPUT_TOKENS_KEY, 0) or 0),
                 )
             except Exception:
                 # GeneratorExit teardown must not convert a routine client

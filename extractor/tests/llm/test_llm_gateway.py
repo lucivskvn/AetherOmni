@@ -1,3 +1,4 @@
+import json
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
@@ -217,6 +218,16 @@ class LLMGatewayTestCase(TestCase):
                 }
             ]
         }
+        mock_response.text = json.dumps(
+            {
+                "data": [
+                    {
+                        "id": "google/gemini-2.5-flash",
+                        "pricing": {"prompt": "0.00000015", "completion": "0.00000060"},
+                    }
+                ]
+            }
+        )
         mock_request.return_value = mock_response
 
         pricing = fetch_realtime_model_pricing()
@@ -278,6 +289,7 @@ class LLMGatewayTestCase(TestCase):
         would leave every cost calculation blocking on a fresh 5s fetch."""
         mock_response = MagicMock()
         mock_response.json.return_value = {"data": []}
+        mock_response.text = json.dumps({"data": []})
         mock_request.return_value = mock_response
 
         self.assertIsNone(fetch_realtime_model_pricing())
@@ -310,6 +322,12 @@ class LLMGatewayTestCase(TestCase):
             "choices": [{"message": {"content": "Response from OpenRouter"}}],
             "usage": {"prompt_tokens": 10, "completion_tokens": 20},
         }
+        mock_response.text = json.dumps(
+            {
+                "choices": [{"message": {"content": "Response from OpenRouter"}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 20},
+            }
+        )
         mock_request.return_value = mock_response
 
         res = call_openrouter("Hello prompt", system_instruction="System instruction", model_name="openrouter/free")
@@ -349,6 +367,22 @@ class LLMGatewayTestCase(TestCase):
             ],
             "usage": {"prompt_tokens": 5, "completion_tokens": 7},
         }
+        mock_response.text = json.dumps(
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": [
+                                {"type": "text", "text": "Hello "},
+                                {"type": "image_url", "image_url": {"url": "..."}},
+                                {"type": "text", "text": "world"},
+                            ]
+                        }
+                    }
+                ],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 7},
+            }
+        )
         mock_request.return_value = mock_response
 
         res = call_openrouter("Hello prompt", system_instruction=None, model_name="openrouter/free")
@@ -388,6 +422,41 @@ class LLMGatewayTestCase(TestCase):
         mock_add_cost.assert_called_once()
         _args, kwargs = mock_add_cost.call_args
         self.assertEqual(kwargs.get("input_tokens"), 2400)
+
+    @patch("extractor.models.MonthlySpendLog.add_cost")
+    @patch("extractor.llm.llm_transport.stream_gemini_direct")
+    @patch("extractor.llm.llm_routing.determine_api_routing", return_value=("gemini-2.5-flash", False))
+    @patch("extractor.llm.llm_routing.resolve_model_name", return_value="gemini-2.5-flash")
+    @patch("extractor.llm.llm_gateway.generate_llm_content_unified", return_value=None)
+    @patch("extractor.llm.llm_transport.get_openrouter_api_key", return_value="")
+    def test_stream_unified_records_carry_only_sink_when_all_legs_fail_unemitted(
+        self, mock_or_key, mock_resolve, mock_fallback, mock_routing, mock_stream, mock_add_cost
+    ):
+        """A full failover cascade failing pre-emission must still ledger the folded spend.
+
+        Regression: each abandoned leg's usage is popped into carry tokens, so a
+        cascade where every leg dies before its first emission leaves the sink
+        with ONLY carry keys — no ``usage``. A teardown guard requiring
+        ``streamed or usage`` then skipped the ledger entirely, and the
+        non-streaming fallback recorded only its own call: the whole cascade's
+        input-token spend evaporated exactly when the outage was worst.
+        """
+
+        def cascade_fails_unemitted(model_name, prompt, system_instruction, usage_sink=None):
+            if usage_sink is not None:
+                usage_sink["carry_input_tokens"] = 1700
+                usage_sink["carry_output_tokens"] = 0
+            return
+            yield  # pragma: no cover - generator shape required
+
+        mock_stream.side_effect = cascade_fails_unemitted
+
+        chunks = list(generate_llm_stream_unified("query", model_name="gemini-2.5-flash"))
+
+        self.assertEqual(chunks, [])
+        mock_add_cost.assert_called_once()
+        _args, kwargs = mock_add_cost.call_args
+        self.assertEqual(kwargs.get("input_tokens"), 1700)
 
     @patch("extractor.models.MonthlySpendLog.add_cost")
     @patch("extractor.llm.llm_transport.stream_gemini_direct")

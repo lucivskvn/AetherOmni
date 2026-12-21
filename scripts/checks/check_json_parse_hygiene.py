@@ -53,6 +53,10 @@ JUSTIFIED_DIRECT_PARSE_FILES: dict[str, str] = {
     "extractor/surreal/surreal_kv.py": "system-written cache values",
     "extractor/views/view_audit.py": "system-generated audit metadata read back from the database",
     "extractor/views/view_auth.py": "Supabase IdP error responses (trusted upstream, bounded body)",
+    "extractor/management/commands/restore_surreal.py": "SurrealDB engine control-envelope responses in operator restore tooling (bounded, infrastructure-trusted)",
+    "scripts/ops/init_surreal.py": "SurrealDB engine bootstrap-envelope responses (bounded, infrastructure-trusted)",
+    "scripts/ops/migrate_surreal_namespace.py": "SurrealDB engine responses in operator migration tooling (infrastructure-trusted)",
+    "scripts/ops/normalize_system_settings.py": "SurrealDB engine responses in operator preflight tooling (infrastructure-trusted)",
     "extractor/gcp/deployment.py": "gcloud CLI subprocess output (operator-trusted)",
     "extractor/gcp/eventarc_gcs.py": "depth-guarded inline before parsing (the reference implementation)",
     "infra/hardstop/main.py": "vendored depth budget enforced before parsing",
@@ -108,6 +112,19 @@ def _direct_parse_call_lines(path: Path) -> list[int]:
             and func.value.id == "json"
         ) or (isinstance(func, ast.Name) and func.id in {"loads", "load"}):
             lines.append(node.lineno)
+            continue
+        # response.json() is json.loads underneath — same recursion hazard,
+        # different call shape. Only zero-argument attribute calls match
+        # httpx/requests response parsing; receivers are intentionally
+        # unrestricted because any object may be a response wrapper.
+        if (
+            isinstance(func, ast.Attribute)
+            and func.attr == "json"
+            and not node.args
+            and not node.keywords
+            and not (isinstance(func.value, ast.Name) and func.value.id == "json")
+        ):
+            lines.append(node.lineno)
     return sorted(set(lines))
 
 
@@ -125,9 +142,10 @@ def main() -> int:
         if rel_path not in JUSTIFIED_DIRECT_PARSE_FILES:
             joined = ", ".join(str(line) for line in lines)
             failures.append(
-                f"{rel_path}:{joined}: direct json.loads/json.load on unclassified input — parse "
-                "attacker-influenced payloads through extractor.json_security's budget helpers, or "
-                "add a justified inventory entry in scripts/checks/check_json_parse_hygiene.py"
+                f"{rel_path}:{joined}: direct json parse (json.loads/json.load/response.json()) on "
+                "unclassified input — parse attacker-influenced payloads through "
+                "extractor.json_security's budget helpers, or add a justified inventory entry in "
+                "scripts/checks/check_json_parse_hygiene.py"
             )
     for rel_path in sorted(JUSTIFIED_DIRECT_PARSE_FILES):
         if rel_path not in observed and (ROOT / rel_path).exists():

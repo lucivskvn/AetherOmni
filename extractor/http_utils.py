@@ -39,6 +39,8 @@ from typing import Any
 
 import httpx
 
+from extractor.json_security import loads_json_within_budget
+
 _DEFAULT_TIMEOUT_SECONDS = 5.0
 _MISSING = object()
 
@@ -74,5 +76,12 @@ def request_json(
     json_body: Any = _MISSING,
     timeout: float = _DEFAULT_TIMEOUT_SECONDS,
 ) -> Any:
-    """Like :func:`request` but returns the decoded JSON response body."""
-    return request(method, url, headers=headers, json_body=json_body, timeout=timeout).json()
+    """Like :func:`request` but returns the decoded JSON response body.
+
+    Decoding runs through the shared container-depth budget: ``response.json()``
+    is ``json.loads`` underneath, and upstream envelopes — LLM provider payloads
+    shaped by document content included — must not wedge a worker thread in
+    C-level recursion. No legitimate upstream response nests anywhere near the
+    64-level budget, so the guard is invisible to healthy traffic.
+    """
+    return loads_json_within_budget(request(method, url, headers=headers, json_body=json_body, timeout=timeout).text)

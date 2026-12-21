@@ -45,6 +45,7 @@ from google import genai
 from google.genai import types
 
 from extractor import http_utils
+from extractor.json_security import loads_json_within_budget
 from extractor.llm.llm_pricing import (
     calculate_gemini_cost,
     calculate_openrouter_cost,
@@ -134,7 +135,12 @@ def call_openrouter(prompt: str, *, system_instruction: str | None, model_name: 
     # boundary; non-2xx raises httpx.HTTPStatusError into the handler below.
     try:
         response = http_utils.request("POST", url, headers=headers, json_body=payload, timeout=60.0)
-        result = response.json()
+        # Depth-budgeted parse: response.json() is json.loads underneath with no
+        # container-depth budget, and the hygiene gate's AST scan cannot see the
+        # .json() call shape — a pathologically nested provider envelope (or a
+        # compromised upstream proxy) would wedge the worker thread in C-level
+        # recursion instead of raising a catchable ValueError.
+        result = loads_json_within_budget(response.text)
         choice_list = result.get("choices") or []
         if not choice_list:
             raise GeminiProcessingError("OpenRouter response contained no choices.")
@@ -436,8 +442,12 @@ def _fold_failed_leg_usage(usage_sink: StreamUsageSink | None) -> None:
         return
     input_tokens, output_tokens = usage_token_counts(usage)
     if input_tokens or output_tokens:
-        usage_sink["carry_input_tokens"] = usage_sink.get("carry_input_tokens", 0) + input_tokens
-        usage_sink["carry_output_tokens"] = usage_sink.get("carry_output_tokens", 0) + output_tokens
+        usage_sink[CARRY_INPUT_TOKENS_KEY] = usage_sink.get(CARRY_INPUT_TOKENS_KEY, 0) + input_tokens
+        usage_sink[CARRY_OUTPUT_TOKENS_KEY] = usage_sink.get(CARRY_OUTPUT_TOKENS_KEY, 0) + output_tokens
+
+
+CARRY_INPUT_TOKENS_KEY = "carry_input_tokens"
+CARRY_OUTPUT_TOKENS_KEY = "carry_output_tokens"
 
 
 class _RegionStreamFailed(Exception):

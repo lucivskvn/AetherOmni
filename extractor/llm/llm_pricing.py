@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from django.core.cache.backends.base import BaseCache
 
 from extractor import http_utils, surreal_db
+from extractor.json_security import loads_json_within_budget
 
 logger = logging.getLogger(__name__)
 
@@ -154,7 +155,9 @@ def fetch_realtime_model_pricing() -> dict[str, dict[str, Decimal]] | None:
             "HTTP-Referer": OPENROUTER_REFERER,
         }
         response = http_utils.request("GET", OPENROUTER_MODELS_URL, headers=headers, timeout=5.0)
-        pricing_map = _parse_openrouter_pricing_response(response.json())
+        # Depth-budgeted parse — see llm_transport for why response.json()
+        # evades both the recursion budget and the hygiene gate's AST scan.
+        pricing_map = _parse_openrouter_pricing_response(loads_json_within_budget(response.text))
         if pricing_map:
             try:
                 surreal_db.kv_cache_set("realtime_model_pricing", pricing_map, ttl_seconds=86400)
