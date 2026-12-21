@@ -1260,24 +1260,34 @@ class PurgeTombstoneTerminalityTests(TestCase):
             "usage": {"input_tokens": 100, "output_tokens": 20, "cost_usd": 0.001},
         }
 
+    def _patched_delivery(self):
+        """Shared patch surface for offline eventarc delivery pins: budget gate,
+        spend recording, signed-URL generation, and the extraction provider leg."""
+        import contextlib
+
+        @contextlib.contextmanager
+        def _ctx():
+            with (
+                override_settings(SURREALDB_OFFLINE=True),
+                patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
+                patch("extractor.gcp.eventarc_gcs._record_eventarc_spend"),
+                patch("extractor.gcp.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"),
+                patch(
+                    "extractor.llm.llm_stages.extract_anchors_from_gcs_uri",
+                    return_value=self._extract_retval(),
+                ) as mock_extract,
+            ):
+                yield mock_extract
+
+        return _ctx()
+
     def test_purged_source_equal_generation_terminates_before_extraction(self):
         """A redelivery against a purge-tombstoned source at equal generation is
         guaranteed to fail extraction — the pinned generation is gone and GCS
         generations never recur. The delivery must terminate before burning the
         signing + provider round-trip."""
-        from django.test import override_settings
-
         surreal_offline_store.clear_all()
-        with (
-            override_settings(SURREALDB_OFFLINE=True),
-            patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
-            patch("extractor.gcp.eventarc_gcs._record_eventarc_spend"),
-            patch("extractor.gcp.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"),
-            patch(
-                "extractor.llm.llm_stages.extract_anchors_from_gcs_uri",
-                return_value=self._extract_retval(),
-            ) as mock_extract,
-        ):
+        with self._patched_delivery() as mock_extract:
             payload = self._payload("101")
             r1 = eventarc_gcs._digitalize_gcs_object(payload, "test-bucket", "raw/latest/u99/spec/doc.pdf")
             self.assertEqual(r1["status"], "accepted")
@@ -1300,19 +1310,8 @@ class PurgeTombstoneTerminalityTests(TestCase):
     def test_purged_source_strictly_newer_generation_reactivates(self):
         """The escape hatch that makes tombstoning non-destructive: a genuine
         re-upload produces a strictly newer generation and must reactivate."""
-        from django.test import override_settings
-
         surreal_offline_store.clear_all()
-        with (
-            override_settings(SURREALDB_OFFLINE=True),
-            patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
-            patch("extractor.gcp.eventarc_gcs._record_eventarc_spend"),
-            patch("extractor.gcp.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"),
-            patch(
-                "extractor.llm.llm_stages.extract_anchors_from_gcs_uri",
-                return_value=self._extract_retval(),
-            ) as mock_extract,
-        ):
+        with self._patched_delivery() as mock_extract:
             r1 = eventarc_gcs._digitalize_gcs_object(self._payload("101"), "test-bucket", "raw/latest/u99/spec/doc.pdf")
             self.assertEqual(r1["status"], "accepted")
             source_key = next(iter(surreal_offline_store.offline_korda_sources))
@@ -1335,8 +1334,6 @@ class PurgeTombstoneTerminalityTests(TestCase):
         it in a flap loop with version inflation. The upsert must return the
         tombstone unchanged while the anchors still write as legitimate evidence
         (the extraction genuinely happened)."""
-        from django.test import override_settings
-
         from extractor import surreal_db
 
         surreal_offline_store.clear_all()
@@ -1353,16 +1350,7 @@ class PurgeTombstoneTerminalityTests(TestCase):
                 row["gcs_uri"] = ""
             return real_upsert(source_upsert)
 
-        with (
-            override_settings(SURREALDB_OFFLINE=True),
-            patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
-            patch("extractor.gcp.eventarc_gcs._record_eventarc_spend"),
-            patch("extractor.gcp.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"),
-            patch(
-                "extractor.llm.llm_stages.extract_anchors_from_gcs_uri",
-                return_value=self._extract_retval(),
-            ),
-        ):
+        with self._patched_delivery():
             # Seed the row at generation 101 via a completed first delivery —
             # the suppressible W1 window requires incoming == stored generation
             # (newer-generation races are the resigned residual: generation

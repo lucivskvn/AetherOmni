@@ -973,6 +973,15 @@ function initializeDragAndDrop() {
 
     if (!dropZone || !fileInput || !uploadForm) return;
 
+    const setUploadTriggersDisabled = (disabled) => {
+        for (const btn of document.querySelectorAll('.js-upload-trigger')) {
+            btn.disabled = disabled;
+        }
+    };
+    const openPickerIfIdle = () => {
+        if (uploadForm.dataset.uploadInFlight !== 'true') fileInput.click();
+    };
+
     function validateFilesAndSubmit(files) {
         // Re-entry guard: uploadForm.submit() navigation does not disable the
         // header upload buttons or the keyboard path (pointer-events:none is
@@ -1029,13 +1038,11 @@ function initializeDragAndDrop() {
         uploadForm.submit();
     }
 
-    dropZone.addEventListener('click', () => {
-        if (uploadForm.dataset.uploadInFlight !== 'true') fileInput.click();
-    });
+    dropZone.addEventListener('click', openPickerIfIdle);
     dropZone.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            if (uploadForm.dataset.uploadInFlight !== 'true') fileInput.click();
+            openPickerIfIdle();
         }
     });
 
@@ -1051,9 +1058,7 @@ function initializeDragAndDrop() {
     globalThis.addEventListener('pageshow', (event) => {
         if (event.persisted && dropZone) {
             delete uploadForm.dataset.uploadInFlight;
-            for (const btn of document.querySelectorAll('.js-upload-trigger')) {
-                btn.disabled = false;
-            }
+            setUploadTriggersDisabled(false);
             dropZone.innerHTML = originalDropZoneHtml;
             dropZone.removeAttribute('aria-disabled');
             dropZone.style.pointerEvents = '';
