@@ -495,8 +495,14 @@ steps:
   # logic never drifts behind the application schema. Pulumi declares the job
   # with the computed release image but is reconciled manually; without this
   # step the job's backup code silently ages while the services ride every
-  # release. The job spec (args, envs, secrets) stays Pulumi-managed: only the
-  # image is advanced here.
+  # release. RELEASE_VERSION must advance WITH the image: backup artifacts
+  # record it as the restore-floor evidence, and an env frozen at the last
+  # pulumi reconcile would misreport the producing release exactly in the
+  # skew window that evidence exists for. --update-env-vars merges, so the
+  # Pulumi-managed secrets wiring is preserved; the remaining spec (args,
+  # other envs, secrets) stays Pulumi-managed. A manual pulumi up with a
+  # stale config can briefly reset the variable — a bounded, operator-visible
+  # skew window that closes on the next train.
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk:slim@sha256:11901dc1a8e6da464f2a7259d503166ab7c55092dbc41373b65c7c676ff6f8f4'
     id: 'update-backup-job'
     waitFor: ['deploy-web']
@@ -504,9 +510,11 @@ steps:
     args:
       - '-euc'
       - |
+        . /workspace/release_version.env
         IMAGE_REFERENCE="$$(sed 's/^registry://' /workspace/korda.image.reference)"
         gcloud run jobs update korda-backup-job \
           --image="$${IMAGE_REFERENCE}" \
+          --update-env-vars="RELEASE_VERSION=$${RELEASE_VERSION}" \
           --region=${_REGION}
 
   # 12. Verify the public runtime reports the exact Cloud Build release identity.
@@ -529,6 +537,20 @@ steps:
         ACTUAL_JOB_IMAGE="$$(gcloud run jobs describe korda-backup-job --region=${_REGION} --format='value(spec.template.spec.template.spec.containers[0].image)')"
         if [ "$${ACTUAL_JOB_IMAGE}" != "$${EXPECTED_IMAGE}" ]; then
           echo "Deployed image identity mismatch for korda-backup-job" >&2
+          exit 1
+        fi
+        # The backup artifact's restore-floor evidence is only as honest as the
+        # job's RELEASE_VERSION env — verify it advanced with the image.
+        gcloud run jobs describe korda-backup-job --region=${_REGION} --format=json > /workspace/job.json
+        ACTUAL_JOB_RELEASE="$$(python3 - <<'PY'
+        import json
+        container = json.load(open("/workspace/job.json"))["spec"]["template"]["spec"]["template"]["spec"]["containers"][0]
+        envs = container.get("envs") or container.get("env") or []
+        print(next((e.get("value", "") for e in envs if e.get("name") == "RELEASE_VERSION"), ""))
+        PY
+        )"
+        if [ "$${ACTUAL_JOB_RELEASE}" != "$${RELEASE_VERSION}" ]; then
+          echo "Backup job RELEASE_VERSION mismatch: expected $${RELEASE_VERSION}, got '$${ACTUAL_JOB_RELEASE}'" >&2
           exit 1
         fi
         WEB_URL="$$(gcloud run services describe korda-web --region=${_REGION} --format='value(status.url)')"

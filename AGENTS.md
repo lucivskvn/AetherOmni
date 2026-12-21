@@ -18,6 +18,10 @@ same resolved image digest used for the SBOM. Cloud Build must also advance the
 job's schedule-facing spec but reconciles manually, so the release train is the
 only mechanism keeping backup/restore logic aligned with schema evolution — and
 the release-identity verification must cover the job alongside both services.
+The same step advances the job's RELEASE_VERSION env (merge semantics, preserving
+Pulumi-managed secret wiring) because backup artifacts record it as restore-floor
+evidence — an env frozen at the last Pulumi reconcile would misreport the
+producing release exactly in the skew window that evidence exists for.
 Before the first production mutation,
 the freshness guard aborts overlapping merge-train builds whose commit is no
 longer the newest for the trigger; intentional rollbacks bypass it explicitly.

@@ -670,8 +670,12 @@ backup_job = gcp.cloudrunv2.Job(
         # when the stack pins an older release — re-creating the exact
         # schema-drift hazard the train step exists to prevent. Unlike the
         # services (whose envs Cloud Build also owns via --set-env-vars), the
-        # train updates ONLY the job's image — so the ignore is scoped to the
-        # image alone and Pulumi keeps ownership of envs/secrets/sizing.
+        # train updates the image plus the RELEASE_VERSION env that must track
+        # it (backup artifacts record it as restore-floor evidence). The ignore
+        # is still scoped to the image alone: a stale-config pulumi up resetting
+        # the variable is a bounded, operator-visible skew that the next train
+        # closes, while image reconciliation would silently downgrade backup
+        # code against a schema-evolved database — the irreversible direction.
         ignore_changes=["template.template.containers[0].image"],
     ),
 )
