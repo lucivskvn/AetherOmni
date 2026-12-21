@@ -605,9 +605,11 @@ def _revalidate_default_password_flag(request) -> None:
     now = int(_time.time())
     cached = request.session.get("is_default_password") is True
     raw_checked = request.session.get("is_default_password_checked_at")
-    # isinstance narrowing instead of a float()/int() typecast: signed-cookie
-    # sessions are client-carried, and a blind numeric cast of session data is
-    # a NaN-injection vector (semgrep python.django.security.nan-injection).
+    # isinstance narrowing instead of a float()/int() typecast: a blind numeric
+    # cast of session data is a NaN-injection vector (semgrep
+    # python.django.security.nan-injection). The narrowing stays correct
+    # regardless of session backend — stored values are only as trustworthy as
+    # every write path that produced them.
     checked_at = raw_checked if isinstance(raw_checked, int) and not isinstance(raw_checked, bool) else 0
     ttl = 300 if cached else 3600
     if now - checked_at > ttl:

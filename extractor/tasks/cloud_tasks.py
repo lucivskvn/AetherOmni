@@ -290,6 +290,21 @@ def _enqueue_cloud(
         response = client.create_task(parent=queue_path, task=task)
         logger.info("[CloudTasks] Task '%s' enqueued: %s", task_name, response.name)
     except Exception as exc:
+        from google.api_core.exceptions import AlreadyExists
+
+        # Deterministic non-document task names double as the dedupe key: a
+        # retry of an ambiguous create_task (response lost after the commit)
+        # finds the original task already queued — exactly the outcome the
+        # caller wanted, so the redispatch is success, not failure. Document
+        # tasks keep strict semantics: their identities are fencing tokens,
+        # and a collision there is an anomaly worth surfacing.
+        if isinstance(exc, AlreadyExists) and task_name not in DOCUMENT_TASK_NAMES and preassigned_task_name:
+            logger.info(
+                "[CloudTasks] Task '%s' already queued as %s; treating duplicate dispatch as success.",
+                task_name,
+                task_resource_name,
+            )
+            return
         logger.exception("[CloudTasks] Failed to enqueue task '%s'", task_name)
         raise RuntimeError(f"Cloud Tasks could not enqueue '{task_name}'.") from exc
 

@@ -213,6 +213,86 @@ class RefinementCacheKeyTests(SimpleTestCase):
         self.assertEqual(self._run(doc)["key"], "refine:public:h1")
 
 
+class Stage2NoneTokenArithmeticTests(SimpleTestCase):
+    """Regression pin: present-but-NONE token fields must not TypeError the accumulation.
+
+    Rows predating the schemafull DEFAULT 0 (and restore survivors) can carry
+    input_tokens/output_tokens/cost_usd as None. ``doc.get(key, 0)`` returns
+    None for those — the default only covers a MISSING key — and None + int
+    TypeErrors on every retry, stranding the document in REFINING until the
+    reaper burns its retry budget to FAILED with stage-1 spend already sunk.
+    """
+
+    def test_none_token_fields_accumulate_without_typeerror(self):
+        from decimal import Decimal as _Dec
+
+        from extractor import surreal_db
+        from extractor.tasks import tasks_pipeline as tp
+
+        legacy_doc = {
+            "id": "documents:1",
+            "status": "REFINING",
+            "input_tokens": None,
+            "output_tokens": None,
+            "cost_usd": None,
+            "title": "t",
+            "author": "a",
+            "language": "en",
+            "document_type": "PDF",
+        }
+        captured = {}
+
+        def fake_update(uuid, payload):
+            captured["payload"] = payload
+            return dict(payload)
+
+        stage2 = tp.Stage2Result("refined", "yaml", [], _Dec("0.001"), 10, 20, True)
+        with (
+            patch.object(surreal_db, "get_document", return_value=legacy_doc),
+            patch.object(tp, "check_pipeline_active", return_value=True),
+            patch.object(tp, "_update_doc_metadata"),
+            patch.object(surreal_db, "update_document", side_effect=fake_update),
+        ):
+            tp._persist_stage2_results(legacy_doc, "doc-1", {}, stage2)
+
+        self.assertEqual(captured["payload"]["input_tokens"], 10)
+        self.assertEqual(captured["payload"]["output_tokens"], 20)
+        self.assertAlmostEqual(float(captured["payload"]["cost_usd"]), 0.001, places=6)
+
+    def test_existing_values_accumulate_on_top(self):
+        from decimal import Decimal as _Dec
+
+        from extractor import surreal_db
+        from extractor.tasks import tasks_pipeline as tp
+
+        doc = {
+            "id": "documents:1",
+            "status": "REFINING",
+            "input_tokens": 100,
+            "output_tokens": 200,
+            "cost_usd": 0.5,
+            "title": "t",
+        }
+        captured = {}
+
+        def fake_update(uuid, payload):
+            captured["payload"] = payload
+            return dict(payload)
+
+        stage2 = tp.Stage2Result("refined", "yaml", [], _Dec("0.25"), 10, 20, True)
+        with (
+            patch.object(surreal_db, "get_document", return_value=doc),
+            patch.object(tp, "check_pipeline_active", return_value=True),
+            patch.object(tp, "_update_doc_metadata"),
+            patch.object(surreal_db, "update_document", side_effect=fake_update),
+        ):
+            tp._persist_stage2_results(doc, "doc-1", {}, stage2)
+
+        self.assertEqual(captured["payload"]["input_tokens"], 110)
+        self.assertEqual(captured["payload"]["output_tokens"], 220)
+        self.assertAlmostEqual(float(captured["payload"]["cost_usd"]), 0.75, places=6)
+
+
 class RefinementReuseGateTests(SimpleTestCase):
     """A halted refinement (raw-filled tail) must never satisfy the reuse
     gate — length alone cannot distinguish degraded content, so the gate

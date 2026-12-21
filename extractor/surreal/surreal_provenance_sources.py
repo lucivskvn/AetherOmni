@@ -71,6 +71,7 @@ class SourceVersionState:
     source_id: str
     version: int
     gcs_generation: int
+    gcs_uri: str = ""
 
     def is_stale_for(self, generation: int) -> bool:
         """True when the persisted generation is newer than ``generation``."""
@@ -82,6 +83,7 @@ def _source_version_state(source: SourceRecord) -> SourceVersionState:
         source_id=str(source.get("source_id") or ""),
         version=int(source.get("version") or 1),
         gcs_generation=int(source.get("gcs_generation") or 0),
+        gcs_uri=str(source.get("gcs_uri") or ""),
     )
 
 

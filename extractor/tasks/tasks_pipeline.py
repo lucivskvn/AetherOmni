@@ -323,9 +323,15 @@ def _persist_stage2_results(
 
     _update_doc_metadata(doc_ref, parsed_meta)
 
-    input_tokens = doc_ref.get("input_tokens", 0) + stage2_result.input_tokens
-    output_tokens = doc_ref.get("output_tokens", 0) + stage2_result.output_tokens
-    cost_usd = float(Decimal(str(doc_ref.get("cost_usd", 0.0))) + stage2_result.cost_usd)
+    # ``or 0`` instead of a .get default: rows predating the schemafull
+    # DEFAULT 0 (and restore/import survivors) can carry present-but-NONE
+    # token fields — ``None + int`` would TypeError every retry, stranding the
+    # document in REFINING until the reaper burns its retry budget to FAILED
+    # with the stage-1 spend already sunk. The stage-1 accumulation in
+    # tasks_entry.py uses the same hardened idiom.
+    input_tokens = (doc_ref.get("input_tokens") or 0) + stage2_result.input_tokens
+    output_tokens = (doc_ref.get("output_tokens") or 0) + stage2_result.output_tokens
+    cost_usd = float(Decimal(str(doc_ref.get("cost_usd") or 0.0)) + stage2_result.cost_usd)
 
     updated_data: DocumentWritePayload = {
         "refined_markdown": stage2_result.refined_markdown,
@@ -366,7 +372,7 @@ def _persist_stage2_results(
 def _finalize_stage3_completion(doc_uuid: str, page_count: int, retention_days: int) -> DocumentRecord | None:
     """Write the shared COMPLETED payload (expiry + page count) for stage 3."""
     expires_at = timezone.now() + timedelta(days=retention_days)
-    return surreal_db.update_document(
+    updated = surreal_db.update_document(
         doc_uuid,
         {
             "page_count": page_count,
@@ -374,6 +380,20 @@ def _finalize_stage3_completion(doc_uuid: str, page_count: int, retention_days: 
             "expires_at": format_datetime(expires_at),
         },
     )
+    if updated:
+        # Answers generated during the processing window were grounded in the
+        # pre-restart chunks — old chunks stay queryable until recreate_chunks
+        # lands here, and the requeue-time purge cannot reach cache entries
+        # written after it. The owner scope key hashes the document uuid SET,
+        # which never changes for an in-place re-completion, so without this
+        # closing purge those stale entries would serve for the rest of their
+        # 7-day TTL. (The unrestricted staff scope is incidentally repartitioned
+        # by the corpus fingerprint's newest-completion leg; scoped users are
+        # not.) Mirrors the re-embed path's completion purge. Failure-isolated
+        # inside the helper. On a first completion there is nothing to delete —
+        # the no-op keeps the re-processing contract uniform.
+        surreal_db.invalidate_document_rag_caches(doc_uuid)
+    return updated
 
 
 def _complete_stage3_empty_chunks(doc: DocumentRecord, doc_uuid: str, retention_days: int) -> DocumentRecord | None:

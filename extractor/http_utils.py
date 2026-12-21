@@ -35,9 +35,12 @@ exception and intentionally remain on ``urllib.request``.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import httpx
+
+from extractor.json_security import loads_json_within_budget
 
 _DEFAULT_TIMEOUT_SECONDS = 5.0
 _MISSING = object()
@@ -74,5 +77,26 @@ def request_json(
     json_body: Any = _MISSING,
     timeout: float = _DEFAULT_TIMEOUT_SECONDS,
 ) -> Any:
-    """Like :func:`request` but returns the decoded JSON response body."""
-    return request(method, url, headers=headers, json_body=json_body, timeout=timeout).json()
+    """Like :func:`request` but returns the decoded JSON response body.
+
+    Decoding runs through the shared container-depth budget: ``response.json()``
+    is ``json.loads`` underneath, and upstream envelopes — LLM provider payloads
+    shaped by document content included — must not wedge a worker thread in
+    C-level recursion. No legitimate upstream response nests anywhere near the
+    64-level budget, so the guard is invisible to healthy traffic.
+
+    The raw ``content`` bytes are parsed rather than ``.text`` because
+    ``response.json()`` is exactly ``json.loads(response.content)`` — the
+    stdlib decoder performs its own BOM/UTF-16/UTF-32 detection on bytes,
+    while httpx's text decoding applies charset-normalizer heuristics that
+    keep a BOM or mishandle UTF-16 when the content-type header omits the
+    charset. An empty body raises ``JSONDecodeError`` as ``response.json()``
+    would: the loader's empty-input ``{}`` convention serves request-body
+    callers, and upstream callers rely on the raise to detect a broken
+    upstream (an empty password-grant response is service-unavailable, not
+    an empty object).
+    """
+    body = request(method, url, headers=headers, json_body=json_body, timeout=timeout).content
+    if not body:
+        raise json.JSONDecodeError("Expecting value", "", 0)
+    return loads_json_within_budget(body)

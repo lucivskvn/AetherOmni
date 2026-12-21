@@ -82,6 +82,38 @@ class ReembeddingTestCase(TestCase):
         self.assertEqual(doc.status, "COMPLETED")
         mock_invalidate.assert_called_once_with(str(doc.id))
 
+    @patch("extractor.surreal_db.invalidate_document_rag_caches")
+    @patch("extractor.surreal_db.update_document", return_value={"doc_uuid": "u1", "status": "COMPLETED"})
+    def test_full_pipeline_completion_purges_window_straddler_caches(self, mock_update, mock_invalidate):
+        """Regression pin: the full-pipeline completion write must close the staleness window.
+
+        Restarted documents keep their pre-restart chunks queryable until the
+        stage-3 recreate, and the requeue-time purge cannot reach RAG cache
+        entries written mid-processing. The owner scope key hashes the uuid SET
+        — unchanged by an in-place re-completion — so without a completion purge
+        those stale-grounded entries serve for the 7-day TTL. The re-embed path
+        already closes this window; the full pipeline must too.
+        """
+        from extractor.tasks.tasks_pipeline import _finalize_stage3_completion
+
+        result = _finalize_stage3_completion("u1", 3, 30)
+
+        self.assertIsNotNone(result)
+        mock_invalidate.assert_called_once_with("u1")
+
+    @patch("extractor.surreal_db.invalidate_document_rag_caches")
+    @patch("extractor.surreal_db.update_document", return_value=None)
+    def test_full_pipeline_failed_completion_write_skips_purge(self, mock_update, mock_invalidate):
+        """A completion write that did not land must not purge: the fresh chunks
+        are not authoritative, so existing cache entries remain the best truth
+        available and purging would only amplify the outage into cache misses."""
+        from extractor.tasks.tasks_pipeline import _finalize_stage3_completion
+
+        result = _finalize_stage3_completion("u1", 3, 30)
+
+        self.assertIsNone(result)
+        mock_invalidate.assert_not_called()
+
     @patch("extractor.tasks.tasks_entry.enforce_monthly_budget")
     @patch("extractor.surreal_db.recreate_chunks")
     def test_reembed_edited_document_budget_exceeded(self, mock_recreate, mock_budget):
@@ -103,8 +135,14 @@ class ReembeddingTestCase(TestCase):
         reembed_edited_document_task({"document_id": doc.id})
 
         doc.refresh_from_db()
-        self.assertEqual(doc.status, "FAILED")
-        self.assertIn("Monthly budget limit reached", doc.error_message)
+        # Budget exhaustion is transient-by-month and the corpus is intact —
+        # the cap fired before any paid batch, so chunk replacement never ran.
+        # Failing the document would strand it FAILED+reembed, a state no
+        # sweep scans, permanently orphaning the debt behind a false verdict.
+        # The transient-failure restore path applies: COMPLETED with the
+        # re-embed marker preserved for the reaper's recovery leg.
+        self.assertEqual(doc.status, "COMPLETED")
+        self.assertEqual(doc.pending_operation, "reembed")
         mock_recreate.assert_not_called()
 
     @patch("extractor.tasks.tasks_entry.log_audit_event")
@@ -185,6 +223,40 @@ class ReembeddingTestCase(TestCase):
         self.assertTrue(doc.cancel_requested)
         for call in mock_broadcast.call_args_list:
             self.assertNotEqual(call.args[1], "COMPLETED")
+
+    @patch("extractor.tasks.tasks_entry.enforce_monthly_budget")
+    @patch("extractor.tasks.tasks_entry.log_audit_event")
+    @patch("extractor.surreal_db.recreate_chunks")
+    def test_reembed_editor_save_shape_restores_pending_not_failed(self, mock_recreate, mock_audit, mock_budget):
+        """Regression pin: the editor-save producer writes PENDING+reembed directly,
+        so EVERY capped re-embed of a manually edited document reads prior PENDING.
+        A COMPLETED-only restore guard strands all of them FAILED+reembed — a state
+        no sweep scans. The restore must return the pre-claim status (PENDING),
+        keep the marker, and record the deferral honestly in the audit trail."""
+        from extractor.llm.llm_gateway import BudgetExceededException
+
+        mock_budget.side_effect = BudgetExceededException("Monthly budget limit reached")
+
+        doc = SourceDocument.objects.create(
+            original_filename="edited.txt",
+            file_hash="edited-hash",
+            title="Edited",
+            status="PENDING",
+            refined_markdown="Manually edited paragraph one.\n\nManually edited paragraph two.",
+            pending_operation="reembed",
+        )
+
+        from extractor.tasks import reembed_edited_document_task
+
+        reembed_edited_document_task({"document_id": doc.id})
+
+        doc.refresh_from_db()
+        self.assertEqual(doc.status, "PENDING")
+        self.assertEqual(doc.pending_operation, "reembed")
+        mock_recreate.assert_not_called()
+        actions = [c.args[0].action for c in mock_audit.call_args_list]
+        self.assertIn("REEMBED_DEFERRED", actions)
+        self.assertNotIn("EXTRACTION_FAILED", actions)
 
 
 class StageOrchestrationTestCase(TestCase):

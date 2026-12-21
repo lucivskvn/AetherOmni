@@ -59,7 +59,7 @@ def _fetch_missing_embeddings(
 ) -> dict[int, list[float] | None]:
     """Batch-fetch embeddings for texts not found in the SurrealDB cache."""
 
-    from extractor.llm.llm_gateway import execute_embed_content_with_fallback
+    from extractor.llm.llm_gateway import enforce_monthly_budget, execute_embed_content_with_fallback
 
     offline_mode = is_offline()
     logger.info("[Embeddings] Fetching %s new embeddings from API...", len(missing_texts))
@@ -68,6 +68,29 @@ def _fetch_missing_embeddings(
     for i in range(0, len(missing_texts), batch_size):
         if halt_check is not None and halt_check():
             raise EmbeddingPassHalted("pipeline halted mid embedding pass")
+        # Per-batch budget gate, mirroring the stage-2 per-chunk contract: the
+        # stage-level gate fires once before hundreds of batches, and a large
+        # document can cross the monthly cap dozens of batches into the loop —
+        # without this check nothing stops the remaining spend.
+        # BudgetExceededException propagates: the cap-hit contract is pinned by
+        # the batch-cap test and handled upstream. A RuntimeError ledger fault
+        # is different — it is an infrastructure failure, not a cap verdict, and
+        # escaping here would fail the whole document even though extraction and
+        # refinement already completed. Stop spend immediately (fail-closed —
+        # no further provider calls) but return what accumulated with sentinels
+        # for the remainder: the exact shape the provider-failure fallback
+        # already produces, which the healing sweep backfills once the ledger
+        # recovers.
+        try:
+            enforce_monthly_budget()
+        except RuntimeError as ledger_err:
+            logger.warning(
+                "[Embeddings] Spend ledger unreadable mid-batch (%s); halting embedding spend, sentinel-filling remainder.",
+                ledger_err,
+            )
+            for remaining_idx in missing_indices[i:]:
+                result.setdefault(remaining_idx, _EMBEDDING_FAILED_SENTINEL)
+            break
         batch = missing_texts[i : i + batch_size]
         batch_indices = missing_indices[i : i + batch_size]
         try:
@@ -202,6 +225,21 @@ def _budget_allows_embedding(idx: int) -> bool:
         logger.warning(
             "[Embeddings] Monthly budget exhausted mid-pass at chunk %s — remaining chunks store sentinels.",
             idx,
+        )
+        return False
+    except Exception as budget_read_exc:
+        # The fail-closed RuntimeError means the spend snapshot is unreadable —
+        # and by this point the paid extraction/refinement legs have ALREADY
+        # completed for this document. Propagating fails the whole task, and
+        # every redelivery re-spends those legs while the ledger is the broken
+        # component. Degrade instead: sentinel chunks are exactly what the
+        # hourly null-chunk backfill sweep heals once the ledger recovers, so
+        # the document completes once and the vectors converge later. No spend
+        # is skipped — the embedding calls simply never happen.
+        logger.warning(
+            "[Embeddings] Budget check unavailable mid-pass at chunk %s (%s) — remaining chunks store sentinels.",
+            idx,
+            budget_read_exc,
         )
         return False
     return True

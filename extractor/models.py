@@ -227,6 +227,7 @@ class AuditAction:
     EXTRACTION_START: AuditActionValue = "EXTRACTION_START"
     EXTRACTION_COMPLETED: AuditActionValue = "EXTRACTION_COMPLETED"
     EXTRACTION_FAILED: AuditActionValue = "EXTRACTION_FAILED"
+    REEMBED_DEFERRED: AuditActionValue = "REEMBED_DEFERRED"
     DELETE: AuditActionValue = "DELETE"
     PURGE_ALL: AuditActionValue = "PURGE_ALL"
     DOCUMENT_EDITED: AuditActionValue = "DOCUMENT_EDITED"

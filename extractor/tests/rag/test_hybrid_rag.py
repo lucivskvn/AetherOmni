@@ -217,6 +217,36 @@ class HybridRAGTestCase(TestCase):
             _fetch_missing_embeddings(missing_indices, missing_texts, "text-embedding-004", halt_after_first_batch)
         mock_embed.assert_called_once()  # only the first batch was purchased
 
+    def test_budget_cap_mid_loop_stops_further_paid_batches(self):
+        """Regression pin: the monthly cap must bind inside the batch loop, not
+        only at the stage boundary. A large document crosses the cap dozens of
+        batches in — without a per-batch gate the remaining hundreds of paid
+        batches are pure cap evasion. Mirrors the stage-2 per-chunk contract."""
+        from extractor.llm.llm_gateway import BudgetExceededException
+        from extractor.rag.rag_embeddings import _fetch_missing_embeddings
+
+        missing_indices = list(range(40))  # two batches of 20
+        missing_texts = [f"chunk {i}" for i in range(40)]
+
+        budget_calls = {"n": 0}
+
+        def cap_after_first_batch():
+            budget_calls["n"] += 1
+            if budget_calls["n"] > 1:
+                raise BudgetExceededException("Monthly budget limit reached")
+
+        with (
+            patch(
+                "extractor.llm.llm_gateway.enforce_monthly_budget",
+                side_effect=cap_after_first_batch,
+            ),
+            patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback") as mock_embed,
+        ):
+            mock_embed.return_value.embeddings = [type("E", (), {"values": [0.1] * 768})() for _ in range(20)]
+            with self.assertRaises(BudgetExceededException):
+                _fetch_missing_embeddings(missing_indices, missing_texts, "text-embedding-004")
+        mock_embed.assert_called_once()  # only the pre-cap batch was purchased
+
     @override_settings(SURREALDB_OFFLINE=False)
     @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback", side_effect=RuntimeError("API Error"))
     def test_fill_missing_fallbacks_sentinel_online(self, mock_embed):
@@ -248,6 +278,40 @@ class HybridRAGTestCase(TestCase):
         mock_embed.return_value = MagicMock(embeddings=[MagicMock(values=[0.1] * 768)])
 
         final_embeddings = [None, None, None]
+        _fill_missing_fallbacks(final_embeddings, ["a", "b", "c"], "text-embedding-004")
+
+        self.assertEqual(mock_embed.call_count, 1)
+        self.assertEqual(final_embeddings[0], [0.1] * 768)
+        self.assertIsNone(final_embeddings[1])
+        self.assertIsNone(final_embeddings[2])
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    @patch("extractor.llm.llm_gateway.enforce_monthly_budget")
+    @patch("extractor.llm.llm_gateway.execute_embed_content_with_fallback")
+    def test_fill_missing_fallbacks_degrades_on_budget_read_outage(self, mock_embed, mock_enforce):
+        """Fail-closed budget reads must degrade the enhancement leg, not kill the task.
+
+        Regression: enforce_monthly_budget raises RuntimeError when the spend
+        snapshot is unreadable — after the document's paid extraction legs have
+        already completed. Propagation failed the whole pipeline task, and each
+        redelivery re-spent extraction while the ledger was the broken part.
+        The fence must stop the pass instead: remaining chunks store sentinels,
+        which the hourly null-chunk backfill sweep heals once the ledger recovers.
+        """
+        from extractor.rag.rag_embeddings import _fill_missing_fallbacks
+
+        state = {"checks": 0}
+
+        def enforce_side_effect():
+            state["checks"] += 1
+            if state["checks"] > 1:
+                raise RuntimeError("Monthly spend read is incomplete; failing closed on budget check.")
+
+        mock_enforce.side_effect = enforce_side_effect
+        mock_embed.return_value = MagicMock(embeddings=[MagicMock(values=[0.1] * 768)])
+
+        final_embeddings = [None, None, None]
+        # Must not raise.
         _fill_missing_fallbacks(final_embeddings, ["a", "b", "c"], "text-embedding-004")
 
         self.assertEqual(mock_embed.call_count, 1)

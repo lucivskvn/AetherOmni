@@ -210,6 +210,28 @@ describe('reset_password_confirm', () => {
     vi.unstubAllGlobals();
   });
 
+  it('updatePasswordWithToken aborts stalled requests with curated timeout copy', async () => {
+    // Regression pin: this was the last unbounded fetch in the client — a
+    // connection that stops emitting bytes without closing wedged the submit
+    // button until the browser TCP timeout, on a form whose recovery token is
+    // already stripped from the URL (reload = missing-token dead end).
+    vi.useFakeTimers();
+    vi.stubGlobal('fetch', vi.fn((url, init) => new Promise((resolve, reject) => {
+      expect(init.signal).toBeDefined();
+      init.signal.addEventListener('abort', () => {
+        const err = new Error('The operation was aborted');
+        err.name = 'AbortError';
+        reject(err);
+      });
+    })));
+    const promise = updatePasswordWithToken('https://x.co', 'k', 't', 'p');
+    const assertion = expect(promise).rejects.toThrow('timed out');
+    await vi.advanceTimersByTimeAsync(31000);
+    await assertion;
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
   it('updatePasswordWithToken rejects with the server error message', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
       ok: false,

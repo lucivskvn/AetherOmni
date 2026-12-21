@@ -262,7 +262,9 @@ class TaskHandlersTestCase(TestCase):
                 patch("extractor.tasks.task_handlers.verify_source_ip", return_value=True),
             ):
                 response = CloudTaskHandlerView().post(request, "json_test")
-                self.assertEqual(response.status_code, 400)
+                # Terminal ack-drop — immutable bodies can never converge on retry.
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(json.loads(response.content).get("reason"), "payload_invalid")
         finally:
             task_handlers.TASK_REGISTRY.pop("json_test", None)
 
@@ -277,8 +279,11 @@ class TaskHandlersTestCase(TestCase):
                 patch("extractor.tasks.task_handlers.verify_source_ip", return_value=True),
             ):
                 response = CloudTaskHandlerView().post(request, "utf8_test")
-                self.assertEqual(response.status_code, 400)
-                self.assertEqual(json.loads(response.content).get("error"), "Invalid JSON payload")
+                # Terminal ack-drop: the body is immutable, so a retry can
+                # never converge — a 4xx would NACK the poison delivery into
+                # the full queue retry window.
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(json.loads(response.content).get("reason"), "payload_invalid")
         finally:
             task_handlers.TASK_REGISTRY.pop("utf8_test", None)
 
@@ -296,8 +301,8 @@ class TaskHandlersTestCase(TestCase):
                 patch("extractor.tasks.task_handlers.verify_source_ip", return_value=True),
             ):
                 response = CloudTaskHandlerView().post(request, "json_deep_test")
-                self.assertEqual(response.status_code, 400)
-                self.assertEqual(json.loads(response.content).get("error"), "Invalid JSON payload")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(json.loads(response.content).get("reason"), "payload_invalid")
         finally:
             task_handlers.TASK_REGISTRY.pop("json_deep_test", None)
 
@@ -364,8 +369,8 @@ class TaskHandlersTestCase(TestCase):
                 patch("extractor.tasks.task_handlers.verify_source_ip", return_value=True),
             ):
                 response = CloudTaskHandlerView().post(request, "large_test")
-                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.status_code, 200)
                 data = json.loads(response.content)
-                self.assertIn("Payload exceeds", data.get("error", ""))
+                self.assertEqual(data.get("reason"), "payload_too_large")
         finally:
             task_handlers.TASK_REGISTRY.pop("large_test", None)

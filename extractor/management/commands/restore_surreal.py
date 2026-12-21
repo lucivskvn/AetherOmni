@@ -115,8 +115,20 @@ class Command(BaseCommand):
             raise CommandError("BACKUP_BUCKET_NAME and SURREAL_URL are required.")
 
         blob_name = str(options["backup"]).strip()
-        if not blob_name.startswith("backups/") or not blob_name.endswith(".surql.gz") or ".." in blob_name:
-            raise CommandError("--backup must name a backups/…/*.surql.gz object.")
+        # staging/ objects are legitimate restore sources exactly once: when a
+        # backup's promotion copy failed, the preserved staging object is the
+        # sole complete copy of a finished export (failed exports delete their
+        # staging, so a surviving staging/ object is definitionally complete).
+        # It carries the same export-time sha256 metadata, so the two-pass
+        # integrity gate below applies unchanged — and without this acceptance
+        # the documented promotion-failure recovery path is impossible without
+        # privileged manual surgery.
+        if (
+            not blob_name.startswith(("backups/", "staging/"))
+            or not blob_name.endswith(".surql.gz")
+            or ".." in blob_name
+        ):
+            raise CommandError("--backup must name a backups/…/*.surql.gz or staging/…/*.surql.gz object.")
         dry_run = bool(options["dry_run"])
         if not dry_run and not options["confirm_restore"]:
             raise CommandError(
@@ -208,53 +220,25 @@ class Command(BaseCommand):
         phase = "setup"
         try:
             with httpx.Client(base_url=http_url, auth=auth, timeout=timeout) as client:
-                ns_resp = client.post(
-                    "/sql", content=f"DEFINE NAMESPACE IF NOT EXISTS `{ns}`;".encode(), headers={"Accept": _JSON_MIME}
-                )
-                db_resp = client.post(
-                    "/sql",
-                    content=f"DEFINE DATABASE IF NOT EXISTS `{db}`;".encode(),
-                    headers={"surreal-ns": ns, "Accept": _JSON_MIME},
-                )
-                for label, scope_resp in (("namespace", ns_resp), ("database", db_resp)):
-                    if scope_resp.status_code != 200:
-                        raise CommandError(
-                            f"Could not prepare the target {label} (status {scope_resp.status_code}): "
-                            f"{scope_resp.text[:300]}. Check credentials and target scope before retrying."
-                        )
-                if wipe:
-                    # REMOVE + recreate makes retry-after-partial-failure correct:
-                    # export INSERT statements carry explicit record ids and abort
-                    # on collision, so a partially-imported database can never be
-                    # re-imported into as-is. Integrity has already been verified
-                    # at this point, so the wipe never destroys state for a backup
-                    # that cannot be imported.
-                    wipe_resp = client.post(
-                        "/sql",
-                        # IF EXISTS keeps the wipe idempotent for fresh targets:
-                        # a bare REMOVE errors NotFound when the database was
-                        # never created, which the statement-envelope check would
-                        # correctly-but-unhelpfully fatal on. Any remaining ERR
-                        # after IF EXISTS is genuinely fatal (e.g. the DEFINE hit
-                        # AlreadyExists because the REMOVE failed for real).
-                        content=f"REMOVE DATABASE IF EXISTS `{db}`; DEFINE DATABASE `{db}`;".encode(),
-                        headers={"surreal-ns": ns, "Accept": _JSON_MIME},
-                    )
-                    if wipe_resp.status_code != 200:
-                        raise CommandError(
-                            f"Wipe of database {db!r} failed (status {wipe_resp.status_code}): {wipe_resp.text[:300]}. "
-                            "The target is untouched by the import; investigate before retrying."
-                        )
-                    self._raise_if_wipe_failed(wipe_resp, db)
-                else:
-                    self._preflight_empty_target(client, ns, db)
+                self._prepare_target(client, ns, db, wipe=wipe)
                 phase = "import"
                 resp = client.post(
                     "/import",
                     content=sanitize_export_stream(self._decompressed_chunks(blob)),
                     headers={**headers, "Content-Type": "text/plain"},
                 )
+        except CommandError:
+            raise
         except _HTTPError as exc:
+            raise self._transport_error_command_error(phase, exc) from exc
+        except Exception as exc:
+            # The import body streams lazily: the second GCS download and gzip
+            # decompression run while httpx iterates the request content, so a
+            # mid-import blob read failure or gzip corruption surfaces here as a
+            # raw google.api_core/gzip exception — not an httpx error. Without
+            # this mapping the operator gets an unmanaged traceback with no
+            # partial-state guidance, and a naive plain retry collides on the
+            # explicit record ids of the rows already committed.
             raise self._transport_error_command_error(phase, exc) from exc
         if resp.status_code != 200:
             raise CommandError(
@@ -262,6 +246,49 @@ class Command(BaseCommand):
                 "point are committed; a plain retry will collide on already-imported rows — use --wipe or a "
                 "fresh target."
             )
+
+    def _prepare_target(self, client, ns: str, db: str, *, wipe: bool) -> None:
+        """Define the target scope, then wipe or preflight it before import."""
+        ns_resp = client.post(
+            "/sql", content=f"DEFINE NAMESPACE IF NOT EXISTS `{ns}`;".encode(), headers={"Accept": _JSON_MIME}
+        )
+        db_resp = client.post(
+            "/sql",
+            content=f"DEFINE DATABASE IF NOT EXISTS `{db}`;".encode(),
+            headers={"surreal-ns": ns, "Accept": _JSON_MIME},
+        )
+        for label, scope_resp in (("namespace", ns_resp), ("database", db_resp)):
+            if scope_resp.status_code != 200:
+                raise CommandError(
+                    f"Could not prepare the target {label} (status {scope_resp.status_code}): "
+                    f"{scope_resp.text[:300]}. Check credentials and target scope before retrying."
+                )
+        if not wipe:
+            self._preflight_empty_target(client, ns, db)
+            return
+        # REMOVE + recreate makes retry-after-partial-failure correct:
+        # export INSERT statements carry explicit record ids and abort
+        # on collision, so a partially-imported database can never be
+        # re-imported into as-is. Integrity has already been verified
+        # at this point, so the wipe never destroys state for a backup
+        # that cannot be imported.
+        wipe_resp = client.post(
+            "/sql",
+            # IF EXISTS keeps the wipe idempotent for fresh targets:
+            # a bare REMOVE errors NotFound when the database was
+            # never created, which the statement-envelope check would
+            # correctly-but-unhelpfully fatal on. Any remaining ERR
+            # after IF EXISTS is genuinely fatal (e.g. the DEFINE hit
+            # AlreadyExists because the REMOVE failed for real).
+            content=f"REMOVE DATABASE IF EXISTS `{db}`; DEFINE DATABASE `{db}`;".encode(),
+            headers={"surreal-ns": ns, "Accept": _JSON_MIME},
+        )
+        if wipe_resp.status_code != 200:
+            raise CommandError(
+                f"Wipe of database {db!r} failed (status {wipe_resp.status_code}): {wipe_resp.text[:300]}. "
+                "The target is untouched by the import; investigate before retrying."
+            )
+        self._raise_if_wipe_failed(wipe_resp, db)
 
     @staticmethod
     def _transport_error_command_error(phase: str, exc: Exception) -> CommandError:

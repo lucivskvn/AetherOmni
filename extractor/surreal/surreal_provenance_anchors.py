@@ -197,6 +197,32 @@ def _persist_offline_anchors(
     return len(payload_anchors)
 
 
+def anchors_exist_for_version(source_id: str, version: int) -> bool:
+    """True when any anchor row already exists for ``source_id`` at ``version``.
+
+    Existence is a completion witness, not a statistical guess: the batch write
+    is a single transaction, so even one row at the version implies the whole
+    batch committed. Powers the equal-generation replay short-circuit — without
+    it, a redelivered Eventarc event whose original delivery completed but
+    whose ack was lost re-runs the paid extraction end to end.
+    """
+    from extractor import surreal_db
+
+    ver = max(1, int(version))
+    if is_offline():
+        return any(
+            str(anc.get("source_id") or "") == source_id and int(anc.get("version") or 0) == ver
+            for anc in surreal_offline_store.offline_korda_anchors.values()
+        )
+    rows = surreal_db.first_result(
+        surreal_db.run(
+            "SELECT VALUE anchor_id FROM anchor WHERE source_id = $source_id AND version = $version LIMIT 1;",
+            {"source_id": source_id, "version": ver},
+        )
+    )
+    return bool(rows)
+
+
 def create_anchors_with_provenance(batch: AnchorBatchWrite) -> int:
     """Persist verbatim anchors and RELATE anchored_in edges inside a batched SurrealDB transaction."""
     from extractor import surreal_db

@@ -243,6 +243,47 @@ class ProvenanceIngestTests(TestCase):
         self.assertIn("embedding", anchors[1])
         self.assertNotIn("embedding", anchors[2])
 
+    def test_anchor_embedding_loop_degrades_on_budget_read_outage(self):
+        """Fail-closed budget reads must not propagate past the enhancement leg.
+
+        Regression: enforce_monthly_budget raises RuntimeError (not
+        BudgetExceededException) when the spend snapshot is unreadable. The
+        anchor extraction has already been paid for at that point, so letting
+        the error reach the webhook's retryable 503 re-ran the billed
+        extraction on every redelivery for the retention window. The leg must
+        degrade instead: stop the pass, mark the remaining anchors pending for
+        the healing sweep, and let the provenance write complete exactly once.
+        """
+        from extractor.gcp.eventarc_gcs import _attach_anchor_embeddings
+
+        anchors = [{"quote": f"fact {i}"} for i in range(4)]
+        embedded_calls = []
+
+        class FakeStages:
+            @staticmethod
+            def generate_query_embedding(text):
+                embedded_calls.append(text)
+                return [0.1] * 768
+
+        state = {"calls": 0}
+
+        def fake_enforce():
+            state["calls"] += 1
+            if state["calls"] > 2:
+                raise RuntimeError("Monthly spend read is incomplete; failing closed on budget check.")
+
+        with patch("extractor.llm.llm_gateway.enforce_monthly_budget", side_effect=fake_enforce):
+            # Must not raise — degradation converts the outage into a pass-stop.
+            _attach_anchor_embeddings(anchors, FakeStages)
+
+        # Two embeddings completed before the outage; the rest are pending-marked.
+        self.assertEqual(len(embedded_calls), 2)
+        self.assertIn("embedding", anchors[0])
+        self.assertIn("embedding", anchors[1])
+        self.assertNotIn("embedding", anchors[2])
+        self.assertTrue(anchors[2].get("embedding_pending"))
+        self.assertTrue(anchors[3].get("embedding_pending"))
+
     def test_embedding_cap_marks_skipped_anchors_pending(self):
         """B1: the cap is a deferral, not permanent vector-invisibility —
         anchors skipped by the ceiling must carry embedding_pending so the
@@ -806,13 +847,95 @@ class ProvenanceIngestTests(TestCase):
             r1 = eventarc_gcs._digitalize_gcs_object(payload, "test-bucket", "raw/latest/u99/spec/doc.pdf")
             # A retry of the identical object (same gcs_uri + sha256) converges
             # on the existing version; new content is required to bump it.
+            # With the equal-generation short-circuit the replay never reaches
+            # extraction — the committed anchor batch witnesses completion.
             r2 = eventarc_gcs._digitalize_gcs_object(payload, "test-bucket", "raw/latest/u99/spec/doc.pdf")
             payload_v3 = {**payload, "generation": "102", "metadata": {"sha256": "sha-v3"}}
             r3 = eventarc_gcs._digitalize_gcs_object(payload_v3, "test-bucket", "raw/latest/u99/spec/doc.pdf")
         self.assertEqual(r1["version"], 1)
         self.assertEqual(r2["version"], 1)
         self.assertEqual(r3["version"], 2)
-        self.assertEqual(mock_spend.call_count, 3)
+        self.assertEqual(mock_spend.call_count, 2)
+
+    def test_equal_generation_replay_skips_paid_extraction(self):
+        """Regression pin: a redelivered event whose generation already committed
+        must not re-bill extraction. Pub/Sub duplicates and post-commit ack loss
+        redeliver the immutable event; the anchor batch write is transactional,
+        so a row at the persisted version witnesses completion end to end."""
+        from django.test import override_settings
+
+        surreal_offline_store.clear_all()
+        payload = {
+            "bucket": "test-bucket",
+            "name": "raw/latest/u99/spec/doc.pdf",
+            "contentType": "application/pdf",
+            "generation": "101",
+            "metadata": {"sha256": "sha-v2"},
+        }
+        with (
+            override_settings(SURREALDB_OFFLINE=True),
+            patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
+            patch("extractor.gcp.eventarc_gcs._record_eventarc_spend"),
+            patch("extractor.gcp.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"),
+            patch(
+                "extractor.llm.llm_stages.extract_anchors_from_gcs_uri",
+                return_value={
+                    "anchors": [{"quote": "v1", "page_num": 1}],
+                    "usage": {"input_tokens": 100, "output_tokens": 20, "cost_usd": 0.001},
+                },
+            ) as mock_extract,
+        ):
+            r1 = eventarc_gcs._digitalize_gcs_object(payload, "test-bucket", "raw/latest/u99/spec/doc.pdf")
+            self.assertEqual(mock_extract.call_count, 1)
+            r2 = eventarc_gcs._digitalize_gcs_object(payload, "test-bucket", "raw/latest/u99/spec/doc.pdf")
+        self.assertEqual(r1["status"], "accepted")
+        self.assertEqual(r2["status"], "ignored")
+        self.assertEqual(r2["reason"], "already-digitalized")
+        self.assertEqual(mock_extract.call_count, 1, "equal-generation replay re-ran the paid extraction")
+
+    def test_equal_generation_replay_without_committed_anchors_still_extracts(self):
+        """The complement: when the first delivery died before the anchor write
+        (no completion witness), the replay MUST re-extract — the anchors were
+        never persisted and skipping would strand the document's provenance."""
+        from django.test import override_settings
+
+        surreal_offline_store.clear_all()
+        payload = {
+            "bucket": "test-bucket",
+            "name": "raw/latest/u99/spec/doc.pdf",
+            "contentType": "application/pdf",
+            "generation": "101",
+            "metadata": {"sha256": "sha-v2"},
+        }
+        extract_retval = {
+            "anchors": [{"quote": "v1", "page_num": 1}],
+            "usage": {"input_tokens": 100, "output_tokens": 20, "cost_usd": 0.001},
+        }
+        with (
+            override_settings(SURREALDB_OFFLINE=True),
+            patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
+            patch("extractor.gcp.eventarc_gcs._record_eventarc_spend"),
+            patch("extractor.gcp.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"),
+            patch(
+                "extractor.llm.llm_stages.extract_anchors_from_gcs_uri",
+                return_value=extract_retval,
+            ) as mock_extract,
+        ):
+            # First delivery dies mid-write: the source version state upsert has
+            # already committed when the database drops the anchor transaction.
+            with (
+                patch(
+                    "extractor.surreal_db.create_anchors_with_provenance",
+                    side_effect=RuntimeError("database connection lost mid-write"),
+                ),
+                self.assertRaises(RuntimeError),
+            ):
+                eventarc_gcs._digitalize_gcs_object(payload, "test-bucket", "raw/latest/u99/spec/doc.pdf")
+            self.assertEqual(mock_extract.call_count, 1)
+            # The replay sees equal generation but no completion witness — the
+            # anchors were never persisted — so extraction must run again.
+            eventarc_gcs._digitalize_gcs_object(payload, "test-bucket", "raw/latest/u99/spec/doc.pdf")
+        self.assertEqual(mock_extract.call_count, 2, "witness-less replay must re-run extraction")
 
     def test_eventarc_rejected_anchor_batch_logs_warning(self):
         from django.test import override_settings

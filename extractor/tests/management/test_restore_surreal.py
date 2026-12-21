@@ -85,6 +85,17 @@ class RestoreSurrealCommandTestCase(TestCase):
         with self._env(), self.assertRaises(CommandError):
             call_command("restore_surreal", "--backup", "../etc/passwd.surql.gz", "--dry-run")
 
+    def test_accepts_staging_object_for_promotion_failure_recovery(self):
+        """Promotion-failure recovery: the preserved staging object is the sole
+        complete copy of a finished export and must be restorable — failed
+        exports delete their staging, so a survivor is definitionally complete
+        and carries the same export-time integrity metadata."""
+        blob = _make_blob(PAYLOAD, _sha256(PAYLOAD))
+        blob.name = "staging/korda/extractor/20261215T000000Z-ab12cd34.surql.gz"
+        with patch("extractor.management.commands.restore_surreal.httpx") as mock_httpx:
+            self._run(blob, "--dry-run")
+        mock_httpx.Client.assert_not_called()
+
     def test_requires_confirmation_without_dry_run(self):
         blob = _make_blob(PAYLOAD, _sha256(PAYLOAD))
         with self._env(), self.assertRaises(CommandError) as ctx:
@@ -341,6 +352,48 @@ class RestoreSurrealCommandTestCase(TestCase):
             (_ for _ in ()).throw(real_httpx.ReadTimeout("x")) if url == "/import" else base(url, **kw)
         )
         with patch("extractor.management.commands.restore_surreal.httpx") as mock_httpx:
+            mock_httpx.Client.return_value = ctx
+            mock_httpx.HTTPError = real_httpx.HTTPError
+            with self.assertRaises(CommandError) as exc_ctx:
+                self._run(blob, "--confirm-restore")
+        self.assertIn("partial state", str(exc_ctx.exception))
+        self.assertIn("--wipe", str(exc_ctx.exception))
+
+    def test_mid_import_blob_read_failure_reports_partial_state_guidance(self):
+        """The import body streams lazily: a GCS/gzip failure inside the generator
+        is not an httpx error. Unmapped, it escapes as a raw traceback with no
+        partial-state guidance — and a naive plain retry collides on already-
+        committed rows. The phase-aware contract must cover it identically."""
+        blob = _make_blob(PAYLOAD, _sha256(PAYLOAD))
+        ctx, mock_client = self._mock_import_client()
+        base = mock_client.post.side_effect
+
+        def consume_or_forward(url, **kw):
+            if url == "/import":
+                # httpx would iterate the lazy body; simulate the stream dying
+                # halfway with a non-httpx (GCS/gzip-shaped) failure.
+                for _piece in kw["content"]:
+                    pass
+                return base(url, **kw)
+            return base(url, **kw)
+
+        import gzip as _gzip_mod
+
+        def dying_stream():
+            yield b"first-chunk"
+            raise _gzip_mod.BadGzipFile("compressed stream truncated")
+
+        mock_client.post.side_effect = consume_or_forward
+
+        with (
+            patch(
+                "extractor.management.commands.restore_surreal.sanitize_export_stream",
+                lambda stream: dying_stream(),
+            ),
+            patch("extractor.management.commands.restore_surreal.httpx") as mock_httpx,
+        ):
+            import httpx as real_httpx
+
             mock_httpx.Client.return_value = ctx
             mock_httpx.HTTPError = real_httpx.HTTPError
             with self.assertRaises(CommandError) as exc_ctx:

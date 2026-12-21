@@ -103,6 +103,7 @@ AuditActionValue = Literal[
     "DOCUMENT_CANCELLED",
     "SYSTEM_CONTROL",
     "EXPORT",
+    "REEMBED_DEFERRED",
 ]
 
 # Cloud Tasks queue names for the document pipeline. Producers and consumers
