@@ -263,6 +263,11 @@ class Command(BaseCommand):
                     f"Could not prepare the target {label} (status {scope_resp.status_code}): "
                     f"{scope_resp.text[:300]}. Check credentials and target scope before retrying."
                 )
+            # HTTP 200 is not sufficient: the per-statement envelope can still
+            # carry ERR (auth scope, engine drift), and proceeding means the
+            # import dies later against an undefined scope with misleading
+            # remediation guidance.
+            self._raise_on_err_envelope(scope_resp, f"DEFINE {label.upper()} preparation")
         if not wipe:
             self._preflight_empty_target(client, ns, db)
             return
@@ -313,36 +318,44 @@ class Command(BaseCommand):
         )
 
     @staticmethod
-    def _raise_if_wipe_failed(wipe_resp, db: str) -> None:
-        """Abort when any wipe statement failed at the engine.
+    def _raise_on_err_envelope(resp, operation: str) -> None:
+        """Abort when any statement in a /sql response failed at the engine.
 
         /sql returns HTTP 200 even when individual statements fail — the
-        per-statement envelope carries status: "ERR". Proceeding to import
-        after a failed REMOVE recreates the exact non-empty-target collision
-        this flow exists to prevent.
+        per-statement envelope carries status: "ERR" — so HTTP status alone is
+        never sufficient evidence of success for any statement leg.
         """
         try:
-            entries = wipe_resp.json()
+            entries = resp.json()
         except ValueError:
             entries = None
         if entries is not None and not isinstance(entries, list):
             entries = [entries]
         if entries is None or not all(isinstance(entry, dict) and "status" in entry for entry in entries):
-            # An unparseable or shapeless envelope is inconclusive — and an
-            # inconclusive wipe must fail closed: importing into a possibly
-            # non-wiped database guarantees the record-id collision this flow
-            # exists to prevent. HTTP-200-with-garbage is unexpected from the
-            # engine itself but possible through a proxy or tunnel.
+            # An unparseable or shapeless envelope is inconclusive and must
+            # fail closed: proceeding on a possibly-failed statement recreates
+            # the exact failure this check exists to prevent. HTTP-200-with-
+            # garbage is unexpected from the engine itself but possible
+            # through a proxy or tunnel.
             raise CommandError(
-                f"Wipe of database {db!r} returned an unparseable envelope. "
-                "The wipe outcome is unknown and the target is untouched by the import; investigate before retrying."
+                f"{operation} returned an unparseable envelope. "
+                "The statement outcome is unknown; investigate before retrying."
             )
         errors = [entry.get("result") for entry in entries if entry.get("status") == "ERR"]
         if errors:
-            raise CommandError(
-                f"Wipe of database {db!r} failed at the engine ({errors[0]!r}). "
-                "The target is untouched by the import; investigate before retrying."
-            )
+            raise CommandError(f"{operation} failed at the engine ({errors[0]!r}). Investigate before retrying.")
+
+    @classmethod
+    def _raise_if_wipe_failed(cls, wipe_resp, db: str) -> None:
+        """Abort when any wipe statement failed at the engine.
+
+        Proceeding to import after a failed REMOVE recreates the exact
+        non-empty-target collision this flow exists to prevent.
+        """
+        try:
+            cls._raise_on_err_envelope(wipe_resp, f"Wipe of database {db!r}")
+        except CommandError as exc:
+            raise CommandError(f"{exc} The target is untouched by the import.") from exc
 
     @staticmethod
     def _preflight_empty_target(client: httpx.Client, ns: str, db: str) -> None:

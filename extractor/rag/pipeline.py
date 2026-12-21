@@ -101,10 +101,6 @@ def prepare_rag_plan(
         plan.error = exc
         return plan
 
-    # 3. User preference memory enqueue (async, fire-and-forget). Runs on the
-    #    streaming path too — SSE is the primary dashboard path.
-    rag_memory.enqueue_user_preference_memory(user, plan.query_cleaned, actor_id)
-
     # 4. Semantic cache lookup (SurrealDB HNSW)
     semantic_hit = core.lookup_semantic_cache(
         plan.cache_key,
@@ -116,6 +112,13 @@ def prepare_rag_plan(
         plan.status = "cache_hit"
         plan.result = semantic_hit
         return plan
+
+    # User preference memory enqueue (async, fire-and-forget) — deliberately
+    # after BOTH cache layers: a hit means this query text was already processed
+    # (exact KV) or is a semantic near-duplicate the distiller's own similarity
+    # dedupe absorbs, so distilling it again is pure paid waste — a distill
+    # plus an embed call per hit. Cache hits must be close to $0.
+    rag_memory.enqueue_user_preference_memory(user, plan.query_cleaned, actor_id)
 
     # 5. Fetch user memories from SurrealDB
     plan.user_memories_block = rag_memory.fetch_user_memories_block(user, plan.query_embedding, actor_id=actor_id)

@@ -5,6 +5,66 @@ from django.test import TestCase
 from extractor.models import SourceDocument
 
 
+class RetrievalScopeStatusBoundaryTests(TestCase):
+    """B1/B2 regression pins: the COMPLETED-status retrieval boundary is uniform —
+    staff scope and the offline leg must not ground answers in chunks of documents
+    the pipeline adjudicated broken."""
+
+    def test_staff_scope_resolves_completed_only_not_unscoped(self):
+        """A staff RAG query must not use the None 'unscoped' sentinel — that leg
+        scans chunks of every document regardless of status. Staff scope resolves
+        through list_document_uuids(user_id=None): no visibility clause, but the
+        unconditional COMPLETED predicate."""
+        from extractor.rag.core import _get_surreal_uuids
+
+        staff = MagicMock()
+        staff.is_authenticated = True
+        staff.is_staff = True
+        staff.is_superuser = False
+        with (
+            patch("extractor.rag.core.is_offline", return_value=False),
+            patch("extractor.rag.core.is_staff_or_admin", return_value=True),
+            patch("extractor.surreal_db.list_document_uuids", return_value=["uuid-1"]) as mock_list,
+        ):
+            result = _get_surreal_uuids(staff, None, actor_id="sub-1")
+        self.assertEqual(result, ["uuid-1"], "staff scope returned the unscoped sentinel or diverged")
+        # user_id=None is exactly staff scope: no visibility clause, COMPLETED-only.
+        _args, kwargs = mock_list.call_args
+        self.assertIsNone(kwargs.get("user_id"), "staff resolution must carry no user visibility clause")
+        self.assertFalse(kwargs.get("anonymous", True))
+
+    def test_offline_scope_excludes_non_completed_documents(self):
+        """The offline leg applies the same boundary: FAILED/in-flight documents
+        must not contribute chunks to any caller's retrieval scope."""
+        from django.contrib.auth import get_user_model
+
+        from extractor.rag.core import _get_offline_uuids
+
+        User = get_user_model()
+        # Staff visibility (visibility_q None → unscoped within the status
+        # boundary) isolates the pin on the status predicate itself.
+        user = User.objects.create_user(username="scope-pin-user", is_staff=True)
+        completed = SourceDocument.objects.create(
+            original_filename="good.pdf",
+            file_hash="hash-completed-pin",
+            status="COMPLETED",
+        )
+        failed = SourceDocument.objects.create(
+            original_filename="broken.pdf",
+            file_hash="hash-failed-pin",
+            status="FAILED",
+        )
+        pending = SourceDocument.objects.create(
+            original_filename="inflight.pdf",
+            file_hash="hash-pending-pin",
+            status="PENDING",
+        )
+        result = _get_offline_uuids(user, None)
+        self.assertIn(str(completed.uuid), result)
+        self.assertNotIn(str(failed.uuid), result, "FAILED document inside offline retrieval scope")
+        self.assertNotIn(str(pending.uuid), result, "PENDING document inside offline retrieval scope")
+
+
 class SurrealDBSearchTestCase(TestCase):
     """Verifies that SurrealDB vector search integration ranks and returns sources perfectly."""
 

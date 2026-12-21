@@ -58,7 +58,7 @@ function showTurnstileValidationError(form, widget) {
         widget.before(error);
     }
     error.textContent = 'CAPTCHA verification is required. Please complete the security check and try again.';
-    widget.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    widget.scrollIntoView({ behavior: globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' });
 }
 function clearTurnstileValidationError(tokenField) {
     tokenField.closest('form')?.querySelector('[data-turnstile-error]')?.remove();

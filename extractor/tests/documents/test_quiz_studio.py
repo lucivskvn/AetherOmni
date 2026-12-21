@@ -32,6 +32,56 @@ class QuizStudioTests(SimpleTestCase):
         self.assertEqual(card["anchor_status"], "superseded")
         mock_sign.assert_not_called()
 
+    def test_crystal_prompt_projection_caps_summary_size(self):
+        """B4 regression pin: crystal summaries are accepted at up to 5000 chars
+        and 20 crystals project per generation — unbounded, that is ~25k+ input
+        tokens of legitimate-shaped spend per call. The projection truncates each
+        summary deterministically; orientation does not require verbatim text."""
+        from extractor.documents.quiz_studio import _CRYSTAL_SUMMARY_PROMPT_CAP, _project_crystals_for_prompt
+
+        oversized = "x" * 5000
+        projected = _project_crystals_for_prompt(
+            [{"crystal_id": "c1", "doc_slug": "d", "title": "t", "summary": oversized, "tags": [], "anchor_ids": []}]
+        )
+        self.assertNotIn(oversized, projected)
+        self.assertIn("x" * _CRYSTAL_SUMMARY_PROMPT_CAP, projected)
+
+    def test_crystal_context_carries_untrusted_data_boundary(self):
+        """User-authored crystal text rides inside an instruction channel; the
+        prompt must fence it as data, mirroring the RAG security boundary."""
+        llm_payload = {
+            "items": [
+                {
+                    "topic": "T",
+                    "difficulty": "Easy",
+                    "item_format": "MCQ",
+                    "stem": "S?",
+                    "choices": ["a", "b"],
+                    "correct_answer": "a",
+                    "hint": "h",
+                    "distractor_rationales": {"b": "wrong"},
+                    "anchor_ids": ["anc-1"],
+                }
+            ]
+        }
+        mock_response = MagicMock(text=json.dumps(llm_payload))
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = mock_response
+        crystals = [{"crystal_id": "cry-1", "title": "t", "summary": "s", "anchor_ids": ["anc-1"]}]
+        with (
+            patch("extractor.llm.llm_stages.get_ocr_vertex_client", return_value=mock_client),
+            patch("extractor.surreal_db.save_exam_items", return_value=1),
+        ):
+            from extractor.documents.quiz_studio import QuizGenerationRequest, generate_and_persist_quiz
+
+            try:
+                generate_and_persist_quiz(QuizGenerationRequest(owner_id="u1", crystals=crystals, count=1))
+            except Exception:
+                pass  # the pin discriminates on the prompt shape, not downstream persistence
+        prompt = mock_client.models.generate_content.call_args.kwargs["contents"][0]
+        self.assertIn("untrusted user-authored data", prompt)
+        self.assertIn("<crystal_context>", prompt)
+
     def test_generate_quiz_items_persists_hints_rationales_and_mandatory_anchors(self):
         fake_crystals = [
             {

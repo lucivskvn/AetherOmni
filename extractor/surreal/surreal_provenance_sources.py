@@ -72,6 +72,7 @@ class SourceVersionState:
     version: int
     gcs_generation: int
     gcs_uri: str = ""
+    gcs_status: str = ""
 
     def is_stale_for(self, generation: int) -> bool:
         """True when the persisted generation is newer than ``generation``."""
@@ -84,6 +85,7 @@ def _source_version_state(source: SourceRecord) -> SourceVersionState:
         version=int(source.get("version") or 1),
         gcs_generation=int(source.get("gcs_generation") or 0),
         gcs_uri=str(source.get("gcs_uri") or ""),
+        gcs_status=str(source.get("gcs_status") or ""),
     )
 
 
@@ -215,6 +217,20 @@ def _offline_source_version(existing: SourceRecord | None, source: SourceUpsert)
     return next_version
 
 
+def _offline_purge_tombstoned(existing: SourceRecord, incoming_generation: int, existing_generation: int) -> bool:
+    """Purge-tombstone terminality, parity with the live transaction.
+
+    An equal-or-older generation can never be evidence of a live object (GCS
+    generations never recur), so the extraction-success/purge/upsert race must
+    not reactivate the row. Only a strictly newer positive generation proves a
+    genuine re-upload.
+    """
+    return bool(
+        existing.get("gcs_status") == GCS_STATUS_PURGED
+        and not (incoming_generation > 0 and incoming_generation > existing_generation)
+    )
+
+
 def _upsert_source_offline(source: SourceUpsert) -> SourceRecord:
     existing = surreal_offline_store.offline_korda_sources.get(source.source_id)
     if existing and existing.get("owner_id") != str(source.owner_id):
@@ -224,6 +240,8 @@ def _upsert_source_offline(source: SourceUpsert) -> SourceRecord:
     existing_generation = int(existing.get("gcs_generation") or 0) if existing else 0
     incoming_generation = int(source.gcs_generation or 0)
     if existing is not None and 0 < incoming_generation < existing_generation:
+        return existing
+    if existing is not None and _offline_purge_tombstoned(existing, incoming_generation, existing_generation):
         return existing
     rec_version = _offline_source_version(existing, source)
     # Tombstone preservation parity with the live path: an equal-generation
@@ -283,13 +301,25 @@ def upsert_source(source: SourceUpsert) -> SourceRecord:
     LET $incoming_generation = IF $gcs_generation != NONE AND $gcs_generation != NULL THEN $gcs_generation ELSE 0 END;
     LET $same_content = IF $incoming_generation > 0 AND $existing_generation > 0 THEN $incoming_generation = $existing_generation AND $existing.gcs_uri = $gcs_uri ELSE $existing != NONE AND $existing.gcs_uri = $gcs_uri AND $sha256 != "" AND $existing.sha256 = $sha256 END;
     LET $stale_generation = $existing != NONE AND $incoming_generation > 0 AND $existing_generation > 0 AND $incoming_generation < $existing_generation;
+    // Purge-tombstone terminality: a purged row means the object generation is
+    // gone — and GCS generations never recur, so no delivery carrying an
+    // equal-or-older generation can be evidence of a live object. Without this
+    // suppression the extraction-success/purge/upsert ordering race (object
+    // fetched at T1, purged at T2, upserted at T3) reactivates the row —
+    // restoring gcs_uri and allocating a fresh version for an asset that no
+    // longer exists — and every later reconciliation sweep re-tombstones it,
+    // flapping forever with version inflation per cycle. Only a strictly
+    // newer generation proves a genuine re-upload and may reactivate, which
+    // is the documented tombstone contract. A generation-less legacy replay
+    // cannot prove newness and is suppressed as well.
+    LET $purge_tombstoned = $existing != NONE AND $existing.gcs_status = "purged" AND NOT ($incoming_generation > 0 AND $incoming_generation > $existing_generation);
     LET $counter = type::record("source_version", $version_key);
     LET $counter_row = (SELECT * FROM $counter)[0];
     LET $counter_version = IF $counter_row != NONE AND $counter_row.version != NONE THEN $counter_row.version ELSE 0 END;
     LET $max_row = (SELECT math::max(version) AS max_ver FROM source WHERE owner_id = $owner_id AND doc_slug = $doc_slug GROUP ALL)[0];
     LET $source_version = IF $max_row != NONE AND $max_row.max_ver != NONE THEN $max_row.max_ver ELSE 0 END;
     LET $base_version = IF $counter_version > $source_version THEN $counter_version ELSE $source_version END;
-    LET $allocate_version = IF $existing = NONE THEN true ELSE ($same_content = false AND $stale_generation = false) END;
+    LET $allocate_version = IF $existing = NONE THEN true ELSE ($same_content = false AND $stale_generation = false AND $purge_tombstoned = false) END;
     // A source_id can move across doc_slugs (caller-influenced Eventarc
     // metadata): the new slug's counter starts empty, so floor the allocation
     // above the existing row's version or anchor ids (source_id:v{ver}:{idx})
@@ -304,7 +334,7 @@ def upsert_source(source: SourceUpsert) -> SourceRecord:
         version: $counter_version_next,
         updated_at: time::now()
     };
-    LET $saved = IF $stale_generation THEN [$existing] ELSE (UPSERT $s MERGE {
+    LET $saved = IF $stale_generation OR $purge_tombstoned THEN [$existing] ELSE (UPSERT $s MERGE {
         source_id: $source_id,
         doc_slug: $doc_slug,
         owner_id: $owner_id,

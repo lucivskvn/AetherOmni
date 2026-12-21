@@ -40,6 +40,7 @@ from extractor.provenance_state import (
     CRYSTAL_STATUS_DRAFT,
     CRYSTAL_STATUS_VERIFIED,
     EMBEDDING_DIMENSION,
+    GCS_STATUS_ACTIVE,
 )
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_embedding_identity import EMBEDDING_MODEL_FIELD, current_embedding_model
@@ -174,6 +175,10 @@ def _persist_offline_anchors(
         source_rec is None
         or int(source_rec.get("version") or 1) != ver
         or source_rec.get("status", ANCHOR_STATUS_ACTIVE) != ANCHOR_STATUS_ACTIVE
+        # Purge-tombstone parity with the live gate: preserve pre-purge anchors
+        # but never write new active evidence over a purged row. Missing key
+        # reads as active — pre-schema/fixture rows may honestly lack it.
+        or (source_rec.get("gcs_status") or "active") != "active"
         or ver != slug_current
         or ver < max_existing
     )
@@ -244,7 +249,14 @@ def create_anchors_with_provenance(batch: AnchorBatchWrite) -> int:
     // a redelivered extraction batch matching that version would otherwise
     // overwrite the tombstoned anchor ids with active rows. Only an active
     // source at the matching version may accept anchors.
-    LET $source_current = $source_row != NONE AND $source_row.version = $version AND $source_row.status = $anchor_status_active;
+    // gcs_status is part of currency too: a purge tombstone keeps status='active'
+    // and holds its version, so without this predicate a batch racing the purge
+    // (upsert committed before it, batch after — W2) writes fresh active anchors
+    // for a dead object, re-firing the supersession cascade and crystal downgrade
+    // over evidence the tombstone deliberately only *preserves*. Pre-schema rows
+    // may honestly lack the field — NONE-tolerance mirrors the embedding_pending
+    // rationale; only an explicit non-active gcs_status rejects.
+    LET $source_current = $source_row != NONE AND $source_row.version = $version AND $source_row.status = $anchor_status_active AND ($source_row.gcs_status = $gcs_status_active OR $source_row.gcs_status = NONE);
     // Write-lock the source row: a concurrent purge's DELETE FROM source must
     // conflict at commit. Snapshot reads alone let an in-flight batch recreate
     // anchors and anchored_in edges for a source deleted mid-transaction.
@@ -326,6 +338,7 @@ def create_anchors_with_provenance(batch: AnchorBatchWrite) -> int:
             "version": ver,
             "anchors": payload_anchors,
             "anchor_status_active": ANCHOR_STATUS_ACTIVE,
+            "gcs_status_active": GCS_STATUS_ACTIVE,
             "anchor_status_superseded": ANCHOR_STATUS_SUPERSEDED,
         },
     )

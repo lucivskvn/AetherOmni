@@ -662,6 +662,17 @@ backup_job = gcp.cloudrunv2.Job(
     opts=pulumi.ResourceOptions(
         provider=gcp_provider,
         depends_on=[*iam_members, *secret_access_members, backup_bucket_object_creator],
+        # The release train advances the job image to the exact squash digest
+        # on every deploy so backup/restore logic stays aligned with schema
+        # evolution. Without this ignore, any routine `pulumi up` reconciles
+        # the job back to the stack's configured tag-form image: digest→tag
+        # drift on a same-version apply, or a silent rollback of backup code
+        # when the stack pins an older release — re-creating the exact
+        # schema-drift hazard the train step exists to prevent. Unlike the
+        # services (whose envs Cloud Build also owns via --set-env-vars), the
+        # train updates ONLY the job's image — so the ignore is scoped to the
+        # image alone and Pulumi keeps ownership of envs/secrets/sizing.
+        ignore_changes=["template.template.containers[0].image"],
     ),
 )
 

@@ -700,7 +700,7 @@ function initDeepLinkScroll(container) {
         if (target) {
             _consumedDeepLinkHash = rawHash;
             setTimeout(() => {
-                target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                target.scrollIntoView({ behavior: globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' });
                 target.classList.remove('deep-link-pulse');
                 target.getBoundingClientRect();
                 target.classList.add('deep-link-pulse');

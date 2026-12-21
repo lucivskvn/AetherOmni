@@ -883,6 +883,95 @@ class SurrealLiveContractTests(SimpleTestCase):
         self.assertEqual(owner_rows[0]["owner_id"], self.owner_a)
         self.assertEqual(owner_rows[0]["status"], "verified")
 
+    def test_purge_tombstone_suppresses_equal_generation_upsert(self) -> None:
+        """OA-2 regression pin (live SQL leg): once a source is purge-tombstoned,
+        an equal-or-older generation upsert must return the tombstone unchanged —
+        no reactivation, no version allocation — because GCS generations never
+        recur and the delivery can never be evidence of a live object. Only a
+        strictly newer generation may reactivate."""
+        source_id = f"src-{uuid.uuid4().hex[:8]}"
+        sha = f"sha-{uuid.uuid4().hex[:12]}"
+
+        def make_upsert(generation: int) -> sdb.SourceUpsert:
+            return sdb.SourceUpsert(
+                source_id=source_id,
+                doc_slug="doc-purge",
+                owner_id=self.owner_a,
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://bucket/purge.pdf",
+                sha256=sha,
+                gcs_generation=generation,
+            )
+
+        sdb.upsert_source(make_upsert(100))
+        seeded = sdb.first_result(sdb.run("SELECT version FROM source WHERE source_id = $s;", {"s": source_id}))
+        version_at_seed = seeded[0]["version"]
+
+        # The reconciliation sweep tombstones the purged source.
+        sdb.tombstone_source(self.owner_a, source_id)
+        tombstoned = sdb.first_result(
+            sdb.run("SELECT gcs_status, gcs_uri, version, status FROM source WHERE source_id = $s;", {"s": source_id})
+        )
+        self.assertEqual(tombstoned[0]["gcs_status"], "purged")
+
+        # Equal-generation racing upsert: the tombstone must win.
+        saved = sdb.upsert_source(make_upsert(100))
+        self.assertEqual(saved.get("gcs_status"), "purged")
+        after = sdb.first_result(
+            sdb.run("SELECT gcs_status, gcs_uri, version, status FROM source WHERE source_id = $s;", {"s": source_id})
+        )
+        self.assertEqual(after[0]["gcs_status"], "purged", "equal-generation upsert reactivated the purge tombstone")
+        self.assertEqual(after[0]["gcs_uri"], "", "racing upsert restored the purged object URI")
+        self.assertEqual(after[0]["version"], version_at_seed, "racing upsert allocated a fresh version")
+
+        # Strictly newer generation reactivates — the non-destructive escape hatch.
+        sdb.upsert_source(make_upsert(101))
+        reactivated = sdb.first_result(
+            sdb.run("SELECT gcs_status, version FROM source WHERE source_id = $s;", {"s": source_id})
+        )
+        self.assertEqual(reactivated[0]["gcs_status"], "active")
+        self.assertGreater(reactivated[0]["version"], version_at_seed)
+
+    def test_anchor_batch_rejected_over_purge_tombstone(self) -> None:
+        """OA-2 W2 pin: a purge tombstone keeps status='active' and holds its
+        version, so without the gcs_status gate predicate a batch racing the
+        purge would write fresh active anchors over a dead object."""
+        source_id = f"src-{uuid.uuid4().hex[:8]}"
+        sha = f"sha-{uuid.uuid4().hex[:12]}"
+        upsert = sdb.SourceUpsert(
+            source_id=source_id,
+            doc_slug="doc-pgate",
+            owner_id=self.owner_a,
+            title="Doc",
+            mime_type="application/pdf",
+            gcs_uri="gs://bucket/pgate.pdf",
+            sha256=sha,
+            gcs_generation=100,
+        )
+        sdb.upsert_source(upsert)
+        row = sdb.first_result(sdb.run("SELECT version FROM source WHERE source_id = $s;", {"s": source_id}))
+        ver = row[0]["version"]
+
+        def batch() -> sdb.AnchorBatchWrite:
+            return sdb.AnchorBatchWrite(
+                source_id=source_id,
+                doc_slug="doc-pgate",
+                owner_id=self.owner_a,
+                version=ver,
+                anchors=[{"quote": "evidence"}],
+            )
+
+        # Baseline: a batch for the active source is accepted.
+        accepted = sdb.create_anchors_with_provenance(batch())
+        self.assertEqual(accepted, 1)
+        sdb.run("DELETE FROM anchor WHERE source_id = $s;", {"s": source_id})
+
+        # After the purge tombstone, the same batch must be rejected.
+        sdb.tombstone_source(self.owner_a, source_id)
+        rejected = sdb.create_anchors_with_provenance(batch())
+        self.assertEqual(rejected, 0, "anchor batch wrote active evidence over a purge tombstone")
+
     def test_equal_generation_replay_preserves_deletion_tombstone(self) -> None:
         """CodeRabbit major (valid): an Eventarc redelivery that finishes
         extraction before deletion but upserts afterward must not resurrect

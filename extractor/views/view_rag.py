@@ -35,6 +35,7 @@ from django.views.decorators.cache import never_cache
 
 import extractor.views.view_common as view_common
 from extractor.documents.file_markup import render_markdown_to_html
+from extractor.llm.llm_gateway import GeminiProcessingError
 from extractor.rag.core import query_semantic_knowledge_rag
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
@@ -147,6 +148,13 @@ class DocumentRAGSearchView(LoginRequiredMixin, View):
             # Retrieval outage (SurrealDB unavailable / degraded) is a
             # transient dependency failure, not a server bug — surface 503.
             logger.warning("[RAG Search] Retrieval backend unavailable: %s", e)
+            return JsonResponse({"error": "Search is temporarily unavailable. Please try again shortly."}, status=503)
+        except GeminiProcessingError as e:
+            # Embedding/provider outage is the same transient-dependency shape
+            # as the retrieval outage and the SSE path already degrades it to a
+            # clean "temporarily unavailable" event — a 500 here misreports a
+            # dependency failure as a server bug and bypasses client retry UX.
+            logger.warning("[RAG Search] Embedding provider unavailable: %s", e)
             return JsonResponse({"error": "Search is temporarily unavailable. Please try again shortly."}, status=503)
         except Exception as e:
             logger.exception("[RAG Search] Internal exception during semantic search: %s", e)

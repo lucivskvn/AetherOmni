@@ -217,6 +217,14 @@ def _save_caches(
 ) -> None:
     from extractor import surreal_db
 
+    # A nonce-scoped entry is permanently unhittable: the nonce exists precisely
+    # because the corpus fingerprint was unreadable, so the next request rolls a
+    # fresh nonce and the row can never match — writing it is pure storage waste
+    # that survives until TTL purge, and a semantic hit on it would be grounded
+    # in an unverifiable scope anyway.
+    if "all-nonce-" in user_part:
+        return
+
     try:
         source_uuids = [s["uuid"] for s in result["sources"]]
         surreal_db.upsert_rag_cache(
@@ -765,7 +773,12 @@ def _get_offline_uuids(user, document_ids) -> list[str] | None:
     from extractor.surreal.surreal_tenant_scope import offline_document_visibility_q
 
     visibility_q = offline_document_visibility_q(user)
-    qs = SourceDocument.objects.all() if visibility_q is None else SourceDocument.objects.filter(visibility_q)
+    # Parity with the live list_document_uuids contract: chunks of non-COMPLETED
+    # documents must never ground answers, for any caller — the offline leg
+    # must not diverge from production retrieval semantics.
+    qs = SourceDocument.objects.filter(status="COMPLETED")
+    if visibility_q is not None:
+        qs = qs.filter(visibility_q)
 
     if document_ids:
         qs = qs.filter(_offline_document_id_filter(document_ids))
@@ -800,8 +813,13 @@ def _resolve_allowed_uuids_filter(document_ids) -> list[str]:
 def _get_surreal_uuids(user, document_ids, actor_id: str | None = None) -> list[str] | None:
     from extractor import surreal_db
 
-    if is_staff_or_admin(user) and not document_ids:
-        return None
+    # Staff scope deliberately resolves the uuid list rather than passing the
+    # None "unscoped" sentinel: the unscoped chunk legs scan every document's
+    # chunks regardless of status, while the retrieval contract forbids
+    # grounding answers in chunks of non-COMPLETED documents — content the
+    # pipeline itself adjudicated as broken — for ANY caller, staff included.
+    # list_document_uuids(user_id=None) applies no visibility clause, which
+    # is exactly staff scope, plus the unconditional COMPLETED predicate.
 
     authenticated = bool(user and user.is_authenticated)
     staff = is_staff_or_admin(user)

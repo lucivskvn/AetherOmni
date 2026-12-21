@@ -108,7 +108,7 @@
             list.appendChild(buildResultCard(r, sessionId, rateUrl));
         });
         section.style.display = 'block';
-        section.scrollIntoView({ behavior: 'smooth' });
+        section.scrollIntoView({ behavior: globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
         heading.focus({ preventScroll: true });
     }
 
@@ -521,6 +521,17 @@
         const savedEndTime = restoreDraft(examForm);
         if (savedEndTime && savedEndTime > Date.now()) {
             activeEndTime = savedEndTime;
+        } else if (savedEndTime && savedEndTime <= Date.now()) {
+            // The deadline passed while the tab was closed: wall-clock time is
+            // already spent, so the draft must meet the same auto-submit fate
+            // it would have met in-session. Arming the fresh timer instead
+            // would silently grant a full new exam duration on every refresh —
+            // the exact time-reset the contract forbids — because saveDraft
+            // below would overwrite the stale deadline with the new one.
+            activeEndTime = savedEndTime;
+            saveDraft(examForm);
+            examForm.requestSubmit();
+            return;
         }
         // Persist immediately: until the first edit no input/change event has
         // fired, and without this write the deadline would only exist in the

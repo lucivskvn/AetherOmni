@@ -96,3 +96,40 @@ class SemanticCacheTestCase(TestCase):
         with self.settings(SURREALDB_OFFLINE=False):
             doc2.delete()
         mock_kv_delete.assert_called_with("rag_search_cache:")
+
+
+class NonceScopeCacheSkipTests(TestCase):
+    """B7 regression pin: a nonce-scoped cache entry is permanently unhittable —
+    the nonce exists because the corpus fingerprint was unreadable, and the next
+    request rolls a fresh nonce. Writing it is pure storage waste, and a semantic
+    hit on it would be grounded in an unverifiable scope."""
+
+    def test_save_caches_skips_nonce_scoped_entries(self):
+        from unittest.mock import patch
+
+        from extractor.rag.core import _save_caches
+
+        result = {"answer": "a", "sources": [{"uuid": "u1"}]}
+        with (
+            patch("extractor.surreal_db.upsert_rag_cache") as mock_upsert,
+            patch("extractor.surreal_db.kv_cache_set") as mock_kv,
+        ):
+            _save_caches("user:all-nonce-deadbeef:", "key", "query", [0.1], result)
+        mock_upsert.assert_not_called()
+        mock_kv.assert_not_called()
+
+    def test_save_caches_persists_stable_scoped_entries(self):
+        """The complement: stable scope digests must still persist — the skip
+        keys on the nonce marker only."""
+        from unittest.mock import patch
+
+        from extractor.rag.core import _save_caches
+
+        result = {"answer": "a", "sources": [{"uuid": "u1"}]}
+        with (
+            patch("extractor.surreal_db.upsert_rag_cache") as mock_upsert,
+            patch("extractor.surreal_db.kv_cache_set") as mock_kv,
+        ):
+            _save_caches("user:abc123:gemini:", "key", "query", [0.1], result)
+        mock_upsert.assert_called_once()
+        mock_kv.assert_called_once()
