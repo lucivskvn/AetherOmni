@@ -140,7 +140,7 @@ def call_openrouter(prompt: str, *, system_instruction: str | None, model_name: 
         # .json() call shape — a pathologically nested provider envelope (or a
         # compromised upstream proxy) would wedge the worker thread in C-level
         # recursion instead of raising a catchable ValueError.
-        result = loads_json_within_budget(response.text)
+        result = loads_json_within_budget(response.content)
         if not isinstance(result, dict):
             # Valid JSON but not an object — upstream corruption or a proxy
             # rewrite; the old .json() path died on .get anyway, this just

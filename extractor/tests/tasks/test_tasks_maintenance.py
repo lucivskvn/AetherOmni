@@ -876,6 +876,60 @@ class ChunkEmbedBackfillTestCase(TestCase):
         write_mock.assert_called_once()
 
 
+class ReaperBudgetDeferralPin(TestCase):
+    """Budget-capped re-embed redispatch must not consume reaper retries."""
+
+    @patch("extractor.tasks.tasks_maintenance._reembed_budget_capped", return_value=True)
+    @patch("extractor.tasks.cloud_tasks.enqueue_document_task")
+    @patch("extractor.tasks.cloud_tasks.document_task_still_queued", return_value=False)
+    def test_capped_reembed_deferral_skips_redispatch_without_retry_consumption(
+        self, _mock_queued, mock_enqueue, _mock_capped
+    ):
+        """A capped re-embed redispatched inside the budget window halts at the
+        spend fence, goes stale again, and burns one of three reaper retries per
+        pass — the third reap marks the row FAILED+reembed, a state no scan
+        recovers. The reaper must defer the redispatch without mutating the row:
+        no CAS, no retry increment, no enqueue."""
+        from extractor.tasks.tasks_maintenance import _reap_single_stale_doc
+
+        doc = {
+            "doc_uuid": "capped-reembed-1",
+            "status": "COMPLETED",
+            "pending_operation": "reembed",
+            "retry_count": 0,
+            "cancel_requested": False,
+            "cloud_task_name": "dead-task",
+            "updated_at": timezone.now() - timezone.timedelta(hours=2),
+        }
+        with patch("extractor.surreal_db.update_document_cas") as mock_cas:
+            result = _reap_single_stale_doc(doc)
+        self.assertFalse(result)
+        mock_cas.assert_not_called()
+        mock_enqueue.assert_not_called()
+
+    @patch("extractor.tasks.tasks_maintenance._reembed_budget_capped", return_value=False)
+    @patch("extractor.tasks.cloud_tasks.enqueue_document_task")
+    @patch("extractor.tasks.cloud_tasks.document_task_still_queued", return_value=False)
+    def test_uncapped_reembed_reap_redispatches_normally(self, _mock_queued, mock_enqueue, _mock_capped):
+        """Complement: once the budget window resets, the deferral lifts and the
+        reaper redrives the re-embed — the debt is never silently dropped."""
+        from extractor.tasks.tasks_maintenance import _reap_single_stale_doc
+
+        doc = {
+            "doc_uuid": "uncapped-reembed-1",
+            "status": "COMPLETED",
+            "pending_operation": "reembed",
+            "retry_count": 0,
+            "cancel_requested": False,
+            "cloud_task_name": "dead-task",
+            "updated_at": timezone.now() - timezone.timedelta(hours=2),
+        }
+        with patch("extractor.surreal_db.update_document_cas", return_value=dict(doc)):
+            result = _reap_single_stale_doc(doc)
+        self.assertTrue(result)
+        mock_enqueue.assert_called_once()
+
+
 class BackfillChainingTestCase(TestCase):
     """The scheduler-triggered cleanup is the backfill sweep's only production
     activation path — in-process periodic threads are disabled in deployment."""
@@ -900,13 +954,17 @@ class BackfillChainingTestCase(TestCase):
         )
         from extractor.tasks.tasks_maintenance import cleanup_expired_documents_task
 
-        cleanup_expired_documents_task()
+        # Frozen across dispatch and assertion — the hour-slot name derivation
+        # and this comparison must share one clock or an hour rollover flakes.
+        frozen = timezone.datetime(2026, 12, 21, 4, 30, tzinfo=UTC)
+        with patch.object(timezone, "now", return_value=frozen):
+            cleanup_expired_documents_task()
         # All three sweep lanes dispatch as their own tasks: anchor, chunk
         # sentinel repair, and memory cross-model adoption/backfill. None may
         # run inline — provider backoff would push the cleanup past the
         # Scheduler deadline.
 
-        hour_slot = timezone.now().strftime("%Y%m%d%H")
+        hour_slot = frozen.strftime("%Y%m%d%H")
         expected_lanes = [
             (BACKFILL_ANCHOR_EMBEDDINGS_TASK, "backfill-anchor-"),
             (BACKFILL_CHUNK_EMBEDDINGS_TASK, "backfill-chunk-"),
@@ -1063,14 +1121,20 @@ class BackfillDispatchIdentityTests(SimpleTestCase):
         def fake_enqueue(task_name, payload, **kwargs):
             enqueued.append((task_name, kwargs.get("preassigned_task_name")))
 
-        with patch("extractor.tasks.cloud_tasks.enqueue", side_effect=fake_enqueue):
+        # Freeze the clock for dispatch AND assertion: an hour rollover between
+        # the two would reject correctly generated names — a once-per-hour race.
+        frozen = timezone.datetime(2026, 12, 21, 4, 30, tzinfo=UTC)
+        with (
+            patch("extractor.tasks.cloud_tasks.enqueue", side_effect=fake_enqueue),
+            patch.object(timezone, "now", return_value=frozen),
+        ):
             tm._chain_dispatch_backfill_sweeps()
 
         self.assertEqual(len(enqueued), 3)
         for task_name, preassigned in enqueued:
             self.assertIsNotNone(preassigned, f"{task_name} dispatched without a deterministic identity")
             self.assertIn("/tasks/backfill-", preassigned)
-        hour_slot = timezone.now().strftime("%Y%m%d%H")
+        hour_slot = frozen.strftime("%Y%m%d%H")
         for _task_name, preassigned in enqueued:
             self.assertTrue(preassigned.endswith(hour_slot), preassigned)
 

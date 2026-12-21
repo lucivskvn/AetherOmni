@@ -108,31 +108,44 @@ class UploadViewTestCase(TestCase):
     def test_upload_batch_aggregate_bytes_cap_rejects_oversized_batches(self):
         """Regression pin: per-file caps alone cannot keep a multi-file POST under
         the Cloud Run ~32MB platform ceiling — the batch dies at the edge with an
-        opaque platform 413 before Django can respond. Two 20MB files pass every
-        per-file check yet must be rejected with honest messaging before any
-        processing spend."""
-        big1 = SimpleUploadedFile("big1.pdf", b"x")
-        big1.size = 20 * 2**20
-        big2 = SimpleUploadedFile("big2.pdf", b"y")
-        big2.size = 20 * 2**20
+        opaque platform 413 before Django can respond. Files passing every
+        per-file check yet exceeding the aggregate must be rejected with honest
+        messaging before any processing spend.
 
-        response = self.client.post(reverse("upload_document"), {"file": [big1, big2]})
+        The threshold is patched down rather than stubbing sender-side `.size`:
+        the test client re-serializes multipart content, so stubbed sizes never
+        reach the view — only real measured bytes do. The patched constant moves
+        the comparison boundary, not the arithmetic: the sum of measured sizes
+        and the rejection path are exercised end-to-end."""
+        big1 = SimpleUploadedFile("big1.pdf", b"x" * 8)
+        big2 = SimpleUploadedFile("big2.pdf", b"y" * 8)
+
+        with (
+            patch("extractor.views.view_upload.MAX_UPLOAD_BATCH_BYTES", 10),
+            patch("extractor.views.view_upload._process_single_upload_file") as mock_process,
+        ):
+            response = self.client.post(reverse("upload_document"), {"file": [big1, big2]})
 
         self.assertEqual(response.status_code, 302)  # redirect back with the error message
-        # Nothing may have been persisted — the rejection precedes all processing.
+        # Nothing may have been persisted or processed — the rejection precedes all spend.
         self.assertEqual(SourceDocument.objects.count(), 0)
+        mock_process.assert_not_called()
 
     def test_upload_batch_within_aggregate_cap_is_not_rejected_for_size(self):
+        """Complement leg: both files of an ordinary batch must REACH processing —
+        a 302 alone cannot distinguish normal processing from an over-firing
+        aggregate guard, since the rejection redirects identically."""
         small1 = SimpleUploadedFile("small1.txt", b"alpha")
         small2 = SimpleUploadedFile("small2.txt", b"beta")
-        # Exercising the negative leg: the aggregate check must not fire for
-        # ordinary batches (whatever downstream validation does with them).
         with patch(
             "extractor.views.view_upload._process_single_upload_file",
             return_value={"status": "error", "error": "halted"},
-        ):
+        ) as mock_process:
             response = self.client.post(reverse("upload_document"), {"file": [small1, small2]})
         self.assertEqual(response.status_code, 302)
+        self.assertEqual(mock_process.call_count, 2)
+        processed_names = sorted(c.args[1].name for c in mock_process.call_args_list)
+        self.assertEqual(processed_names, ["small1.txt", "small2.txt"])
 
     def test_upload_processing_error_does_not_leak_internal_exception(self):
         from extractor.views.view_upload import _process_single_upload_file

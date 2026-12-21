@@ -224,6 +224,40 @@ class ReembeddingTestCase(TestCase):
         for call in mock_broadcast.call_args_list:
             self.assertNotEqual(call.args[1], "COMPLETED")
 
+    @patch("extractor.tasks.tasks_entry.enforce_monthly_budget")
+    @patch("extractor.tasks.tasks_entry.log_audit_event")
+    @patch("extractor.surreal_db.recreate_chunks")
+    def test_reembed_editor_save_shape_restores_pending_not_failed(self, mock_recreate, mock_audit, mock_budget):
+        """Regression pin: the editor-save producer writes PENDING+reembed directly,
+        so EVERY capped re-embed of a manually edited document reads prior PENDING.
+        A COMPLETED-only restore guard strands all of them FAILED+reembed — a state
+        no sweep scans. The restore must return the pre-claim status (PENDING),
+        keep the marker, and record the deferral honestly in the audit trail."""
+        from extractor.llm.llm_gateway import BudgetExceededException
+
+        mock_budget.side_effect = BudgetExceededException("Monthly budget limit reached")
+
+        doc = SourceDocument.objects.create(
+            original_filename="edited.txt",
+            file_hash="edited-hash",
+            title="Edited",
+            status="PENDING",
+            refined_markdown="Manually edited paragraph one.\n\nManually edited paragraph two.",
+            pending_operation="reembed",
+        )
+
+        from extractor.tasks import reembed_edited_document_task
+
+        reembed_edited_document_task({"document_id": doc.id})
+
+        doc.refresh_from_db()
+        self.assertEqual(doc.status, "PENDING")
+        self.assertEqual(doc.pending_operation, "reembed")
+        mock_recreate.assert_not_called()
+        actions = [c.args[0].action for c in mock_audit.call_args_list]
+        self.assertIn("REEMBED_DEFERRED", actions)
+        self.assertNotIn("EXTRACTION_FAILED", actions)
+
 
 class StageOrchestrationTestCase(TestCase):
     """Working-path acquisition, stage-1 handoff, and pipeline abort coverage."""

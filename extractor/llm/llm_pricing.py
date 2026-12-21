@@ -155,9 +155,14 @@ def fetch_realtime_model_pricing() -> dict[str, dict[str, Decimal]] | None:
             "HTTP-Referer": OPENROUTER_REFERER,
         }
         response = http_utils.request("GET", OPENROUTER_MODELS_URL, headers=headers, timeout=5.0)
-        # Depth-budgeted parse — see llm_transport for why response.json()
-        # evades both the recursion budget and the hygiene gate's AST scan.
-        payload = loads_json_within_budget(response.text)
+        # Depth-budgeted parse on raw bytes — see llm_transport for why
+        # response.json() evades both the recursion budget and the hygiene
+        # gate's AST scan, and http_utils.request_json for why bytes preserve
+        # the stdlib decoder's BOM/UTF-16 detection that .text loses. An empty
+        # body must surface as the fetch failure it is, not an empty object.
+        if not response.content:
+            raise ValueError("OpenRouter models response body was empty")
+        payload = loads_json_within_budget(response.content)
         if not isinstance(payload, dict):
             raise ValueError("OpenRouter models response was not a JSON object")
         pricing_map = _parse_openrouter_pricing_response(payload)

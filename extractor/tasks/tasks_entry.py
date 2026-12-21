@@ -879,16 +879,20 @@ def reembed_edited_document_task(payload: TaskPayload) -> None:
 
     except BudgetExceededException as exc:
         logger.warning("[Worker] Budget exceeded during re-embedding for doc %s: %s", doc_uuid, exc)
-        if prior_status == DocumentStatus.COMPLETED and not chunks_replaced:
+        if prior_status in (DocumentStatus.COMPLETED, DocumentStatus.PENDING) and not chunks_replaced:
             # Budget exhaustion is transient-by-month and the corpus is intact
             # (the budget fence fires before any paid batch, so chunk
             # replacement never ran). Failing the document would strand it
             # FAILED+reembed — a state no sweep scans (the reaper's recovery
             # leg matches COMPLETED+reembed only) — permanently orphaning the
             # re-embed debt behind a false failure verdict on healthy content.
-            # Take the transient-failure restore path instead: the marker
-            # survives, the reaper re-drives the re-embed after the budget
-            # window resets, and the audit record still notes the capped halt.
+            # prior_status=PENDING is not exotic: the editor save path writes
+            # PENDING+reembed directly, so EVERY capped re-embed of a manually
+            # edited document lands here — the COMPLETED-only guard covered
+            # just the chunk-regeneration producer. Take the transient-failure
+            # restore path instead: the marker survives, the reaper re-drives
+            # the re-embed after the budget window resets, and the audit
+            # record still notes the capped halt.
             _handle_reembed_failure(doc_uuid, doc, exc, prior_status, chunks_replaced)
         else:
             _fail_document(
@@ -907,29 +911,48 @@ def _handle_reembed_failure(
     doc_uuid: str, doc: DocumentRecord, exc: Exception, prior_status: str | None, chunks_replaced: bool
 ) -> None:
     logger.error("[Worker] Exception in re-embedding for %s", doc_uuid, exc_info=exc)
-    if prior_status == DocumentStatus.COMPLETED and not chunks_replaced:
+    restorable_prior = prior_status if prior_status in (DocumentStatus.COMPLETED, DocumentStatus.PENDING) else None
+    if restorable_prior is not None and not chunks_replaced:
         # The previous chunk set is still intact (replacement never ran or
         # was aborted before writing), so the document remains usable —
-        # restore COMPLETED instead of stranding a healthy doc as FAILED.
+        # restore its pre-claim status instead of stranding a healthy doc as
+        # FAILED. The restore target is the observed prior status: COMPLETED
+        # for the chunk-regeneration producer, PENDING for the editor-save
+        # producer (which writes PENDING+reembed directly) — either way the
+        # row returns to exactly the shape it held before the claim.
         # CAS-guard on the claimed EMBEDDING state: a concurrent cancel, delete,
-        # or superseding task must not be flapped back to COMPLETED, and a
-        # missing row must not emit a ghost COMPLETED broadcast.
+        # or superseding task must not be flapped back, and a missing row must
+        # not emit a ghost broadcast.
         try:
             # The re-embed debt must survive the restore: clearing
             # pending_operation here strands the edit permanently — the
-            # reaper's COMPLETED+reembed scan leg is the designed recovery
-            # mechanism and it can never match a row whose marker was erased.
-            # Exactly this transient-failure case (spend-snapshot hiccup,
-            # provider flake) is the one where a re-driven retry most likely
-            # succeeds. The failure branch below keeps the marker for the
-            # same reason; the restore branch was the inconsistent one.
+            # reaper's reembed scan leg is the designed recovery mechanism and
+            # it can never match a row whose marker was erased. Exactly this
+            # transient-failure case (spend-snapshot hiccup, provider flake,
+            # monthly budget cap) is the one where a re-driven retry most
+            # likely succeeds. The failure branch below keeps the marker for
+            # the same reason; the restore branch was the inconsistent one.
             restored = surreal_db.update_document_cas(
                 doc_uuid,
-                {"status": DocumentStatus.COMPLETED, "error_message": ""},
+                {"status": restorable_prior, "error_message": ""},
                 allowed_statuses=[DocumentStatus.EMBEDDING],
             )
             if restored is not None:
-                broadcast_status_change(doc_uuid, DocumentStatus.COMPLETED, owner_id=doc.get("uploaded_by_id"))
+                broadcast_status_change(doc_uuid, restorable_prior, owner_id=doc.get("uploaded_by_id"))
+                # The deferral is auditable without a false failure verdict:
+                # the document was never unhealthy, but the capped/transient
+                # halt must be visible in the audit history or the reason the
+                # re-embed stopped is lost.
+                uploaded_by_id = doc.get("uploaded_by_id")
+                log_audit_event(
+                    AuditEvent(
+                        action=AuditAction.REEMBED_DEFERRED,
+                        user=resolve_user_by_id(uploaded_by_id),
+                        actor_id=uploaded_by_id,
+                        document=doc,
+                        details=f"Re-embedding deferred ({type(exc).__name__}): {_user_facing_stage_error('Re-embedding', exc)}",
+                    )
+                )
             else:
                 logger.info(
                     "[Worker] Re-embed restore skipped for %s: document left EMBEDDING under another owner.",

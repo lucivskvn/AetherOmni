@@ -218,7 +218,7 @@ class LLMGatewayTestCase(TestCase):
                 }
             ]
         }
-        mock_response.text = json.dumps(
+        mock_response.content = json.dumps(
             {
                 "data": [
                     {
@@ -227,7 +227,7 @@ class LLMGatewayTestCase(TestCase):
                     }
                 ]
             }
-        )
+        ).encode("utf-8")
         mock_request.return_value = mock_response
 
         pricing = fetch_realtime_model_pricing()
@@ -289,7 +289,7 @@ class LLMGatewayTestCase(TestCase):
         would leave every cost calculation blocking on a fresh 5s fetch."""
         mock_response = MagicMock()
         mock_response.json.return_value = {"data": []}
-        mock_response.text = json.dumps({"data": []})
+        mock_response.content = json.dumps({"data": []}).encode("utf-8")
         mock_request.return_value = mock_response
 
         self.assertIsNone(fetch_realtime_model_pricing())
@@ -322,12 +322,12 @@ class LLMGatewayTestCase(TestCase):
             "choices": [{"message": {"content": "Response from OpenRouter"}}],
             "usage": {"prompt_tokens": 10, "completion_tokens": 20},
         }
-        mock_response.text = json.dumps(
+        mock_response.content = json.dumps(
             {
                 "choices": [{"message": {"content": "Response from OpenRouter"}}],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 20},
             }
-        )
+        ).encode("utf-8")
         mock_request.return_value = mock_response
 
         res = call_openrouter("Hello prompt", system_instruction="System instruction", model_name="openrouter/free")
@@ -367,7 +367,7 @@ class LLMGatewayTestCase(TestCase):
             ],
             "usage": {"prompt_tokens": 5, "completion_tokens": 7},
         }
-        mock_response.text = json.dumps(
+        mock_response.content = json.dumps(
             {
                 "choices": [
                     {
@@ -382,7 +382,7 @@ class LLMGatewayTestCase(TestCase):
                 ],
                 "usage": {"prompt_tokens": 5, "completion_tokens": 7},
             }
-        )
+        ).encode("utf-8")
         mock_request.return_value = mock_response
 
         res = call_openrouter("Hello prompt", system_instruction=None, model_name="openrouter/free")

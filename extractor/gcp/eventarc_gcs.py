@@ -337,9 +337,15 @@ def _equal_generation_replay_result(
     """
     from extractor import surreal_db
 
+    # Identity is generation AND object URI together, mirroring the writer's
+    # same-content rule: two distinct objects under one owner:slug can resolve
+    # to the same source_id, and GCS does not exclude equal generations across
+    # unrelated objects — a generation-only match would ack the second object
+    # without ever extracting it.
     if (
         existing_state is None
         or existing_state.gcs_generation != int(meta["gcs_generation"])
+        or existing_state.gcs_uri != meta["gcs_uri"]
         or not surreal_db.anchors_exist_for_version(meta["source_id"], existing_state.version)
     ):
         return None

@@ -2226,6 +2226,17 @@ function updateDocumentDetailScreen(data) {
 
     const currentStatus = currentDoc.status;
 
+    // Keep the retry/restart buttons' rendered status snapshot synchronized
+    // with the polled truth. The terminal-state reload below is suppressed
+    // whenever the editor form is present (reloading would discard unsaved
+    // edits), so without this sync a page rendered mid-re-embed keeps
+    // data-status="PENDING" after completion — and the restart confirmation
+    // that protects manual edits keys off exactly that attribute. Updating
+    // the dataset is non-disruptive: no reload, no editor state loss.
+    document.querySelectorAll('.btn-retry-doc').forEach((btn) => {
+        btn.dataset.status = currentStatus;
+    });
+
 
     // Update active timeline steps
     const steps = detailTimelineContainer.querySelectorAll('.timeline-step');

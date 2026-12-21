@@ -387,6 +387,28 @@ def _reap_single_stale_doc(doc: DocumentRecord) -> bool:
         if recorded_task and cloud_tasks.document_task_still_queued(recorded_task):
             return False
 
+    # Budget-capped re-embed deferral: redispatching a reembed delivery while
+    # the monthly cap is active burns the row's three reaper retries inside the
+    # budget window — each delivery halts at the spend fence, the row goes
+    # stale again, and the third reap marks it FAILED+reembed, a state no scan
+    # recovers. Deferring costs nothing: the row stays stale (invisible to
+    # users as anything but its pre-claim state after the restore path), and
+    # the next pass re-probes. The cap is transient by construction — the
+    # window resets monthly — so the debt is re-driven exactly when success
+    # becomes possible. Ledger-unreadable probes defer too: redeliveries must
+    # not spend blind.
+    if (
+        task_name == REEMBED_DOCUMENT_TASK
+        and retry_count < 3
+        and not doc.get(CANCEL_REQUESTED)
+        and _reembed_budget_capped()
+    ):
+        logger.info(
+            "[Reaper] Document %s owes re-embed but budget is capped; deferring redispatch without consuming a retry.",
+            doc_uuid,
+        )
+        return False
+
     # If document is stuck in PENDING or had a worker restart and has retries left, auto-re-enqueue it
     # only if the user has not explicitly requested cancellation.
     if retry_count < 3 and not doc.get(CANCEL_REQUESTED):
@@ -405,6 +427,26 @@ def _reap_allowed_statuses(doc: DocumentRecord, current_status: str) -> list[Doc
     if current_status == DocumentStatus.COMPLETED and (doc.get(PENDING_OPERATION) or "") == PENDING_OP_REEMBED:
         allowed.append(DocumentStatus.COMPLETED)
     return allowed
+
+
+def _reembed_budget_capped() -> bool:
+    """True when re-embedding spend is currently blocked.
+
+    Budget cap and an unreadable ledger both block redispatch — spending blind
+    is never acceptable — while any other probe outcome permits it (the
+    delivery itself re-gates before any paid batch).
+    """
+    from extractor.llm.llm_gateway import BudgetExceededException, enforce_monthly_budget
+
+    try:
+        enforce_monthly_budget()
+    except BudgetExceededException:
+        return True
+    except RuntimeError:
+        return True
+    except Exception:
+        return False
+    return False
 
 
 def _reap_auto_retry(doc: DocumentRecord, doc_uuid: str, task_name: str, retry_count: int, current_status: str) -> bool:

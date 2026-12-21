@@ -786,6 +786,31 @@ describe('Drag and Drop File Input Validation', () => {
     return f;
   };
 
+  // jsdom does not implement DataTransfer, so the production FileList
+  // replacement branch never executes unless the test supplies one — without
+  // it, payload assertions would silently inspect the original unfiltered
+  // selection and pass vacuously.
+  class MockDataTransfer {
+    constructor() {
+      this._files = [];
+      this.items = { add: (f) => this._files.push(f) };
+    }
+    get files() {
+      return this._files;
+    }
+  }
+
+  function withDataTransfer(fn) {
+    const original = globalThis.DataTransfer;
+    globalThis.DataTransfer = MockDataTransfer;
+    try {
+      fn();
+    } finally {
+      if (original === undefined) delete globalThis.DataTransfer;
+      else globalThis.DataTransfer = original;
+    }
+  }
+
   it('drops files that push the batch aggregate past the platform ceiling', () => {
     // Regression pin: per-file caps alone cannot prevent the opaque Cloud Run
     // 413 — 2 x 20MB passes every per-file check but dies at the platform edge,
@@ -801,11 +826,17 @@ describe('Drag and Drop File Input Validation', () => {
       configurable: true
     });
 
-    fileInput.dispatchEvent(new Event('change'));
+    withDataTransfer(() => fileInput.dispatchEvent(new Event('change')));
 
     expect(uploadForm.submit).toHaveBeenCalled();
     expect(dropZone.innerHTML).toContain('Ingesting 1 File');
     expect(document.body.textContent).toContain('batch limit');
+    // Assert the submitted payload itself: the input's FileList at submit time
+    // must contain ONLY the first file — the loading text alone cannot catch a
+    // regression where the original two-file selection reaches submit().
+    const submitted = Array.from(fileInput.files);
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0].name).toBe('first.pdf');
   });
 
   it('caps batches at 20 files client-side with a skip alert', () => {
@@ -822,11 +853,57 @@ describe('Drag and Drop File Input Validation', () => {
       configurable: true
     });
 
-    fileInput.dispatchEvent(new Event('change'));
+    withDataTransfer(() => fileInput.dispatchEvent(new Event('change')));
 
     expect(uploadForm.submit).toHaveBeenCalled();
     expect(dropZone.innerHTML).toContain('Ingesting 20 File');
     expect(document.body.textContent).toContain('maximum 20');
+    // The submitted payload must be exactly the first 20 files — the slice,
+    // not just the copy around it.
+    const submitted = Array.from(fileInput.files);
+    expect(submitted).toHaveLength(20);
+    expect(submitted[0].name).toBe('doc0.pdf');
+    expect(submitted[19].name).toBe('doc19.pdf');
+  });
+});
+
+describe('Detail Screen Polling Status Sync', () => {
+  let originalLocation;
+
+  beforeEach(() => {
+    originalLocation = globalThis.location;
+    delete globalThis.location;
+    globalThis.location = { reload: vi.fn(), pathname: '/document/doc-uuid-123/', search: '', href: 'http://localhost/document/doc-uuid-123/' };
+    document.body.innerHTML = `
+      <div class="timeline-container">
+        <div class="timeline-step"></div><div class="timeline-step"></div>
+        <div class="timeline-step"></div><div class="timeline-step"></div>
+      </div>
+      <form id="editor-form"></form>
+      <button class="btn btn-secondary btn-retry-doc" data-doc-id="doc-uuid-123" data-status="PENDING">Retry</button>
+    `;
+  });
+
+  afterEach(() => {
+    delete globalThis.location;
+    globalThis.location = originalLocation;
+    vi.restoreAllMocks();
+  });
+
+  it('synchronizes retry button data-status from polled truth without reloading', () => {
+    // Regression pin: a detail page rendered mid-re-embed carries
+    // data-status="PENDING"; the terminal-state reload is suppressed because
+    // the editor form is present (reloading would discard unsaved edits).
+    // Without dataset sync the restart confirmation — which protects manual
+    // edits from silent overwrite — keys off the stale PENDING snapshot and
+    // never fires after completion.
+    updateDocumentDetailScreen({
+      documents: [{ uuid: 'doc-uuid-123', status: 'COMPLETED' }],
+    });
+
+    const btn = document.querySelector('.btn-retry-doc');
+    expect(btn.dataset.status).toBe('COMPLETED');
+    expect(globalThis.location.reload).not.toHaveBeenCalled();
   });
 });
 

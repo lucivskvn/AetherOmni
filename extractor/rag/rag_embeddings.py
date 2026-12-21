@@ -71,11 +71,26 @@ def _fetch_missing_embeddings(
         # Per-batch budget gate, mirroring the stage-2 per-chunk contract: the
         # stage-level gate fires once before hundreds of batches, and a large
         # document can cross the monthly cap dozens of batches into the loop —
-        # without this check nothing stops the remaining spend. Deliberately
-        # fail-closed on RuntimeError (incomplete ledger) as well as
-        # BudgetExceededException: spend decisions never degrade, only write
-        # fences do.
-        enforce_monthly_budget()
+        # without this check nothing stops the remaining spend.
+        # BudgetExceededException propagates: the cap-hit contract is pinned by
+        # the batch-cap test and handled upstream. A RuntimeError ledger fault
+        # is different — it is an infrastructure failure, not a cap verdict, and
+        # escaping here would fail the whole document even though extraction and
+        # refinement already completed. Stop spend immediately (fail-closed —
+        # no further provider calls) but return what accumulated with sentinels
+        # for the remainder: the exact shape the provider-failure fallback
+        # already produces, which the healing sweep backfills once the ledger
+        # recovers.
+        try:
+            enforce_monthly_budget()
+        except RuntimeError as ledger_err:
+            logger.warning(
+                "[Embeddings] Spend ledger unreadable mid-batch (%s); halting embedding spend, sentinel-filling remainder.",
+                ledger_err,
+            )
+            for remaining_idx in missing_indices[i:]:
+                result.setdefault(remaining_idx, _EMBEDDING_FAILED_SENTINEL)
+            break
         batch = missing_texts[i : i + batch_size]
         batch_indices = missing_indices[i : i + batch_size]
         try:
