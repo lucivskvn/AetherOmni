@@ -1070,12 +1070,20 @@ function initializeExportActions() {
             } else {
                 exportForm.action = '/export/';
             }
+            // Hidden-by-filter rows keep their checked state (so clearing the
+            // filter restores it) but are not part of the export scope — the
+            // same visible-row scoping RAG collection and the footer count
+            // already apply. form.submit() serializes synchronously, so the
+            // suppression is safe to lift immediately after the call; export
+            // responses are downloads and the page never navigates.
+            const allChecked = Array.from(document.querySelectorAll('.doc-selector:checked'));
+            const hiddenChecked = allChecked.filter(cb => !isDocCheckboxVisible(cb));
+            const selected = allChecked.filter(isDocCheckboxVisible);
             // Shared-corpus rows are visible but not exportable by non-owners.
             // Surface the exclusion before submission rather than letting the
             // user discover it as a silently smaller archive — and block the
             // meaningless all-shared submission outright rather than round-
             // tripping to the server error.
-            const selected = Array.from(document.querySelectorAll('.doc-selector:checked'));
             const excludedCount = selected.filter(cb => cb.dataset.exportable === 'false').length;
             if (selected.length && excludedCount === selected.length) {
                 e.preventDefault();
@@ -1083,12 +1091,18 @@ function initializeExportActions() {
                     'Only your own uploads can be exported — every selected document is a shared corpus row owned by other users.',
                     'error'
                 );
-            } else if (excludedCount) {
+                return;
+            }
+            if (excludedCount) {
                 showClientSideAlert(
                     `${excludedCount} shared document${excludedCount === 1 ? '' : 's'} will be excluded from the export — only your own uploads are exportable.`,
                     'warning'
                 );
             }
+            e.preventDefault();
+            hiddenChecked.forEach(cb => { cb.disabled = true; });
+            exportForm.submit();
+            hiddenChecked.forEach(cb => { cb.disabled = false; });
         });
     }
 

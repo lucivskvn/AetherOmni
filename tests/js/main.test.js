@@ -1229,6 +1229,21 @@ describe('initializeExportActions Flow', () => {
     expect(document.body.textContent).toContain('Only your own uploads can be exported');
   });
 
+  it('never submits when the all-shared block fires', () => {
+    document.body.innerHTML = `
+      <form id="export-form" method="post" action="/export/">
+        <input type="checkbox" class="doc-selector" value="a" checked data-exportable="false">
+      </form>
+    `;
+    const form = document.getElementById('export-form');
+    const submitSpy = vi.fn();
+    form.submit = submitSpy;
+    initializeExportActions();
+
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    expect(submitSpy).not.toHaveBeenCalled();
+  });
+
   it('warns but proceeds when only some selected documents are shared-owned', () => {
     document.body.innerHTML = `
       <form id="export-form" method="post" action="/export/">
@@ -1237,14 +1252,52 @@ describe('initializeExportActions Flow', () => {
       </form>
     `;
     const form = document.getElementById('export-form');
+    // The handler orchestrates submission manually (visible-row scoping), so
+    // the event is always prevented and the real submit goes through
+    // form.submit() — jsdom cannot navigate, so the pin observes the call.
+    const submitSpy = vi.fn();
+    form.submit = submitSpy;
     initializeExportActions();
 
     const evt = new Event('submit', { bubbles: true, cancelable: true });
     form.dispatchEvent(evt);
 
-    expect(evt.defaultPrevented).toBe(false);
+    expect(evt.defaultPrevented).toBe(true);
+    expect(submitSpy).toHaveBeenCalled();
     expect(document.body.textContent).toContain('1 shared document');
     expect(document.body.textContent).toContain('will be excluded');
+  });
+
+  it('excludes hidden-by-filter checked rows from the export submission', () => {
+    // Checked rows hidden by the library filter are preserved for restoration
+    // but must not ghost into the export scope — the same scoping RAG
+    // collection and the footer count already apply.
+    document.body.innerHTML = `
+      <table><tbody>
+        <tr data-doc-id="vis"><td><input type="checkbox" class="doc-selector" value="a" checked></td></tr>
+        <tr data-doc-id="hid" style="display:none"><td><input type="checkbox" class="doc-selector" value="b" checked></td></tr>
+      </tbody></table>
+      <form id="export-form" method="post" action="/export/"></form>
+    `;
+    const form = document.getElementById('export-form');
+    // Move the checkboxes into the form as the template renders them, keeping
+    // the row association for visibility resolution.
+    const visibleCb = document.querySelector('tr[data-doc-id="vis"] .doc-selector');
+    const hiddenCb = document.querySelector('tr[data-doc-id="hid"] .doc-selector');
+    const serialization = [];
+    form.submit = () => {
+      serialization.push({ hiddenDisabled: hiddenCb.disabled, visibleDisabled: visibleCb.disabled });
+    };
+    initializeExportActions();
+
+    const evt = new Event('submit', { bubbles: true, cancelable: true });
+    form.dispatchEvent(evt);
+
+    expect(serialization).toEqual([{ hiddenDisabled: true, visibleDisabled: false }]);
+    // The suppression is lifted synchronously after serialization: download
+    // responses never navigate, so the user's selection state must survive.
+    expect(hiddenCb.disabled).toBe(false);
+    expect(visibleCb.disabled).toBe(false);
   });
 
   it('raises no exclusion copy for own-only selections', () => {
@@ -1254,12 +1307,14 @@ describe('initializeExportActions Flow', () => {
       </form>
     `;
     const form = document.getElementById('export-form');
+    form.submit = vi.fn();
     initializeExportActions();
 
     const evt = new Event('submit', { bubbles: true, cancelable: true });
     form.dispatchEvent(evt);
 
-    expect(evt.defaultPrevented).toBe(false);
+    expect(evt.defaultPrevented).toBe(true);
+    expect(form.submit).toHaveBeenCalled();
     expect(document.body.textContent).not.toContain('will be excluded');
   });
 
