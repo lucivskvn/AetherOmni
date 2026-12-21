@@ -263,11 +263,16 @@ def init_refinement_client() -> Any:
     return _init_llm_client("Refinement Pass 2").client
 
 
-def run_stage2_editorial_refinement(raw_markdown: str, model_name: str = _llm.MODEL_GEMINI_FLASH) -> RefinementResult:
+def run_stage2_editorial_refinement(
+    raw_markdown: str, model_name: str = _llm.MODEL_GEMINI_FLASH, *, flex_first: bool = True
+) -> RefinementResult:
     """
     Pass 2 Reasoning Curation Engine. Removes headers, footers, page numbering,
     re-joins sentences, structures metadata YAML Front-matter block, and
     compiles a high-quality SFT Q&A dataset of 3-10 question/answer pairs in JSON.
+    ``flex_first`` is per-call because the chunk loop adapts it: once serving
+    degrades slow enough to threaten the whole-delivery deadline, remaining
+    chunks stop probing the minutes-scale tier.
     """
     from extractor.llm import llm_stages
 
@@ -278,7 +283,7 @@ def run_stage2_editorial_refinement(raw_markdown: str, model_name: str = _llm.MO
     client = llm_stages.init_refinement_client()
 
     response, actual_model = llm_stages.execute_generate_content_with_fallback(
-        client, model_name, contents=[_REFINEMENT_PROMPT, raw_markdown], flex_first=True
+        client, model_name, contents=[_REFINEMENT_PROMPT, raw_markdown], flex_first=flex_first
     )
 
     input_toks, output_toks = usage_token_counts(getattr(response, "usage_metadata", None))

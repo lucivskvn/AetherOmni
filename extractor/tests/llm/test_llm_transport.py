@@ -382,6 +382,36 @@ class FlexTierTransportTests(SimpleTestCase):
         headers = captured["http_options"].headers
         self.assertEqual(headers[llm_transport.FLEX_REQUEST_TYPE_HEADER], "flex")
 
+    def test_flex_client_refuses_when_operator_removed_global_from_chain(self):
+        """Residency contract: an operator who removed global from
+        VERTEX_REGION_FALLBACK_CHAIN made a placement decision the flex lane
+        must not override — generation-pinned object URLs, OCR bytes, and
+        refinement text submitted to global cannot be retracted by falling
+        back afterward."""
+        from extractor.llm import llm_transport
+
+        with (
+            patch.dict("os.environ", {"GCP_PROJECT": "proj-1"}),
+            patch(
+                "extractor.llm.llm_transport.vertex_region_fallback_chain",
+                return_value=["asia-southeast1", "europe-west9"],
+            ),
+        ):
+            self.assertIsNone(llm_transport.get_vertex_flex_client())
+
+    def test_flex_client_constructible_when_global_in_chain(self):
+        from extractor.llm import llm_transport
+
+        with (
+            patch.dict("os.environ", {"GCP_PROJECT": "proj-1"}),
+            patch(
+                "extractor.llm.llm_transport.vertex_region_fallback_chain",
+                return_value=["asia-southeast1", "global"],
+            ),
+            patch("extractor.llm.llm_transport.genai.Client", side_effect=lambda **kw: object()),
+        ):
+            self.assertIsNotNone(llm_transport.get_vertex_flex_client())
+
     def test_flex_client_none_without_project(self):
         from extractor.llm import llm_transport
 

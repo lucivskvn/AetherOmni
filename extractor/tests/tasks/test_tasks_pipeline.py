@@ -346,7 +346,7 @@ class Stage2ChunksRefinementYamlTests(SimpleTestCase):
     produced by later chunks."""
 
     def test_yaml_metadata_falls_back_to_later_chunk(self):
-        def fake_refine(chunk, model_name=None):
+        def fake_refine(chunk, model_name=None, *, flex_first=True):
             if "chunk1" in chunk:
                 raise RuntimeError("chunk1 failed")
             return {
@@ -379,7 +379,7 @@ class Stage2SpendLivenessTests(SimpleTestCase):
     def test_liveness_abort_stops_remaining_paid_chunks(self):
         active = iter([True, False])
 
-        def fake_refine(chunk, model_name=None):
+        def fake_refine(chunk, model_name=None, *, flex_first=True):
             return {
                 "refined_markdown": f"refined-{chunk}",
                 "yaml_metadata": "",
@@ -404,7 +404,7 @@ class Stage2SpendLivenessTests(SimpleTestCase):
         self.assertIn("c3", result.refined_markdown)
 
     def test_partial_refinement_is_not_cached(self):
-        def fake_refine(chunk, model_name=None):
+        def fake_refine(chunk, model_name=None, *, flex_first=True):
             if chunk == "c2":
                 raise RuntimeError("provider exploded")
             return {
@@ -431,7 +431,7 @@ class Stage2SpendLivenessTests(SimpleTestCase):
         mock_cache.assert_not_called()
 
     def test_complete_refinement_is_cached(self):
-        def fake_refine(chunk, model_name=None):
+        def fake_refine(chunk, model_name=None, *, flex_first=True):
             return {
                 "refined_markdown": f"refined-{chunk}",
                 "yaml_metadata": "",
@@ -505,3 +505,50 @@ class HeartbeatTests(SimpleTestCase):
         finally:
             var.reset(token)
         mock_touch.assert_not_called()
+
+
+class Stage2AdaptiveFlexTests(SimpleTestCase):
+    """Flex latency compounds per chunk against the whole-delivery deadline,
+    and incomplete refinements are not cached — a deadline-blown redelivery
+    reruns every completed chunk at full price. Once any chunk call degrades
+    past the budget signal, remaining chunks must stop probing the
+    minutes-scale tier."""
+
+    def _run_loop(self, clock_values):
+        calls = []
+
+        def fake_refine(chunk, model_name=None, *, flex_first=True):
+            calls.append(flex_first)
+            return {
+                "refined_markdown": chunk,
+                "yaml_metadata": "y",
+                "qa_dataset": [],
+                "cost_usd": "0.01",
+                "input_tokens": 1,
+                "output_tokens": 1,
+            }
+
+        clock = iter(clock_values)
+        with (
+            patch.object(tp, "run_stage2_editorial_refinement", side_effect=fake_refine),
+            patch.object(tp, "_stage2_chunk_halt_reason", return_value=None),
+            patch("time.monotonic", side_effect=lambda: next(clock)),
+            patch.object(tp, "split_markdown_into_chunks", return_value=["c1", "c2", "c3", "c4"]),
+            patch.object(tp.surreal_db, "kv_cache_set"),
+        ):
+            tp._execute_stage2_chunks_refinement("raw", "m", "", "doc-1")
+        return calls
+
+    def test_slow_chunk_disables_flex_for_remaining_chunks(self):
+        # First chunk: 0 -> 300 (300s wall, beyond the 240s budget)
+        calls = self._run_loop([0, 300, 300, 301, 301, 302, 302, 303])
+        self.assertEqual(calls, [True, False, False, False])
+
+    def test_fast_chunks_keep_probing_flex(self):
+        calls = self._run_loop([0, 10, 10, 11, 11, 12, 12, 13])
+        self.assertEqual(calls, [True, True, True, True])
+
+    def test_slow_non_first_chunk_also_disables(self):
+        # First chunk fast, second chunk slow — adaptation fires mid-loop
+        calls = self._run_loop([0, 10, 10, 400, 400, 401, 401, 402])
+        self.assertEqual(calls, [True, True, False, False])

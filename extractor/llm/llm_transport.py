@@ -233,6 +233,13 @@ def get_vertex_flex_client() -> Any | None:
     project = resolve_gcp_project()
     if not project:
         return None
+    if "global" not in vertex_region_fallback_chain():
+        # Flex serving exists only on the global endpoint. An operator who
+        # removed global from the configured chain made a residency decision
+        # that flex must not override: content submitted to the flex lane
+        # (generation-pinned object URLs, OCR bytes, refinement text) cannot be
+        # retracted by falling back afterward.
+        return None
     try:
         return genai.Client(
             vertexai=True,
