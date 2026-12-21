@@ -876,6 +876,28 @@ class CostCalculatorTestCase(TestCase):
         # Expected: (10000/1M * 1.25) + (5000/1M * 10.00) = 0.0125 + 0.0500 = 0.0625 USD
         self.assertAlmostEqual(float(cost), 0.0625)
 
+    @patch("extractor.llm.llm_pricing.resolve_realtime_pricing", return_value=None)
+    def test_cost_calculation_static_fallback_tiers(self, _mock_pricing):
+        """Realtime resolution shadows the static table in networked test runs;
+        with it mocked out the three static tiers must price distinctly per
+        their documented rates — input-heavy token shapes keep the families
+        separable (symmetric shapes coincide arithmetically)."""
+        lite = calculate_gemini_cost("gemini-3.5-flash-lite", 100000, 100)
+        # 0.1M in at $0.30/1M + 0.0001M out at $2.50/1M = 0.0300 + 0.00025
+        self.assertAlmostEqual(float(lite), 0.03025)
+        pro = calculate_gemini_cost("gemini-2.5-pro", 100000, 100)
+        # 0.1M in at $1.25/1M + 0.0001M out at $10.00/1M = 0.1250 + 0.0010
+        self.assertAlmostEqual(float(pro), 0.126)
+        flash = calculate_gemini_cost("gemini-3.8-flash", 100000, 100)
+        # 0.1M in at $1.50/1M + 0.0001M out at $7.50/1M = 0.1500 + 0.00075
+        self.assertAlmostEqual(float(flash), 0.15075)
+
+    @patch("extractor.llm.llm_pricing.resolve_realtime_pricing", return_value=None)
+    def test_cost_calculation_static_fallback_flex_halves(self, _mock_pricing):
+        standard = calculate_gemini_cost("gemini-3.8-flash", 100000, 100, served_flex=False)
+        flexed = calculate_gemini_cost("gemini-3.8-flash", 100000, 100, served_flex=True)
+        self.assertAlmostEqual(float(flexed) * 2, float(standard))
+
 
 class RegionalModelTestCase(TestCase):
     """Tests dynamic cheapest regional Gemini model resolution."""
