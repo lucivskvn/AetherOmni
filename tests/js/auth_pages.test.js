@@ -20,6 +20,7 @@ import {
   readLoginPageConfig,
   reportClientError,
   exchangeSupabaseToken,
+  handleOAuthCode,
   handleOAuthHash,
   createSupabaseClient,
   bindGithubLogin,
@@ -85,9 +86,11 @@ describe('register page OAuth', () => {
     document.body.dataset.supabaseUrl = 'https://example.supabase.co';
     document.body.dataset.supabaseKey = 'anon-key';
     const created = [];
-    globalThis.supabase = { createClient: (u, k) => { created.push([u, k]); return { auth: {} }; } };
+    globalThis.supabase = { createClient: (u, k, opts) => { created.push([u, k, opts]); return { auth: {} }; } };
     expect(createRegisterSupabaseClient()).not.toBeNull();
-    expect(created).toEqual([['https://example.supabase.co', 'anon-key']]);
+    // Registration shares the login page's PKCE callback consumption, so the
+    // initiation must use the same browser-bound flow (see login.js).
+    expect(created).toEqual([['https://example.supabase.co', 'anon-key', { auth: { flowType: 'pkce', detectSessionInUrl: false } }]]);
   });
 
   it('bindGithubRegister wires the OAuth redirect through data-login-url', async () => {
@@ -216,5 +219,99 @@ describe('login page OAuth', () => {
 
   it('bindGithubLogin is a no-op without the button', () => {
     expect(() => bindGithubLogin({ loginUrl: '/login/' })).not.toThrow();
+  });
+
+  it('createSupabaseClient opts into PKCE with manual URL detection', () => {
+    // The login-CSRF binding depends on this configuration: implicit callbacks
+    // are not browser-bound. detectSessionInUrl stays off so consumption is
+    // driven deterministically by handleOAuthCode.
+    document.body.dataset.supabaseUrl = 'https://example.supabase.co';
+    document.body.dataset.supabaseKey = 'anon-key';
+    const createSpy = vi.fn().mockReturnValue({ auth: {} });
+    globalThis.supabase = { createClient: createSpy };
+    createSupabaseClient();
+    expect(createSpy).toHaveBeenCalledWith(
+      'https://example.supabase.co',
+      'anon-key',
+      { auth: { flowType: 'pkce', detectSessionInUrl: false } }
+    );
+  });
+
+  it('handleOAuthCode exchanges the code and posts the session token', async () => {
+    globalThis.history.replaceState(null, '', '/login/?code=authcode123&sb_flow_id=xyz');
+    document.body.innerHTML = '<input type="hidden" name="csrfmiddlewaretoken" value="csrf-val">';
+    document.body.dataset.supabaseUrl = 'https://example.supabase.co';
+    document.body.dataset.supabaseKey = 'anon-key';
+    const exchange = vi.fn().mockResolvedValue({
+      data: { session: { access_token: 'pkce-tok' } },
+      error: null,
+    });
+    globalThis.supabase = {
+      createClient: () => ({ auth: { exchangeCodeForSession: exchange, signOut: vi.fn().mockResolvedValue({}) } }),
+    };
+    const fetchSpy = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    await handleOAuthCode({ exchangeUrl: '/exchange/', dashboardUrl: '/dash/' });
+
+    expect(exchange).toHaveBeenCalledWith('authcode123');
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+    expect(JSON.parse(fetchSpy.mock.calls[0][1].body).access_token).toBe('pkce-tok');
+    // The code must not linger in the address bar: it is single-use material.
+    expect(globalThis.location.search).not.toContain('code=');
+    vi.unstubAllGlobals();
+  });
+
+  it('handleOAuthCode strips only flow params and preserves next', async () => {
+    globalThis.history.replaceState(null, '', '/login/?next=/docs/&code=abc');
+    document.body.dataset.supabaseUrl = 'https://example.supabase.co';
+    document.body.dataset.supabaseKey = 'anon-key';
+    globalThis.supabase = {
+      createClient: () => ({
+        auth: {
+          exchangeCodeForSession: vi.fn().mockResolvedValue({ data: { session: null }, error: null }),
+          signOut: vi.fn().mockResolvedValue({}),
+        },
+      }),
+    };
+    await handleOAuthCode({ exchangeUrl: '/x/', dashboardUrl: '/d/' });
+    expect(globalThis.location.search).toContain('next=%2Fdocs%2F');
+    expect(globalThis.location.search).not.toContain('code=');
+  });
+
+  it('handleOAuthCode surfaces exchange failure honestly without posting', async () => {
+    // A missing verifier (cross-browser return) or replayed code rejects the
+    // exchange — the user must see the failure, never a silent dead-end.
+    globalThis.history.replaceState(null, '', '/login/?code=authcode123');
+    document.body.dataset.supabaseUrl = 'https://example.supabase.co';
+    document.body.dataset.supabaseKey = 'anon-key';
+    globalThis.supabase = {
+      createClient: () => ({
+        auth: {
+          exchangeCodeForSession: vi.fn().mockResolvedValue({ data: {}, error: new Error('pkce verifier missing') }),
+          signOut: vi.fn().mockResolvedValue({}),
+        },
+      }),
+    };
+    const alertSpy = vi.fn();
+    globalThis.showClientSideAlert = alertSpy;
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await handleOAuthCode({ exchangeUrl: '/x/', dashboardUrl: '/d/' });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(alertSpy).toHaveBeenCalledWith(
+      'OAuth sign-in verification failed — please try signing in again.',
+      'error'
+    );
+    consoleSpy.mockRestore();
+    vi.unstubAllGlobals();
+  });
+
+  it('handleOAuthCode is a no-op without a code parameter', async () => {
+    globalThis.history.replaceState(null, '', '/login/');
+    await expect(handleOAuthCode({})).resolves.toBeUndefined();
   });
 });

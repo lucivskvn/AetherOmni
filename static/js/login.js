@@ -14,6 +14,23 @@ function stripHashFromAddressBar() {
     globalThis.history.replaceState(null, null, globalThis.location.pathname);
 }
 
+function stripOAuthQueryParamsFromAddressBar() {
+    // Remove only the flow artifacts (code, flow id, state), preserving any
+    // legitimate query parameters such as next.
+    const params = new URLSearchParams(globalThis.location.search);
+    let mutated = false;
+    for (const key of ['code', 'sb_flow_id', 'state']) {
+        if (params.has(key)) {
+            params.delete(key);
+            mutated = true;
+        }
+    }
+    if (mutated) {
+        const qs = params.toString();
+        globalThis.history.replaceState(null, null, globalThis.location.pathname + (qs ? `?${qs}` : ''));
+    }
+}
+
 function reportClientError(message) {
     if (typeof globalThis.showClientSideAlert === 'function') {
         globalThis.showClientSideAlert(message, 'error');
@@ -50,6 +67,39 @@ function exchangeSupabaseToken(config, accessToken) {
     });
 }
 
+async function handleOAuthCode(config) {
+    // PKCE callback leg: signInWithOAuth with a pkce client returns ?code= in
+    // the query string. The exchange posts auth_code + the verifier from this
+    // browser's storage — a code planted in another browser is useless without
+    // the verifier, which is what binds the flow against login CSRF.
+    const params = new URLSearchParams(globalThis.location.search);
+    const code = params.get('code');
+    if (!code) return;
+    stripOAuthQueryParamsFromAddressBar();
+    const client = createSupabaseClient();
+    if (!client) return;
+    let session;
+    try {
+        const { data, error } = await client.auth.exchangeCodeForSession(code);
+        if (error) throw error;
+        session = data?.session;
+    } catch (err) {
+        // Covers a missing verifier (cross-browser return, expired or replayed
+        // code) and IdP outages alike: the honest recovery is a fresh attempt.
+        console.error('OAuth code exchange failed:', err);
+        reportClientError('OAuth sign-in verification failed — please try signing in again.');
+        return;
+    }
+    if (!session || !session.access_token) {
+        reportClientError('OAuth sign-in verification failed — please try signing in again.');
+        return;
+    }
+    // The Django session is the durable artifact; the SDK-local session is
+    // dead weight once exchanged, so wipe it from browser storage.
+    exchangeSupabaseToken(config, session.access_token);
+    client.auth.signOut({ scope: 'local' }).catch(() => {});
+}
+
 function handleOAuthHash(config) {
     const hash = globalThis.location.hash;
     if (!hash) return;
@@ -79,7 +129,19 @@ function createSupabaseClient() {
         return null;
     }
 
-    const client = globalThis.supabase ? globalThis.supabase.createClient(supabaseUrl, supabaseKey) : null;
+    // PKCE is explicit: the vendored 2.112.3 bundle still defaults flowType
+    // to implicit, and implicit OAuth callbacks are not bound to the browser
+    // that initiated them — any captured #access_token redirect URL can be
+    // planted in a victim's browser, exchanging the attacker's session into
+    // the victim's Django login (login CSRF). The PKCE code verifier never
+    // leaves the initiating browser's storage, closing that binding gap.
+    // detectSessionInUrl stays off so consumption is driven deterministically
+    // by handleOAuthCode rather than racing the SDK's implicit auto-detection.
+    const client = globalThis.supabase
+        ? globalThis.supabase.createClient(supabaseUrl, supabaseKey, {
+            auth: { flowType: 'pkce', detectSessionInUrl: false },
+        })
+        : null;
     if (!client) {
         reportClientError('Supabase SDK failed to load.');
     }
@@ -108,6 +170,7 @@ function bindGithubLogin(config) {
 
 document.addEventListener('DOMContentLoaded', () => {
     const config = readLoginPageConfig(document);
+    handleOAuthCode(config);
     handleOAuthHash(config);
     bindGithubLogin(config);
 });
@@ -116,8 +179,10 @@ if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
         readLoginPageConfig,
         stripHashFromAddressBar,
+        stripOAuthQueryParamsFromAddressBar,
         reportClientError,
         exchangeSupabaseToken,
+        handleOAuthCode,
         handleOAuthHash,
         createSupabaseClient,
         bindGithubLogin,
