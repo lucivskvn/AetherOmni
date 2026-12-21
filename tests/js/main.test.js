@@ -452,24 +452,24 @@ describe('initializeDragAndDrop', () => {
   });
 });
 
+function setupUploadDom() {
+  document.body.innerHTML = `
+    <form id="upload-form">
+      <input type="file" id="file-input" />
+      <button type="button" id="drop-zone"></button>
+    </form>
+    <button type="button" class="js-upload-trigger">Upload</button>
+    <div id="client-alerts"></div>
+  `;
+  const form = document.getElementById('upload-form');
+  form.submit = vi.fn();
+  return form;
+}
+
 describe('upload re-entry latch (C1)', () => {
   beforeEach(() => {
     document.body.innerHTML = '';
   });
-
-  function setupUploadDom() {
-    document.body.innerHTML = `
-      <form id="upload-form">
-        <input type="file" id="file-input" />
-        <button type="button" id="drop-zone"></button>
-      </form>
-      <button type="button" class="js-upload-trigger">Upload</button>
-      <div id="client-alerts"></div>
-    `;
-    const form = document.getElementById('upload-form');
-    form.submit = vi.fn();
-    return form;
-  }
 
   it('does not open the picker or resubmit while an upload is in flight', () => {
     const form = setupUploadDom();

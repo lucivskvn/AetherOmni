@@ -2454,7 +2454,7 @@ async function _postDocumentAction(docId, endpointSuffix) {
         // Never fabricate success: the delete continuation removes the row
         // from the UI, and a fabricated ok would erase it with zero
         // server-side mutation — an irreconcilable optimistic lie.
-        throw new Error('This browser cannot perform document actions (fetch unavailable).');
+        throw new TypeError('This browser cannot perform document actions (fetch unavailable).');
     }
     if (!/^[0-9a-zA-Z_-]{1,64}$/.test(String(docId))) {
         throw new Error('Invalid document identifier.');

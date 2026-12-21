@@ -210,7 +210,7 @@ describe('login page OAuth', () => {
     document.body.innerHTML = '<input type="hidden" name="csrfmiddlewaretoken" value="c">';
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }));
     const originalLocation = globalThis.location;
-    for (const evil of ['//evil.com/x', '/\\evil.com']) {
+    for (const evil of ['//evil.com/x', String.raw`/\evil.com`]) {
       const loc = new URL('http://localhost/login/?next=' + encodeURIComponent(evil));
       let navigated = null;
       delete globalThis.location;
