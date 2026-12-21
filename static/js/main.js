@@ -119,8 +119,10 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 30000) {
             // The watchdog aborting mid-body must propagate as the timeout it
             // is — swallowing it here would hand callers a success-shaped
             // HTTP 200 with null data, misreporting a stall as empty results.
-            // A genuine non-JSON body is handled by the caller's error path.
-            if (controller.signal.aborted) throw parseErr;
+            // The same applies to mid-body network failures (a non-SyntaxError
+            // rejection): only a genuine non-JSON body may take the null-data
+            // fallback for the caller's error path.
+            if (controller.signal.aborted || !(parseErr instanceof SyntaxError)) throw parseErr;
         }
     } catch (err) {
         // The controller is internal, so any abort is the watchdog: translate
@@ -158,9 +160,10 @@ async function executeRagFetch(url) {
         } catch (parseErr) {
             // A watchdog abort mid-body is the stall this timeout exists for —
             // propagate it so the caller renders the timeout copy rather than
-            // the generic search error. Genuine non-JSON error responses fall
-            // through to the common error path below.
-            if (controller.signal.aborted) throw parseErr;
+            // the generic search error. Mid-body network failures (non-
+            // SyntaxError rejections) propagate the same way: only genuine
+            // non-JSON error responses fall through to the common error path.
+            if (controller.signal.aborted || !(parseErr instanceof SyntaxError)) throw parseErr;
         }
     } finally {
         clearTimeout(timeoutId);
@@ -2524,6 +2527,7 @@ if (typeof module !== 'undefined' && module.exports) {
         wireAlertDismissal,
         isDocCheckboxVisible,
         fetchJsonWithTimeout,
+        executeRagFetch,
         ragStreamSupported,
         executeRagStream,
         RagStreamUnavailableError

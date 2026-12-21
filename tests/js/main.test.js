@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
-import { stubStalledFetch, stubJsonResponseFetch, stubMidBodyStallFetch, stubNonJsonBodyFetch } from './fetch_stall_helpers.js';
+import { stubStalledFetch, stubJsonResponseFetch, stubMidBodyStallFetch, stubNonJsonBodyFetch, stubMidBodyNetworkErrorFetch } from './fetch_stall_helpers.js';
 
 import {
   formatCompact,
@@ -47,6 +47,7 @@ import {
   initializeDeleteDocumentConfirm,
   isDocCheckboxVisible,
   fetchJsonWithTimeout,
+  executeRagFetch,
   ragStreamSupported,
   executeRagStream,
   RagStreamUnavailableError,
@@ -2153,6 +2154,33 @@ describe('fetchJsonWithTimeout', () => {
     const { response, data } = await fetchJsonWithTimeout('/not-json');
     expect(response.ok).toBe(true);
     expect(data).toBeNull();
+  });
+
+  it('propagates mid-body network errors instead of swallowing them as null data', async () => {
+    // A connection reset during the body read rejects json() with a
+    // non-SyntaxError while the watchdog has not fired. Swallowing it into
+    // the non-JSON fallback would render a network failure as empty results
+    // (success-shaped HTTP 200 with null data).
+    stubMidBodyNetworkErrorFetch();
+    await expect(fetchJsonWithTimeout('/reset-mid-body')).rejects.toThrow('terminated');
+  });
+
+  it('executeRagFetch propagates mid-body network errors rather than misreporting them', async () => {
+    // Same narrowing in the RAG fallback: a mid-body reset must reach the
+    // caller's transport-error translation (TypeError → network copy), not
+    // degrade into the generic vector-search error as null data would.
+    stubMidBodyNetworkErrorFetch();
+    const err = await executeRagFetch('/rag').catch(e => e);
+    expect(err).toBeInstanceOf(TypeError);
+    expect(err.message).toBe('terminated');
+  });
+
+  it('executeRagFetch keeps the non-JSON fallback on the error path', async () => {
+    // The SyntaxError-only fallback is preserved: a non-JSON body yields
+    // null data, which the common error path reports as the generic search
+    // failure rather than a transport error.
+    stubNonJsonBodyFetch();
+    await expect(executeRagFetch('/rag')).rejects.toThrow('An error occurred during vector search.');
   });
 });
 

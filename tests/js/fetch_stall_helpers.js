@@ -48,3 +48,14 @@ export function stubNonJsonBodyFetch() {
     json: async () => { throw new SyntaxError('Unexpected token < in JSON'); },
   })));
 }
+
+export function stubMidBodyNetworkErrorFetch() {
+  // A connection reset mid-body rejects json() with a TypeError while the
+  // watchdog has not fired — must NOT be swallowed into the non-JSON
+  // null-data fallback, or a network failure renders as empty results.
+  vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => { throw new TypeError('terminated'); },
+  })));
+}
