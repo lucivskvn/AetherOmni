@@ -25,6 +25,13 @@ class MultiModelMemoryCachingTestCase(TestCase):
         # Simple Q&As (should be gated / skipped)
         self.assertFalse(is_preference_signal("what is the capital of Saudi Arabia?"))
         self.assertFalse(is_preference_signal("when was this book written?"))
+        # "can you" politeness markers are questions, not preferences — storing
+        # them as persistent memories would pollute retrieval with plain Q&A.
+        self.assertFalse(is_preference_signal("can you explain the difference between mitosis and meiosis?"))
+        self.assertFalse(is_preference_signal("can you summarize this document?"))
+        # The narrowing is surgical: a directive inside a can-you phrasing is
+        # still preference-shaped through its own alternative.
+        self.assertTrue(is_preference_signal("can you please use bullet points in your answers?"))
 
     @patch("extractor.llm.llm_transport._call_direct_gemini")
     def test_progressive_deprecation_fallback_chain(self, mock_direct_gemini):

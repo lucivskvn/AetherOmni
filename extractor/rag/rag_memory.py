@@ -119,7 +119,13 @@ def fetch_user_memories_block(user: Any, query_embedding: list[float], actor_id:
 
 
 PREFERENCE_RE = re.compile(
-    r"\b(i\s+prefer|i\s+like|please\s+use|format\s+it|always\s+use|always\s+write|can\s+you)\b", re.IGNORECASE
+    # Deliberately narrow: every alternative must be preference-shaped on its
+    # own. "can you" is excluded — it is the common question-politeness marker
+    # ("can you explain X"), and storing plain questions as persistent user
+    # memories pollutes retrieval and burns embedding spend. Requests phrased
+    # "can you please use ..." still match through the directive alternatives.
+    r"\b(i\s+prefer|i\s+like|please\s+use|format\s+it|always\s+use|always\s+write)\b",
+    re.IGNORECASE,
 )
 
 
