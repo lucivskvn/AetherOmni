@@ -532,6 +532,112 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(chunks, ["partial "])
         mock_studio.assert_not_called()
 
+    @patch("extractor.llm.llm_transport.get_vertex_client_for_location")
+    @patch("extractor.llm.llm_transport.vertex_region_fallback_chain", lambda: ["r1", "r2"])
+    def test_stream_region_failover_folds_abandoned_leg_usage(self, mock_client_for):
+        """A region that consumes input tokens then fails before emitting text
+        spends real provider money; the next region's usage capture must not
+        overwrite that spend in the sink."""
+        from extractor.llm.llm_transport import _try_stream_vertex_fallback_chain
+
+        failed_usage = MagicMock()
+        failed_usage.prompt_token_count = 800
+        failed_usage.candidates_token_count = 0
+
+        def usage_then_fail():
+            yield MagicMock(text="", usage_metadata=failed_usage)
+            raise RuntimeError("connection reset")
+
+        final_usage = MagicMock()
+        final_usage.prompt_token_count = 900
+        final_usage.candidates_token_count = 200
+
+        bad_client = MagicMock()
+        bad_client.models.generate_content_stream.return_value = usage_then_fail()
+        good_client = MagicMock()
+        good_client.models.generate_content_stream.return_value = iter(
+            [MagicMock(text="answer", usage_metadata=final_usage)]
+        )
+        mock_client_for.side_effect = [bad_client, good_client]
+
+        sink = {}
+        chunks = list(_try_stream_vertex_fallback_chain("gemini-2.5-flash", ["p"], MagicMock(), sink))
+
+        self.assertEqual(chunks, ["answer"])
+        self.assertEqual(sink.get("carry_input_tokens"), 800)
+        self.assertEqual(sink.get("carry_output_tokens", 0), 0)
+        # The surviving leg's usage stays authoritative for its own spend.
+        self.assertIs(sink.get("usage"), final_usage)
+
+    @patch("extractor.llm.llm_transport._try_stream_ai_studio")
+    @patch("extractor.llm.llm_transport._try_stream_vertex_fallback_chain")
+    def test_stream_direct_folds_vertex_usage_before_ai_studio(self, mock_vertex, mock_studio):
+        """The provider-chain boundary is a fold point too: when the whole
+        Vertex chain fails unemitted with usage in the sink, the AI Studio
+        leg's captures must not silently overwrite that spend."""
+        from extractor.llm.llm_gateway import stream_gemini_direct
+
+        vertex_usage = MagicMock()
+        vertex_usage.prompt_token_count = 500
+        vertex_usage.candidates_token_count = 0
+
+        def vertex_fails_unemitted(*_a, **k):
+            sink = k.get("usage_sink") or (_a[3] if len(_a) > 3 else None)
+            if sink is not None:
+                sink["usage"] = vertex_usage
+            return
+            yield  # pragma: no cover - generator shape required
+
+        studio_usage = MagicMock()
+        studio_usage.prompt_token_count = 600
+        studio_usage.candidates_token_count = 150
+
+        def studio_succeeds(*_a, **k):
+            sink = k.get("usage_sink") or (_a[3] if len(_a) > 3 else None)
+            if sink is not None:
+                sink["usage"] = studio_usage
+            yield "studio answer"
+
+        mock_vertex.side_effect = vertex_fails_unemitted
+        mock_studio.side_effect = studio_succeeds
+
+        sink = {}
+        chunks = list(stream_gemini_direct("gemini-2.5-flash", "p", None, sink))
+
+        self.assertEqual(chunks, ["studio answer"])
+        self.assertEqual(sink.get("carry_input_tokens"), 500)
+        self.assertIs(sink.get("usage"), studio_usage)
+
+    @patch("extractor.models.MonthlySpendLog.add_cost")
+    @patch("extractor.llm.llm_transport.stream_gemini_direct")
+    @patch("extractor.llm.llm_routing.determine_api_routing", return_value=("gemini-2.5-flash", False))
+    @patch("extractor.llm.llm_routing.resolve_model_name", return_value="gemini-2.5-flash")
+    @patch("extractor.llm.llm_transport.get_openrouter_api_key", return_value="")
+    def test_stream_unified_ledgers_carry_plus_final_leg_usage(
+        self, mock_or_key, mock_resolve, mock_routing, mock_stream, mock_add_cost
+    ):
+        """The monthly ledger must see the sum of failover-abandoned spend and
+        the surviving leg's spend — one query, two billed provider calls."""
+        final_usage = MagicMock()
+        final_usage.prompt_token_count = 900
+        final_usage.candidates_token_count = 200
+
+        def stream_with_carry(model_name, prompt, system_instruction, usage_sink=None):
+            if usage_sink is not None:
+                usage_sink["carry_input_tokens"] = 800
+                usage_sink["usage"] = final_usage
+            yield "answer"
+
+        mock_stream.side_effect = stream_with_carry
+
+        chunks = list(generate_llm_stream_unified("query", model_name="gemini-2.5-flash"))
+
+        self.assertEqual(chunks, ["answer"])
+        mock_add_cost.assert_called_once()
+        _args, kwargs = mock_add_cost.call_args
+        self.assertEqual(kwargs.get("input_tokens"), 1700)
+        self.assertEqual(kwargs.get("output_tokens"), 200)
+
     def test_is_quota_cap_error_detects_permanent_exhaustion(self):
         self.assertTrue(is_quota_cap_error(Exception("Quota exceeded for metric: generate_requests_per_model_per_day")))
         self.assertTrue(is_quota_cap_error(Exception("Your billing account is exhausted")))

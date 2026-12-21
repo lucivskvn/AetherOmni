@@ -420,6 +420,26 @@ def _capture_stream_usage(usage_sink: StreamUsageSink | None, chunk: Any) -> Non
         usage_sink["usage"] = usage
 
 
+def _fold_failed_leg_usage(usage_sink: StreamUsageSink | None) -> None:
+    """Move an abandoned leg's observed usage into the cross-leg carry.
+
+    Failover only continues after a zero-emission failure, so the usage being
+    folded is pure input-side spend — but input tokens are real provider cost,
+    and the next leg's captures overwrite ``usage`` wholesale. Folding at each
+    failover boundary means every billed leg reaches the ledger exactly once:
+    the pop guarantees no double-count when several boundaries fold in turn.
+    """
+    if usage_sink is None:
+        return
+    usage = usage_sink.pop("usage", None)
+    if usage is None:
+        return
+    input_tokens, output_tokens = usage_token_counts(usage)
+    if input_tokens or output_tokens:
+        usage_sink["carry_input_tokens"] = usage_sink.get("carry_input_tokens", 0) + input_tokens
+        usage_sink["carry_output_tokens"] = usage_sink.get("carry_output_tokens", 0) + output_tokens
+
+
 class _RegionStreamFailed(Exception):
     """A region stream failed before emitting chunks; failing over is safe."""
 
@@ -471,6 +491,10 @@ def _try_stream_vertex_fallback_chain(
             yield from _stream_vertex_region(vertex_client, model_name, contents, config, usage_sink)
             return
         except _RegionStreamFailed as stream_err:
+            # The abandoned region may have consumed input tokens before
+            # failing (usage-bearing non-text chunks); fold them into the
+            # carry before the next region's captures overwrite the sink.
+            _fold_failed_leg_usage(usage_sink)
             cause = stream_err.__cause__
             if isinstance(cause, Exception) and is_quota_cap_error(cause):
                 # All regions share the project quota; failover cannot succeed.
@@ -554,6 +578,10 @@ def stream_gemini_direct(
         emitted = yield from _stream_leg_with_truncation_guard(leg_label, leg_fn, usage_sink)
         if emitted:
             return
+        # The chain leg ended with zero emissions: any usage still in the sink
+        # belongs to its final failed attempt and must survive into the next
+        # provider leg rather than being overwritten silently.
+        _fold_failed_leg_usage(usage_sink)
 
 
 def extract_retry_delay(exception: Exception) -> float | None:
