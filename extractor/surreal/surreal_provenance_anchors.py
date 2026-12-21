@@ -37,6 +37,8 @@ from extractor.provenance_state import (
     ANCHOR_EMBEDDING_PENDING_KEY,
     ANCHOR_STATUS_ACTIVE,
     ANCHOR_STATUS_SUPERSEDED,
+    CRYSTAL_STATUS_DRAFT,
+    CRYSTAL_STATUS_VERIFIED,
     EMBEDDING_DIMENSION,
 )
 from extractor.surreal import surreal_offline_store
@@ -129,7 +131,8 @@ def _offline_max_anchor_version(owner_id: str, doc_slug: str) -> int:
     )
 
 
-def _offline_supersede_prior_anchors(owner_id: str, doc_slug: str, ver: int) -> None:
+def _offline_supersede_prior_anchors(owner_id: str, doc_slug: str, ver: int) -> set[str]:
+    superseded_ids: set[str] = set()
     for existing_anc in surreal_offline_store.offline_korda_anchors.values():
         if (
             existing_anc.get("owner_id") == str(owner_id)
@@ -138,6 +141,24 @@ def _offline_supersede_prior_anchors(owner_id: str, doc_slug: str, ver: int) -> 
             and existing_anc.get("status") == ANCHOR_STATUS_ACTIVE
         ):
             existing_anc["status"] = ANCHOR_STATUS_SUPERSEDED
+            superseded_ids.add(str(existing_anc.get("anchor_id") or ""))
+    return superseded_ids
+
+
+def _offline_downgrade_crystals_citing(owner_id: str, superseded_ids: set[str]) -> None:
+    """Mirror the live downgrade exactly: verified status is bound to the
+    extraction the crystal grounded on, so a citation entering the superseded
+    set drops the crystal to draft even when its anchor id is about to be
+    re-written active by the new batch — the evaluation must observe the
+    post-supersession state before those rewrites land.
+    """
+    if not superseded_ids:
+        return
+    for crystal in surreal_offline_store.offline_korda_crystals.values():
+        if crystal.get("owner_id") != str(owner_id) or crystal.get("status") != CRYSTAL_STATUS_VERIFIED:
+            continue
+        if any(str(aid) in superseded_ids for aid in (crystal.get("anchor_ids") or [])):
+            crystal["status"] = CRYSTAL_STATUS_DRAFT
 
 
 def _persist_offline_anchors(
@@ -159,7 +180,8 @@ def _persist_offline_anchors(
     if stale_or_superseded:
         return 0
     if ver > 1:
-        _offline_supersede_prior_anchors(owner_id, doc_slug, ver)
+        superseded_ids = _offline_supersede_prior_anchors(owner_id, doc_slug, ver)
+        _offline_downgrade_crystals_citing(owner_id, superseded_ids)
     for item in payload_anchors:
         surreal_offline_store.offline_korda_anchors[item["anchor_id"]] = cast(
             AnchorRecord,
@@ -221,6 +243,25 @@ def create_anchors_with_provenance(batch: AnchorBatchWrite) -> int:
         UPDATE anchor SET status = $anchor_status_superseded
         WHERE owner_id = $owner_id AND doc_slug = $doc_slug
               AND version < $version AND status = $anchor_status_active;
+        // Verified status is bound to the extraction the crystal grounded on:
+        // once that extraction's anchors supersede, the crystal can no longer
+        // claim complete active grounding, and the deletion cascade already
+        // downgrades for the same invariant. The net must be cast HERE — after
+        // the supersession flip and before the FOR loop below re-upserts —
+        // because anchor record ids can be reused across versions: a citation
+        // whose id survives into the new batch still referenced the superseded
+        // extraction's content at synthesis time. Waiting until after the
+        // re-upserts would miss exactly those crystals.
+        UPDATE crystal SET status = 'draft'
+        WHERE status = 'verified' AND owner_id = $owner_id
+        AND id INSIDE (
+            SELECT VALUE in FROM grounded_in
+            WHERE out INSIDE (
+                SELECT VALUE id FROM anchor
+                WHERE owner_id = $owner_id AND doc_slug = $doc_slug
+                      AND version < $version AND status = $anchor_status_superseded
+            )
+        );
         FOR $anc IN $anchors {
             LET $a = type::record("anchor", $anc.anchor_id);
             // UPSERT + edge cleanup keeps re-ingest idempotent: a retried Eventarc

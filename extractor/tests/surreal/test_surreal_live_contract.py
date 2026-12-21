@@ -650,6 +650,102 @@ class SurrealLiveContractTests(SimpleTestCase):
         )
         self.assertEqual([(row["version"], row["status"]) for row in rows], [(1, "superseded"), (2, "active")])
 
+    def test_reingest_supersession_downgrades_verified_crystal_despite_surviving_anchor_id(self) -> None:
+        """End-to-end through real SurrealQL: a v2 re-ingest must downgrade
+        verified crystals grounded on the v1 extraction — mirroring the
+        deletion cascade's invariant — even when the new batch reuses the same
+        model-supplied anchor id and that row ends the transaction active at
+        v2. Verification is bound to the superseded extraction, not the id."""
+        source_id = f"src-{uuid.uuid4().hex[:8]}"
+        doc_slug = f"doc-{uuid.uuid4().hex[:8]}"
+        resolved_anchor = f"{source_id}:anc-shared"
+        crystal_id = f"cry-{uuid.uuid4().hex[:8]}"
+        sdb.upsert_source(
+            sdb.SourceUpsert(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://bucket/doc.pdf",
+                sha256="sha-v1",
+                version=1,
+            )
+        )
+        self.assertEqual(
+            sdb.create_anchors_with_provenance(
+                sdb.AnchorBatchWrite(
+                    source_id=source_id,
+                    doc_slug=doc_slug,
+                    owner_id=self.owner_a,
+                    version=1,
+                    anchors=[{"anchor_id": "anc-shared", "quote": "v1 wording"}],
+                )
+            ),
+            1,
+        )
+        crystal = sdb.create_crystal_with_provenance(
+            sdb.CrystalGrounding(
+                crystal_id=crystal_id,
+                owner_id=self.owner_a,
+                doc_slug=doc_slug,
+                title="Grounded",
+                summary="Cites the v1 anchor",
+                anchor_ids=[resolved_anchor],
+                status="verified",
+            )
+        )
+        self.assertEqual(crystal["status"], "verified")
+
+        # Re-ingest at v2: the batch reuses the same model-supplied anchor id,
+        # so the row flips back to active inside the very transaction that must
+        # downgrade the crystal.
+        sdb.upsert_source(
+            sdb.SourceUpsert(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://bucket/doc.pdf",
+                sha256="sha-v2",
+                version=2,
+            )
+        )
+        self.assertEqual(
+            sdb.create_anchors_with_provenance(
+                sdb.AnchorBatchWrite(
+                    source_id=source_id,
+                    doc_slug=doc_slug,
+                    owner_id=self.owner_a,
+                    version=2,
+                    anchors=[{"anchor_id": "anc-shared", "quote": "v2 reworded"}],
+                )
+            ),
+            1,
+        )
+        anchor_rows = sdb.first_result(
+            sdb.run("SELECT version, status FROM anchor WHERE anchor_id = $aid;", {"aid": resolved_anchor})
+        )
+        self.assertEqual([(row["version"], row["status"]) for row in anchor_rows], [(2, "active")])
+        crystal_rows = sdb.first_result(
+            sdb.run("SELECT status FROM crystal WHERE crystal_id = $cid;", {"cid": crystal_id})
+        )
+        self.assertEqual(crystal_rows[0]["status"], "draft")
+        # The sharpest evidence for why the downgrade is load-bearing: because
+        # the anchor id survived into v2, the evidence join still resolves it as
+        # ACTIVE — the join alone cannot express that the extraction the crystal
+        # was verified against is gone. Only the status downgrade carries the
+        # invariant, keeping the crystal out of verified-only consumers.
+        enriched = sdb.list_crystals_with_anchors(self.owner_a, status="draft")
+        mine = [c for c in enriched if c.get("crystal_id") == crystal_id]
+        self.assertEqual(len(mine), 1)
+        self.assertEqual(len(mine[0].get("anchors") or []), 1)
+        self.assertEqual(mine[0]["anchors"][0].get("version"), 2)
+        self.assertEqual(mine[0].get("superseded_anchor_count"), 0)
+        verified_listing = sdb.list_crystals_for_user(self.owner_a, status="verified")
+        self.assertNotIn(crystal_id, [str(c.get("crystal_id") or "") for c in verified_listing])
+
     def test_crystal_provenance_verified_requires_owned_anchor(self) -> None:
         source_id = f"src-{uuid.uuid4().hex[:8]}"
         owned_anchor = f"anc-{uuid.uuid4().hex[:8]}"

@@ -344,7 +344,7 @@ class ExportZipView(LoginRequiredMixin, View):
 
 
 def _consume_sft_preview_rate_limit_slot(actor_id: str) -> JsonResponse | None:
-    """Check SurrealDB (prod) or cache atomic sliding window for SFT preview endpoint."""
+    """Check SurrealDB (prod) or cache atomic fixed window for SFT preview endpoint."""
     rl_key = f"sft_preview_ratelimit_{actor_id}"
     if not view_common.consume_distributed_rate_limit_slot(
         surreal_key=f"sft:{rl_key}", cache_key=rl_key, max_requests=10, window_seconds=60

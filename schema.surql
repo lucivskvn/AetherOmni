@@ -270,7 +270,7 @@ DEFINE INDEX IF NOT EXISTS idx_context_exp  ON context_cache FIELDS expires_at;
 
 
 -- ── 9. rate_limits ───────────────────────────────────────────
--- Distributed atomic token & request sliding-window rate limiting.
+-- Distributed atomic fixed-window rate limiting (window anchored at first request).
 DEFINE TABLE IF NOT EXISTS rate_limits SCHEMAFULL;
 
 DEFINE FIELD IF NOT EXISTS key             ON rate_limits TYPE string;        -- user_id or client_ip:window

@@ -25,6 +25,7 @@ class DeploymentControllerViewTestCase(TestCase):
             patch("extractor.gcp.deployment.get_service_config"),
             patch("extractor.gcp.deployment.get_service_logs"),
             patch("extractor.gcp.deployment.update_service_scale"),
+            patch("extractor.views.view_common.consume_distributed_rate_limit_slot", return_value=True),
         ]
         self.mocks = [p.start() for p in self.patchers]
 
@@ -173,6 +174,30 @@ class DeploymentControllerViewTestCase(TestCase):
         response = self.client.post(reverse("deployment_controller"), {"mode": "invalid-mode"})
         self.assertRedirects(response, reverse("deployment_controller"))
         self.mocks[4].assert_not_called()
+
+    def test_post_rate_limited_skips_mutation(self):
+        # A throttled scaling POST must never reach the Cloud Run control plane.
+        self.mocks[5].return_value = False
+        response = self.client.post(reverse("deployment_controller"), {"mode": "hibernate"})
+        self.assertRedirects(response, reverse("deployment_controller"))
+        self.mocks[4].assert_not_called()
+
+    def test_post_invalid_mode_does_not_consume_rate_slot(self):
+        # Validation failures reject before the slot check: a fat-fingered
+        # operator must not burn their own mutation allowance on typos.
+        self.mocks[5].reset_mock()
+        response = self.client.post(reverse("deployment_controller"), {"mode": "not-a-mode"})
+        self.assertRedirects(response, reverse("deployment_controller"))
+        self.mocks[5].assert_not_called()
+
+    def test_post_valid_mode_consumes_rate_slot(self):
+        self.mocks[5].reset_mock()
+        response = self.client.post(reverse("deployment_controller"), {"mode": "hibernate"})
+        self.assertRedirects(response, reverse("deployment_controller"))
+        self.mocks[5].assert_called_once()
+        _args, kwargs = self.mocks[5].call_args
+        self.assertEqual(kwargs.get("max_requests"), 5)
+        self.assertIn("deployment_scale_ratelimit_", kwargs.get("surreal_key", ""))
 
     def test_post_scaling_permission_denied_shows_actionable_error(self):
         import httpx

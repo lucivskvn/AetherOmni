@@ -82,3 +82,9 @@ class StreamUsageSink(TypedDict, total=False):
 
     usage: Any
     truncated: bool
+    # Real provider spend observed on failover-abandoned legs: a leg that
+    # streams zero text still consumes input tokens, and the next leg's
+    # usage capture overwrites the sink — without the carry that spend
+    # would never reach the monthly budget ledger.
+    carry_input_tokens: int
+    carry_output_tokens: int
