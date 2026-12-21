@@ -130,6 +130,7 @@ class RestoreSurrealCommandTestCase(TestCase):
         blob = _make_blob(PAYLOAD, _sha256(PAYLOAD))
         mock_response = MagicMock()
         mock_response.status_code = 200
+        mock_response.json.return_value = [{"status": "OK", "result": None}]
         mock_client = MagicMock()
         mock_client.post.return_value = mock_response
         mock_client_ctx = MagicMock()
@@ -156,6 +157,7 @@ class RestoreSurrealCommandTestCase(TestCase):
         blob = _make_blob(defect_payload, _sha256(defect_payload))
         mock_response = MagicMock()
         mock_response.status_code = 200
+        mock_response.json.return_value = [{"status": "OK", "result": None}]
         mock_client = MagicMock()
         mock_client.post.return_value = mock_response
         mock_client_ctx = MagicMock()
@@ -194,7 +196,7 @@ class RestoreSurrealCommandTestCase(TestCase):
             else:
                 resp.status_code = 200 if url == "/sql" else import_status
                 resp.text = "import failure detail"
-                resp.json.return_value = [{"result": {}}]
+                resp.json.return_value = [{"status": "OK", "result": None}]
             return resp
 
         mock_client.post.side_effect = _post
@@ -207,6 +209,7 @@ class RestoreSurrealCommandTestCase(TestCase):
         blob = _make_blob(PAYLOAD, _sha256(PAYLOAD))
         mock_response = MagicMock()
         mock_response.status_code = 200
+        mock_response.json.return_value = [{"status": "OK", "result": None}]
         mock_client = MagicMock()
         mock_client.post.return_value = mock_response
         mock_client_ctx = MagicMock()

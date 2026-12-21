@@ -178,6 +178,59 @@ describe('login page OAuth', () => {
     vi.unstubAllGlobals();
   });
 
+  function stubLoginLocation(url) {
+    const originalLocation = globalThis.location;
+    const loc = new URL(url);
+    const state = { navigated: null };
+    delete globalThis.location;
+    globalThis.location = {
+      search: loc.search,
+      hash: '',
+      origin: 'http://localhost',
+      set href(v) { state.navigated = v; },
+      get href() { return state.navigated || loc.href; },
+    };
+    return {
+      state,
+      restore() {
+        delete globalThis.location;
+        globalThis.location = originalLocation;
+      },
+    };
+  }
+
+  it('exchangeSupabaseToken honors a local next path over the dashboard default', async () => {
+    // C5 regression pin: a user bounced to /login/?next=/document/<uuid>/ who
+    // signs in with OAuth must land on the deep link — the password form already
+    // round-trips it, and dropping it strands OAuth users on the dashboard.
+    document.body.innerHTML = '<input type="hidden" name="csrfmiddlewaretoken" value="c">';
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }));
+    const stub = stubLoginLocation('http://localhost/login/?next=/document/abc-123/');
+    try {
+      exchangeSupabaseToken({ exchangeUrl: '/x/', dashboardUrl: '/d/' }, 'tok');
+      await vi.waitFor(() => expect(stub.state.navigated).toBe('/document/abc-123/'));
+    } finally {
+      stub.restore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('exchangeSupabaseToken rejects protocol-relative and backslash next paths', async () => {
+    // The complement: open-redirect shapes must fall back to the dashboard.
+    document.body.innerHTML = '<input type="hidden" name="csrfmiddlewaretoken" value="c">';
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }));
+    for (const evil of ['//evil.com/x', String.raw`/\evil.com`, '/.//evil.com/x']) {
+      const stub = stubLoginLocation('http://localhost/login/?next=' + encodeURIComponent(evil));
+      try {
+        exchangeSupabaseToken({ exchangeUrl: '/x/', dashboardUrl: '/d/' }, 'tok');
+        await vi.waitFor(() => expect(stub.state.navigated).toBe('/d/'));
+      } finally {
+        stub.restore();
+      }
+    }
+    vi.unstubAllGlobals();
+  });
+
   it('exchangeSupabaseToken reports server-side failures', async () => {
     document.body.innerHTML = '<input type="hidden" name="csrfmiddlewaretoken" value="c">';
     const spy = vi.fn();

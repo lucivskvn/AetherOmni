@@ -1058,9 +1058,11 @@ def list_document_uuids(
     must not ground answers, even when the owner explicitly selects the row.
     Completion therefore repartitions the RAG cache scope key for scoped
     users (the uuid set changes), which compounds the explicit completion
-    purge as defense-in-depth. Staff running an unscoped query never reach
-    this function — the caller short-circuits to the unfiltered ``None``
-    scope first.
+    purge as defense-in-depth. Staff scope reaches this function as
+    ``user_id=None`` — no visibility clause, the COMPLETED predicate still
+    unconditional: the unscoped ``None`` sentinel short-circuit scanned
+    chunks of FAILED/in-flight documents for the broadest-reach caller
+    class, so staff deliberately resolves the uuid list instead.
     """
 
     from extractor import surreal_db

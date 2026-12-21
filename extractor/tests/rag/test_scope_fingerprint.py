@@ -79,6 +79,69 @@ class UnrestrictedScopeFingerprintTests(SimpleTestCase):
         self.assertIn("all-nonce-", a.scope_part)
 
 
+class StaffMembershipResolutionTests(SimpleTestCase):
+    """B1/T3 regression pins: post-B1 the staff scope resolves a uuid LIST for
+    retrieval filtering (the COMPLETED boundary), but cache partitioning must
+    still ride the corpus-revision fingerprint rather than membership — an edit
+    that adds relevant content to a document the cached answer never cited
+    survives citation-scoped invalidation, and only the corpus revision rotates
+    the key (CodeRabbit major on #571)."""
+
+    def test_unscoped_staff_with_uuid_list_still_partitions_by_fingerprint(self):
+        class _Staff:
+            is_authenticated = True
+            is_staff = True
+            is_superuser = False
+            id = 7
+
+        rows_count = [{"n": 3}]
+        rows_newest = [{"updated_at": "2026-12-19T10:00:00Z"}]
+
+        def fake_run(sql, _params=None):
+            if "count()" in sql:
+                return [{"result": rows_count, "status": "OK"}]
+            return [{"result": rows_newest, "status": "OK"}]
+
+        def run_ctx():
+            with (
+                # The B1 shape: staff resolution yields the completed uuid list,
+                # NOT the unscoped None sentinel.
+                patch("extractor.rag.core._get_allowed_doc_uuids", return_value=["u-a", "u-b"]),
+                patch("extractor.rag.core.get_selected_rag_model", return_value="m"),
+                patch("extractor.surreal_db.run", side_effect=fake_run),
+                patch("extractor.rag.core.is_offline", return_value=False),
+            ):
+                return rag_request_context("query text", None, _Staff(), actor_id="staff-actor")
+
+        a = run_ctx()
+        self.assertIn("all-", a.scope_part, "unscoped staff lost the corpus-revision partition")
+        # And the partition still rotates on revision: newest moves -> key moves.
+        rows_newest[0]["updated_at"] = "2026-12-19T11:00:00Z"
+        b = run_ctx()
+        self.assertNotEqual(a.scope_part, b.scope_part)
+        # Retrieval filtering still receives the membership list — the B1
+        # boundary is unchanged.
+        self.assertEqual(a.allowed_uuids, ["u-a", "u-b"])
+
+    def test_document_scoped_staff_partitions_by_membership(self):
+        class _Staff:
+            is_authenticated = True
+            is_staff = True
+            is_superuser = False
+            id = 7
+
+        with (
+            patch("extractor.rag.core._get_allowed_doc_uuids", return_value=["u-a"]),
+            patch("extractor.rag.core.get_selected_rag_model", return_value="m"),
+            patch(
+                "extractor.rag.core._corpus_state_fingerprint",
+                side_effect=AssertionError("membership scope must not consult corpus revision"),
+            ),
+        ):
+            ctx = rag_request_context("q", ["u-a"], _Staff(), actor_id="staff-actor")
+        self.assertNotIn("all-", ctx.scope_part)
+
+
 class ScopedDigestUnaffectedTests(SimpleTestCase):
     def test_scoped_digest_ignores_corpus_fingerprint(self):
         # Membership hashing must not change for scoped users: their uuid set

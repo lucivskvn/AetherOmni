@@ -1241,6 +1241,147 @@ class ProvenanceIngestTests(TestCase):
         self.assertNotIn("generation", kwargs)
 
 
+class PurgeTombstoneTerminalityTests(TestCase):
+    """OA-2 regression pins: a purged source must never be reactivated by an
+    equal-or-older generation delivery."""
+
+    def _payload(self, generation: str) -> dict:
+        return {
+            "bucket": "test-bucket",
+            "name": "raw/latest/u99/spec/doc.pdf",
+            "contentType": "application/pdf",
+            "generation": generation,
+            "metadata": {"sha256": "sha-v2"},
+        }
+
+    def _extract_retval(self) -> dict:
+        return {
+            "anchors": [{"quote": "v1", "page_num": 1}],
+            "usage": {"input_tokens": 100, "output_tokens": 20, "cost_usd": 0.001},
+        }
+
+    def _patched_delivery(self):
+        """Shared patch surface for offline eventarc delivery pins: budget gate,
+        spend recording, signed-URL generation, and the extraction provider leg."""
+        import contextlib
+
+        @contextlib.contextmanager
+        def _ctx():
+            with (
+                override_settings(SURREALDB_OFFLINE=True),
+                patch("extractor.llm.llm_gateway.enforce_monthly_budget", return_value=None),
+                patch("extractor.gcp.eventarc_gcs._record_eventarc_spend"),
+                patch("extractor.gcp.gcs.generate_v4_signed_url", return_value="https://storage.googleapis.com/signed"),
+                patch(
+                    "extractor.llm.llm_stages.extract_anchors_from_gcs_uri",
+                    return_value=self._extract_retval(),
+                ) as mock_extract,
+            ):
+                yield mock_extract
+
+        return _ctx()
+
+    def test_purged_source_equal_generation_terminates_before_extraction(self):
+        """A redelivery against a purge-tombstoned source at equal generation is
+        guaranteed to fail extraction — the pinned generation is gone and GCS
+        generations never recur. The delivery must terminate before burning the
+        signing + provider round-trip."""
+        surreal_offline_store.clear_all()
+        with self._patched_delivery() as mock_extract:
+            payload = self._payload("101")
+            r1 = eventarc_gcs._digitalize_gcs_object(payload, "test-bucket", "raw/latest/u99/spec/doc.pdf")
+            self.assertEqual(r1["status"], "accepted")
+            # Purge the source — object deleted, tombstone written.
+            source_row = surreal_offline_store.offline_korda_sources[
+                next(iter(surreal_offline_store.offline_korda_sources))
+            ]
+            source_row["gcs_status"] = "purged"
+            source_row["gcs_uri"] = ""
+            mock_extract.reset_mock()
+            # Clear the completion witness so the replay short-circuit cannot
+            # mask the purge-terminal leg: this pin must discriminate on the
+            # tombstone predicate itself.
+            surreal_offline_store.offline_korda_anchors.clear()
+            r2 = eventarc_gcs._digitalize_gcs_object(payload, "test-bucket", "raw/latest/u99/spec/doc.pdf")
+        self.assertEqual(r2["status"], "ignored")
+        self.assertEqual(r2["reason"], "purged-tombstoned")
+        mock_extract.assert_not_called()
+
+    def test_purged_source_strictly_newer_generation_reactivates(self):
+        """The escape hatch that makes tombstoning non-destructive: a genuine
+        re-upload produces a strictly newer generation and must reactivate."""
+        surreal_offline_store.clear_all()
+        with self._patched_delivery() as mock_extract:
+            r1 = eventarc_gcs._digitalize_gcs_object(self._payload("101"), "test-bucket", "raw/latest/u99/spec/doc.pdf")
+            self.assertEqual(r1["status"], "accepted")
+            source_key = next(iter(surreal_offline_store.offline_korda_sources))
+            source_row = surreal_offline_store.offline_korda_sources[source_key]
+            source_row["gcs_status"] = "purged"
+            source_row["gcs_uri"] = ""
+            mock_extract.reset_mock()
+            r2 = eventarc_gcs._digitalize_gcs_object(self._payload("102"), "test-bucket", "raw/latest/u99/spec/doc.pdf")
+        self.assertEqual(r2["status"], "accepted")
+        self.assertEqual(mock_extract.call_count, 1)
+        reactivated = surreal_offline_store.offline_korda_sources[source_key]
+        self.assertEqual(reactivated["gcs_status"], "active")
+        self.assertNotEqual(reactivated["gcs_uri"], "")
+
+    def test_mid_flight_purge_race_does_not_reactivate_or_allocate(self):
+        """The core OA-2 race: extraction succeeds at T1 (object existed), the
+        purge lands at T2, and the upsert runs at T3. Without suppression the
+        row reactivates — gcs_uri restored, fresh version allocated — for an
+        asset that no longer exists, and every reconciliation sweep re-tombstones
+        it in a flap loop with version inflation. The upsert must return the
+        tombstone unchanged while the anchors still write as legitimate evidence
+        (the extraction genuinely happened)."""
+        from extractor import surreal_db
+
+        surreal_offline_store.clear_all()
+        purge_during_upsert = {"fired": False}
+        real_upsert = surreal_db.upsert_source_version_state
+
+        def purge_then_upsert(source_upsert):
+            # T2: purge lands after extraction (T1) but before the upsert (T3).
+            source_key = next(iter(surreal_offline_store.offline_korda_sources), None)
+            if source_key is not None and not purge_during_upsert["fired"]:
+                purge_during_upsert["fired"] = True
+                row = surreal_offline_store.offline_korda_sources[source_key]
+                row["gcs_status"] = "purged"
+                row["gcs_uri"] = ""
+            return real_upsert(source_upsert)
+
+        with self._patched_delivery():
+            # Seed the row at generation 101 via a completed first delivery —
+            # the suppressible W1 window requires incoming == stored generation
+            # (newer-generation races are the resigned residual: generation
+            # comparison cannot distinguish them from legitimate re-uploads,
+            # and the sweep self-heals them exactly as it does in the normal
+            # non-tombstoned flow).
+            r0 = eventarc_gcs._digitalize_gcs_object(self._payload("101"), "test-bucket", "raw/latest/u99/spec/doc.pdf")
+            self.assertEqual(r0["status"], "accepted")
+            source_key = next(iter(surreal_offline_store.offline_korda_sources))
+            pre_purge_version = surreal_offline_store.offline_korda_sources[source_key]["version"]
+            # Clear the completion witness: the redelivery must reach extraction
+            # so the purge lands inside the in-flight window. (A committed batch
+            # would short-circuit before spend — the F1 path, not this race.)
+            surreal_offline_store.offline_korda_anchors.clear()
+            with patch("extractor.surreal_db.upsert_source_version_state", side_effect=purge_then_upsert):
+                r1 = eventarc_gcs._digitalize_gcs_object(
+                    self._payload("101"), "test-bucket", "raw/latest/u99/spec/doc.pdf"
+                )
+        row = surreal_offline_store.offline_korda_sources[source_key]
+        self.assertEqual(row["gcs_status"], "purged", "mid-flight purge was reactivated by the racing upsert")
+        self.assertEqual(row["gcs_uri"], "", "racing upsert restored the purged object URI")
+        self.assertEqual(row["version"], pre_purge_version, "racing upsert allocated a fresh version")
+        # The extraction evidence is genuine but must NOT write: fresh anchors
+        # post-purge re-fire the supersession cascade and crystal downgrade over
+        # a row the tombstone deliberately only preserves pre-purge evidence
+        # for. The post-upsert tombstone re-check terminates the delivery first.
+        self.assertEqual(r1["status"], "ignored")
+        self.assertEqual(r1["reason"], "purged-tombstoned")
+        self.assertEqual(len(surreal_offline_store.offline_korda_anchors), 0, "anchors written over a purge tombstone")
+
+
 class SourceIdNamespacingTests(TestCase):
     """_namespaced_source_id must keep every caller-influenced id inside the owner's namespace."""
 

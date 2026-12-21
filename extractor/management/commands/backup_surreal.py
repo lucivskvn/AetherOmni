@@ -27,6 +27,7 @@ import uuid
 from datetime import UTC, datetime
 
 import httpx
+from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from google.cloud import storage
 
@@ -97,6 +98,13 @@ class Command(BaseCommand):
             "exported_at": stamp,
             "uncompressed_bytes": str(total_bytes),
             "uncompressed_sha256": sha256_hex,
+            # The producing release pins the restore floor: backups written by a
+            # newer image can carry schema-evolved export shapes (scalar-union
+            # wildcard definitions) that a stale restore checkout cannot
+            # sanitize — the operator path requires same-or-newer restore code,
+            # and this metadata is the only durable evidence of what produced
+            # the artifact.
+            "release_version": settings.APP_VERSION,
         }
         staging_blob.patch()
 

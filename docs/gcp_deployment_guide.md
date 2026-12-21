@@ -100,6 +100,15 @@ pulumi preview --stack prod --policy-pack ./policy
 pulumi up --stack prod --yes --policy-pack ./policy
 ```
 
+Never pass `--refresh=false` (or target the backup job in a way that skips its
+refresh) when reconciling: the job carries `ignore_changes` on its container
+image so the release train — not Pulumi — owns backup-code advancement, and an
+ignored property is rewritten from stack state whenever an unrelated job
+property updates. Refresh (the default) syncs that state to the live
+train-deployed image first; a stale state would write the older image back
+over the train's. Prefer `--target` exclusions that leave the job untouched
+entirely for partial reconciliations.
+
 The `policy/` directory contains the CrossGuard compliance pack
 (`ephemeral-bucket-zero-soft-delete`, `cloud-run-scale-to-zero`,
 `private-worker-no-all-users`). Without `--policy-pack` those invariants
@@ -650,10 +659,25 @@ partial state and the same `--wipe` retry requirement.
 
 The command refuses objects without integrity metadata, refuses empty
 snapshots, and requires the explicit confirmation flag because importing
-overwrites and merges live state. Run it from the same reviewed image as the
-backup job (Cloud Run job execution or an operator shell with the production
-environment); it needs only `BACKUP_BUCKET_NAME` and the standard SurrealDB
-connection variables, never new credentials.
+overwrites and merges live state.
+
+**Restore execution path — read carefully, this is not yet a managed flow.**
+The runtime service account is deliberately write-only on the backup bucket
+(`roles/storage.objectCreator` plus a staging-prefix-conditioned role), so a
+restore CANNOT run under the production workload identity — not in the job,
+not in an exec'd container. The container entrypoint allowlists
+`manage.py backup_surreal` only, so `gcloud run jobs execute` cannot drive a
+restore either. The operator path today: run the restore from a local checkout
+**of the same or newer release as the backup-producing image** (newer backups
+carry schema-evolved wildcard definitions a stale restore cannot sanitize —
+the backup records its `uncompressed_sha256` but not yet its producing
+release; check the backup object's creation time against the release train),
+using credentials with `roles/storage.objectViewer` on the backup bucket (a
+break-glass grant or a principal that already has it), plus
+`BACKUP_BUCKET_NAME` and the standard SurrealDB connection variables. A
+managed restore job identity is tracked as a follow-up; until it lands,
+recovery drills must exercise exactly this operator path so the improvised
+version is never the first attempt.
 
 The import stream is adapted at the restore boundary: SurrealDB exports
 serialize auto-materialized array-element wildcard field definitions, which

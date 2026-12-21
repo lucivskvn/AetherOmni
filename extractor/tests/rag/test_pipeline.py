@@ -60,7 +60,7 @@ class PrepareRagPlanTests(SimpleTestCase):
         plan = prepare_rag_plan("query", document_ids=[1, 2])
         self.assertEqual(plan.status, "cache_hit")
         self.assertIs(plan.result, hit)
-        self.mocks["enqueue"].assert_called_once()
+        self.mocks["enqueue"].assert_not_called()
         self.mocks["retrieve"].assert_not_called()
 
     def test_unavailable_when_retrieval_returns_none(self):
@@ -101,9 +101,34 @@ class PrepareRagPlanTests(SimpleTestCase):
         self.mocks["enqueue"].assert_called_once_with(user, "clean query", "actor")
         self.mocks["memories"].assert_called_once_with(user, [0.1, 0.2], actor_id="actor")
 
-    def test_memory_enqueue_runs_before_semantic_lookup(self):
+    def test_memory_enqueue_runs_after_semantic_lookup(self):
+        """Spend contract: the preference distillation (a paid distill plus a
+        paid embed per call) must not fire on cache hits — a hit means the
+        query text was already processed or is a semantic near-duplicate the
+        distiller's own similarity dedupe absorbs. Cache hits are near-$0."""
         calls = []
         self.mocks["enqueue"].side_effect = lambda *a: calls.append("enqueue")
         self.mocks["semantic"].side_effect = lambda *a, **k: calls.append("semantic") or None
         prepare_rag_plan("query")
-        self.assertEqual(calls, ["enqueue", "semantic"])
+        self.assertEqual(calls, ["semantic", "enqueue"])
+
+
+class StreamShapeTests(SimpleTestCase):
+    """stream_query_rag frame shapes must mirror the sync answer semantics."""
+
+    def test_no_context_streams_answer_shape_not_error(self):
+        """no_context is an informational outcome: the sync path renders it as a
+        normal answer, and an SSE error frame would instead clear partials and
+        escalate to a blocking alert for the identical condition."""
+        from extractor.rag.core import stream_query_rag
+
+        plan = SimpleNamespace(status="no_context")
+        with patch("extractor.rag.pipeline.prepare_rag_plan", return_value=plan):
+            frames = list(stream_query_rag("query"))
+        import json as _json
+
+        events = [_json.loads(f.removeprefix("data: ").strip()) for f in frames]
+        self.assertFalse(any("error" in e for e in events), "no_context must not surface as an SSE error frame")
+        self.assertIn("sources", events[0])
+        self.assertTrue(any("No relevant source context" in e.get("token", "") for e in events))
+        self.assertEqual(events[-1], {"done": True})

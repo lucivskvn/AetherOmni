@@ -452,6 +452,58 @@ describe('initializeDragAndDrop', () => {
   });
 });
 
+function setupUploadDom() {
+  document.body.innerHTML = `
+    <form id="upload-form">
+      <input type="file" id="file-input" />
+      <button type="button" id="drop-zone"></button>
+    </form>
+    <button type="button" class="js-upload-trigger">Upload</button>
+    <div id="client-alerts"></div>
+  `;
+  const form = document.getElementById('upload-form');
+  form.submit = vi.fn();
+  return form;
+}
+
+describe('upload re-entry latch (C1)', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('does not open the picker or resubmit while an upload is in flight', () => {
+    const form = setupUploadDom();
+    const fileInput = document.getElementById('file-input');
+    const dropZone = document.getElementById('drop-zone');
+    let clicks = 0;
+    fileInput.click = () => { clicks += 1; };
+
+    initializeDragAndDrop();
+    // Simulate the in-flight state the first submission establishes.
+    form.dataset.uploadInFlight = 'true';
+
+    dropZone.click();
+    const event = new globalThis.KeyboardEvent('keydown', { key: 'Enter', bubbles: true });
+    dropZone.dispatchEvent(event);
+    expect(clicks).toBe(0);
+  });
+
+  it('clears the latch and re-enables triggers on persisted pageshow', () => {
+    const form = setupUploadDom();
+    const trigger = document.querySelector('.js-upload-trigger');
+    initializeDragAndDrop();
+    form.dataset.uploadInFlight = 'true';
+    trigger.disabled = true;
+
+    const pageshow = new Event('pageshow');
+    Object.defineProperty(pageshow, 'persisted', { value: true });
+    globalThis.dispatchEvent(pageshow);
+
+    expect(form.dataset.uploadInFlight).toBeUndefined();
+    expect(trigger.disabled).toBe(false);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // updateTimelineStep — Accessibility and DOM State Synchronization
 // ---------------------------------------------------------------------------
@@ -774,10 +826,47 @@ describe('Drag and Drop File Input Validation', () => {
     });
 
 
-    fileInput.dispatchEvent(new Event('change'));
+    withDataTransfer(() => fileInput.dispatchEvent(new Event('change')));
 
     expect(uploadForm.submit).toHaveBeenCalled();
     expect(dropZone.innerHTML).toContain('Ingesting 1 File');
+  });
+
+  it('aborts rather than submitting the unfiltered set when DataTransfer is absent', () => {
+    // C8 regression pin: without DataTransfer the filtered file list cannot
+    // replace fileInput.files — submitting anyway uploads the very files the
+    // user was told were skipped. The fallback must abort with an honest alert.
+    initializeDragAndDrop();
+
+    const validFile = new globalThis.File(['content'], 'document.pdf', { type: 'application/pdf' });
+    const unsupportedFile = new globalThis.File(['content'], 'executable.exe', { type: 'application/x-msdownload' });
+    Object.defineProperty(fileInput, 'files', {
+      value: [validFile, unsupportedFile],
+      writable: true,
+      configurable: true
+    });
+
+    fileInput.dispatchEvent(new Event('change'));
+
+    expect(uploadForm.submit).not.toHaveBeenCalled();
+    expect(document.body.innerHTML).toContain('cannot filter files');
+  });
+
+  it('submits unfiltered batches normally when DataTransfer is absent but nothing was skipped', () => {
+    // The complement: when no file was filtered out, the input set already IS
+    // the valid set and the upload must proceed — DataTransfer is not needed.
+    initializeDragAndDrop();
+
+    const validFile = new globalThis.File(['content'], 'document.pdf', { type: 'application/pdf' });
+    Object.defineProperty(fileInput, 'files', {
+      value: [validFile],
+      writable: true,
+      configurable: true
+    });
+
+    fileInput.dispatchEvent(new Event('change'));
+
+    expect(uploadForm.submit).toHaveBeenCalled();
   });
 
   const fileWithSize = (name, bytes) => {
@@ -2036,6 +2125,65 @@ describe('Live Realtime & Status DOM Updaters', () => {
 
     _updateDetailMetaFields(doc, 'EXTRACTING');
     expect(document.getElementById('detail-cost').textContent).toBe('$0.15');
+  });
+
+  it('never reloads a FAILED document while the editor form is present', () => {
+    // C3 regression pin: the template renders the editor whenever
+    // refined_markdown is truthy — including for FAILED documents, where the
+    // failure board is then absent. The terminal reload must not fire mid-edit:
+    // it discards unsaved refined_markdown work, the exact loss the COMPLETED
+    // leg already guards.
+    document.body.innerHTML = `
+      <div id="detail-timeline" class="timeline-container">
+        <div class="timeline-step" data-step="EXTRACTING"></div>
+        <div class="timeline-step" data-step="REFINING"></div>
+        <div class="timeline-step" data-step="EMBEDDING"></div>
+      </div>
+      <div id="detail-cost"></div>
+      <div id="detail-lang"></div>
+      <div id="detail-author"></div>
+      <form id="editor-form"><textarea id="markdown-input">unsaved edit</textarea></form>
+    `;
+    delete globalThis._reloadTriggered;
+    delete globalThis.location;
+    globalThis.location = { pathname: '/document/test-doc-uuid-123/', reload: vi.fn() };
+
+    const doc = {
+      uuid: 'test-doc-uuid-123',
+      status: 'FAILED',
+      status_display: 'Failed',
+      formatted_cost: '$0.10',
+    };
+    updateDocumentDetailScreen({ documents: [doc] });
+    expect(globalThis.location.reload).not.toHaveBeenCalled();
+    expect(globalThis._reloadTriggered).toBeUndefined();
+  });
+
+  it('reloads a FAILED document when the failure board is absent and no editor exists', () => {
+    // The complement: without the editor there is nothing to lose — the reload
+    // must still fire so the failure board renders.
+    document.body.innerHTML = `
+      <div id="detail-timeline" class="timeline-container">
+        <div class="timeline-step" data-step="EXTRACTING"></div>
+        <div class="timeline-step" data-step="REFINING"></div>
+        <div class="timeline-step" data-step="EMBEDDING"></div>
+      </div>
+      <div id="detail-cost"></div>
+      <div id="detail-lang"></div>
+      <div id="detail-author"></div>
+    `;
+    delete globalThis._reloadTriggered;
+    delete globalThis.location;
+    globalThis.location = { pathname: '/document/test-doc-uuid-123/', reload: vi.fn() };
+
+    const doc = {
+      uuid: 'test-doc-uuid-123',
+      status: 'FAILED',
+      status_display: 'Failed',
+      formatted_cost: '$0.10',
+    };
+    updateDocumentDetailScreen({ documents: [doc] });
+    expect(globalThis.location.reload).toHaveBeenCalledTimes(1);
   });
 
   it('preserves editable language/author inputs on completed documents across polls', () => {

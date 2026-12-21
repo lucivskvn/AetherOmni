@@ -354,7 +354,18 @@ def _tombstone_source_if_missing(src: SourceRecord, default_storage) -> bool:
     except Exception as exc:
         logger.debug("[Cron] GCS existence check failed for %s: %s", gcs_uri, exc)
         return False
-    return bool(surreal_db.tombstone_source(str(src.get("owner_id") or ""), str(src["source_id"])))
+    # Compare-and-swap the exact observed state: a re-upload reactivating the
+    # row between this sweep's read and its write allocates a strictly newer
+    # generation, so the CAS misses rather than purging a live object reference.
+    observed_generation = src.get("gcs_generation")
+    return bool(
+        surreal_db.tombstone_source(
+            str(src.get("owner_id") or ""),
+            str(src["source_id"]),
+            expected_gcs_uri=gcs_uri,
+            expected_generation=int(observed_generation) if observed_generation else None,
+        )
+    )
 
 
 def _reap_single_stale_doc(doc: DocumentRecord) -> bool:

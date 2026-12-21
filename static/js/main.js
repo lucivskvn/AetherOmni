@@ -973,7 +973,25 @@ function initializeDragAndDrop() {
 
     if (!dropZone || !fileInput || !uploadForm) return;
 
+    const setUploadTriggersDisabled = (disabled) => {
+        for (const btn of document.querySelectorAll('.js-upload-trigger')) {
+            btn.disabled = disabled;
+        }
+    };
+    const openPickerIfIdle = () => {
+        if (uploadForm.dataset.uploadInFlight !== 'true') fileInput.click();
+    };
+
     function validateFilesAndSubmit(files) {
+        // Re-entry guard: uploadForm.submit() navigation does not disable the
+        // header upload buttons or the keyboard path (pointer-events:none is
+        // mouse-only), so without this latch a second picker selection aborts
+        // the in-flight navigation and submits a second batch — double upload,
+        // double pipeline spend.
+        if (uploadForm.dataset.uploadInFlight === 'true') {
+            fileInput.value = '';
+            return;
+        }
         const validFiles = filterUploadFiles(files);
         if (validFiles.length === 0) {
             fileInput.value = '';
@@ -986,6 +1004,21 @@ function initializeDragAndDrop() {
                 dt.items.add(file);
             }
             fileInput.files = dt.files;
+        } else if (validFiles.length !== files.length) {
+            // Without DataTransfer the filtered set cannot replace
+            // fileInput.files — submitting anyway would upload the very files
+            // the user was told were skipped (oversized, unsupported, over the
+            // batch cap), defeating the client-side caps entirely.
+            showClientSideAlert(
+                'Your browser cannot filter files before upload. Please select only the supported files, one batch at a time.',
+                'error'
+            );
+            fileInput.value = '';
+            return;
+        }
+        uploadForm.dataset.uploadInFlight = 'true';
+        for (const btn of document.querySelectorAll('.js-upload-trigger')) {
+            btn.disabled = true;
         }
 
 
@@ -1003,13 +1036,38 @@ function initializeDragAndDrop() {
         dropZone.style.background = 'rgba(99, 102, 241, 0.04)';
 
         uploadForm.submit();
+        // Aborted-navigation recovery: the latch normally clears on the next
+        // pageshow after the response replaces the dashboard, but a user
+        // cancelling the navigation (browser Stop / Esc) stays on this page
+        // with the latch set and every trigger disabled — no pageshow ever
+        // fires, and uploads are dead until a manual reload. The watchdog
+        // waits well beyond legitimate processing: a navigation that commits
+        // unloads this document and the timer with it, so the reset can only
+        // fire in a still-alive page — which means the navigation never
+        // completed. Re-arming then is recovery, not a double-submit window:
+        // there is no in-flight navigation left to duplicate (CodeRabbit on
+        // #571).
+        globalThis.setTimeout(() => {
+            if (uploadForm.dataset.uploadInFlight !== 'true') return;
+            delete uploadForm.dataset.uploadInFlight;
+            setUploadTriggersDisabled(false);
+            dropZone.innerHTML = originalDropZoneHtml;
+            dropZone.removeAttribute('aria-disabled');
+            dropZone.style.pointerEvents = '';
+            dropZone.style.borderColor = '';
+            dropZone.style.background = '';
+            // Same recovery shape as the pageshow reset: without clearing the
+            // input, re-selecting the identical batch never fires change.
+            fileInput.value = '';
+            if (typeof lucide !== 'undefined') lucide.createIcons();
+        }, 60000);
     }
 
-    dropZone.addEventListener('click', () => fileInput.click());
+    dropZone.addEventListener('click', openPickerIfIdle);
     dropZone.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            fileInput.click();
+            openPickerIfIdle();
         }
     });
 
@@ -1024,6 +1082,8 @@ function initializeDragAndDrop() {
 
     globalThis.addEventListener('pageshow', (event) => {
         if (event.persisted && dropZone) {
+            delete uploadForm.dataset.uploadInFlight;
+            setUploadTriggersDisabled(false);
             dropZone.innerHTML = originalDropZoneHtml;
             dropZone.removeAttribute('aria-disabled');
             dropZone.style.pointerEvents = '';
@@ -2256,8 +2316,14 @@ function updateDocumentDetailScreen(data) {
         || document.querySelector('[data-doc-status="FAILED"]')
         || document.querySelector('.failed-pipeline-card');
 
+    // Both terminal legs exclude the editor form: the template renders the
+    // editor whenever refined_markdown is truthy — including for FAILED docs,
+    // where the failure board is then absent — so without the exclusion the
+    // reload fires mid-edit and discards unsaved refined_markdown changes,
+    // the exact loss the COMPLETED leg already guards against.
     const shouldReloadForTerminalState = !isCurrentlyProcessing
-        && ((currentStatus === 'COMPLETED' && !hasEditorForm)
+        && !hasEditorForm
+        && ((currentStatus === 'COMPLETED')
             || (currentStatus === 'FAILED' && !hasFailureBoard));
 
     if (shouldReloadForTerminalState) {
@@ -2415,7 +2481,10 @@ function _removeDeletedRow(btn) {
 
 async function _postDocumentAction(docId, endpointSuffix) {
     if (typeof fetch !== 'function') {
-        return { response: { ok: true }, data: { status: 'success' } };
+        // Never fabricate success: the delete continuation removes the row
+        // from the UI, and a fabricated ok would erase it with zero
+        // server-side mutation — an irreconcilable optimistic lie.
+        throw new TypeError('This browser cannot perform document actions (fetch unavailable).');
     }
     if (!/^[0-9a-zA-Z_-]{1,64}$/.test(String(docId))) {
         throw new Error('Invalid document identifier.');

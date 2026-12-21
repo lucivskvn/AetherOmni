@@ -217,6 +217,14 @@ def _save_caches(
 ) -> None:
     from extractor import surreal_db
 
+    # A nonce-scoped entry is permanently unhittable: the nonce exists precisely
+    # because the corpus fingerprint was unreadable, so the next request rolls a
+    # fresh nonce and the row can never match — writing it is pure storage waste
+    # that survives until TTL purge, and a semantic hit on it would be grounded
+    # in an unverifiable scope anyway.
+    if "all-nonce-" in user_part:
+        return
+
     try:
         source_uuids = [s["uuid"] for s in result["sources"]]
         surreal_db.upsert_rag_cache(
@@ -447,7 +455,18 @@ def rag_request_context(
     # selected model must not serve answers the previous model produced —
     # there is no other invalidation path besides document edits.
     model_part = get_selected_rag_model()
-    scope_key = _resolve_scope_key(allowed_uuids)
+    # Unscoped staff queries partition by corpus revision, not uuid membership:
+    # their membership IS the entire completed corpus, so the membership hash
+    # adds no partitioning power beyond the fingerprint — while costing the
+    # re-completion rotation that bounds absence-of-citation staleness. An edit
+    # that adds relevant content to a document the cached answer did not cite
+    # survives citation-scoped invalidation; only the corpus revision rotates
+    # the key (CodeRabbit major on #571). Explicitly document-scoped staff
+    # queries keep the membership hash — there it is the correct partition.
+    if is_staff_or_admin(user) and document_ids is None:
+        scope_key = _resolve_scope_key(None)
+    else:
+        scope_key = _resolve_scope_key(allowed_uuids)
     scope_part = f"{user_part}:{scope_key}:{model_part}"
     cache_key = f"{surreal_db.RAG_SEARCH_CACHE_PREFIX}{scope_part}:{query_hash}"
     return RagRequestContext(query_cleaned, scope_part, cache_key, allowed_uuids)
@@ -499,7 +518,7 @@ def query_semantic_knowledge_rag(
         # response that is indistinguishable from an empty corpus (AUD-349).
         raise RuntimeError("SurrealDB retrieval unavailable during RAG search.")
     if plan.status == "no_context":
-        return {"answer": "No relevant source context found in the knowledge database.", "sources": []}
+        return {"answer": _NO_CONTEXT_ANSWER, "sources": []}
 
     # ── 8. Generate answer ────────────────────────────────────────────────────
     response = _generate_rag_answer(plan.query_cleaned, plan.context_str, plan.user_memories_block, plan.selected_model)
@@ -536,6 +555,10 @@ def _format_doc_info_parts(doc_meta: DocumentMetadataRecord, chunk: ChunkSearchR
         info_parts.append(f"DOI: {doc_meta['doi']}")
     return info_parts[0] + " (" + ", ".join(info_parts[1:]) + ")"
 
+
+# The informational no-context answer is shared by the sync and SSE shapes so
+# the two transports can never drift apart in wording again.
+_NO_CONTEXT_ANSWER = "No relevant source context found in the knowledge database."
 
 _STRUCTURAL_MIMICRY_RE = re.compile(
     r"^(\s*)(---\s*BLOCK\b|</?source_block\b|Query\s*:|Answer\s*:|System\s*:|Instruction\s*:)",
@@ -673,7 +696,13 @@ def _stream_query_rag_events(
         yield f"data: {json.dumps({'error': 'Search is temporarily unavailable. Please retry.'})}\n\n"
         return
     if plan.status == "no_context":
-        yield f"data: {json.dumps({'error': 'No relevant source context found in the knowledge database.'})}\n\n"
+        # Mirror the sync answer shape: no-context is an informational outcome,
+        # not a failure. An error frame here escalates it to a blocking alert
+        # (the stream client clears partials and throws) while the sync path
+        # renders the identical condition as a normal answer.
+        yield f"data: {json.dumps({'sources': []})}\n\n"
+        yield f"data: {json.dumps({'token': _NO_CONTEXT_ANSWER})}\n\n"
+        yield f"data: {json.dumps({'done': True})}\n\n"
         return
 
     # Send initial event with grounded sources
@@ -765,7 +794,12 @@ def _get_offline_uuids(user, document_ids) -> list[str] | None:
     from extractor.surreal.surreal_tenant_scope import offline_document_visibility_q
 
     visibility_q = offline_document_visibility_q(user)
-    qs = SourceDocument.objects.all() if visibility_q is None else SourceDocument.objects.filter(visibility_q)
+    # Parity with the live list_document_uuids contract: chunks of non-COMPLETED
+    # documents must never ground answers, for any caller — the offline leg
+    # must not diverge from production retrieval semantics.
+    qs = SourceDocument.objects.filter(status="COMPLETED")
+    if visibility_q is not None:
+        qs = qs.filter(visibility_q)
 
     if document_ids:
         qs = qs.filter(_offline_document_id_filter(document_ids))
@@ -800,8 +834,13 @@ def _resolve_allowed_uuids_filter(document_ids) -> list[str]:
 def _get_surreal_uuids(user, document_ids, actor_id: str | None = None) -> list[str] | None:
     from extractor import surreal_db
 
-    if is_staff_or_admin(user) and not document_ids:
-        return None
+    # Staff scope deliberately resolves the uuid list rather than passing the
+    # None "unscoped" sentinel: the unscoped chunk legs scan every document's
+    # chunks regardless of status, while the retrieval contract forbids
+    # grounding answers in chunks of non-COMPLETED documents — content the
+    # pipeline itself adjudicated as broken — for ANY caller, staff included.
+    # list_document_uuids(user_id=None) applies no visibility clause, which
+    # is exactly staff scope, plus the unconditional COMPLETED predicate.
 
     authenticated = bool(user and user.is_authenticated)
     staff = is_staff_or_admin(user)

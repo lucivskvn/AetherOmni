@@ -48,7 +48,7 @@ from django.views.decorators.csrf import csrf_exempt
 from extractor import json_security
 from extractor.gcp.oidc import verify_oidc_token
 from extractor.json_security import json_nesting_within_budget
-from extractor.provenance_state import ANCHOR_EMBEDDING_PENDING_KEY
+from extractor.provenance_state import ANCHOR_EMBEDDING_PENDING_KEY, GCS_STATUS_PURGED
 from extractor.task_state import DIGITALIZE_GCS_OBJECT_TASK, ENV_CLOUD_TASKS_SA, TaskPayload
 
 logger = logging.getLogger(__name__)
@@ -284,6 +284,26 @@ class DigitalizeResult(TypedDict, total=False):
     anchors_created: int
 
 
+def _ignored_result(
+    meta: GcsEventMeta, reason: str, bucket_name: str, object_name: str, version: int
+) -> DigitalizeResult:
+    """Terminal-ack shape for a delivery that correctly persists nothing.
+
+    Shared factory so the ack-body contract stays single-sourced across every
+    terminal leg — stale generation, equal-generation replay, purge tombstone —
+    and the typed keys cannot drift between sites.
+    """
+    return {
+        "status": "ignored",
+        "reason": reason,
+        "bucket": bucket_name,
+        "name": object_name,
+        "source_id": meta["source_id"],
+        "version": version,
+        "anchors_created": 0,
+    }
+
+
 def _parse_gcs_event_fields(payload: dict[str, Any], bucket_name: str, object_name: str) -> GcsEventMeta:
     parts = [p for p in object_name.split("/") if p]
     raw_metadata = payload.get("metadata")
@@ -355,15 +375,7 @@ def _equal_generation_replay_result(
         meta["gcs_uri"],
         existing_state.version,
     )
-    return {
-        "status": "ignored",
-        "reason": "already-digitalized",
-        "bucket": bucket_name,
-        "name": object_name,
-        "source_id": meta["source_id"],
-        "version": existing_state.version,
-        "anchors_created": 0,
-    }
+    return _ignored_result(meta, "already-digitalized", bucket_name, object_name, existing_state.version)
 
 
 def _stale_generation_result(
@@ -375,15 +387,7 @@ def _stale_generation_result(
         meta["gcs_uri"],
         persisted_generation,
     )
-    return {
-        "status": "ignored",
-        "reason": "stale-generation",
-        "bucket": bucket_name,
-        "name": object_name,
-        "source_id": meta["source_id"],
-        "version": persisted_version,
-        "anchors_created": 0,
-    }
+    return _ignored_result(meta, "stale-generation", bucket_name, object_name, persisted_version)
 
 
 class ObjectGonePermanentlyError(ValueError):
@@ -444,10 +448,17 @@ def _adjudicate_anchor_rejection(meta: GcsEventMeta, persisted_version: int, ext
     # while acking a possibly-transient rejection loses provenance forever.
     counter_version = surreal_db.get_source_version_counter(meta["owner_id"], meta["doc_slug"])
     counter_moved = counter_version is not None and counter_version > persisted_version
+    # gcs_status must join the predicate alongside status: a purge tombstone
+    # keeps status='active' and holds its version, and the counter has not
+    # moved — so a purged rejection satisfies every other transient clause.
+    # With the anchor gate's gcs_status predicate, treating it as transient
+    # converts a permanent drop into an unbounded retryable loop that re-burns
+    # paid extraction every hop for the full subscription retention window.
     rejection_is_transient = bool(
         post_source is not None
         and int(post_source.get("version") or 0) == persisted_version
         and post_source.get("status") == "active"
+        and post_source.get("gcs_status") != GCS_STATUS_PURGED
         and not counter_moved
     )
     if rejection_is_transient:
@@ -468,6 +479,90 @@ def _adjudicate_anchor_rejection(meta: GcsEventMeta, persisted_version: int, ext
         extracted_count,
         meta["owner_id"],
     )
+
+
+def _mid_flight_purge_terminal_result(
+    meta: GcsEventMeta, bucket_name: str, object_name: str, saved_state, extracted_count: int
+) -> DigitalizeResult | None:
+    """W1 tail of the purge race: extraction succeeded but the purge committed before the upsert.
+
+    The extraction evidence is genuine, but writing it now would re-fire the
+    supersession cascade and crystal downgrade over a row the tombstone
+    deliberately only preserves pre-purge evidence for — the anchor gate would
+    reject it anyway, and the adjudication would then (correctly) classify
+    permanent. Terminate here instead: the outcome is the same permanent drop
+    without the wasted batch attempt.
+    """
+    if saved_state.gcs_status != GCS_STATUS_PURGED:
+        return None
+    logger.info(
+        "[EventarcGCSRaw] Source %s purge-tombstoned mid-flight; %d extracted anchors dropped for owner=%s",
+        meta["source_id"],
+        extracted_count,
+        meta["owner_id"],
+    )
+    return _ignored_result(meta, "purged-tombstoned", bucket_name, object_name, saved_state.version)
+
+
+def _extract_pinned_generation(meta, gcs_helpers, llm_stages, bucket_name: str, object_name: str):
+    """Sign and extract the pinned-generation object, classifying gone-forever outcomes.
+
+    Strict mode classifies signing failures deliberately. A malformed URI
+    raises ValueError — already terminal under the webhook's permanent-
+    outcome contract. IAM-authority failures raise the distinct
+    SigningConfigurationError: retrying remains correct (redelivery
+    converges once ops repairs permissions) but the loop is now a
+    classified, operator-alertable signal rather than a generic
+    RuntimeError indistinguishable from transient flakes — which raise
+    SigningUnavailableError and keep ordinary retry semantics.
+    """
+    access_uri = gcs_helpers.generate_v4_signed_url(meta["gcs_uri"], generation=meta["gcs_generation"], strict=True)
+    if not access_uri:
+        raise RuntimeError("Could not sign generation-pinned GCS object URI")
+    try:
+        return llm_stages.extract_anchors_from_gcs_uri(
+            gcs_uri=meta["gcs_uri"], mime_type=meta["mime_type"], doc_slug=meta["doc_slug"], access_uri=access_uri
+        )
+    except Exception as extract_exc:
+        # A generation-pinned object deleted between event emission and
+        # extraction (lifecycle expiry, overwrite, manual delete) can never be
+        # digitalized from this delivery — the event is immutable, so retrying
+        # loops the same permanent failure for the full subscription retention
+        # window. Classify definitively-absent objects as terminal; anything
+        # inconclusive keeps the retryable path.
+        if _pinned_generation_missing(gcs_helpers, meta, bucket_name, object_name):
+            raise ObjectGonePermanentlyError(
+                f"Pinned generation of gs://{bucket_name}/{object_name} no longer exists; "
+                "the object cannot be digitalized from this delivery."
+            ) from extract_exc
+        raise
+
+
+def _purge_tombstone_terminal_result(
+    meta: GcsEventMeta, bucket_name: str, object_name: str, existing_state
+) -> DigitalizeResult | None:
+    """Return the terminal ignored result when the delivery targets a purge-tombstoned source.
+
+    A purged row means the pinned object generation is gone, and GCS
+    generations never recur — so a delivery at an equal-or-older generation is
+    guaranteed to fail extraction after burning the signing + provider
+    round-trip. Terminate before the spend. Only a strictly newer generation
+    (a genuine re-upload) may proceed; the upsert enforces the same contract
+    for the mid-flight race where the purge lands after this check.
+    """
+    if (
+        existing_state is None
+        or existing_state.gcs_status != GCS_STATUS_PURGED
+        or (int(meta["gcs_generation"]) > 0 and int(meta["gcs_generation"]) > existing_state.gcs_generation)
+    ):
+        return None
+    logger.info(
+        "[EventarcGCSRaw] Ignored generation %d for %s; source is purge-tombstoned at generation %d.",
+        int(meta["gcs_generation"]),
+        meta["gcs_uri"],
+        existing_state.gcs_generation,
+    )
+    return _ignored_result(meta, "purged-tombstoned", bucket_name, object_name, existing_state.version)
 
 
 def _digitalize_gcs_object(payload: dict[str, Any], bucket_name: str, object_name: str) -> DigitalizeResult:
@@ -491,6 +586,9 @@ def _digitalize_gcs_object(payload: dict[str, Any], bucket_name: str, object_nam
         return _stale_generation_result(
             meta, bucket_name, object_name, existing_state.version, existing_state.gcs_generation
         )
+    purge_terminal = _purge_tombstone_terminal_result(meta, bucket_name, object_name, existing_state)
+    if purge_terminal is not None:
+        return purge_terminal
     replay_result = _equal_generation_replay_result(meta, bucket_name, object_name, existing_state)
     if replay_result is not None:
         return replay_result
@@ -500,34 +598,7 @@ def _digitalize_gcs_object(payload: dict[str, Any], bucket_name: str, object_nam
 
     from extractor.gcp import gcs as gcs_helpers
 
-    # Strict mode classifies signing failures deliberately. A malformed URI
-    # raises ValueError — already terminal under the webhook's permanent-
-    # outcome contract. IAM-authority failures raise the distinct
-    # SigningConfigurationError: retrying remains correct (redelivery
-    # converges once ops repairs permissions) but the loop is now a
-    # classified, operator-alertable signal rather than a generic
-    # RuntimeError indistinguishable from transient flakes — which raise
-    # SigningUnavailableError and keep ordinary retry semantics.
-    access_uri = gcs_helpers.generate_v4_signed_url(meta["gcs_uri"], generation=meta["gcs_generation"], strict=True)
-    if not access_uri:
-        raise RuntimeError("Could not sign generation-pinned GCS object URI")
-    try:
-        extracted = llm_stages.extract_anchors_from_gcs_uri(
-            gcs_uri=meta["gcs_uri"], mime_type=meta["mime_type"], doc_slug=meta["doc_slug"], access_uri=access_uri
-        )
-    except Exception as extract_exc:
-        # A generation-pinned object deleted between event emission and
-        # extraction (lifecycle expiry, overwrite, manual delete) can never be
-        # digitalized from this delivery — the event is immutable, so retrying
-        # loops the same permanent failure for the full subscription retention
-        # window. Classify definitively-absent objects as terminal; anything
-        # inconclusive keeps the retryable path.
-        if _pinned_generation_missing(gcs_helpers, meta, bucket_name, object_name):
-            raise ObjectGonePermanentlyError(
-                f"Pinned generation of gs://{bucket_name}/{object_name} no longer exists; "
-                "the object cannot be digitalized from this delivery."
-            ) from extract_exc
-        raise
+    extracted = _extract_pinned_generation(meta, gcs_helpers, llm_stages, bucket_name, object_name)
     _record_eventarc_spend(
         str(extracted.get("model_used") or settings.GEMINI_MODEL_LITE),
         int(extracted.get("input_tokens") or 0),
@@ -554,6 +625,9 @@ def _digitalize_gcs_object(payload: dict[str, Any], bucket_name: str, object_nam
     # must be written under the version actually persisted (AUD-264/285).
     if saved_state.is_stale_for(int(meta["gcs_generation"])):
         return _stale_generation_result(meta, bucket_name, object_name, saved_state.version, saved_state.gcs_generation)
+    mid_flight_terminal = _mid_flight_purge_terminal_result(meta, bucket_name, object_name, saved_state, len(anchors))
+    if mid_flight_terminal is not None:
+        return mid_flight_terminal
     persisted_version = saved_state.version
     anchors_created = 0
     if anchors:
