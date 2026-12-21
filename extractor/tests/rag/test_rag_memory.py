@@ -32,6 +32,13 @@ class MultiModelMemoryCachingTestCase(TestCase):
         # The narrowing is surgical: a directive inside a can-you phrasing is
         # still preference-shaped through its own alternative.
         self.assertTrue(is_preference_signal("can you please use bullet points in your answers?"))
+        # Persistent directives survive through the always+verb family even in
+        # can-you phrasing — "can you always answer in Arabic?" is a standing
+        # preference, not a question.
+        self.assertTrue(is_preference_signal("can you always answer in Arabic?"))
+        self.assertTrue(is_preference_signal("always respond with citations"))
+        # ...while observational uses of "always" stay out of the memory lane.
+        self.assertFalse(is_preference_signal("does the sun always rise in the east?"))
 
     @patch("extractor.llm.llm_transport._call_direct_gemini")
     def test_progressive_deprecation_fallback_chain(self, mock_direct_gemini):

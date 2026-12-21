@@ -11,7 +11,10 @@ function readLoginPageConfig(root) {
 }
 
 function stripHashFromAddressBar() {
-    globalThis.history.replaceState(null, null, globalThis.location.pathname);
+    // Strip the fragment only: the query is not ours to drop — legitimate
+    // parameters such as next must survive the handoff even when the exchange
+    // they rode in on fails and the user falls back to a form sign-in.
+    globalThis.history.replaceState(null, null, globalThis.location.pathname + globalThis.location.search);
 }
 
 function stripOAuthQueryParamsFromAddressBar() {

@@ -122,9 +122,12 @@ PREFERENCE_RE = re.compile(
     # Deliberately narrow: every alternative must be preference-shaped on its
     # own. "can you" is excluded — it is the common question-politeness marker
     # ("can you explain X"), and storing plain questions as persistent user
-    # memories pollutes retrieval and burns embedding spend. Requests phrased
-    # "can you please use ..." still match through the directive alternatives.
-    r"\b(i\s+prefer|i\s+like|please\s+use|format\s+it|always\s+use|always\s+write)\b",
+    # memories pollutes retrieval and burns embedding spend. Directive phrasings
+    # survive through their own markers: "can you please use ..." matches the
+    # please-use alternative, and persistent directives like "can you always
+    # answer in Arabic?" match the always+verb family — the verb list keeps
+    # observational uses ("does the sun always rise") out of the memory lane.
+    r"\b(i\s+prefer|i\s+like|please\s+use|format\s+it|always\s+(use|write|answer|respond|reply))\b",
     re.IGNORECASE,
 )
 

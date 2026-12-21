@@ -1244,6 +1244,46 @@ describe('initializeExportActions Flow', () => {
     expect(submitSpy).not.toHaveBeenCalled();
   });
 
+  it('accepted exports activate the loading lifecycle', () => {
+    // The manual orchestration bypasses the spinner listener's submit event —
+    // the loading lifecycle must be invoked directly or accepted exports
+    // silently lose the "Preparing Export" feedback they had before scoping.
+    document.body.innerHTML = `
+      <form id="export-form" method="post" action="/export/">
+        <input type="checkbox" class="doc-selector" value="a" checked>
+        <button type="submit">Export</button>
+      </form>
+    `;
+    const form = document.getElementById('export-form');
+    form.submit = vi.fn();
+    initializeExportActions();
+
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+
+    const btn = form.querySelector('button[type="submit"]');
+    expect(btn.disabled).toBe(true);
+    expect(btn.getAttribute('aria-disabled')).toBe('true');
+    expect(btn.innerHTML).toContain('svg');
+  });
+
+  it('all-shared rejections leave the submit button idle', () => {
+    document.body.innerHTML = `
+      <form id="export-form" method="post" action="/export/">
+        <input type="checkbox" class="doc-selector" value="a" checked data-exportable="false">
+        <button type="submit">Export</button>
+      </form>
+    `;
+    const form = document.getElementById('export-form');
+    form.submit = vi.fn();
+    initializeExportActions();
+
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+
+    const btn = form.querySelector('button[type="submit"]');
+    expect(btn.disabled).toBe(false);
+    expect(btn.innerHTML).not.toContain('svg');
+  });
+
   it('warns but proceeds when only some selected documents are shared-owned', () => {
     document.body.innerHTML = `
       <form id="export-form" method="post" action="/export/">

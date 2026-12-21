@@ -279,6 +279,34 @@ describe('login page OAuth', () => {
     expect(globalThis.location.search).not.toContain('code=');
   });
 
+  it('handleOAuthCode keeps next through the successful server handoff', async () => {
+    // The success path strips the fragment via stripHashFromAddressBar inside
+    // exchangeSupabaseToken — that helper must not drop the query with it:
+    // a failed exchange that falls back to form sign-in still needs next.
+    globalThis.history.replaceState(null, '', '/login/?next=/docs/&code=abc');
+    document.body.innerHTML = '<input type="hidden" name="csrfmiddlewaretoken" value="c">';
+    document.body.dataset.supabaseUrl = 'https://example.supabase.co';
+    document.body.dataset.supabaseKey = 'anon-key';
+    globalThis.supabase = {
+      createClient: () => ({
+        auth: {
+          exchangeCodeForSession: vi.fn().mockResolvedValue({
+            data: { session: { access_token: 'tok' } },
+            error: null,
+          }),
+          signOut: vi.fn().mockResolvedValue({}),
+        },
+      }),
+    };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }));
+    await handleOAuthCode({ exchangeUrl: '/x/', dashboardUrl: '/d/' });
+    await vi.waitFor(() => {
+      expect(globalThis.location.search).toContain('next=%2Fdocs%2F');
+    });
+    expect(globalThis.location.search).not.toContain('code=');
+    vi.unstubAllGlobals();
+  });
+
   it('handleOAuthCode surfaces exchange failure honestly without posting', async () => {
     // A missing verifier (cross-browser return) or replayed code rejects the
     // exchange — the user must see the failure, never a silent dead-end.

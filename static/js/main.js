@@ -717,38 +717,47 @@ function initializeDeleteDocumentConfirm() {
  * Attaches real-time, context-specific loading spinners to standard form submission buttons
  * across authentication and security credentials views with bfcache restoration support.
  */
+function restoreSubmitButton(form) {
+    const btn = form.querySelector('button[type="submit"]')
+        || (form.id ? document.querySelector(`button[type="submit"][form="${form.id}"]`) : null);
+    if (btn?.dataset?.originalHtml) {
+        btn.innerHTML = btn.dataset.originalHtml;
+        btn.removeAttribute('aria-disabled');
+        btn.disabled = btn.dataset.originalDisabled === 'true';
+        btn.style.pointerEvents = '';
+        btn.style.opacity = '';
+    }
+}
+
+function activateExportLoadingState(form) {
+    // Shared by the spinner listener and the export orchestration alike: the
+    // export submission is manually orchestrated (visible-row scoping), so the
+    // submit event never reaches the spinner listener — the loading lifecycle
+    // must be invoked directly or accepted exports lose their feedback.
+    setFormSubmitLoadingState(form);
+    // Export answers with a Content-Disposition attachment — the browser
+    // downloads in place and never navigates, so neither the bfcache restore
+    // nor a fresh render ever resets the button. Restore it on a bounded
+    // delay: the feedback window covers the generation of most archives, and
+    // a re-click while a large export still runs is answered honestly by the
+    // server-side per-actor single-flight lock (BUSY) — the lock, not the
+    // button state, is the authoritative duplicate guard.
+    setTimeout(() => restoreSubmitButton(form), 15000);
+}
+
 function initializeFormSubmitSpinners() {
     const forms = document.querySelectorAll(
         '.login-card form, .register-card form, .forgot-card form, .password-change-card form, #editor-form, #settings-form, .confirm-card form, #purge-all-form, #delete-document-form, form[data-action="purge"], #export-form, #deploy-scaling-form'
     );
 
-    const restoreSubmitButton = (form) => {
-        const btn = form.querySelector('button[type="submit"]')
-            || (form.id ? document.querySelector(`button[type="submit"][form="${form.id}"]`) : null);
-        if (btn?.dataset?.originalHtml) {
-            btn.innerHTML = btn.dataset.originalHtml;
-            btn.removeAttribute('aria-disabled');
-            btn.disabled = btn.dataset.originalDisabled === 'true';
-            btn.style.pointerEvents = '';
-            btn.style.opacity = '';
-        }
-    };
-
     forms.forEach(form => {
         form.addEventListener('submit', event => {
             if (event.defaultPrevented) return;
-            setFormSubmitLoadingState(form);
             if (form.id === 'export-form') {
-                // Export answers with a Content-Disposition attachment — the
-                // browser downloads in place and never navigates, so neither
-                // the bfcache restore nor a fresh render ever resets the
-                // button. Restore it on a bounded delay: the feedback window
-                // covers the generation of most archives, and a re-click while
-                // a large export still runs is answered honestly by the
-                // server-side per-actor single-flight lock (BUSY) — the lock,
-                // not the button state, is the authoritative duplicate guard.
-                setTimeout(() => restoreSubmitButton(form), 15000);
+                activateExportLoadingState(form);
+                return;
             }
+            setFormSubmitLoadingState(form);
         });
     });
 
@@ -1094,6 +1103,7 @@ function initializeExportActions() {
                 );
             }
             e.preventDefault();
+            activateExportLoadingState(exportForm);
             submitFormScopingVisible(exportForm);
         });
     }
