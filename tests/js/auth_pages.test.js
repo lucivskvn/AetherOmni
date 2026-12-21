@@ -178,6 +178,60 @@ describe('login page OAuth', () => {
     vi.unstubAllGlobals();
   });
 
+  it('exchangeSupabaseToken honors a local next path over the dashboard default', async () => {
+    // C5 regression pin: a user bounced to /login/?next=/document/<uuid>/ who
+    // signs in with OAuth must land on the deep link — the password form already
+    // round-trips it, and dropping it strands OAuth users on the dashboard.
+    document.body.innerHTML = '<input type="hidden" name="csrfmiddlewaretoken" value="c">';
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }));
+    const originalLocation = globalThis.location;
+    const loc = new URL('http://localhost/login/?next=/document/abc-123/');
+    let navigated = null;
+    delete globalThis.location;
+    globalThis.location = {
+      search: loc.search,
+      hash: '',
+      origin: 'http://localhost',
+      set href(v) { navigated = v; },
+      get href() { return navigated || loc.href; },
+    };
+    try {
+      exchangeSupabaseToken({ exchangeUrl: '/x/', dashboardUrl: '/d/' }, 'tok');
+      await vi.waitFor(() => expect(navigated).toBe('/document/abc-123/'));
+    } finally {
+      delete globalThis.location;
+      globalThis.location = originalLocation;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('exchangeSupabaseToken rejects protocol-relative and backslash next paths', async () => {
+    // The complement: open-redirect shapes must fall back to the dashboard.
+    document.body.innerHTML = '<input type="hidden" name="csrfmiddlewaretoken" value="c">';
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }));
+    const originalLocation = globalThis.location;
+    for (const evil of ['//evil.com/x', '/\\evil.com']) {
+      const loc = new URL('http://localhost/login/?next=' + encodeURIComponent(evil));
+      let navigated = null;
+      delete globalThis.location;
+      globalThis.location = {
+        search: loc.search,
+        hash: '',
+        origin: 'http://localhost',
+        set href(v) { navigated = v; },
+        get href() { return navigated || loc.href; },
+      };
+      try {
+        exchangeSupabaseToken({ exchangeUrl: '/x/', dashboardUrl: '/d/' }, 'tok');
+        await vi.waitFor(() => expect(navigated).toBe('/d/'));
+      } finally {
+        delete globalThis.location;
+        globalThis.location = originalLocation;
+      }
+    }
+    vi.unstubAllGlobals();
+  });
+
   it('exchangeSupabaseToken reports server-side failures', async () => {
     document.body.innerHTML = '<input type="hidden" name="csrfmiddlewaretoken" value="c">';
     const spy = vi.fn();

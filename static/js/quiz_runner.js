@@ -519,19 +519,17 @@
         // reload mid-exam loses neither work nor wall-clock time. The endTime
         // override must follow startTimer, which recomputes a fresh deadline.
         const savedEndTime = restoreDraft(examForm);
-        if (savedEndTime && savedEndTime > Date.now()) {
+        // The deadline may have passed while the tab was closed: wall-clock
+        // time is already spent, so the draft must meet the same auto-submit
+        // fate it would have met in-session. Arming the fresh timer instead
+        // would silently grant a full new exam duration on every refresh — the
+        // exact time-reset the contract forbids — because saveDraft below
+        // would overwrite the stale deadline with the new one. The submit must
+        // fire only after the submit handler is bound, so the expiry is
+        // captured here and acted on at the end of binding.
+        const draftExpired = Boolean(savedEndTime && savedEndTime <= Date.now());
+        if (savedEndTime) {
             activeEndTime = savedEndTime;
-        } else if (savedEndTime && savedEndTime <= Date.now()) {
-            // The deadline passed while the tab was closed: wall-clock time is
-            // already spent, so the draft must meet the same auto-submit fate
-            // it would have met in-session. Arming the fresh timer instead
-            // would silently grant a full new exam duration on every refresh —
-            // the exact time-reset the contract forbids — because saveDraft
-            // below would overwrite the stale deadline with the new one.
-            activeEndTime = savedEndTime;
-            saveDraft(examForm);
-            examForm.requestSubmit();
-            return;
         }
         // Persist immediately: until the first edit no input/change event has
         // fired, and without this write the deadline would only exist in the
@@ -610,6 +608,12 @@
                 restoreSubmitButton(submitBtn, isCompleted);
             }
         });
+
+        if (draftExpired) {
+            // The handler is bound now: the auto-submit takes the identical
+            // path the in-session timer expiry would have taken.
+            examForm.requestSubmit();
+        }
     }
 
     const initialForm = document.getElementById('mock-exam-form');

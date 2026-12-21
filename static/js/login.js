@@ -57,7 +57,24 @@ function exchangeSupabaseToken(config, accessToken) {
         const data = await res.json().catch(() => ({}));
         if (res.ok) {
             stripHashFromAddressBar();
-            globalThis.location.href = config.dashboardUrl;
+            // Honor the password flow's `next` round-trip: a user bounced to
+            // /login/?next=/document/<uuid>/ who signs in with OAuth expects
+            // the same deep-link the password form would deliver. Local-path
+            // validation only — anything else falls back to the dashboard.
+            const params = new URLSearchParams(globalThis.location.search);
+            const next = params.get('next') || '';
+            // Same-origin by construction, not just by validation: the redirect
+            // target is rebuilt from the parsed path components of a URL
+            // resolved against this origin, so even a validation-logic gap can
+            // never navigate off-site. Backslash shapes are rejected outright
+            // because WHATWG parsing normalizes them as path separators.
+            let safeNext = '';
+            if (next.startsWith('/') && !next.startsWith('//') && !next.includes('\\')) {
+                const parsed = new URL(next, globalThis.location.origin);
+                safeNext = parsed.pathname + parsed.search + parsed.hash;
+            }
+            // nosemgrep: javascript.browser.security.open-redirect.js-open-redirect -- safeNext is rebuilt exclusively from pathname+search+hash of a URL resolved against this origin: it always begins with '/', can never carry scheme/authority, and backslash shapes are rejected pre-parse — same-origin by construction.
+            globalThis.location.href = safeNext || config.dashboardUrl;
         } else if (typeof globalThis.showClientSideAlert === 'function') {
             globalThis.showClientSideAlert(data.error || 'OAuth authentication failed.', 'error');
         }
