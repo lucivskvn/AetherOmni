@@ -357,3 +357,199 @@ class VertexChainCompositionTestCase(SimpleTestCase):
         chain = settings.VERTEX_REGION_FALLBACK_CHAIN
         self.assertEqual(chain[-1], "global")
         self.assertEqual(chain.count("global"), 1)
+
+
+class FlexTierTransportTests(SimpleTestCase):
+    """Flex inference lane pins (live-probe-verified mechanism, 2026-12-21:
+    global-endpoint header lane serves ON_DEMAND_FLEX on gemini-3.5-flash-lite)."""
+
+    def test_flex_client_binds_global_endpoint_with_flex_header(self):
+        from extractor.llm import llm_transport
+
+        captured = {}
+
+        def fake_client(**kwargs):
+            captured.update(kwargs)
+            return object()
+
+        with (
+            patch.dict("os.environ", {"GCP_PROJECT": "proj-1"}),
+            patch("extractor.llm.llm_transport.genai.Client", side_effect=fake_client),
+        ):
+            client = llm_transport.get_vertex_flex_client()
+        self.assertIsNotNone(client)
+        self.assertEqual(captured["location"], "global")
+        headers = captured["http_options"].headers
+        self.assertEqual(headers[llm_transport.FLEX_REQUEST_TYPE_HEADER], "flex")
+
+    def test_flex_client_refuses_when_operator_removed_global_from_chain(self):
+        """Residency contract: an operator who removed global from
+        VERTEX_REGION_FALLBACK_CHAIN made a placement decision the flex lane
+        must not override — generation-pinned object URLs, OCR bytes, and
+        refinement text submitted to global cannot be retracted by falling
+        back afterward."""
+        from extractor.llm import llm_transport
+
+        with (
+            patch.dict("os.environ", {"GCP_PROJECT": "proj-1"}),
+            patch(
+                "extractor.llm.llm_transport.vertex_region_fallback_chain",
+                return_value=["asia-southeast1", "europe-west9"],
+            ),
+        ):
+            self.assertIsNone(llm_transport.get_vertex_flex_client())
+
+    def test_flex_client_constructible_when_global_in_chain(self):
+        from extractor.llm import llm_transport
+
+        with (
+            patch.dict("os.environ", {"GCP_PROJECT": "proj-1"}),
+            patch(
+                "extractor.llm.llm_transport.vertex_region_fallback_chain",
+                return_value=["asia-southeast1", "global"],
+            ),
+            patch("extractor.llm.llm_transport.genai.Client", side_effect=lambda **kw: object()),
+        ):
+            self.assertIsNotNone(llm_transport.get_vertex_flex_client())
+
+    def test_flex_client_none_without_project(self):
+        from extractor.llm import llm_transport
+
+        with (
+            patch.dict("os.environ", {}, clear=True),
+            patch("extractor.llm.llm_transport.settings") as mock_settings,
+        ):
+            mock_settings.GCP_PROJECT = None
+            self.assertIsNone(llm_transport.get_vertex_flex_client())
+
+    def test_usage_traffic_type_reads_enum_value_not_qualified_str(self):
+        """The SDK enum str() is 'TrafficType.ON_DEMAND_FLEX' — comparing it
+        directly never matches, which would silently bill flex lanes at full
+        price in the ledger exactly where the discount lands."""
+        from google.genai import types as genai_types
+
+        from extractor.llm import llm_transport
+
+        response = MagicMock()
+        response.usage_metadata.traffic_type = genai_types.TrafficType.ON_DEMAND_FLEX
+        self.assertEqual(llm_transport.usage_traffic_type(response), "ON_DEMAND_FLEX")
+        response.usage_metadata.traffic_type = "ON_DEMAND"
+        self.assertEqual(llm_transport.usage_traffic_type(response), "ON_DEMAND")
+        response.usage_metadata.traffic_type = None
+        self.assertEqual(llm_transport.usage_traffic_type(response), "")
+        del response.usage_metadata
+        self.assertEqual(llm_transport.usage_traffic_type(response), "")
+
+    def test_flex_served_cost_is_half_of_standard(self):
+        from extractor.llm.llm_pricing import calculate_gemini_cost
+
+        standard = calculate_gemini_cost("gemini-3.5-flash-lite", 1000000, 100000)
+        flexed = calculate_gemini_cost("gemini-3.5-flash-lite", 1000000, 100000, served_flex=True)
+        self.assertEqual(flexed * 2, standard)
+        self.assertGreater(standard, 0)
+
+    def test_flex_multiplier_applies_to_realtime_rates_in_per_token_units(self):
+        """Realtime rates are per-token; the flex halving must survive the
+        per-million normalization (unit-conflation regression pin)."""
+        from decimal import Decimal
+
+        from extractor.llm.llm_pricing import calculate_gemini_cost
+
+        # $0.30/1M input == 3e-7 per token; $2.50/1M output == 2.5e-6 per token.
+        rt = (Decimal("0.0000003"), Decimal("0.0000025"))
+        with patch("extractor.llm.llm_pricing.resolve_realtime_pricing", return_value=rt):
+            standard = calculate_gemini_cost("gemini-3.5-flash-lite", 1000000, 100000)
+            flexed = calculate_gemini_cost("gemini-3.5-flash-lite", 1000000, 100000, served_flex=True)
+        # 1M in * 3e-7 + 100k out * 2.5e-6 = 0.30 + 0.25 = 0.55
+        self.assertAlmostEqual(float(standard), 0.55, places=6)
+        self.assertAlmostEqual(float(flexed), 0.275, places=6)
+
+
+class FlexFirstGenerationTests(SimpleTestCase):
+    """Flex-first ordering pins for the async generation lanes."""
+
+    def _run_lane(self, flex_first, flex_behavior="success"):
+        from extractor.llm import llm_stages
+
+        calls = []
+
+        class _FlexModels:
+            def generate_content(self, model=None, contents=None, config=None):
+                calls.append(("flex", model))
+                if flex_behavior == "shed":
+                    raise RuntimeError("429 resource exhausted: flex capacity shed")
+                resp = MagicMock()
+                resp.text = "flex-output"
+                return resp
+
+        flex_client = MagicMock()
+        flex_client.models = _FlexModels()
+
+        primary = MagicMock()
+
+        def primary_generate(model=None, contents=None, config=None):
+            calls.append(("primary", model))
+            resp = MagicMock()
+            resp.text = "primary-output"
+            return resp
+
+        primary.models.generate_content = primary_generate
+        return calls, flex_client, primary, llm_stages
+
+    def test_flex_first_precedes_standard_for_async_lanes(self):
+        calls, flex_client, primary, llm_stages = self._run_lane(flex_first=True)
+        with (
+            patch("extractor.llm.llm_gateway.get_vertex_flex_client", return_value=flex_client),
+            patch.object(llm_stages, "_llm") as mock_llm,
+        ):
+            mock_llm.get_vertex_flex_client.return_value = flex_client
+            mock_llm.resolve_model_name.side_effect = lambda m: m
+            mock_llm.MODEL_GEMINI_FLASH = "gemini-3.8-flash"
+            mock_llm.MODEL_GEMINI_FLASH_LITE = "gemini-3.5-flash-lite"
+            mock_llm.is_cascadable_error.return_value = False
+            with patch.object(llm_stages, "_attempt_generate_content") as mock_primary:
+                outcome = llm_stages.execute_generate_content_with_fallback(
+                    primary, "gemini-3.5-flash-lite", contents=["x"], flex_first=True
+                )
+        self.assertEqual(calls[0][0], "flex", f"flex did not lead: {calls}")
+        self.assertEqual(outcome.response.text, "flex-output")
+        mock_primary.assert_not_called()
+
+    def test_flex_shedding_falls_through_to_standard_path(self):
+        calls, flex_client, primary, llm_stages = self._run_lane(flex_first=True, flex_behavior="shed")
+        with patch.object(llm_stages, "_llm") as mock_llm:
+            mock_llm.get_vertex_flex_client.return_value = flex_client
+            mock_llm.resolve_model_name.side_effect = lambda m: m
+            mock_llm.MODEL_GEMINI_FLASH = "gemini-3.8-flash"
+            mock_llm.MODEL_GEMINI_FLASH_LITE = "gemini-3.5-flash-lite"
+            mock_llm.is_cascadable_error.return_value = True
+            with patch.object(llm_stages, "_attempt_generate_content") as mock_primary:
+                from extractor.llm.llm_results import GenerateContentOutcome
+
+                primary_resp = MagicMock()
+                primary_resp.text = "primary-output"
+                mock_primary.return_value = GenerateContentOutcome(primary_resp, "gemini-3.5-flash-lite")
+                outcome = llm_stages.execute_generate_content_with_fallback(
+                    primary, "gemini-3.5-flash-lite", contents=["x"], flex_first=True
+                )
+        self.assertEqual(calls[0][0], "flex")
+        mock_primary.assert_called_once()
+        self.assertEqual(outcome.response.text, "primary-output")
+
+    def test_interactive_default_never_constructs_flex_client(self):
+        """Interactive lanes (RAG, quiz) must not pay flex latency: without the
+        explicit opt-in the flex client is never even constructed."""
+        _, flex_client, primary, llm_stages = self._run_lane(flex_first=False)
+        with patch.object(llm_stages, "_llm") as mock_llm:
+            mock_llm.get_vertex_flex_client.return_value = flex_client
+            mock_llm.resolve_model_name.side_effect = lambda m: m
+            mock_llm.MODEL_GEMINI_FLASH = "gemini-3.8-flash"
+            mock_llm.MODEL_GEMINI_FLASH_LITE = "gemini-3.5-flash-lite"
+            with patch.object(llm_stages, "_attempt_generate_content") as mock_primary:
+                from extractor.llm.llm_results import GenerateContentOutcome
+
+                primary_resp = MagicMock()
+                primary_resp.text = "primary-output"
+                mock_primary.return_value = GenerateContentOutcome(primary_resp, "gemini-3.5-flash-lite")
+                llm_stages.execute_generate_content_with_fallback(primary, "gemini-3.5-flash-lite", contents=["x"])
+        mock_llm.get_vertex_flex_client.assert_not_called()

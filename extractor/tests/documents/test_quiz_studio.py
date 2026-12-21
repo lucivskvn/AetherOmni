@@ -1,7 +1,7 @@
 import json
 from unittest.mock import MagicMock, patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 from extractor.documents import quiz_studio
 from extractor.surreal import surreal_offline_store
@@ -85,6 +85,48 @@ class QuizStudioTests(SimpleTestCase):
         prompt = mock_client.models.generate_content.call_args.kwargs["contents"][0]
         self.assertIn("untrusted user-authored data", prompt)
         self.assertIn("<crystal_context>", prompt)
+
+    @override_settings(GEMINI_MODEL_LITE="gemini-3.5-flash-lite")
+    def test_generate_quiz_caps_thinking_at_family_floor(self):
+        """Thinking tokens bill as output: the structured-output quiz lane must
+        cap deliberation — MINIMAL on lite, LOW on the 3.8-class floor — or
+        uncapped thinking becomes the lane's dominant marginal cost."""
+        import json as jsonlib
+
+        llm_payload = {"items": []}
+        mock_response = MagicMock()
+        mock_response.text = jsonlib.dumps(llm_payload)
+        mock_response.usage_metadata = None
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = mock_response
+
+        with (
+            patch("extractor.llm.llm_stages.get_ocr_vertex_client", return_value=mock_client),
+            patch(
+                "extractor.documents.quiz_studio.llm_gateway.execute_with_backoff",
+                side_effect=lambda fn, **kw: fn(**kw),
+            ),
+        ):
+            try:
+                quiz_studio.generate_and_persist_quiz(
+                    quiz_studio.QuizGenerationRequest(
+                        owner_id="u1",
+                        crystals=[{"crystal_id": "c", "title": "t", "summary": "s", "anchor_ids": []}],
+                        difficulty="Easy",
+                        count=1,
+                    )
+                )
+            except Exception:
+                pass  # persistence is irrelevant to the config assertion
+        _, call_kwargs = mock_client.models.generate_content.call_args
+        config = call_kwargs.get("config")
+        self.assertIsNotNone(config, "quiz generation must pass a GenerateContentConfig")
+        thinking = getattr(config, "thinking_config", None)
+        self.assertIsNotNone(thinking, "quiz config must cap thinking — uncapped deliberation bills as output")
+        level = getattr(thinking, "thinking_level", None)
+        # Easy difficulty routes lite → MINIMAL; the family-floor contract is
+        # probed separately in the anchors pins.
+        self.assertEqual(str(getattr(level, "value", level)).upper(), "MINIMAL")
 
     def test_generate_quiz_items_persists_hints_rationales_and_mandatory_anchors(self):
         fake_crystals = [

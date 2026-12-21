@@ -209,10 +209,10 @@ def _attach_anchor_embeddings(anchors: list[dict[str, Any]], llm_stages) -> None
                 anc[ANCHOR_EMBEDDING_PENDING_KEY] = True
 
 
-def _record_eventarc_spend(model_used: str, input_tokens: int, output_tokens: int) -> None:
+def _record_eventarc_spend(model_used: str, input_tokens: int, output_tokens: int, served_flex: bool = False) -> None:
     from extractor.llm.llm_gateway import record_llm_spend
 
-    record_llm_spend(model_used, input_tokens, output_tokens, log_tag="[KORDA Spend]")
+    record_llm_spend(model_used, input_tokens, output_tokens, log_tag="[KORDA Spend]", served_flex=served_flex)
 
 
 _ID_SAFE_RE = re.compile(r"^[A-Za-z0-9_.:@-]{1,128}$")
@@ -516,7 +516,15 @@ def _extract_pinned_generation(meta, gcs_helpers, llm_stages, bucket_name: str, 
     RuntimeError indistinguishable from transient flakes — which raise
     SigningUnavailableError and keep ordinary retry semantics.
     """
-    access_uri = gcs_helpers.generate_v4_signed_url(meta["gcs_uri"], generation=meta["gcs_generation"], strict=True)
+    # The URL must outlive the complete single-attempt extraction cascade, not
+    # just the first provider call: the flex lane's documented latency envelope
+    # reaches ~15 minutes, and a cascadable flex failure hands the SAME signed
+    # reference to the standard fallback — a 15-minute default can expire
+    # mid-cascade precisely when the fallback is most needed. Redeliveries
+    # re-sign per attempt, so the extension stays scoped to one delivery.
+    access_uri = gcs_helpers.generate_v4_signed_url(
+        meta["gcs_uri"], generation=meta["gcs_generation"], expiration_minutes=45, strict=True
+    )
     if not access_uri:
         raise RuntimeError("Could not sign generation-pinned GCS object URI")
     try:
@@ -603,6 +611,7 @@ def _digitalize_gcs_object(payload: dict[str, Any], bucket_name: str, object_nam
         str(extracted.get("model_used") or settings.GEMINI_MODEL_LITE),
         int(extracted.get("input_tokens") or 0),
         int(extracted.get("output_tokens") or 0),
+        served_flex=bool(extracted.get("served_flex")),
     )
     anchors = (extracted.get("anchors") or [])[:MAX_ANCHORS_PER_OBJECT]
     _attach_anchor_embeddings(anchors, llm_stages)

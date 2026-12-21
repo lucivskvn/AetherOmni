@@ -13,6 +13,13 @@ from extractor.surreal import surreal_offline_store
 class ProvenanceIngestTests(TestCase):
     def setUp(self):
         self.factory = RequestFactory()
+        # Isolate the flex lane by default: on a credential-bearing developer
+        # machine the unpatched factory builds a real client and the lane fires
+        # a live network call before the mocked primary. The two flex-specific
+        # pins override this with their own local patch.
+        flex_patcher = patch("extractor.llm.llm_stages_anchors._llm.get_vertex_flex_client", return_value=None)
+        flex_patcher.start()
+        self.addCleanup(flex_patcher.stop)
 
     def test_extraction_cascades_to_fallback_region_on_model_unavailable(self):
         import json as jsonlib
@@ -155,6 +162,99 @@ class ProvenanceIngestTests(TestCase):
             GEMINI_MODEL_LITE="gemini-3.8-flash", GEMINI_MODEL_PRO="gemini-3.8-flash"
         )
         self.assertEqual(config.thinking_config.thinking_level.name, "LOW")
+
+    def test_extraction_flex_lane_leads_and_reports_tier(self):
+        """Flex-first ordering pin: the async extraction lane attempts the
+        half-price flex tier on the global endpoint before any standard-tier
+        traffic, and the served tier propagates into the result for spend
+        accounting."""
+        import json as jsonlib
+
+        mock_response = MagicMock()
+        mock_response.text = jsonlib.dumps({"title": "T", "anchors": [{"quote": "q", "page_num": 1}]})
+        flex_usage = MagicMock()
+        flex_usage.traffic_type = "ON_DEMAND_FLEX"
+        flex_usage.prompt_token_count = 10
+        flex_usage.candidates_token_count = 5
+        mock_response.usage_metadata = flex_usage
+
+        flex_client = MagicMock()
+        flex_client.models.generate_content.return_value = mock_response
+        primary_client = MagicMock()
+        with (
+            patch("extractor.llm.llm_stages.get_ocr_vertex_client", return_value=primary_client),
+            patch("extractor.llm.llm_stages_anchors._llm.get_vertex_flex_client", return_value=flex_client),
+        ):
+            from extractor.llm.llm_stages_anchors import extract_anchors_from_gcs_uri
+
+            result = extract_anchors_from_gcs_uri(
+                "gs://bucket/raw/ephemeral/o/s/f.txt", mime_type="text/plain", doc_slug="s", access_uri="https://x"
+            )
+        self.assertTrue(result.get("served_flex"), "flex-served extraction must report the tier for spend accounting")
+        flex_client.models.generate_content.assert_called_once()
+        primary_client.models.generate_content.assert_not_called()
+
+    def test_extraction_flex_shedding_cascades_to_standard(self):
+        """A shedded flex attempt must not kill the extraction: the standard
+        regional path serves exactly as before, at one fast failure's cost."""
+        import json as jsonlib
+
+        mock_response = MagicMock()
+        mock_response.text = jsonlib.dumps({"title": "T", "anchors": [{"quote": "q", "page_num": 1}]})
+        mock_response.usage_metadata = None
+
+        flex_client = MagicMock()
+        flex_client.models.generate_content.side_effect = RuntimeError("429 flex capacity shed")
+        primary_client = MagicMock()
+        primary_client.models.generate_content.return_value = mock_response
+        with (
+            patch("extractor.llm.llm_stages.get_ocr_vertex_client", return_value=primary_client),
+            patch("extractor.llm.llm_stages_anchors._llm.get_vertex_flex_client", return_value=flex_client),
+            patch(
+                "extractor.llm.llm_stages_anchors._llm.is_cascadable_error",
+                return_value=True,
+            ),
+        ):
+            from extractor.llm.llm_stages_anchors import extract_anchors_from_gcs_uri
+
+            result = extract_anchors_from_gcs_uri(
+                "gs://bucket/raw/ephemeral/o/s/f.txt", mime_type="text/plain", doc_slug="s", access_uri="https://x"
+            )
+        self.assertEqual(result["anchors"][0]["quote"], "q")
+        self.assertFalse(result.get("served_flex"), "standard-served extraction must not report flex")
+        primary_client.models.generate_content.assert_called_once()
+        # Shedding must not retry in place: a backoff-retrying flex lane burns
+        # the task deadline on a lane designed to be abandoned.
+        flex_client.models.generate_content.assert_called_once()
+
+    def test_extraction_flex_authz_failure_falls_through_to_standard(self):
+        """A flex-lane permission failure can be flex-specific (project without
+        flex access) or independent of the standard path's credentials — it must
+        fall through rather than kill an extraction the standard tier can serve.
+        Genuine validation failures re-fail fast in the cascade, which owns
+        terminality classification."""
+        import json as jsonlib
+
+        mock_response = MagicMock()
+        mock_response.text = jsonlib.dumps({"title": "T", "anchors": [{"quote": "q", "page_num": 1}]})
+        mock_response.usage_metadata = None
+
+        flex_client = MagicMock()
+        flex_client.models.generate_content.side_effect = RuntimeError("403 PERMISSION_DENIED")
+        primary_client = MagicMock()
+        primary_client.models.generate_content.return_value = mock_response
+        with (
+            patch("extractor.llm.llm_stages.get_ocr_vertex_client", return_value=primary_client),
+            patch("extractor.llm.llm_stages_anchors._llm.get_vertex_flex_client", return_value=flex_client),
+            patch("extractor.llm.llm_stages_anchors._llm.is_cascadable_error", return_value=False),
+        ):
+            from extractor.llm.llm_stages_anchors import extract_anchors_from_gcs_uri
+
+            result = extract_anchors_from_gcs_uri(
+                "gs://bucket/raw/ephemeral/o/s/f.txt", mime_type="text/plain", doc_slug="s", access_uri="https://x"
+            )
+        self.assertEqual(result["anchors"][0]["quote"], "q")
+        primary_client.models.generate_content.assert_called_once()
 
     def test_extraction_terminal_error_skips_region_cascade(self):
         class TerminalClientError(Exception):
@@ -561,7 +661,10 @@ class ProvenanceIngestTests(TestCase):
         self.assertEqual(len(mock_oidc.call_args[0]), 2)
         mock_upsert.assert_called_once()
         mock_sign.assert_called_once_with(
-            "gs://korda-media/raw/ephemeral/user-1/arch-spec/doc.pdf", generation=101, strict=True
+            "gs://korda-media/raw/ephemeral/user-1/arch-spec/doc.pdf",
+            generation=101,
+            expiration_minutes=45,
+            strict=True,
         )
         mock_extract.assert_called_once()
         self.assertEqual(mock_extract.call_args.kwargs["access_uri"], "https://storage.googleapis.com/signed")
@@ -629,6 +732,44 @@ class ProvenanceIngestTests(TestCase):
     def test_extraction_failure_with_surviving_object_stays_retryable(self):
         with self.assertRaises(RuntimeError):
             self._run_digitalize_with_extraction_failure(probe_exists=True)
+
+    def test_signed_url_lifetime_covers_flex_cascade_envelope(self):
+        """The extraction cascade hands the SAME signed reference from the flex
+        attempt to the standard fallback. Flex's documented latency envelope
+        reaches ~15 minutes, so a 15-minute URL can expire mid-cascade — the
+        fallback then cannot fetch the object precisely when flex degradation
+        makes it most needed. The eventarc lane must sign with an extended
+        lifetime covering the complete single-attempt budget (redeliveries
+        re-sign per attempt, keeping the extension scoped)."""
+        captured = {}
+
+        def capture_sign(gcs_uri, *, generation=None, expiration_minutes=15, strict=False):
+            captured["expiration_minutes"] = expiration_minutes
+            return "https://signed.example/x"
+
+        payload = {
+            "bucket": "korda-media",
+            "name": "raw/ephemeral/user-1/report/doc.pdf",
+            "contentType": "application/pdf",
+            "generation": "101",
+        }
+        blob = MagicMock()
+        blob.exists.return_value = False
+        mock_storage_client = MagicMock()
+        mock_storage_client.bucket.return_value.blob.return_value = blob
+        with (
+            patch("extractor.surreal_db.get_source_version_state", return_value=None),
+            patch("extractor.llm.llm_gateway.enforce_monthly_budget"),
+            patch("extractor.gcp.gcs.generate_v4_signed_url", side_effect=capture_sign),
+            patch("extractor.gcp.gcs.get_storage_client", return_value=mock_storage_client),
+            patch(
+                "extractor.llm.llm_stages.extract_anchors_from_gcs_uri",
+                side_effect=RuntimeError("fetch failed"),
+            ),
+            self.assertRaises(eventarc_gcs.ObjectGonePermanentlyError),
+        ):
+            eventarc_gcs._digitalize_gcs_object(payload, "korda-media", "raw/ephemeral/user-1/report/doc.pdf")
+        self.assertGreaterEqual(captured["expiration_minutes"], 45)
 
     def test_inconclusive_deletion_probe_keeps_failure_retryable(self):
         blob = MagicMock()

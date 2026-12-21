@@ -311,6 +311,7 @@ def record_llm_spend(
     *,
     cost: Decimal | float | None = None,
     log_tag: str = "[LLM Spend]",
+    served_flex: bool = False,
 ) -> None:
     """Record token spend into the monthly ledger; never breaks the caller.
 
@@ -327,7 +328,7 @@ def record_llm_spend(
         from extractor.models import MonthlySpendLog
 
         if cost is None:
-            cost = calculate_gemini_cost(model_name, input_tokens, output_tokens)
+            cost = calculate_gemini_cost(model_name, input_tokens, output_tokens, served_flex=served_flex)
         if not MonthlySpendLog.add_cost(
             datetime.now(UTC), Decimal(str(cost)), input_tokens=input_tokens, output_tokens=output_tokens
         ):
@@ -360,12 +361,19 @@ def _priced_cost(input_tokens: int, output_tokens: int, rt_pricing: tuple[Decima
     return (Decimal(input_tokens) * prompt_rate) + (Decimal(output_tokens) * completion_rate)
 
 
-def calculate_gemini_cost(model_name: str, input_tokens: int, output_tokens: int) -> Decimal:
+def calculate_gemini_cost(
+    model_name: str, input_tokens: int, output_tokens: int, *, served_flex: bool = False
+) -> Decimal:
     """Return the USD cost for a Gemini call as ``Decimal``.
 
     Embedding models route to ``calculate_embedding_cost`` (no output tokens);
     chat models resolve realtime pricing first, then tiered static fallback.
     Token counts are clamped to non-negative ints.
+
+    ``served_flex`` must reflect the SERVED tier from usage metadata, never the
+    requested one: flex inference bills at exactly 50% of standard rates
+    (Google optimization docs, verified 2026-12), and a downgraded request
+    bills standard — callers read ``usage_metadata.traffic_type`` for truth.
     """
 
     model_name = model_name.lower().strip()
@@ -379,17 +387,26 @@ def calculate_gemini_cost(model_name: str, input_tokens: int, output_tokens: int
 
     rt_pricing = resolve_realtime_pricing(model_name)
     if rt_pricing:
-        return _priced_cost(input_tokens, output_tokens, rt_pricing)
-    if "lite" in model_name:
+        # Realtime rates are per-TOKEN (OpenRouter wire convention); normalize
+        # to per-million so the flex multiplier and the cost arithmetic below
+        # apply uniformly across both sources.
+        in_rate, out_rate = rt_pricing[0] * Decimal(1000000), rt_pricing[1] * Decimal(1000000)
+    elif "lite" in model_name:
         in_rate = Decimal("0.30")
         out_rate = Decimal("2.50")
     elif "pro" in model_name:
         in_rate = Decimal("1.25")
         out_rate = Decimal("10.00")
     else:
-        # Safe default for modern 3.x general requests (including 3.5 flash)
+        # 3.8-flash post-promo rates (the promo halves to $0.75/$3.75 only
+        # through 2026-12-31; realtime resolution carries the live rate when
+        # reachable, and the overestimate direction is budget-conservative).
         in_rate = Decimal("1.50")
-        out_rate = Decimal("9.00")
+        out_rate = Decimal("7.50")
+
+    if served_flex:
+        in_rate *= Decimal("0.5")
+        out_rate *= Decimal("0.5")
 
     cost = (Decimal(input_tokens) / Decimal(1000000) * in_rate) + (Decimal(output_tokens) / Decimal(1000000) * out_rate)
     return cost

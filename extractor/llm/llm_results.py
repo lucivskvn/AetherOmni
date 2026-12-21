@@ -70,6 +70,10 @@ class AnchorResult(TypedDict):
     model_used: str
     input_tokens: int
     output_tokens: int
+    # True only when usage metadata reported the flex tier actually served the
+    # call — spend accounting halves rates on this signal alone, never on the
+    # request shape, because downgraded flex bills standard.
+    served_flex: bool
 
 
 class StreamUsageSink(TypedDict, total=False):

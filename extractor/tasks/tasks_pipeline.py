@@ -48,6 +48,7 @@ from extractor import surreal_db
 from extractor.document_record import ChunkRecord, DocumentRecord, DocumentWritePayload
 from extractor.documents.document_chunking import build_chunk_payload, chunk_document_semantically
 from extractor.llm.llm_gateway import BudgetExceededException, enforce_monthly_budget
+from extractor.llm.llm_results import RefinementResult
 from extractor.llm.llm_stages import run_stage2_editorial_refinement
 from extractor.models import DocumentStatus
 from extractor.rag.rag_embeddings import EmbeddingPassHalted, generate_surreal_embeddings
@@ -152,6 +153,12 @@ def _update_doc_metadata(doc_ref: DocumentRecord, parsed_meta: dict[str, str | N
         doc_ref["doi"] = _truncate(clean_doi, 255)
 
 
+# Wall-clock budget signal for one refinement chunk before the loop stops
+# probing the minutes-scale flex tier: comfortably above standard-tier serving
+# latency, comfortably below the compounding-deadline hazard.
+_STAGE2_FLEX_BUDGET_SECONDS = 240
+
+
 def _stage2_chunk_halt_reason(doc_uuid: str) -> str | None:
     """Return the halt reason when the next chunk must not be refined, else None.
 
@@ -170,6 +177,27 @@ def _stage2_chunk_halt_reason(doc_uuid: str) -> str | None:
     return None
 
 
+def _refine_chunk_adaptive(
+    chunk: str, selected_model: str, flex_first: bool, idx: int, total_chunks: int
+) -> tuple[RefinementResult, bool]:
+    """Run one refinement chunk, adapting the flex probe to serving latency.
+
+    Returns the chunk results plus the flex-first flag for subsequent chunks:
+    once any call exceeds the wall-clock budget, the minutes-scale tier stops
+    being worth the compounding deadline risk and the loop serves standard.
+    """
+    chunk_started = time.monotonic()
+    chunk_results = run_stage2_editorial_refinement(chunk, model_name=selected_model, flex_first=flex_first)
+    if flex_first and time.monotonic() - chunk_started > _STAGE2_FLEX_BUDGET_SECONDS:
+        logger.warning(
+            "[Worker] Stage 2 chunk %d/%d exceeded the flex latency budget; remaining chunks serve standard tier.",
+            idx,
+            total_chunks,
+        )
+        flex_first = False
+    return chunk_results, flex_first
+
+
 def _execute_stage2_chunks_refinement(
     raw_markdown: str, selected_model: str, refine_cache_key: str, doc_uuid: str
 ) -> Stage2Result:
@@ -186,6 +214,13 @@ def _execute_stage2_chunks_refinement(
     stage2_output_tokens = 0
 
     all_refined = True
+    # Adaptive flex: refinement chunks share one delivery deadline, and
+    # incomplete refinements are not cached — a redelivery reruns every
+    # completed chunk at full price. Flex latency compounds per chunk, so once
+    # any chunk call degrades past the budget signal, remaining chunks skip the
+    # minutes-scale probe and serve standard: the savings of the tier are not
+    # worth systematic deadline blowout with duplicated provider spend.
+    flex_first = True
     for idx, chunk in enumerate(chunks, 1):
         halt_reason = _stage2_chunk_halt_reason(doc_uuid)
         if halt_reason is not None:
@@ -199,7 +234,7 @@ def _execute_stage2_chunks_refinement(
             refined_parts.extend(chunks[idx - 1 :])
             break
         try:
-            chunk_results = run_stage2_editorial_refinement(chunk, model_name=selected_model)
+            chunk_results, flex_first = _refine_chunk_adaptive(chunk, selected_model, flex_first, idx, total_chunks)
         except Exception as chunk_err:
             logger.exception("[Worker] Stage 2 chunk %d/%d failed: %s", idx, total_chunks, chunk_err)
             all_refined = False

@@ -613,11 +613,17 @@ def reap_stale_tasks(_payload: TaskPayload | None = None) -> int:
 
 def record_memory_distill_spend(model_used: str, response: Any) -> None:
     """Persist token spend for the memory-distillation LLM call to the monthly ledger."""
-    from extractor.llm.llm_gateway import record_llm_spend, usage_token_counts
+    from extractor.llm.llm_gateway import TRAFFIC_TYPE_FLEX, record_llm_spend, usage_token_counts, usage_traffic_type
 
     usage = getattr(response, "usage_metadata", None)
     input_tokens, output_tokens = usage_token_counts(usage)
-    record_llm_spend(str(model_used or ""), input_tokens, output_tokens, log_tag="[Memory Task]")
+    record_llm_spend(
+        str(model_used or ""),
+        input_tokens,
+        output_tokens,
+        log_tag="[Memory Task]",
+        served_flex=usage_traffic_type(response) == TRAFFIC_TYPE_FLEX,
+    )
 
 
 def store_user_memory_task(payload: TaskPayload) -> None:
@@ -669,7 +675,21 @@ def store_user_memory_task(payload: TaskPayload) -> None:
     model = resolve_model_name(MODEL_GEMINI_FLASH_LITE)
 
     try:
-        response, model_used = execute_generate_content_with_fallback(client, model, contents=[distill_prompt])
+        # Async maintenance lane: flex-first (deadline-tolerant, half price) and
+        # capped thinking — the output is a one-line preference statement or
+        # NONE, deep deliberation only burns output-priced thinking tokens.
+        from google.genai import types as genai_types
+
+        from extractor.llm.llm_gateway import capped_thinking_config_kwargs
+
+        # cascade_safe: the config object is reused across fallback cascade
+        # candidates — a lite-tuned MINIMAL would hard-fail the 3.8-class
+        # fallbacks and loop the delivery retryably.
+        distill_kwargs = capped_thinking_config_kwargs(model, cascade_safe=True)
+        distill_config = genai_types.GenerateContentConfig(**distill_kwargs) if distill_kwargs else None
+        response, model_used = execute_generate_content_with_fallback(
+            client, model, contents=[distill_prompt], config=distill_config, flex_first=True
+        )
         record_memory_distill_spend(model_used, response)
         # Cap the distilled statement: raw_text is bounded at 1000 chars but the
         # model response is not, and an unbounded memory_text inflates every

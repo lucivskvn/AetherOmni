@@ -179,17 +179,22 @@ def vertex_region_fallback_chain() -> list[str]:
     return list(chain) if chain else []
 
 
-def get_vertex_client_for_location(location: str) -> Any | None:
-    """
-    Initializes a Vertex AI GenAI client for the given GCP *location*.
-    Returns None if the project cannot be resolved or initialization fails.
-    """
-    project = (
+def resolve_gcp_project() -> str | None:
+    """The GCP project id for Vertex client construction, or None."""
+    return (
         getattr(settings, "GCP_PROJECT", None)
         or os.getenv("GCP_PROJECT")
         or os.getenv("GOOGLE_CLOUD_PROJECT")
         or os.getenv("GCP_PROJECT_ID")
     )
+
+
+def get_vertex_client_for_location(location: str) -> Any | None:
+    """
+    Initializes a Vertex AI GenAI client for the given GCP *location*.
+    Returns None if the project cannot be resolved or initialization fails.
+    """
+    project = resolve_gcp_project()
     if not project:
         logger.warning("[Gateway] GCP project identifier not set. Vertex AI skipped.")
         return None
@@ -201,6 +206,95 @@ def get_vertex_client_for_location(location: str) -> Any | None:
     except Exception as e:
         logger.exception("[Gateway] Failed to init Vertex AI client for location %s: %s", location, e)
         return None
+
+
+FLEX_REQUEST_TYPE_HEADER = "x-vertex-ai-llm-shared-request-type"
+# Flex inference is served only on the global endpoint, and only when requested
+# through this header: the SDK's service_tier config field carries the Gemini
+# Developer API spellings that Vertex either rejects (400) or silently ignores
+# while billing standard — googleapis/python-genai#2847, verified still unfixed
+# in google-genai 2.19.0 by source inspection (no Shared-Request-Type handling
+# anywhere in the SDK). Served-tier truth comes back in
+# usage_metadata.traffic_type (ON_DEMAND_FLEX vs ON_DEMAND) — never assume the
+# request shape alone determined billing.
+TRAFFIC_TYPE_FLEX = "ON_DEMAND_FLEX"
+
+
+def get_vertex_flex_client() -> Any | None:
+    """Global-endpoint Vertex client requesting the Flex service tier.
+
+    Flex bills at 50% of standard in exchange for minutes-scale latency and
+    sheddable best-effort availability — the correct lane for the async
+    extraction pipeline (Cloud Tasks deadline is 1740s, flex targets 1-15min),
+    never for interactive RAG/quiz generation. Shedding or any other failure
+    must fall back to the standard regional cascade, so callers treat this as
+    a first attempt, never the only attempt.
+    """
+    project = resolve_gcp_project()
+    if not project:
+        return None
+    if "global" not in vertex_region_fallback_chain():
+        # Flex serving exists only on the global endpoint. An operator who
+        # removed global from the configured chain made a residency decision
+        # that flex must not override: content submitted to the flex lane
+        # (generation-pinned object URLs, OCR bytes, refinement text) cannot be
+        # retracted by falling back afterward.
+        return None
+    try:
+        return genai.Client(
+            vertexai=True,
+            project=project,
+            location="global",
+            http_options=types.HttpOptions(headers={FLEX_REQUEST_TYPE_HEADER: "flex"}),
+        )
+    except Exception as e:
+        logger.debug("[Gateway] Failed to init Vertex flex client: %s", e)
+        return None
+
+
+def capped_thinking_config_kwargs(model_name: str, *, cascade_safe: bool = False) -> dict[str, Any]:
+    """ThinkingConfig kwargs capping deliberation on structured-output lanes.
+
+    Thinking tokens bill as output, and JSON-shaped generation (extraction,
+    quiz items, preference distillation) does not benefit from deep
+    deliberation — uncapped thinking is the dominant marginal cost of those
+    lanes. Family floors are live-probe-verified: lite accepts MINIMAL, the
+    3.8-class family hard-fails it and floors at LOW. Ungated families return
+    empty kwargs deliberately: a future generation must be probed before its
+    floor is assumed, and omitting the cap is the safe default.
+
+    ``cascade_safe`` is mandatory when the config travels the model-cascading
+    fallback machinery (``execute_generate_content_with_fallback``): the same
+    config object is reused across cascade candidates, so a lite-tuned MINIMAL
+    would hard-fail the 3.8-class fallbacks with 400 INVALID_ARGUMENT and kill
+    the lane exactly when the primary model degraded. LOW is accepted family-
+    wide (it is lite-valid and the 3.8 floor), trading a little lite-side
+    savings for cascade correctness.
+    """
+    if "gemini-3" not in model_name or not hasattr(types, "ThinkingConfig"):
+        return {}
+    level = types.ThinkingLevel.LOW if cascade_safe or "lite" not in model_name else types.ThinkingLevel.MINIMAL
+    return {"thinking_config": types.ThinkingConfig(thinking_level=level)}
+
+
+def usage_traffic_type(response: Any) -> str:
+    """The served inference tier reported in usage metadata, or empty string.
+
+    Billing follows the SERVED tier, not the requested one: a flex request
+    downgraded under load bills standard. Spend accounting must read this or
+    flex lanes are overcharged in the ledger exactly when the discount failed.
+
+    The SDK surfaces traffic_type as a CaseInSensitiveEnum whose str() is the
+    qualified form ("TrafficType.ON_DEMAND_FLEX") — never equal to the wire
+    value — so the comparison must go through .value when present (live-probe
+    verified against production Vertex 2026-12-21: gemini-3.5-flash-lite on the
+    global endpoint serves ON_DEMAND_FLEX through the header lane).
+    """
+    usage = getattr(response, "usage_metadata", None)
+    if usage is None:
+        return ""
+    raw = getattr(usage, "traffic_type", "") or ""
+    return str(getattr(raw, "value", raw) or "")
 
 
 def primary_vertex_region() -> str:
