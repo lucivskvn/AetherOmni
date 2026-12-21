@@ -871,7 +871,10 @@ class DashboardReliabilityTests(TestCase):
     @patch("extractor.gcp.deployment.get_service_config", return_value={"spec": {}})
     @patch("extractor.gcp.deployment.update_service_scale")
     @patch("extractor.surreal_db.get_or_create_system_settings_record", return_value={})
-    def test_deployment_controller_preflight_warns_when_surreal_offline(self, _settings, scale, _config, probe):
+    @patch("extractor.views.view_common.consume_distributed_rate_limit_slot", return_value=True)
+    def test_deployment_controller_preflight_warns_when_surreal_offline(
+        self, _limiter, _settings, scale, _config, probe
+    ):
         session = self.client.session
         session["supabase_user_id"] = "reliability-admin-subject"
         session.save()

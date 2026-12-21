@@ -274,8 +274,9 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
         self.assertEqual(surreal_offline_store.offline_korda_anchors["u1:doc:v2:0"]["status"], "active")
 
     @override_settings(SURREALDB_OFFLINE=True)
-    def _seed_source_and_anchors(self, source_id="u1:doc", doc_slug="doc", owner_id="u1", sha256="sha-v1",
-                                 version=1, anchors=None):
+    def _seed_source_and_anchors(
+        self, source_id="u1:doc", doc_slug="doc", owner_id="u1", sha256="sha-v1", version=1, anchors=None
+    ):
         """Shared re-ingest fixture: one source row plus one provenance anchor batch."""
         surreal_db.upsert_source(
             surreal_db.SourceUpsert(
@@ -335,7 +336,9 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
         self._seed_source_and_anchors(anchors=[{"anchor_id": "anc-shared", "quote": "v1 wording"}])
         self._create_verified_crystal(anchor_ids=["u1:doc:anc-shared"])
 
-        self._seed_source_and_anchors(sha256="sha-v2", version=2, anchors=[{"anchor_id": "anc-shared", "quote": "v2 reworded"}])
+        self._seed_source_and_anchors(
+            sha256="sha-v2", version=2, anchors=[{"anchor_id": "anc-shared", "quote": "v2 reworded"}]
+        )
         # The id round-trips active at v2 — but the crystal must be draft.
         self.assertEqual(surreal_offline_store.offline_korda_anchors["u1:doc:anc-shared"]["status"], "active")
         self.assertEqual(surreal_offline_store.offline_korda_anchors["u1:doc:anc-shared"]["version"], 2)

@@ -265,6 +265,24 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
             )
             return redirect(view_common.ROUTE_DEPLOYMENT_CONTROLLER)
 
+        # Throttle the mutation itself, not just the reads: each valid POST
+        # issues Cloud Run control-plane writes, and a hijacked superuser
+        # session is not immune to abuse automation. Manual operation never
+        # legitimately exceeds a handful of scaling changes per minute;
+        # failing closed is correct here because a control-plane mutation is
+        # the exact surface where availability must not depend on a backend
+        # outage. Validation-ordering note: invalid modes are rejected above
+        # without consuming slots, so a fat-fingered operator can't burn their
+        # own allowance — the slot is the price of an actual mutation attempt.
+        actor_id = view_common.get_request_actor_id(request) or f"pk-{request.user.pk}"
+        rl_key = f"deployment_scale_ratelimit_{actor_id}"
+        if not view_common.consume_distributed_rate_limit_slot(
+            surreal_key=rl_key, cache_key=rl_key, max_requests=5, window_seconds=60
+        ):
+            logger.warning("[Deployment] Scaling mutation rate limit hit for %s", actor_id)
+            messages.error(request, "Scaling changes are rate-limited; wait a minute and retry.")
+            return redirect(view_common.ROUTE_DEPLOYMENT_CONTROLLER)
+
         try:
             if not get_service_config(target_service):
                 raise RuntimeError("Worker configuration is unavailable; scaling was not changed.")

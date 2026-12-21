@@ -135,7 +135,13 @@ def generate_llm_content_unified(
 
 
 def _record_stream_usage_spend(
-    model_name: str, usage: Any, *, approx_input_chars: int = 0, approx_output_chars: int = 0
+    model_name: str,
+    usage: Any,
+    *,
+    approx_input_chars: int = 0,
+    approx_output_chars: int = 0,
+    extra_input_tokens: int = 0,
+    extra_output_tokens: int = 0,
 ) -> None:
     """Persist token spend observed on a streaming response (last-chunk usage_metadata).
 
@@ -150,6 +156,11 @@ def _record_stream_usage_spend(
         output_tokens = max(1, approx_output_chars // 4)
     if input_tokens <= 0 and output_tokens > 0 and approx_input_chars > 0:
         input_tokens = max(1, approx_input_chars // 4)
+    # Carry tokens are provider-observed spend from failover-abandoned legs;
+    # they are added after the estimation heuristics, which only ever fill in
+    # for the final leg's missing usage and never overlap the carries.
+    input_tokens += extra_input_tokens
+    output_tokens += extra_output_tokens
     record_llm_spend(model_name, input_tokens, output_tokens, log_tag="[Gateway Stream]")
 
 
@@ -209,6 +220,8 @@ def _stream_gemini_with_spend(
                     usage_sink.get("usage"),
                     approx_input_chars=len(prompt) + len(system_instruction or ""),
                     approx_output_chars=emitted_chars,
+                    extra_input_tokens=int(usage_sink.get("carry_input_tokens", 0) or 0),
+                    extra_output_tokens=int(usage_sink.get("carry_output_tokens", 0) or 0),
                 )
             except Exception:
                 # GeneratorExit teardown must not convert a routine client
