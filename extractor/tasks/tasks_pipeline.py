@@ -48,6 +48,7 @@ from extractor import surreal_db
 from extractor.document_record import ChunkRecord, DocumentRecord, DocumentWritePayload
 from extractor.documents.document_chunking import build_chunk_payload, chunk_document_semantically
 from extractor.llm.llm_gateway import BudgetExceededException, enforce_monthly_budget
+from extractor.llm.llm_results import RefinementResult
 from extractor.llm.llm_stages import run_stage2_editorial_refinement
 from extractor.models import DocumentStatus
 from extractor.rag.rag_embeddings import EmbeddingPassHalted, generate_surreal_embeddings
@@ -178,7 +179,7 @@ def _stage2_chunk_halt_reason(doc_uuid: str) -> str | None:
 
 def _refine_chunk_adaptive(
     chunk: str, selected_model: str, flex_first: bool, idx: int, total_chunks: int
-) -> tuple[dict, bool]:
+) -> tuple[RefinementResult, bool]:
     """Run one refinement chunk, adapting the flex probe to serving latency.
 
     Returns the chunk results plus the flex-first flag for subsequent chunks:

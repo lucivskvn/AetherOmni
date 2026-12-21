@@ -661,7 +661,10 @@ class ProvenanceIngestTests(TestCase):
         self.assertEqual(len(mock_oidc.call_args[0]), 2)
         mock_upsert.assert_called_once()
         mock_sign.assert_called_once_with(
-            "gs://korda-media/raw/ephemeral/user-1/arch-spec/doc.pdf", generation=101, strict=True
+            "gs://korda-media/raw/ephemeral/user-1/arch-spec/doc.pdf",
+            generation=101,
+            expiration_minutes=45,
+            strict=True,
         )
         mock_extract.assert_called_once()
         self.assertEqual(mock_extract.call_args.kwargs["access_uri"], "https://storage.googleapis.com/signed")
@@ -729,6 +732,44 @@ class ProvenanceIngestTests(TestCase):
     def test_extraction_failure_with_surviving_object_stays_retryable(self):
         with self.assertRaises(RuntimeError):
             self._run_digitalize_with_extraction_failure(probe_exists=True)
+
+    def test_signed_url_lifetime_covers_flex_cascade_envelope(self):
+        """The extraction cascade hands the SAME signed reference from the flex
+        attempt to the standard fallback. Flex's documented latency envelope
+        reaches ~15 minutes, so a 15-minute URL can expire mid-cascade — the
+        fallback then cannot fetch the object precisely when flex degradation
+        makes it most needed. The eventarc lane must sign with an extended
+        lifetime covering the complete single-attempt budget (redeliveries
+        re-sign per attempt, keeping the extension scoped)."""
+        captured = {}
+
+        def capture_sign(gcs_uri, *, generation=None, expiration_minutes=15, strict=False):
+            captured["expiration_minutes"] = expiration_minutes
+            return "https://signed.example/x"
+
+        payload = {
+            "bucket": "korda-media",
+            "name": "raw/ephemeral/user-1/report/doc.pdf",
+            "contentType": "application/pdf",
+            "generation": "101",
+        }
+        blob = MagicMock()
+        blob.exists.return_value = False
+        mock_storage_client = MagicMock()
+        mock_storage_client.bucket.return_value.blob.return_value = blob
+        with (
+            patch("extractor.surreal_db.get_source_version_state", return_value=None),
+            patch("extractor.llm.llm_gateway.enforce_monthly_budget"),
+            patch("extractor.gcp.gcs.generate_v4_signed_url", side_effect=capture_sign),
+            patch("extractor.gcp.gcs.get_storage_client", return_value=mock_storage_client),
+            patch(
+                "extractor.llm.llm_stages.extract_anchors_from_gcs_uri",
+                side_effect=RuntimeError("fetch failed"),
+            ),
+            self.assertRaises(eventarc_gcs.ObjectGonePermanentlyError),
+        ):
+            eventarc_gcs._digitalize_gcs_object(payload, "korda-media", "raw/ephemeral/user-1/report/doc.pdf")
+        self.assertGreaterEqual(captured["expiration_minutes"], 45)
 
     def test_inconclusive_deletion_probe_keeps_failure_retryable(self):
         blob = MagicMock()

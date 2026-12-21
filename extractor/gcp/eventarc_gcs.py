@@ -516,7 +516,15 @@ def _extract_pinned_generation(meta, gcs_helpers, llm_stages, bucket_name: str, 
     RuntimeError indistinguishable from transient flakes — which raise
     SigningUnavailableError and keep ordinary retry semantics.
     """
-    access_uri = gcs_helpers.generate_v4_signed_url(meta["gcs_uri"], generation=meta["gcs_generation"], strict=True)
+    # The URL must outlive the complete single-attempt extraction cascade, not
+    # just the first provider call: the flex lane's documented latency envelope
+    # reaches ~15 minutes, and a cascadable flex failure hands the SAME signed
+    # reference to the standard fallback — a 15-minute default can expire
+    # mid-cascade precisely when the fallback is most needed. Redeliveries
+    # re-sign per attempt, so the extension stays scoped to one delivery.
+    access_uri = gcs_helpers.generate_v4_signed_url(
+        meta["gcs_uri"], generation=meta["gcs_generation"], expiration_minutes=45, strict=True
+    )
     if not access_uri:
         raise RuntimeError("Could not sign generation-pinned GCS object URI")
     try:
