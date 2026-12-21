@@ -7,6 +7,8 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
+import { stubStalledFetch, stubJsonResponseFetch, stubMidBodyStallFetch, stubNonJsonBodyFetch, stubMidBodyNetworkErrorFetch } from './fetch_stall_helpers.js';
+
 import {
   formatCompact,
   getStatusBadgeHTML,
@@ -44,6 +46,11 @@ import {
   trapFocus,
   initializeDeleteDocumentConfirm,
   isDocCheckboxVisible,
+  fetchJsonWithTimeout,
+  executeRagFetch,
+  ragStreamSupported,
+  executeRagStream,
+  RagStreamUnavailableError,
 } from '../../static/js/main.js';
 
 describe('Dashboard refresh recovery', () => {
@@ -2001,3 +2008,179 @@ describe('RAG search re-entrancy guard', () => {
     expect(globalThis.fetch).toHaveBeenCalledTimes(2);
   });
 });
+describe('Alert id uniqueness and dismissal targeting', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    // Freeze the clock: with real time, DOM work between creations can advance
+    // the tick and let a timestamp-only implementation false-pass the
+    // uniqueness assertion — the frozen clock makes the counter the only
+    // possible source of distinctness.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('assigns distinct ids to alerts raised in the same millisecond tick', () => {
+    showClientSideAlert('first rejection', 'warning');
+    showClientSideAlert('second rejection', 'warning');
+    showClientSideAlert('third rejection', 'warning');
+    const cards = Array.from(document.querySelectorAll('.alert-card'));
+    expect(cards.length).toBe(3);
+    const ids = cards.map(c => c.id);
+    expect(new Set(ids).size).toBe(3);
+  });
+
+  it('dismisses only the clicked alert when several share the same tick', () => {
+    // The delegated document-level listener is what resolves dismissal by id;
+    // install it explicitly so the pin exercises the lookup even when run in
+    // isolation (repeated initialization is effect-idempotent here: every
+    // listener resolves the same correct card).
+    initializeAlerts();
+    showClientSideAlert('alpha', 'warning');
+    showClientSideAlert('beta', 'warning');
+    const cards = Array.from(document.querySelectorAll('.alert-card'));
+    expect(cards.length).toBe(2);
+    const secondBtn = cards[1].querySelector('.alert-close-btn');
+    secondBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    // The clicked card fades out; the other must be untouched.
+    expect(cards[1].classList.contains('fade-out')).toBe(true);
+    expect(cards[0].classList.contains('fade-out')).toBe(false);
+  });
+});
+
+describe('ragStreamSupported pre-flight probe', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('returns false when Response bodies lack streaming readers', () => {
+    vi.stubGlobal('Response', class {
+      body = null;
+    });
+    expect(ragStreamSupported()).toBe(false);
+  });
+
+  it('returns false when the Response constructor throws', () => {
+    vi.stubGlobal('Response', class {
+      constructor() { throw new Error('no construction'); }
+    });
+    expect(ragStreamSupported()).toBe(false);
+  });
+
+  it('returns true when streaming bodies are constructible', () => {
+    expect(typeof globalThis.TextDecoder).toBe('function');
+    expect(ragStreamSupported()).toBe(true);
+  });
+});
+
+describe('executeRagStream post-headers capability failure', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('aborts the in-flight request before falling back', async () => {
+    let capturedSignal = null;
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (_url, options) => {
+      capturedSignal = options?.signal;
+      // Headers arrived fine, but the environment exposes no stream reader —
+      // the exact double-spend trap: spend has started server-side.
+      return { ok: true, body: null };
+    }));
+
+    await expect(executeRagStream('/api/v1/stream-query/?q=x', () => {}))
+      .rejects.toBeInstanceOf(RagStreamUnavailableError);
+    expect(capturedSignal).not.toBeNull();
+    expect(capturedSignal.aborted).toBe(true);
+  });
+});
+
+describe('fetchJsonWithTimeout', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('passes an abort signal and resolves with parsed json', async () => {
+    let capturedSignal = null;
+    stubJsonResponseFetch({ status: 'success' }, sig => { capturedSignal = sig; });
+
+    const { response, data } = await fetchJsonWithTimeout('/x', { method: 'POST' });
+    expect(response.ok).toBe(true);
+    expect(data).toEqual({ status: 'success' });
+    expect(capturedSignal).toBeInstanceOf(AbortSignal);
+    expect(capturedSignal.aborted).toBe(false);
+  });
+
+  it('aborts a stalled connection at the timeout boundary', async () => {
+    stubStalledFetch();
+
+    const pending = fetchJsonWithTimeout('/stall');
+    const assertion = expect(pending).rejects.toThrow(/timed out/i);
+    await vi.advanceTimersByTimeAsync(30000);
+    await assertion;
+  });
+
+  it('does not abort responsive connections before the timeout', async () => {
+    stubJsonResponseFetch({ pairs: [] }, sig => expect(sig?.aborted).toBe(false));
+    const pending = fetchJsonWithTimeout('/slow-but-alive');
+    await vi.advanceTimersByTimeAsync(29999);
+    const { data } = await pending;
+    expect(data).toEqual({ pairs: [] });
+  });
+
+  it('propagates the watchdog abort when json consumption stalls mid-body', async () => {
+    // The sharpest stall shape: headers arrive (fetch resolves) but the body
+    // never completes. Suppressing this abort would hand callers a
+    // success-shaped HTTP 200 with null data — empty results rendered as truth.
+    stubMidBodyStallFetch();
+    const pending = fetchJsonWithTimeout('/headers-then-stall');
+    const assertion = expect(pending).rejects.toThrow(/timed out/i);
+    await vi.advanceTimersByTimeAsync(30000);
+    await assertion;
+  });
+
+  it('treats genuine non-JSON bodies as null data without throwing', async () => {
+    // The fallback the inner catch exists for: a live, responsive connection
+    // whose body simply is not JSON must reach the caller's error path as
+    // null data, not as a transport failure.
+    stubNonJsonBodyFetch();
+    const { response, data } = await fetchJsonWithTimeout('/not-json');
+    expect(response.ok).toBe(true);
+    expect(data).toBeNull();
+  });
+
+  it('propagates mid-body network errors instead of swallowing them as null data', async () => {
+    // A connection reset during the body read rejects json() with a
+    // non-SyntaxError while the watchdog has not fired. Swallowing it into
+    // the non-JSON fallback would render a network failure as empty results
+    // (success-shaped HTTP 200 with null data).
+    stubMidBodyNetworkErrorFetch();
+    await expect(fetchJsonWithTimeout('/reset-mid-body')).rejects.toThrow('terminated');
+  });
+
+  it('executeRagFetch propagates mid-body network errors rather than misreporting them', async () => {
+    // Same narrowing in the RAG fallback: a mid-body reset must reach the
+    // caller's transport-error translation (TypeError → network copy), not
+    // degrade into the generic vector-search error as null data would.
+    stubMidBodyNetworkErrorFetch();
+    const err = await executeRagFetch('/rag').catch(e => e);
+    expect(err).toBeInstanceOf(TypeError);
+    expect(err.message).toBe('terminated');
+  });
+
+  it('executeRagFetch keeps the non-JSON fallback on the error path', async () => {
+    // The SyntaxError-only fallback is preserved: a non-JSON body yields
+    // null data, which the common error path reports as the generic search
+    // failure rather than a transport error.
+    stubNonJsonBodyFetch();
+    await expect(executeRagFetch('/rag')).rejects.toThrow('An error occurred during vector search.');
+  });
+});
+

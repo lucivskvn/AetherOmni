@@ -98,6 +98,46 @@ function filterUploadFiles(files) {
     return valid;
 }
 
+/**
+ * fetch() bounded by a fixed timeout that stays armed until the body has been
+ * consumed: fetch() resolves on headers, so clearing the watchdog at response
+ * adoption would leave a stalled mid-body connection wedging the invoking
+ * control for the browser-level TCP timeout. The JSON body is consumed inside
+ * the window for the same reason. Abort rejections propagate to the caller's
+ * normal error path, matching the executeRagFetch contract.
+ */
+async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 30000) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    let response;
+    let data = null;
+    try {
+        response = await fetch(url, { ...options, signal: controller.signal });
+        try {
+            data = await response.json();
+        } catch (parseErr) {
+            // The watchdog aborting mid-body must propagate as the timeout it
+            // is — swallowing it here would hand callers a success-shaped
+            // HTTP 200 with null data, misreporting a stall as empty results.
+            // The same applies to mid-body network failures (a non-SyntaxError
+            // rejection): only a genuine non-JSON body may take the null-data
+            // fallback for the caller's error path.
+            if (controller.signal.aborted || !(parseErr instanceof SyntaxError)) throw parseErr;
+        }
+    } catch (err) {
+        // The controller is internal, so any abort is the watchdog: translate
+        // to curated copy because callers surface err.message verbatim, and
+        // raw DOMException text is meaningless to end users.
+        if (controller.signal.aborted) {
+            throw new Error('Request timed out — the server stopped responding. Please retry.');
+        }
+        throw err;
+    } finally {
+        clearTimeout(timeoutId);
+    }
+    return { response, data };
+}
+
 async function executeRagFetch(url) {
     // Bound the JSON fallback path: a stalled connection must not hang the
     // search UI indefinitely (AUD-274). The SSE path carries its own
@@ -117,8 +157,13 @@ async function executeRagFetch(url) {
         // headers, so a stalled body would otherwise hang the fallback search.
         try {
             data = await response.json();
-        } catch {
-            // A non-JSON error response is handled by the common error path below.
+        } catch (parseErr) {
+            // A watchdog abort mid-body is the stall this timeout exists for —
+            // propagate it so the caller renders the timeout copy rather than
+            // the generic search error. Mid-body network failures (non-
+            // SyntaxError rejections) propagate the same way: only genuine
+            // non-JSON error responses fall through to the common error path.
+            if (controller.signal.aborted || !(parseErr instanceof SyntaxError)) throw parseErr;
         }
     } finally {
         clearTimeout(timeoutId);
@@ -150,7 +195,25 @@ function ragStreamSupported() {
     // Capability probe that must run BEFORE the request: discovering missing
     // stream support from the response object means the server already
     // consumed a generation rate-limit slot and started the provider stream.
-    return typeof globalThis.TextDecoder === 'function' && typeof ReadableStream === 'function';
+    if (typeof globalThis.TextDecoder !== 'function' || typeof ReadableStream !== 'function') {
+        return false;
+    }
+    // TextDecoder/ReadableStream existing is not sufficient: browsers in the
+    // fetch-without-streaming gap (older Safari, some hardened Firefox
+    // configs) expose both globals while Response bodies stay null. Probe the
+    // actual feature through a synthetic Response so the JSON fallback is
+    // chosen pre-flight instead of after spend has started. When the Response
+    // constructor itself is missing we cannot probe — the post-headers check
+    // (which aborts the in-flight request) remains the backstop.
+    if (typeof Response !== 'function') {
+        return true;
+    }
+    try {
+        const probe = new Response('x');
+        return Boolean(probe.body) && typeof probe.body.getReader === 'function';
+    } catch {
+        return false;
+    }
 }
 
 async function executeRagStream(url, onEvent) {
@@ -183,6 +246,11 @@ async function executeRagStream(url, onEvent) {
         clearTimeout(headerTimeoutId);
     }
     if (!response.body || typeof response.body.getReader !== 'function' || typeof globalThis.TextDecoder !== 'function') {
+        // The request is already in flight — spend has started server-side.
+        // Aborting tears down the body transfer so the provider stream stops
+        // at the next emission instead of running to completion into a dead
+        // socket while the JSON fallback spends a second generation.
+        controller.abort();
         throw new RagStreamUnavailableError('Streaming is unavailable in this browser.');
     }
 
@@ -690,6 +758,8 @@ function initializeFormSubmitSpinners() {
         }
     });
 }
+let alertCardSequence = 0;
+
 /**
  * Create and render an accessible, animated client-side alert card.
  */
@@ -702,7 +772,13 @@ function showClientSideAlert(message, type = 'error') {
     }
     container.setAttribute('aria-live', 'polite');
     container.setAttribute('aria-atomic', 'true');
-    const cardId = 'client-alert-' + Date.now();
+    // Date.now() alone collides for alerts raised inside the same millisecond
+    // tick (the per-file rejection loop in filterUploadFiles does exactly
+    // that), and a duplicated id makes the delegated dismiss listener resolve
+    // getElementById to the FIRST matching card — one click would kill the
+    // wrong alert. The counter suffix guarantees uniqueness within the page.
+    alertCardSequence += 1;
+    const cardId = 'client-alert-' + Date.now() + '-' + alertCardSequence;
     const card = document.createElement('div');
     card.className = `alert-card alert-${type}`;
     card.id = cardId;
@@ -1376,7 +1452,7 @@ function initializeRAGSearch() {
             throw new Error('Strict Librarian endpoint must be same-origin.');
         }
         const csrfToken = document.querySelector('input[name="csrfmiddlewaretoken"]')?.value || '';
-        const resp = await fetch(librarianBase.pathname + librarianBase.search, {
+        const { response: resp, data } = await fetchJsonWithTimeout(librarianBase.pathname + librarianBase.search, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -1384,7 +1460,6 @@ function initializeRAGSearch() {
             },
             body: JSON.stringify({ query }),
         });
-        const data = await resp.json().catch(() => ({}));
         if (!resp.ok) throw new Error(data?.error || 'Strict Librarian search failed.');
         const evidence = Array.isArray(data?.evidence) ? data.evidence : [];
         const ragSourcesWrap = document.getElementById('rag-sources');
@@ -1421,8 +1496,7 @@ function initializeRAGSearch() {
             if (baseUrl.origin !== globalThis.location.origin) return;
             btn.disabled = true;
             try {
-                const resp = await fetch(baseUrl.pathname + baseUrl.search);
-                const data = await resp.json().catch(() => ({}));
+                const { response: resp, data } = await fetchJsonWithTimeout(baseUrl.pathname + baseUrl.search);
                 if (!resp.ok) throw new Error(data?.error || 'Failed to compile knowledge base.');
                 const count = Number(data?.bundle_count || 0);
                 if (count < 1) {
@@ -1488,8 +1562,7 @@ function initializeRAGSearch() {
             const csrfToken = document.querySelector('input[name="csrfmiddlewaretoken"]')?.value || '';
             const headers = { 'Content-Type': 'application/json' };
             if (csrfToken) headers['X-CSRFToken'] = csrfToken;
-            const resp = await fetch(synthUrl, { method: 'POST', headers, body: JSON.stringify(payload) });
-            const data = await resp.json().catch(() => ({}));
+            const { response: resp, data } = await fetchJsonWithTimeout(synthUrl, { method: 'POST', headers, body: JSON.stringify(payload) });
             if (!resp.ok) throw new Error(data?.error || 'Failed to save crystal.');
             return data?.crystal?.status || 'ok';
         };
@@ -2229,14 +2302,18 @@ function _removeDeletedRow(btn) {
 
 async function _postDocumentAction(docId, endpointSuffix) {
     if (typeof fetch !== 'function') {
-        return { ok: true, json: async () => ({ status: 'success' }) };
+        return { response: { ok: true }, data: { status: 'success' } };
     }
     if (!/^[0-9a-zA-Z_-]{1,64}$/.test(String(docId))) {
         throw new Error('Invalid document identifier.');
     }
     const csrfTokenEl = document.querySelector('[name=csrfmiddlewaretoken]');
     const csrfToken = csrfTokenEl ? csrfTokenEl.value : '';
-    return fetch(`/document/${docId}/${endpointSuffix}/`, {
+    // The retry/cancel/delete mutation must stay stall-bounded like every
+    // other control: a hung connection would otherwise pin the row's button
+    // in its loading state until the browser-level TCP timeout with no
+    // visible error. The body is consumed inside the timeout window.
+    return fetchJsonWithTimeout(`/document/${docId}/${endpointSuffix}/`, {
         method: 'POST',
         headers: {
             'X-CSRFToken': csrfToken,
@@ -2246,8 +2323,7 @@ async function _postDocumentAction(docId, endpointSuffix) {
     });
 }
 
-async function _processDocumentActionResponse(btn, response, endpointSuffix, defaultErrorMsg) {
-    const data = await response.json().catch(() => null);
+async function _processDocumentActionResponse(btn, response, data, endpointSuffix, defaultErrorMsg) {
     if (!response.ok) {
         throw new Error(data?.error || data?.message || defaultErrorMsg);
     }
@@ -2302,8 +2378,8 @@ function _handleDocumentStateAction({ buttonClass, confirmMsg, endpointSuffix, d
         _setButtonLoading(btn, true);
 
         try {
-            const response = await _postDocumentAction(docId, endpointSuffix);
-            await _processDocumentActionResponse(btn, response, endpointSuffix, defaultErrorMsg);
+            const { response, data } = await _postDocumentAction(docId, endpointSuffix);
+            await _processDocumentActionResponse(btn, response, data, endpointSuffix, defaultErrorMsg);
         } catch (err) {
             console.error('Error executing document action:', err);
             showClientSideAlert(err.message || defaultErrorMsg);
@@ -2449,6 +2525,11 @@ if (typeof module !== 'undefined' && module.exports) {
         initializeSupabaseRealtime,
         initializeDeleteDocumentConfirm,
         wireAlertDismissal,
-        isDocCheckboxVisible
+        isDocCheckboxVisible,
+        fetchJsonWithTimeout,
+        executeRagFetch,
+        ragStreamSupported,
+        executeRagStream,
+        RagStreamUnavailableError
     };
 }

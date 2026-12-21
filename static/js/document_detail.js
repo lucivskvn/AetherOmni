@@ -63,13 +63,22 @@ function showModalError(modalBody, err) {
 
 async function loadPairsIntoModal(previewBtn, modalBody) {
     modalBody.innerHTML = MODAL_LOADING_HTML;
+    // Stall-bounded like every other control: a connection that never delivers
+    // would otherwise leave the modal on its loading state indefinitely with
+    // no error surface. The body is consumed inside the timeout window.
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 30000);
     try {
         const url = previewBtn.dataset.previewUrl;
-        const resp = await fetch(url);
+        const resp = await fetch(url, { signal: controller.signal });
         let data;
         try {
             data = await resp.json();
-        } catch {
+        } catch (parseErr) {
+            // An aborting watchdog mid-body must not be mistranslated into an
+            // HTTP artifact — rethrow and let the outer catch surface the
+            // timeout copy. Genuine non-JSON bodies keep the HTTP fallback.
+            if (controller.signal.aborted) throw parseErr;
             throw new Error(`Server returned HTTP ${resp.status}`);
         }
         if (!resp.ok) {
@@ -81,7 +90,15 @@ async function loadPairsIntoModal(previewBtn, modalBody) {
             modalBody.innerHTML = MODAL_EMPTY_HTML;
         }
     } catch (err) {
-        showModalError(modalBody, err);
+        // The controller is internal, so any abort — pre-headers or mid-body —
+        // is the watchdog firing on a stalled server.
+        if (controller.signal.aborted) {
+            showModalError(modalBody, new Error('Preview timed out — the server stopped responding. Please retry.'));
+        } else {
+            showModalError(modalBody, err);
+        }
+    } finally {
+        clearTimeout(timeoutId);
     }
 }
 
