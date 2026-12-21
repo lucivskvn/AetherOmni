@@ -1070,20 +1070,14 @@ function initializeExportActions() {
             } else {
                 exportForm.action = '/export/';
             }
-            // Hidden-by-filter rows keep their checked state (so clearing the
-            // filter restores it) but are not part of the export scope — the
-            // same visible-row scoping RAG collection and the footer count
-            // already apply. form.submit() serializes synchronously, so the
-            // suppression is safe to lift immediately after the call; export
-            // responses are downloads and the page never navigates.
-            const allChecked = Array.from(document.querySelectorAll('.doc-selector:checked'));
-            const hiddenChecked = allChecked.filter(cb => !isDocCheckboxVisible(cb));
-            const selected = allChecked.filter(isDocCheckboxVisible);
             // Shared-corpus rows are visible but not exportable by non-owners.
             // Surface the exclusion before submission rather than letting the
             // user discover it as a silently smaller archive — and block the
             // meaningless all-shared submission outright rather than round-
-            // tripping to the server error.
+            // tripping to the server error. The evaluation scopes to visible
+            // rows, the same set the submission acts on.
+            const allChecked = Array.from(document.querySelectorAll('.doc-selector:checked'));
+            const selected = allChecked.filter(isDocCheckboxVisible);
             const excludedCount = selected.filter(cb => cb.dataset.exportable === 'false').length;
             if (selected.length && excludedCount === selected.length) {
                 e.preventDefault();
@@ -1100,9 +1094,7 @@ function initializeExportActions() {
                 );
             }
             e.preventDefault();
-            hiddenChecked.forEach(cb => { cb.disabled = true; });
-            exportForm.submit();
-            hiddenChecked.forEach(cb => { cb.disabled = false; });
+            submitFormScopingVisible(exportForm);
         });
     }
 
@@ -1128,7 +1120,7 @@ function initializeExportActions() {
                 if (actionUrl && actionUrl.startsWith('/') && !actionUrl.startsWith('//')) {
                     exportForm.action = actionUrl;
                 }
-                exportForm.submit();
+                submitFormScopingVisible(exportForm);
             }
         });
     }
@@ -1153,7 +1145,7 @@ function initializeExportActions() {
                 if (actionUrl && actionUrl.startsWith('/') && !actionUrl.startsWith('//')) {
                     exportForm.action = actionUrl;
                 }
-                exportForm.submit();
+                submitFormScopingVisible(exportForm);
             }
         });
     }
@@ -1193,6 +1185,20 @@ function initializeExportActions() {
 function isDocCheckboxVisible(cb) {
     const row = cb.closest('tr');
     return !row || row.style.display !== 'none';
+}
+
+function submitFormScopingVisible(form) {
+    // Checked rows hidden by the library filter are preserved for restoration
+    // but are not part of any submission scope — export, restart, and delete
+    // must act on exactly what the footer count presents as selected.
+    // form.submit() serializes synchronously, so the suppression lifts
+    // immediately after the call; download responses never navigate, and
+    // redirect responses rebuild the page either way.
+    const hiddenChecked = Array.from(form.querySelectorAll('.doc-selector:checked'))
+        .filter(cb => !isDocCheckboxVisible(cb));
+    hiddenChecked.forEach(cb => { cb.disabled = true; });
+    form.submit();
+    hiddenChecked.forEach(cb => { cb.disabled = false; });
 }
 
 function toggleExportFooter() {

@@ -1272,16 +1272,17 @@ describe('initializeExportActions Flow', () => {
     // Checked rows hidden by the library filter are preserved for restoration
     // but must not ghost into the export scope — the same scoping RAG
     // collection and the footer count already apply.
+    // The template nests the library table inside the export form, so the
+    // checkboxes are form descendants — the pin mirrors that structure.
     document.body.innerHTML = `
-      <table><tbody>
-        <tr data-doc-id="vis"><td><input type="checkbox" class="doc-selector" value="a" checked></td></tr>
-        <tr data-doc-id="hid" style="display:none"><td><input type="checkbox" class="doc-selector" value="b" checked></td></tr>
-      </tbody></table>
-      <form id="export-form" method="post" action="/export/"></form>
+      <form id="export-form" method="post" action="/export/">
+        <table><tbody>
+          <tr data-doc-id="vis"><td><input type="checkbox" class="doc-selector" value="a" checked></td></tr>
+          <tr data-doc-id="hid" style="display:none"><td><input type="checkbox" class="doc-selector" value="b" checked></td></tr>
+        </tbody></table>
+      </form>
     `;
     const form = document.getElementById('export-form');
-    // Move the checkboxes into the form as the template renders them, keeping
-    // the row association for visibility resolution.
     const visibleCb = document.querySelector('tr[data-doc-id="vis"] .doc-selector');
     const hiddenCb = document.querySelector('tr[data-doc-id="hid"] .doc-selector');
     const serialization = [];
@@ -1343,6 +1344,35 @@ describe('initializeExportActions Flow', () => {
     expect(confirmSpy).toHaveBeenCalled();
     // exportForm.action should not be changed to https://malicious.test/api
     expect(exportForm.action).not.toContain('malicious.test');
+    confirmSpy.mockRestore();
+  });
+
+  it('scopes bulk delete to visible rows — hidden checked rows survive', () => {
+    // Delete is destructive and irreversible: its scope must be exactly what
+    // the footer count presents as selected, never ghost rows the filter hid.
+    document.body.innerHTML = `
+      <form id="export-form" method="post" action="/export/">
+        <table><tbody>
+          <tr data-doc-id="vis"><td><input type="checkbox" class="doc-selector" value="a" checked></td></tr>
+          <tr data-doc-id="hid" style="display:none"><td><input type="checkbox" class="doc-selector" value="b" checked></td></tr>
+        </tbody></table>
+        <button type="button" id="btn-bulk-delete" data-action-url="/bulk-action/">Delete</button>
+      </form>
+    `;
+    const visibleCb = document.querySelector('tr[data-doc-id="vis"] .doc-selector');
+    const hiddenCb = document.querySelector('tr[data-doc-id="hid"] .doc-selector');
+    const form = document.getElementById('export-form');
+    const serialization = [];
+    form.submit = () => {
+      serialization.push({ hiddenDisabled: hiddenCb.disabled, visibleDisabled: visibleCb.disabled });
+    };
+    const confirmSpy = vi.spyOn(globalThis, 'confirm').mockReturnValue(true);
+    initializeExportActions();
+
+    document.getElementById('btn-bulk-delete').click();
+
+    expect(serialization).toEqual([{ hiddenDisabled: true, visibleDisabled: false }]);
+    expect(hiddenCb.disabled).toBe(false);
     confirmSpy.mockRestore();
   });
 });
