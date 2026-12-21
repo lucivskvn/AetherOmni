@@ -507,7 +507,7 @@ def query_semantic_knowledge_rag(
         # response that is indistinguishable from an empty corpus (AUD-349).
         raise RuntimeError("SurrealDB retrieval unavailable during RAG search.")
     if plan.status == "no_context":
-        return {"answer": "No relevant source context found in the knowledge database.", "sources": []}
+        return {"answer": _NO_CONTEXT_ANSWER, "sources": []}
 
     # ── 8. Generate answer ────────────────────────────────────────────────────
     response = _generate_rag_answer(plan.query_cleaned, plan.context_str, plan.user_memories_block, plan.selected_model)
@@ -544,6 +544,10 @@ def _format_doc_info_parts(doc_meta: DocumentMetadataRecord, chunk: ChunkSearchR
         info_parts.append(f"DOI: {doc_meta['doi']}")
     return info_parts[0] + " (" + ", ".join(info_parts[1:]) + ")"
 
+
+# The informational no-context answer is shared by the sync and SSE shapes so
+# the two transports can never drift apart in wording again.
+_NO_CONTEXT_ANSWER = "No relevant source context found in the knowledge database."
 
 _STRUCTURAL_MIMICRY_RE = re.compile(
     r"^(\s*)(---\s*BLOCK\b|</?source_block\b|Query\s*:|Answer\s*:|System\s*:|Instruction\s*:)",
@@ -681,7 +685,13 @@ def _stream_query_rag_events(
         yield f"data: {json.dumps({'error': 'Search is temporarily unavailable. Please retry.'})}\n\n"
         return
     if plan.status == "no_context":
-        yield f"data: {json.dumps({'error': 'No relevant source context found in the knowledge database.'})}\n\n"
+        # Mirror the sync answer shape: no-context is an informational outcome,
+        # not a failure. An error frame here escalates it to a blocking alert
+        # (the stream client clears partials and throws) while the sync path
+        # renders the identical condition as a normal answer.
+        yield f"data: {json.dumps({'sources': []})}\n\n"
+        yield f"data: {json.dumps({'token': _NO_CONTEXT_ANSWER})}\n\n"
+        yield f"data: {json.dumps({'done': True})}\n\n"
         return
 
     # Send initial event with grounded sources

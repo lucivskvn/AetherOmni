@@ -111,3 +111,24 @@ class PrepareRagPlanTests(SimpleTestCase):
         self.mocks["semantic"].side_effect = lambda *a, **k: calls.append("semantic") or None
         prepare_rag_plan("query")
         self.assertEqual(calls, ["semantic", "enqueue"])
+
+
+class StreamShapeTests(SimpleTestCase):
+    """stream_query_rag frame shapes must mirror the sync answer semantics."""
+
+    def test_no_context_streams_answer_shape_not_error(self):
+        """no_context is an informational outcome: the sync path renders it as a
+        normal answer, and an SSE error frame would instead clear partials and
+        escalate to a blocking alert for the identical condition."""
+        from extractor.rag.core import stream_query_rag
+
+        plan = SimpleNamespace(status="no_context")
+        with patch("extractor.rag.pipeline.prepare_rag_plan", return_value=plan):
+            frames = list(stream_query_rag("query"))
+        import json as _json
+
+        events = [_json.loads(f.removeprefix("data: ").strip()) for f in frames]
+        self.assertFalse(any("error" in e for e in events), "no_context must not surface as an SSE error frame")
+        self.assertIn("sources", events[0])
+        self.assertTrue(any("No relevant source context" in e.get("token", "") for e in events))
+        self.assertEqual(events[-1], {"done": True})
