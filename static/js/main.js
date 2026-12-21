@@ -1197,8 +1197,13 @@ function submitFormScopingVisible(form) {
     const hiddenChecked = Array.from(form.querySelectorAll('.doc-selector:checked'))
         .filter(cb => !isDocCheckboxVisible(cb));
     hiddenChecked.forEach(cb => { cb.disabled = true; });
-    form.submit();
-    hiddenChecked.forEach(cb => { cb.disabled = false; });
+    try {
+        form.submit();
+    } finally {
+        // The suppression must never outlive the serialization even if the
+        // submit itself fails — disabled inputs would corrupt later actions.
+        hiddenChecked.forEach(cb => { cb.disabled = false; });
+    }
 }
 
 function toggleExportFooter() {

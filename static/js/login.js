@@ -90,7 +90,7 @@ async function handleOAuthCode(config) {
         reportClientError('OAuth sign-in verification failed — please try signing in again.');
         return;
     }
-    if (!session || !session.access_token) {
+    if (!session?.access_token) {
         reportClientError('OAuth sign-in verification failed — please try signing in again.');
         return;
     }
@@ -170,7 +170,9 @@ function bindGithubLogin(config) {
 
 document.addEventListener('DOMContentLoaded', () => {
     const config = readLoginPageConfig(document);
-    handleOAuthCode(config);
+    // handleOAuthCode catches its own exchange/transport failures into curated
+    // alerts; the void marks the deliberately fire-and-forget page-load probe.
+    void handleOAuthCode(config);
     handleOAuthHash(config);
     bindGithubLogin(config);
 });

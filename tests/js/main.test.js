@@ -2357,6 +2357,15 @@ describe('fetchJsonWithTimeout', () => {
   });
 });
 
+function wireCompileButton() {
+  document.body.innerHTML = `
+    <form id="rag-search-form"><input id="rag-query"></form>
+    <div id="rag-results"></div>
+    <button class="btn-compile-kb" data-compile-url="/api/v1/compile-markdown/">Compile</button>
+  `;
+  initializeRAGSearch();
+}
+
 describe('compile-KB multi-part download', () => {
   // Captured at module evaluation, before any suite runs: several suites
   // replace globalThis.location with incomplete fakes and the restore chain
@@ -2375,15 +2384,6 @@ describe('compile-KB multi-part download', () => {
     vi.unstubAllGlobals();
     document.body.innerHTML = '';
   });
-
-  function wireCompileButton() {
-    document.body.innerHTML = `
-      <form id="rag-search-form"><input id="rag-query"></form>
-      <div id="rag-results"></div>
-      <button class="btn-compile-kb" data-compile-url="/api/v1/compile-markdown/">Compile</button>
-    `;
-    initializeRAGSearch();
-  }
 
   // Shared harness: fetch stubbed to the given bundle metadata plus a click
   // recorder on dynamically created anchors (the download mechanism).
