@@ -71,7 +71,14 @@ function exchangeSupabaseToken(config, accessToken) {
             let safeNext = '';
             if (next.startsWith('/') && !next.startsWith('//') && !next.includes('\\')) {
                 const parsed = new URL(next, globalThis.location.origin);
-                safeNext = parsed.pathname + parsed.search + parsed.hash;
+                // The raw checks run before normalization, so they cannot see
+                // what WHATWG dot-segment resolution produces: /.//evil.example
+                // parses with pathname //evil.example — protocol-relative when
+                // assigned. Validate the normalized pathname, not just the raw
+                // input (CodeRabbit major on #571).
+                if (!parsed.pathname.startsWith('//')) {
+                    safeNext = parsed.pathname + parsed.search + parsed.hash;
+                }
             }
             // nosemgrep: javascript.browser.security.open-redirect.js-open-redirect -- safeNext is rebuilt exclusively from pathname+search+hash of a URL resolved against this origin: it always begins with '/', can never carry scheme/authority, and backslash shapes are rejected pre-parse — same-origin by construction.
             globalThis.location.href = safeNext || config.dashboardUrl;

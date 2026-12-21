@@ -219,7 +219,7 @@ describe('login page OAuth', () => {
     // The complement: open-redirect shapes must fall back to the dashboard.
     document.body.innerHTML = '<input type="hidden" name="csrfmiddlewaretoken" value="c">';
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }));
-    for (const evil of ['//evil.com/x', String.raw`/\evil.com`]) {
+    for (const evil of ['//evil.com/x', String.raw`/\evil.com`, '/.//evil.com/x']) {
       const stub = stubLoginLocation('http://localhost/login/?next=' + encodeURIComponent(evil));
       try {
         exchangeSupabaseToken({ exchangeUrl: '/x/', dashboardUrl: '/d/' }, 'tok');

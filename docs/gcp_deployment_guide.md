@@ -100,6 +100,15 @@ pulumi preview --stack prod --policy-pack ./policy
 pulumi up --stack prod --yes --policy-pack ./policy
 ```
 
+Never pass `--refresh=false` (or target the backup job in a way that skips its
+refresh) when reconciling: the job carries `ignore_changes` on its container
+image so the release train — not Pulumi — owns backup-code advancement, and an
+ignored property is rewritten from stack state whenever an unrelated job
+property updates. Refresh (the default) syncs that state to the live
+train-deployed image first; a stale state would write the older image back
+over the train's. Prefer `--target` exclusions that leave the job untouched
+entirely for partial reconciliations.
+
 The `policy/` directory contains the CrossGuard compliance pack
 (`ephemeral-bucket-zero-soft-delete`, `cloud-run-scale-to-zero`,
 `private-worker-no-all-users`). Without `--policy-pack` those invariants

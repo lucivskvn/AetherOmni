@@ -1036,6 +1036,31 @@ function initializeDragAndDrop() {
         dropZone.style.background = 'rgba(99, 102, 241, 0.04)';
 
         uploadForm.submit();
+        // Aborted-navigation recovery: the latch normally clears on the next
+        // pageshow after the response replaces the dashboard, but a user
+        // cancelling the navigation (browser Stop / Esc) stays on this page
+        // with the latch set and every trigger disabled — no pageshow ever
+        // fires, and uploads are dead until a manual reload. The watchdog
+        // waits well beyond legitimate processing: a navigation that commits
+        // unloads this document and the timer with it, so the reset can only
+        // fire in a still-alive page — which means the navigation never
+        // completed. Re-arming then is recovery, not a double-submit window:
+        // there is no in-flight navigation left to duplicate (CodeRabbit on
+        // #571).
+        globalThis.setTimeout(() => {
+            if (uploadForm.dataset.uploadInFlight !== 'true') return;
+            delete uploadForm.dataset.uploadInFlight;
+            setUploadTriggersDisabled(false);
+            dropZone.innerHTML = originalDropZoneHtml;
+            dropZone.removeAttribute('aria-disabled');
+            dropZone.style.pointerEvents = '';
+            dropZone.style.borderColor = '';
+            dropZone.style.background = '';
+            // Same recovery shape as the pageshow reset: without clearing the
+            // input, re-selecting the identical batch never fires change.
+            fileInput.value = '';
+            if (typeof lucide !== 'undefined') lucide.createIcons();
+        }, 60000);
     }
 
     dropZone.addEventListener('click', openPickerIfIdle);

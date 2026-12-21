@@ -43,8 +43,12 @@ class QuizStudioTests(SimpleTestCase):
         projected = _project_crystals_for_prompt(
             [{"crystal_id": "c1", "doc_slug": "d", "title": "t", "summary": oversized, "tags": [], "anchor_ids": []}]
         )
-        self.assertNotIn(oversized, projected)
-        self.assertIn("x" * _CRYSTAL_SUMMARY_PROMPT_CAP, projected)
+        # Exact-match against the expected prefix: substring assertions pass
+        # vacuously against a regressed cap because "x"*CAP is a substring of
+        # any larger x-run (CodeRabbit on #571).
+        decoded = json.loads(projected)
+        self.assertEqual(decoded[0]["summary"], oversized[:_CRYSTAL_SUMMARY_PROMPT_CAP])
+        self.assertEqual(len(decoded[0]["summary"]), _CRYSTAL_SUMMARY_PROMPT_CAP)
 
     def test_crystal_context_carries_untrusted_data_boundary(self):
         """User-authored crystal text rides inside an instruction channel; the

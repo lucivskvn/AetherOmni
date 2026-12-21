@@ -272,6 +272,45 @@ class SurrealLiveContractTests(SimpleTestCase):
         self.assertEqual(rows[0]["gcs_status"], "purged")
         self.assertEqual(rows[0]["gcs_uri"], "")
 
+    def test_tombstone_source_cas_refuses_racing_reactivation(self) -> None:
+        """Sweep compare-and-swap pin (live SQL leg): the sweep probes the object
+        state it read; a re-upload reactivating the row between read and write
+        allocates a strictly newer generation, and the tombstone must not land on
+        it — otherwise purge-tombstone terminality permanently blocks recovery of
+        a live object (CodeRabbit major on #571)."""
+        source_id = f"src-{uuid.uuid4().hex[:8]}"
+        doc_slug = f"doc-{uuid.uuid4().hex[:8]}"
+        sdb.upsert_source(
+            sdb.SourceUpsert(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://bucket/live.pdf",
+                sha256="sha-cas",
+                gcs_generation=100,
+            )
+        )
+        uri = "gs://bucket/live.pdf"
+        # Stale observed generation: the row has moved past what the sweep read.
+        self.assertFalse(sdb.tombstone_source(self.owner_a, source_id, expected_gcs_uri=uri, expected_generation=99))
+        row = sdb.first_result(
+            sdb.run("SELECT gcs_status, gcs_uri FROM source WHERE source_id = $s;", {"s": source_id})
+        )
+        self.assertEqual(row[0]["gcs_status"], "active")
+        self.assertEqual(row[0]["gcs_uri"], uri)
+        # URI drift alone also refuses.
+        self.assertFalse(
+            sdb.tombstone_source(
+                self.owner_a, source_id, expected_gcs_uri="gs://bucket/other.pdf", expected_generation=100
+            )
+        )
+        # The exact observed state tombstones.
+        self.assertTrue(sdb.tombstone_source(self.owner_a, source_id, expected_gcs_uri=uri, expected_generation=100))
+        row = sdb.first_result(sdb.run("SELECT gcs_status FROM source WHERE source_id = $s;", {"s": source_id}))
+        self.assertEqual(row[0]["gcs_status"], "purged")
+
     def test_upsert_source_ignores_older_gcs_generation(self) -> None:
         source_id = f"src-{uuid.uuid4().hex[:8]}"
         doc_slug = f"doc-{uuid.uuid4().hex[:8]}"

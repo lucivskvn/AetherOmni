@@ -381,6 +381,45 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
         self.assertEqual(tombstoned["sha256"], "aaa")
 
     @override_settings(SURREALDB_OFFLINE=True)
+    def test_tombstone_source_cas_refuses_racing_reactivation(self):
+        """Sweep compare-and-swap pin: the sweep probes the object it read; a
+        re-upload reactivating the row between read and write allocates a
+        strictly newer generation, and the tombstone must not land on it —
+        otherwise the purge-tombstone terminality contract permanently blocks
+        every recovery path for a live object (CodeRabbit major on #571)."""
+        surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://b/raw/latest/u1/doc/a.pdf",
+                sha256="aaa",
+                gcs_generation=5,
+            )
+        )
+        # Generation drift: the row moved past the observed state.
+        self.assertIsNone(
+            surreal_db.tombstone_source(
+                "u1", "u1:doc", expected_gcs_uri="gs://b/raw/latest/u1/doc/a.pdf", expected_generation=4
+            )
+        )
+        row = surreal_offline_store.offline_korda_sources["u1:doc"]
+        self.assertEqual(row.get("gcs_status"), "active")
+        self.assertTrue(row.get("gcs_uri"))
+        # URI drift alone also refuses.
+        self.assertIsNone(
+            surreal_db.tombstone_source("u1", "u1:doc", expected_gcs_uri="gs://b/other.pdf", expected_generation=5)
+        )
+        # The exact observed state tombstones.
+        tombstoned = surreal_db.tombstone_source(
+            "u1", "u1:doc", expected_gcs_uri="gs://b/raw/latest/u1/doc/a.pdf", expected_generation=5
+        )
+        self.assertIsNotNone(tombstoned)
+        self.assertEqual(tombstoned["gcs_status"], "purged")
+
+    @override_settings(SURREALDB_OFFLINE=True)
     def test_crystal_grounding_offline_verified_requires_owned_anchor(self):
         surreal_db.upsert_source(
             surreal_db.SourceUpsert(

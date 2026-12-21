@@ -455,7 +455,18 @@ def rag_request_context(
     # selected model must not serve answers the previous model produced —
     # there is no other invalidation path besides document edits.
     model_part = get_selected_rag_model()
-    scope_key = _resolve_scope_key(allowed_uuids)
+    # Unscoped staff queries partition by corpus revision, not uuid membership:
+    # their membership IS the entire completed corpus, so the membership hash
+    # adds no partitioning power beyond the fingerprint — while costing the
+    # re-completion rotation that bounds absence-of-citation staleness. An edit
+    # that adds relevant content to a document the cached answer did not cite
+    # survives citation-scoped invalidation; only the corpus revision rotates
+    # the key (CodeRabbit major on #571). Explicitly document-scoped staff
+    # queries keep the membership hash — there it is the correct partition.
+    if is_staff_or_admin(user) and document_ids is None:
+        scope_key = _resolve_scope_key(None)
+    else:
+        scope_key = _resolve_scope_key(allowed_uuids)
     scope_part = f"{user_part}:{scope_key}:{model_part}"
     cache_key = f"{surreal_db.RAG_SEARCH_CACHE_PREFIX}{scope_part}:{query_hash}"
     return RagRequestContext(query_cleaned, scope_part, cache_key, allowed_uuids)
