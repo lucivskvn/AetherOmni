@@ -157,7 +157,10 @@ def fetch_realtime_model_pricing() -> dict[str, dict[str, Decimal]] | None:
         response = http_utils.request("GET", OPENROUTER_MODELS_URL, headers=headers, timeout=5.0)
         # Depth-budgeted parse — see llm_transport for why response.json()
         # evades both the recursion budget and the hygiene gate's AST scan.
-        pricing_map = _parse_openrouter_pricing_response(loads_json_within_budget(response.text))
+        payload = loads_json_within_budget(response.text)
+        if not isinstance(payload, dict):
+            raise ValueError("OpenRouter models response was not a JSON object")
+        pricing_map = _parse_openrouter_pricing_response(payload)
         if pricing_map:
             try:
                 surreal_db.kv_cache_set("realtime_model_pricing", pricing_map, ttl_seconds=86400)

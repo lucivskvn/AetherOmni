@@ -622,8 +622,13 @@ def _finalize_stage3(doc: DocumentRecord, doc_uuid: str) -> bool:
             document=doc,
             details=(
                 f"Curation pipeline completed. Pages: {doc.get('page_count')}. "
-                f"Cost: ${doc.get('cost_usd'):.6f} USD. "
-                f"Tokens in: {doc.get('input_tokens')}, out: {doc.get('output_tokens')}."
+                # ``or 0.0`` — rows predating the schemafull DEFAULT 0 (and
+                # restore survivors) can carry cost_usd as present-but-NONE,
+                # and ``:.6f`` on None TypeErrors AFTER the COMPLETED write,
+                # losing the completion audit and emitting a spurious
+                # stage-failed error for a healthy document.
+                f"Cost: ${(doc.get('cost_usd') or 0.0):.6f} USD. "
+                f"Tokens in: {doc.get('input_tokens') or 0}, out: {doc.get('output_tokens') or 0}."
             ),
         ),
     )
@@ -874,12 +879,24 @@ def reembed_edited_document_task(payload: TaskPayload) -> None:
 
     except BudgetExceededException as exc:
         logger.warning("[Worker] Budget exceeded during re-embedding for doc %s: %s", doc_uuid, exc)
-        _fail_document(
-            doc_uuid,
-            error_message=str(exc),
-            details=f"Budget Capped Halt: {exc!s}",
-            log_audit=True,
-        )
+        if prior_status == DocumentStatus.COMPLETED and not chunks_replaced:
+            # Budget exhaustion is transient-by-month and the corpus is intact
+            # (the budget fence fires before any paid batch, so chunk
+            # replacement never ran). Failing the document would strand it
+            # FAILED+reembed — a state no sweep scans (the reaper's recovery
+            # leg matches COMPLETED+reembed only) — permanently orphaning the
+            # re-embed debt behind a false failure verdict on healthy content.
+            # Take the transient-failure restore path instead: the marker
+            # survives, the reaper re-drives the re-embed after the budget
+            # window resets, and the audit record still notes the capped halt.
+            _handle_reembed_failure(doc_uuid, doc, exc, prior_status, chunks_replaced)
+        else:
+            _fail_document(
+                doc_uuid,
+                error_message=str(exc),
+                details=f"Budget Capped Halt: {exc!s}",
+                log_audit=True,
+            )
     except Exception as exc:
         _handle_reembed_failure(doc_uuid, doc, exc, prior_status, chunks_replaced)
     finally:

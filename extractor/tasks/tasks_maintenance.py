@@ -124,10 +124,14 @@ def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict[str, int]
         logger.warning("[Cron] Failed to delete SurrealDB chunks for %s: %s", doc_uuid, exc)
         return False
 
+    document_teardown.delete_document_record(str(doc_uuid))
+
+    # Decrement only after the record delete is durable: when it raises, the
+    # surviving row is still a live referrer — an early decrement would let a
+    # same-path sibling later in this sweep decide no referrer remains and
+    # delete the physical blob out from under the record that survived.
     if file_path in path_counts:
         path_counts[file_path] = max(0, path_counts[file_path] - 1)
-
-    document_teardown.delete_document_record(str(doc_uuid))
 
     # Write audit log only after the delete succeeds; auditing first would
     # record a DELETE event for a document that survived a failed delete and
@@ -171,26 +175,29 @@ def _chain_dispatch_backfill_sweeps() -> None:
     can individually burn minutes against Cloud Scheduler's 3-minute default
     deadline, pushing the cleanup response past it and causing retries of the
     already-durable cleanup."""
-    try:
-        import extractor.tasks.cloud_tasks as cloud_tasks
+    import extractor.tasks.cloud_tasks as cloud_tasks
+    from extractor.tasks.cloud_tasks import _resolve_queue_path
 
-        cloud_tasks.enqueue(BACKFILL_ANCHOR_EMBEDDINGS_TASK, {})
-    except Exception as exc:
-        logger.warning("[Cron] Anchor embedding backfill dispatch failed: %s", exc)
-
-    try:
-        import extractor.tasks.cloud_tasks as cloud_tasks
-
-        cloud_tasks.enqueue(BACKFILL_CHUNK_EMBEDDINGS_TASK, {})
-    except Exception as exc:
-        logger.warning("[Cron] Chunk embedding backfill dispatch failed: %s", exc)
-
-    try:
-        import extractor.tasks.cloud_tasks as cloud_tasks
-
-        cloud_tasks.enqueue(BACKFILL_MEMORY_EMBEDDINGS_TASK, {})
-    except Exception as exc:
-        logger.warning("[Cron] Memory embedding backfill dispatch failed: %s", exc)
+    # Hour-scoped deterministic identities: the sweep cadence is hourly, so
+    # the hour string makes each legitimate dispatch unique while a retried
+    # cleanup within the same hour recomputes the SAME name — and Cloud
+    # Tasks' AlreadyExists dedupes it instead of double-dispatching a lane
+    # whose deterministic row selection would make both deliveries embed the
+    # same rows (duplicate spend) before one CAS wins.
+    hour_slot = timezone.now().strftime("%Y%m%d%H")
+    for lane_label, lane_task in (
+        ("anchor", BACKFILL_ANCHOR_EMBEDDINGS_TASK),
+        ("chunk", BACKFILL_CHUNK_EMBEDDINGS_TASK),
+        ("memory", BACKFILL_MEMORY_EMBEDDINGS_TASK),
+    ):
+        try:
+            cloud_tasks.enqueue(
+                lane_task,
+                {},
+                preassigned_task_name=f"{_resolve_queue_path()}/tasks/backfill-{lane_label}-{hour_slot}",
+            )
+        except Exception as exc:
+            logger.warning("[Cron] %s embedding backfill dispatch failed: %s", lane_label.capitalize(), exc)
 
 
 def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:
@@ -739,6 +746,30 @@ def _adopt_cross_model_chunk_vectors() -> None:
     )
 
 
+def _backfill_budget_stop(enforce_fn, lane: str, embedded: int) -> bool:
+    """Run the spend gate for one backfill row; True when the pass must stop.
+
+    Budget exhaustion and an unreadable ledger both stop spending — spending
+    blind is never acceptable — but neither may propagate out of the sweep:
+    a kill-the-task outcome retries the whole pass against an already-sick
+    ledger, amplifying the outage. Rows stay pending for the next pass after
+    the window resets or the ledger heals.
+    """
+    from extractor.llm.llm_gateway import BudgetExceededException
+
+    try:
+        enforce_fn()
+    except BudgetExceededException:
+        logger.info("[EmbedBackfill] Budget exhausted after %d %s rows; remainder stay pending.", embedded, lane)
+        return True
+    except RuntimeError as ledger_err:
+        logger.warning(
+            "[EmbedBackfill] Spend ledger unreadable (%s); breaking %s pass after %d rows.", ledger_err, lane, embedded
+        )
+        return True
+    return False
+
+
 def backfill_pending_anchor_embeddings(_payload: TaskPayload | None = None) -> int:
     """Re-embed anchors the ingestion pass skipped (cap or budget), in small
     budget-fenced batches. Returns the number of anchors embedded this pass.
@@ -750,7 +781,7 @@ def backfill_pending_anchor_embeddings(_payload: TaskPayload | None = None) -> i
     """
     from extractor import surreal_db
     from extractor.llm import llm_stages
-    from extractor.llm.llm_gateway import BudgetExceededException, enforce_monthly_budget
+    from extractor.llm.llm_gateway import enforce_monthly_budget
 
     if is_offline():
         return _backfill_pending_anchor_embeddings_offline(llm_stages)
@@ -802,10 +833,7 @@ def backfill_pending_anchor_embeddings(_payload: TaskPayload | None = None) -> i
                 {"anchor_id": anchor_id, "selected_quote": str(row.get("quote") or "")},
             )
             continue
-        try:
-            enforce_monthly_budget()
-        except BudgetExceededException:
-            logger.info("[EmbedBackfill] Budget exhausted after %d anchors; remainder stay pending.", embedded)
+        if _backfill_budget_stop(enforce_monthly_budget, "anchor", embedded):
             break
         emb = llm_stages.generate_query_embedding(quote)
         if not emb:
@@ -876,6 +904,10 @@ def _backfill_one_memory(row) -> str:
     try:
         enforce_monthly_budget()
     except BudgetExceededException:
+        return "budget"
+    except RuntimeError:
+        # Same stop-spending contract as the anchor lane: an unreadable ledger
+        # must halt the pass, not kill the sweep task into a retry storm.
         return "budget"
     emb = llm_stages.generate_query_embedding(memory_text)
     if not emb:
@@ -970,7 +1002,7 @@ def backfill_null_chunk_embeddings(_payload: TaskPayload | None = None) -> int:
     """
     from extractor import surreal_db
     from extractor.llm import llm_stages
-    from extractor.llm.llm_gateway import BudgetExceededException, enforce_monthly_budget
+    from extractor.llm.llm_gateway import enforce_monthly_budget
 
     if is_offline():
         return _backfill_null_chunk_embeddings_offline(llm_stages)
@@ -992,13 +1024,7 @@ def backfill_null_chunk_embeddings(_payload: TaskPayload | None = None) -> int:
     for row in rows:
         if not _chunk_backfill_row_viable(row, doc_state_cache):
             continue
-        try:
-            enforce_monthly_budget()
-        except BudgetExceededException:
-            logger.info(
-                "[ChunkEmbedBackfill] Budget exhausted after %d chunks; remainder stay sentinel.",
-                embedded,
-            )
+        if _backfill_budget_stop(enforce_monthly_budget, "chunk", embedded):
             break
         if _chunk_backfill_embed_row(row, llm_stages):
             embedded += 1

@@ -38,7 +38,7 @@ import time
 from collections.abc import Callable, Generator, Iterator
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, TypeVar, cast
+from typing import Any, Final, TypeVar, cast
 
 from django.conf import settings
 from google import genai
@@ -141,6 +141,11 @@ def call_openrouter(prompt: str, *, system_instruction: str | None, model_name: 
         # compromised upstream proxy) would wedge the worker thread in C-level
         # recursion instead of raising a catchable ValueError.
         result = loads_json_within_budget(response.text)
+        if not isinstance(result, dict):
+            # Valid JSON but not an object — upstream corruption or a proxy
+            # rewrite; the old .json() path died on .get anyway, this just
+            # fails with a message that names the actual problem.
+            raise GeminiProcessingError("OpenRouter response was not a JSON object.")
         choice_list = result.get("choices") or []
         if not choice_list:
             raise GeminiProcessingError("OpenRouter response contained no choices.")
@@ -446,8 +451,11 @@ def _fold_failed_leg_usage(usage_sink: StreamUsageSink | None) -> None:
         usage_sink[CARRY_OUTPUT_TOKENS_KEY] = usage_sink.get(CARRY_OUTPUT_TOKENS_KEY, 0) + output_tokens
 
 
-CARRY_INPUT_TOKENS_KEY = "carry_input_tokens"
-CARRY_OUTPUT_TOKENS_KEY = "carry_output_tokens"
+# Final so mypy treats them as literal types — they index the StreamUsageSink
+# TypedDict, whose keys must be string literals, while the literal-dedup gate
+# requires the shared constant over repeated literals.
+CARRY_INPUT_TOKENS_KEY: Final = "carry_input_tokens"
+CARRY_OUTPUT_TOKENS_KEY: Final = "carry_output_tokens"
 
 
 class _RegionStreamFailed(Exception):

@@ -304,12 +304,25 @@ class CloudTaskHandlerView(View):
             return JsonResponse({"error": "Unknown task."}, status=404)
 
         payload, reject = json_security.read_json_dict_body(request)
+        # Terminal payload rejections ack-drop with 2xx: the task body is
+        # immutable, so a retry can never converge — a 4xx is a NACK to Cloud
+        # Tasks and loops the poison delivery for the full queue retry window
+        # (the same contract the Eventarc boundary applies, and the reason the
+        # IP check above deliberately avoids non-2xx). Error-level logging
+        # keeps the anomaly visible; the delivery itself is dead on arrival.
+        # Unknown-task above stays 404 deliberately: during rolling-deploy skew
+        # a retry can land on a revision that still registers the task.
         if reject == "too_large":
-            return JsonResponse({"error": "Payload exceeds 1MB limit"}, status=400)
+            logger.error(
+                "[CloudTasksHandler] Dropping terminally-oversized payload for task '%s' (ack-drop).", task_name
+            )
+            return JsonResponse({"status": "dropped", "reason": "payload_too_large"})
         if reject == "invalid":
-            return JsonResponse({"error": "Invalid JSON payload"}, status=400)
+            logger.error("[CloudTasksHandler] Dropping unparseable payload for task '%s' (ack-drop).", task_name)
+            return JsonResponse({"status": "dropped", "reason": "payload_invalid"})
         if reject == "not_object" or payload is None:
-            return JsonResponse({"error": "Task payload must be a JSON object"}, status=400)
+            logger.error("[CloudTasksHandler] Dropping non-object payload for task '%s' (ack-drop).", task_name)
+            return JsonResponse({"status": "dropped", "reason": "payload_not_object"})
 
         task_payload = cast(TaskPayload, payload)
 

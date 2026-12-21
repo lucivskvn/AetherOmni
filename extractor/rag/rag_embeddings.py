@@ -59,7 +59,7 @@ def _fetch_missing_embeddings(
 ) -> dict[int, list[float] | None]:
     """Batch-fetch embeddings for texts not found in the SurrealDB cache."""
 
-    from extractor.llm.llm_gateway import execute_embed_content_with_fallback
+    from extractor.llm.llm_gateway import enforce_monthly_budget, execute_embed_content_with_fallback
 
     offline_mode = is_offline()
     logger.info("[Embeddings] Fetching %s new embeddings from API...", len(missing_texts))
@@ -68,6 +68,14 @@ def _fetch_missing_embeddings(
     for i in range(0, len(missing_texts), batch_size):
         if halt_check is not None and halt_check():
             raise EmbeddingPassHalted("pipeline halted mid embedding pass")
+        # Per-batch budget gate, mirroring the stage-2 per-chunk contract: the
+        # stage-level gate fires once before hundreds of batches, and a large
+        # document can cross the monthly cap dozens of batches into the loop —
+        # without this check nothing stops the remaining spend. Deliberately
+        # fail-closed on RuntimeError (incomplete ledger) as well as
+        # BudgetExceededException: spend decisions never degrade, only write
+        # fences do.
+        enforce_monthly_budget()
         batch = missing_texts[i : i + batch_size]
         batch_indices = missing_indices[i : i + batch_size]
         try:

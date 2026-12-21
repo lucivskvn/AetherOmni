@@ -317,6 +317,49 @@ def _parse_gcs_event_fields(payload: dict[str, Any], bucket_name: str, object_na
     }
 
 
+def _equal_generation_replay_result(
+    meta, bucket_name: str, object_name: str, existing_state
+) -> DigitalizeResult | None:
+    """Short-circuit an equal-generation replay whose batch already committed.
+
+    Pub/Sub duplicates and post-commit ack loss redeliver the immutable event,
+    and is_stale_for (strictly-greater) correctly waves it through — the write
+    side converges idempotently. But convergence happens AFTER the paid
+    extraction, so every such replay re-billed the full Gemini spend for zero
+    new information. The anchor batch write is a single transaction, so even
+    one row at the persisted version witnesses the whole batch committed;
+    skipping extraction then loses nothing. When the original delivery died
+    BEFORE the write, no witness exists and the re-extraction is genuinely
+    needed — that waste is inherent without extraction caching. A legitimately
+    zero-anchor extraction leaves no witness either, but ack-loss redelivery
+    is rare enough that the bounded re-spend beats a completion-marker schema
+    evolution here.
+    """
+    from extractor import surreal_db
+
+    if (
+        existing_state is None
+        or existing_state.gcs_generation != int(meta["gcs_generation"])
+        or not surreal_db.anchors_exist_for_version(meta["source_id"], existing_state.version)
+    ):
+        return None
+    logger.info(
+        "[EventarcGCSRaw] Ignored already-digitalized generation %d for %s (v%d); anchors committed.",
+        int(meta["gcs_generation"]),
+        meta["gcs_uri"],
+        existing_state.version,
+    )
+    return {
+        "status": "ignored",
+        "reason": "already-digitalized",
+        "bucket": bucket_name,
+        "name": object_name,
+        "source_id": meta["source_id"],
+        "version": existing_state.version,
+        "anchors_created": 0,
+    }
+
+
 def _stale_generation_result(
     meta: GcsEventMeta, bucket_name: str, object_name: str, persisted_version: int, persisted_generation: int
 ) -> DigitalizeResult:
@@ -442,6 +485,9 @@ def _digitalize_gcs_object(payload: dict[str, Any], bucket_name: str, object_nam
         return _stale_generation_result(
             meta, bucket_name, object_name, existing_state.version, existing_state.gcs_generation
         )
+    replay_result = _equal_generation_replay_result(meta, bucket_name, object_name, existing_state)
+    if replay_result is not None:
+        return replay_result
     # BudgetExceededException propagates to the view, which acknowledges the
     # event as deferred (2xx) instead of retrying a permanently-failing delivery.
     llm_gateway.enforce_monthly_budget()
@@ -562,13 +608,29 @@ def _enqueue_digitalization_retry(bucket_name: str, object_name: str, event: dic
     object; swallowing the enqueue failure would ack the delivery and
     strand the object. Propagate so the delivery retries.
     """
-    import extractor.tasks.cloud_tasks as cloud_tasks
+    import hashlib
 
+    import extractor.tasks.cloud_tasks as cloud_tasks
+    from extractor.tasks.cloud_tasks import _resolve_queue_path
+
+    # Deterministic hop-scoped identity: the hop counter derives from the
+    # immutable delivery payload, so a redriven duplicate of the same delivery
+    # recomputes the SAME name and Cloud Tasks' AlreadyExists dedupes it,
+    # while each genuine chain hop mints a fresh name that cannot collide
+    # with the previous task's still-reserved one. Without this, an ambiguous
+    # create_task response (committed but timed out) re-enqueued under a fresh
+    # random uuid and both deliveries eventually ran the paid extraction.
+    hop = int(event.get("_defer_hop") or 0) + 1
+    event = {**event, "_defer_hop": hop}
+    generation = str(event.get("generation") or "")
+    digest = hashlib.sha256(f"{bucket_name}\x00{object_name}\x00{generation}\x00{hop}".encode()).hexdigest()[:40]
+    preassigned = f"{_resolve_queue_path()}/tasks/digitalize-{digest}"
     try:
         cloud_tasks.enqueue(
             DIGITALIZE_GCS_OBJECT_TASK,
             {"bucket": bucket_name, "name": object_name, "event": event},
             countdown=DEFERRED_DIGITALIZATION_COUNTDOWN,
+            preassigned_task_name=preassigned,
         )
     except Exception:
         logger.exception("[EventarcGCSRaw] Failed to defer digitalization of gs://%s/%s", bucket_name, object_name)

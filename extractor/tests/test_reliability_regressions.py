@@ -1049,8 +1049,12 @@ class DurableDeliveryTests(SimpleTestCase):
         with patch.dict(task_handlers.TASK_REGISTRY, {"test_payload": MagicMock()}):
             request = RequestFactory().post("/internal/tasks/test_payload/", data="[]", content_type="application/json")
             response = task_handlers.CloudTaskHandlerView().post(request, "test_payload")
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("JSON object", json.loads(response.content)["error"])
+        # Terminal ack-drop: the payload body is immutable across Cloud Tasks
+        # retries, so a 4xx would NACK the poison delivery into the full queue
+        # retry window. 2xx drops it deterministically; the error log keeps
+        # the anomaly visible.
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(json.loads(response.content).get("reason"), "payload_not_object")
 
     @patch("extractor.tasks.cloud_tasks.cancel_document_task")
     @patch("extractor.surreal_db.get_document")

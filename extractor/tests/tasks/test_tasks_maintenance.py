@@ -4,7 +4,8 @@ from datetime import UTC
 from unittest.mock import MagicMock, patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
+from django.utils import timezone
 
 from extractor.models import SourceDocument
 
@@ -904,16 +905,20 @@ class BackfillChainingTestCase(TestCase):
         # sentinel repair, and memory cross-model adoption/backfill. None may
         # run inline — provider backoff would push the cleanup past the
         # Scheduler deadline.
-        from unittest.mock import call
 
-        self.assertEqual(
-            mock_enqueue.call_args_list,
-            [
-                call(BACKFILL_ANCHOR_EMBEDDINGS_TASK, {}),
-                call(BACKFILL_CHUNK_EMBEDDINGS_TASK, {}),
-                call(BACKFILL_MEMORY_EMBEDDINGS_TASK, {}),
-            ],
-        )
+        hour_slot = timezone.now().strftime("%Y%m%d%H")
+        expected_lanes = [
+            (BACKFILL_ANCHOR_EMBEDDINGS_TASK, "backfill-anchor-"),
+            (BACKFILL_CHUNK_EMBEDDINGS_TASK, "backfill-chunk-"),
+            (BACKFILL_MEMORY_EMBEDDINGS_TASK, "backfill-memory-"),
+        ]
+        self.assertEqual(len(mock_enqueue.call_args_list), 3)
+        for call_obj, (lane_task, lane_prefix) in zip(mock_enqueue.call_args_list, expected_lanes):
+            self.assertEqual(call_obj.args[0], lane_task)
+            self.assertEqual(call_obj.args[1], {})
+            preassigned = call_obj.kwargs.get("preassigned_task_name") or ""
+            self.assertIn(f"/tasks/{lane_prefix}", preassigned)
+            self.assertTrue(preassigned.endswith(hour_slot), preassigned)
 
     @patch("extractor.tasks.tasks_maintenance._reconcile_source_assets")
     @patch(
@@ -1040,3 +1045,72 @@ class AssertRlsPostureTestCase(TestCase):
         # The probe is PostgreSQL-only and independent of the engine outage:
         # it must have executed before the Surreal-backed sweep raised.
         cursor.execute.assert_called_once()
+
+
+class BackfillDispatchIdentityTests(SimpleTestCase):
+    """Backfill sweep dispatches must carry deterministic hour-scoped identities.
+
+    A retried cleanup within the same hour recomputes the same task name, so
+    Cloud Tasks' AlreadyExists dedupes the redispatch instead of running two
+    deliveries whose deterministic row selection embeds the same rows twice.
+    """
+
+    def test_all_three_lanes_dispatch_with_deterministic_names(self):
+        from extractor.tasks import tasks_maintenance as tm
+
+        enqueued = []
+
+        def fake_enqueue(task_name, payload, **kwargs):
+            enqueued.append((task_name, kwargs.get("preassigned_task_name")))
+
+        with patch("extractor.tasks.cloud_tasks.enqueue", side_effect=fake_enqueue):
+            tm._chain_dispatch_backfill_sweeps()
+
+        self.assertEqual(len(enqueued), 3)
+        for task_name, preassigned in enqueued:
+            self.assertIsNotNone(preassigned, f"{task_name} dispatched without a deterministic identity")
+            self.assertIn("/tasks/backfill-", preassigned)
+        hour_slot = timezone.now().strftime("%Y%m%d%H")
+        for _task_name, preassigned in enqueued:
+            self.assertTrue(preassigned.endswith(hour_slot), preassigned)
+
+    def test_already_exists_is_dispatch_success_for_deterministic_lanes(self):
+        """An ambiguous create_task (committed but response lost) must not
+        re-report failure: the redispatch finds the original task queued,
+        which is exactly the outcome the caller wanted."""
+        from google.api_core.exceptions import AlreadyExists
+
+        import extractor.tasks.cloud_tasks as cloud_tasks
+
+        with (
+            patch.object(cloud_tasks, "get_gcp_project_details", return_value={"project_id": "p", "region": "r"}),
+            patch.object(cloud_tasks.settings, "WORKER_URL", "https://worker.example", create=True),
+            patch.object(cloud_tasks.settings, "CLOUD_TASKS_SERVICE_ACCOUNT", "sa@example", create=True),
+            patch.object(cloud_tasks, "get_tasks_client") as mock_client,
+            patch.object(cloud_tasks, "_persist_document_task"),
+        ):
+            mock_client.return_value.create_task.side_effect = AlreadyExists("exists")
+            cloud_tasks.enqueue(
+                "backfill_anchor_embeddings",
+                {},
+                preassigned_task_name="projects/p/locations/r/queues/q/tasks/backfill-anchor-2026122104",
+            )
+
+    def test_already_exists_still_raises_for_random_names(self):
+        """Without a deterministic preassigned name the dedupe contract does
+        not apply — collisions are anomalies, not confirmations."""
+        from google.api_core.exceptions import AlreadyExists
+
+        import extractor.tasks.cloud_tasks as cloud_tasks
+
+        with (
+            patch.object(cloud_tasks, "get_gcp_project_details", return_value={"project_id": "p", "region": "r"}),
+            patch.object(cloud_tasks.settings, "WORKER_URL", "https://worker.example", create=True),
+            patch.object(cloud_tasks.settings, "CLOUD_TASKS_SERVICE_ACCOUNT", "sa@example", create=True),
+            patch.object(cloud_tasks, "get_tasks_client") as mock_client,
+            patch.object(cloud_tasks, "_persist_document_task"),
+            patch.object(cloud_tasks.settings, "DEBUG", False),
+        ):
+            mock_client.return_value.create_task.side_effect = AlreadyExists("exists")
+            with self.assertRaises(RuntimeError):
+                cloud_tasks.enqueue("backfill_anchor_embeddings", {})

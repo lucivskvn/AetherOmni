@@ -135,8 +135,14 @@ class ReembeddingTestCase(TestCase):
         reembed_edited_document_task({"document_id": doc.id})
 
         doc.refresh_from_db()
-        self.assertEqual(doc.status, "FAILED")
-        self.assertIn("Monthly budget limit reached", doc.error_message)
+        # Budget exhaustion is transient-by-month and the corpus is intact —
+        # the cap fired before any paid batch, so chunk replacement never ran.
+        # Failing the document would strand it FAILED+reembed, a state no
+        # sweep scans, permanently orphaning the debt behind a false verdict.
+        # The transient-failure restore path applies: COMPLETED with the
+        # re-embed marker preserved for the reaper's recovery leg.
+        self.assertEqual(doc.status, "COMPLETED")
+        self.assertEqual(doc.pending_operation, "reembed")
         mock_recreate.assert_not_called()
 
     @patch("extractor.tasks.tasks_entry.log_audit_event")
