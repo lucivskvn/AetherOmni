@@ -3,7 +3,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
-import { stubStalledFetch, stubJsonResponseFetch } from './fetch_stall_helpers.js';
+import { stubStalledFetch, stubJsonResponseFetch, stubMidBodyStallFetch } from './fetch_stall_helpers.js';
 
 import {
   loadPairsIntoModal,
@@ -43,6 +43,19 @@ describe('loadPairsIntoModal stall-bounded fetch', () => {
     // The loading state must be replaced by the error surface.
     expect(modalBody.innerHTML).not.toContain('Loading dataset pairs');
     expect(modalBody.style.color).toBe('rgb(239, 68, 68)');
+  });
+
+  it('reports a mid-body stall as a timeout, not an HTTP artifact', async () => {
+    // Headers arrive fine but the body stalls: the watchdog abort must surface
+    // timeout copy, never the meaningless "Server returned HTTP 200" that a
+    // swallowed abort would produce.
+    stubMidBodyStallFetch();
+
+    const pending = loadPairsIntoModal(previewBtn, modalBody);
+    await vi.advanceTimersByTimeAsync(30000);
+    await pending;
+    expect(modalBody.textContent).toContain('timed out');
+    expect(modalBody.textContent).not.toContain('HTTP 200');
   });
 
   it('renders pair cards for a responsive fetch', async () => {

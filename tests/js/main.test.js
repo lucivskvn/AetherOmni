@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
-import { stubStalledFetch, stubJsonResponseFetch } from './fetch_stall_helpers.js';
+import { stubStalledFetch, stubJsonResponseFetch, stubMidBodyStallFetch, stubNonJsonBodyFetch } from './fetch_stall_helpers.js';
 
 import {
   formatCompact,
@@ -2010,6 +2010,16 @@ describe('RAG search re-entrancy guard', () => {
 describe('Alert id uniqueness and dismissal targeting', () => {
   beforeEach(() => {
     document.body.innerHTML = '';
+    // Freeze the clock: with real time, DOM work between creations can advance
+    // the tick and let a timestamp-only implementation false-pass the
+    // uniqueness assertion — the frozen clock makes the counter the only
+    // possible source of distinctness.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('assigns distinct ids to alerts raised in the same millisecond tick', () => {
@@ -2023,6 +2033,11 @@ describe('Alert id uniqueness and dismissal targeting', () => {
   });
 
   it('dismisses only the clicked alert when several share the same tick', () => {
+    // The delegated document-level listener is what resolves dismissal by id;
+    // install it explicitly so the pin exercises the lookup even when run in
+    // isolation (repeated initialization is effect-idempotent here: every
+    // listener resolves the same correct card).
+    initializeAlerts();
     showClientSideAlert('alpha', 'warning');
     showClientSideAlert('beta', 'warning');
     const cards = Array.from(document.querySelectorAll('.alert-card'));
@@ -2106,7 +2121,7 @@ describe('fetchJsonWithTimeout', () => {
     stubStalledFetch();
 
     const pending = fetchJsonWithTimeout('/stall');
-    const assertion = expect(pending).rejects.toThrow(/aborted/i);
+    const assertion = expect(pending).rejects.toThrow(/timed out/i);
     await vi.advanceTimersByTimeAsync(30000);
     await assertion;
   });
@@ -2117,6 +2132,27 @@ describe('fetchJsonWithTimeout', () => {
     await vi.advanceTimersByTimeAsync(29999);
     const { data } = await pending;
     expect(data).toEqual({ pairs: [] });
+  });
+
+  it('propagates the watchdog abort when json consumption stalls mid-body', async () => {
+    // The sharpest stall shape: headers arrive (fetch resolves) but the body
+    // never completes. Suppressing this abort would hand callers a
+    // success-shaped HTTP 200 with null data — empty results rendered as truth.
+    stubMidBodyStallFetch();
+    const pending = fetchJsonWithTimeout('/headers-then-stall');
+    const assertion = expect(pending).rejects.toThrow(/timed out/i);
+    await vi.advanceTimersByTimeAsync(30000);
+    await assertion;
+  });
+
+  it('treats genuine non-JSON bodies as null data without throwing', async () => {
+    // The fallback the inner catch exists for: a live, responsive connection
+    // whose body simply is not JSON must reach the caller's error path as
+    // null data, not as a transport failure.
+    stubNonJsonBodyFetch();
+    const { response, data } = await fetchJsonWithTimeout('/not-json');
+    expect(response.ok).toBe(true);
+    expect(data).toBeNull();
   });
 });
 

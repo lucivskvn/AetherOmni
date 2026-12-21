@@ -22,3 +22,29 @@ export function stubJsonResponseFetch(body, onSignal) {
     return { ok: true, json: async () => body };
   }));
 }
+
+export function stubMidBodyStallFetch() {
+  // Headers resolve instantly but body consumption never completes — the trap
+  // fetch()-resolution-on-headers creates, where only the caller's watchdog
+  // can end the stall. json() rejects with AbortError when the signal fires,
+  // matching real browser behavior.
+  vi.stubGlobal('fetch', vi.fn().mockImplementation(async (_url, options) => ({
+    ok: true,
+    status: 200,
+    json: () => new Promise((_resolve, reject) => {
+      options?.signal?.addEventListener('abort', () => {
+        const err = new Error('The operation was aborted');
+        err.name = 'AbortError';
+        reject(err);
+      });
+    }),
+  })));
+}
+
+export function stubNonJsonBodyFetch() {
+  vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => { throw new SyntaxError('Unexpected token < in JSON'); },
+  })));
+}

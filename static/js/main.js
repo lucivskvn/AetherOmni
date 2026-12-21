@@ -115,9 +115,21 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 30000) {
         response = await fetch(url, { ...options, signal: controller.signal });
         try {
             data = await response.json();
-        } catch {
-            // A non-JSON body is handled by the caller's error path.
+        } catch (parseErr) {
+            // The watchdog aborting mid-body must propagate as the timeout it
+            // is — swallowing it here would hand callers a success-shaped
+            // HTTP 200 with null data, misreporting a stall as empty results.
+            // A genuine non-JSON body is handled by the caller's error path.
+            if (controller.signal.aborted) throw parseErr;
         }
+    } catch (err) {
+        // The controller is internal, so any abort is the watchdog: translate
+        // to curated copy because callers surface err.message verbatim, and
+        // raw DOMException text is meaningless to end users.
+        if (controller.signal.aborted) {
+            throw new Error('Request timed out — the server stopped responding. Please retry.');
+        }
+        throw err;
     } finally {
         clearTimeout(timeoutId);
     }
@@ -143,8 +155,12 @@ async function executeRagFetch(url) {
         // headers, so a stalled body would otherwise hang the fallback search.
         try {
             data = await response.json();
-        } catch {
-            // A non-JSON error response is handled by the common error path below.
+        } catch (parseErr) {
+            // A watchdog abort mid-body is the stall this timeout exists for —
+            // propagate it so the caller renders the timeout copy rather than
+            // the generic search error. Genuine non-JSON error responses fall
+            // through to the common error path below.
+            if (controller.signal.aborted) throw parseErr;
         }
     } finally {
         clearTimeout(timeoutId);
