@@ -61,6 +61,13 @@ function showError(errorDiv, message) {
 
 function updatePasswordWithToken(supabaseUrl, supabaseKey, token, newPassword) {
     const url = `${supabaseUrl.replace(/\/$/, '')}/auth/v1/user`;
+    // Stall-bounded like every other network call in the client: a connection
+    // that stops emitting bytes without closing would otherwise leave the
+    // submit button wedged in its loading state until the browser TCP timeout
+    // (minutes), on a security-critical form whose recovery token is already
+    // stripped from the URL — a reload lands on the missing-token dead end.
+    const controller = new AbortController();
+    const watchdog = setTimeout(() => controller.abort(), 30000);
     return fetch(url, {
         method: 'PUT',
         headers: {
@@ -70,7 +77,8 @@ function updatePasswordWithToken(supabaseUrl, supabaseKey, token, newPassword) {
         },
         body: JSON.stringify({
             password: newPassword
-        })
+        }),
+        signal: controller.signal
     }).then(res => {
         if (!res.ok) {
             return res.json().then(err => {
@@ -78,7 +86,12 @@ function updatePasswordWithToken(supabaseUrl, supabaseKey, token, newPassword) {
             });
         }
         return res.json();
-    });
+    }).catch(err => {
+        if (err && err.name === 'AbortError') {
+            throw new Error('The password update timed out. Check your connection and try again.');
+        }
+        throw err;
+    }).finally(() => clearTimeout(watchdog));
 }
 
 function bindConfirmResetForm() {

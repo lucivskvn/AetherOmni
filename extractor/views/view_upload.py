@@ -60,6 +60,13 @@ logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 # runs, so an unbounded multi-file POST surfaces as an opaque platform 413.
 MAX_UPLOAD_BATCH_SIZE = 20
 MAX_UPLOAD_FILE_BYTES = 30 * 2**20
+# Aggregate batch bytes cap: per-file limits alone cannot keep a multi-file
+# POST under the Cloud Run ~32MB platform ceiling (20 files x 30MB dwarfs it),
+# and the platform 413 kills the request before Django can render an honest
+# error. Enforced both client-side (so the batch never leaves the browser)
+# and here — multipart framing overhead rides on top, so the cap deliberately
+# matches the single-file limit rather than the exact platform number.
+MAX_UPLOAD_BATCH_BYTES = 30 * 2**20
 
 
 def _upload_title_from_filename(orig_name: str) -> str:
@@ -452,6 +459,14 @@ class UploadView(LoginRequiredMixin, View):
             return redirect("dashboard")
         if len(uploaded_files) > MAX_UPLOAD_BATCH_SIZE:
             messages.error(request, f"Too many files in one batch (max {MAX_UPLOAD_BATCH_SIZE}).")
+            return redirect("dashboard")
+        aggregate_bytes = sum(int(getattr(f, "size", 0) or 0) for f in uploaded_files)
+        if aggregate_bytes > MAX_UPLOAD_BATCH_BYTES:
+            messages.error(
+                request,
+                f"Total upload size ({aggregate_bytes // 2**20}MB) exceeds the "
+                f"{MAX_UPLOAD_BATCH_BYTES // 2**20}MB batch limit. Upload in smaller batches.",
+            )
             return redirect("dashboard")
 
         # Budget pre-check: block new LLM processing when monthly budget is exhausted

@@ -779,6 +779,55 @@ describe('Drag and Drop File Input Validation', () => {
     expect(uploadForm.submit).toHaveBeenCalled();
     expect(dropZone.innerHTML).toContain('Ingesting 1 File');
   });
+
+  const fileWithSize = (name, bytes) => {
+    const f = new globalThis.File(['x'], name, { type: 'application/pdf' });
+    Object.defineProperty(f, 'size', { value: bytes, configurable: true });
+    return f;
+  };
+
+  it('drops files that push the batch aggregate past the platform ceiling', () => {
+    // Regression pin: per-file caps alone cannot prevent the opaque Cloud Run
+    // 413 — 2 x 20MB passes every per-file check but dies at the platform edge,
+    // outside the app's error handling. The aggregate budget must bite first.
+    initializeDragAndDrop();
+
+    const first = fileWithSize('first.pdf', 20 * 1024 * 1024);
+    const second = fileWithSize('second.pdf', 20 * 1024 * 1024);
+
+    Object.defineProperty(fileInput, 'files', {
+      value: [first, second],
+      writable: true,
+      configurable: true
+    });
+
+    fileInput.dispatchEvent(new Event('change'));
+
+    expect(uploadForm.submit).toHaveBeenCalled();
+    expect(dropZone.innerHTML).toContain('Ingesting 1 File');
+    expect(document.body.textContent).toContain('batch limit');
+  });
+
+  it('caps batches at 20 files client-side with a skip alert', () => {
+    // Regression pin: the server count cap used to reject the whole POST after
+    // a full round-trip; the client now slices consistently with per-file skips.
+    initializeDragAndDrop();
+
+    const files = [];
+    for (let i = 0; i < 21; i++) files.push(fileWithSize(`doc${i}.pdf`, 100));
+
+    Object.defineProperty(fileInput, 'files', {
+      value: files,
+      writable: true,
+      configurable: true
+    });
+
+    fileInput.dispatchEvent(new Event('change'));
+
+    expect(uploadForm.submit).toHaveBeenCalled();
+    expect(dropZone.innerHTML).toContain('Ingesting 20 File');
+    expect(document.body.textContent).toContain('maximum 20');
+  });
 });
 
 describe('Document State Actions (Retry and Cancel)', () => {
@@ -865,6 +914,65 @@ describe('Document State Actions (Retry and Cancel)', () => {
 
     expect(confirmSpy).toHaveBeenCalled();
     expect(globalThis.fetch).not.toHaveBeenCalled();
+    confirmSpy.mockRestore();
+  });
+
+  it('requires confirmation before restarting a COMPLETED document', async () => {
+    // Regression pin: restarting a completed document re-runs the full paid
+    // extraction and overwrites curated content including manual edits — the
+    // only destructive action on the surface that used to fire silently.
+    document.body.innerHTML = `
+      <input type="hidden" name="csrfmiddlewaretoken" value="dummy-csrf-token">
+      <table><tbody>
+        <tr data-doc-id="x" data-status="COMPLETED">
+          <td><button class="btn btn-secondary btn-retry-doc" data-doc-id="doc-uuid-123">Retry</button></td>
+        </tr>
+      </tbody></table>
+      <div class="alerts-container"></div>
+    `;
+    delete document._initializedDocActions;
+    initializeRetryActions();
+
+    const confirmSpy = vi.spyOn(globalThis, 'confirm').mockReturnValue(false);
+    document.querySelector('.btn-retry-doc').click();
+    expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('overwrites'));
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    confirmSpy.mockRestore();
+  });
+
+  it('proceeds with completed-restart once confirmed, and skips confirm for failed rows', async () => {
+    document.body.innerHTML = `
+      <input type="hidden" name="csrfmiddlewaretoken" value="dummy-csrf-token">
+      <table><tbody>
+        <tr data-doc-id="x" data-status="COMPLETED">
+          <td><button class="btn btn-secondary btn-retry-doc" data-doc-id="doc-done">Retry</button></td>
+        </tr>
+        <tr data-doc-id="y" data-status="FAILED">
+          <td><button class="btn btn-secondary btn-retry-doc" data-doc-id="doc-failed">Retry</button></td>
+        </tr>
+      </tbody></table>
+      <div class="alerts-container"></div>
+    `;
+    delete document._initializedDocActions;
+    initializeRetryActions();
+
+    const confirmSpy = vi.spyOn(globalThis, 'confirm').mockReturnValue(true);
+    globalThis.fetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ status: 'success', message: 'Re-enqueued' }),
+    });
+
+    document.querySelector('[data-doc-id="doc-done"]').click();
+    await new Promise(r => setTimeout(r, 0));
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(globalThis.fetch).toHaveBeenCalledWith('/document/doc-done/retry/', expect.objectContaining({ method: 'POST' }));
+
+    // FAILED rows retry without friction — there is nothing curated to lose.
+    confirmSpy.mockClear();
+    document.querySelector('[data-doc-id="doc-failed"]').click();
+    await new Promise(r => setTimeout(r, 0));
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(globalThis.fetch).toHaveBeenCalledWith('/document/doc-failed/retry/', expect.objectContaining({ method: 'POST' }));
     confirmSpy.mockRestore();
   });
 

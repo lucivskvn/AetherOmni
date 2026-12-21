@@ -32,7 +32,7 @@
             <i data-lucide="square" class="ic-14"></i> Stop Processing
         </button>
         {% endif %}
-        <button type="button" class="btn btn-secondary btn-retry-doc dd-pill-neutral" data-doc-id="{{ document.uuid }}" aria-label="Restart Curation for {{ document.title }}">
+        <button type="button" class="btn btn-secondary btn-retry-doc dd-pill-neutral" data-doc-id="{{ document.uuid }}" data-status="{{ document.status }}" aria-label="Restart Curation for {{ document.title }}">
             <i data-lucide="refresh-cw" class="ic-14"></i> Restart Curation
         </button>
         <form id="delete-document-form" action="{% url 'delete_document' document.uuid %}" method="post">
@@ -348,7 +348,7 @@
             <a href="{% url 'dashboard' %}" class="btn btn-secondary">
                 <i data-lucide="arrow-left" class="ic-14 ic-mr4"></i> Back to Dashboard
             </a>
-            <button type="button" class="btn btn-primary btn-retry-doc" data-doc-id="{{ document.uuid }}" aria-label="Retry Curation for {{ document.title }}">
+            <button type="button" class="btn btn-primary btn-retry-doc" data-doc-id="{{ document.uuid }}" data-status="{{ document.status }}" aria-label="Retry Curation for {{ document.title }}">
                 <i data-lucide="refresh-cw" class="ic-14 ic-mr4"></i> Retry Curation
             </button>
         </div>

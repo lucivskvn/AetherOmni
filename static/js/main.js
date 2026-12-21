@@ -73,6 +73,13 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 const MAX_UPLOAD_FILE_SIZE = 30 * 1024 * 1024;
+// Cloud Run terminates requests over ~32MB before Django runs — an opaque
+// platform 413 dead-end outside the app's error handling. Per-file caps alone
+// cannot prevent it: 20 files x 30MB dwarfs the ceiling. The aggregate budget
+// (kept in sync with MAX_UPLOAD_BATCH_BYTES in view_upload.py) is enforced
+// client-side so the batch never leaves the browser oversized.
+const MAX_UPLOAD_BATCH_BYTES = 30 * 1024 * 1024;
+const MAX_UPLOAD_BATCH_COUNT = 20;
 // Keep in sync with extractor/view_upload.py VIDEO_FILE_EXTENSIONS + document types.
 const ALLOWED_UPLOAD_EXTENSIONS = new Set([
     '.pdf', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.tiff', '.heic', '.heif',
@@ -82,6 +89,7 @@ const ALLOWED_UPLOAD_EXTENSIONS = new Set([
 
 function filterUploadFiles(files) {
     const valid = [];
+    let batchBytes = 0;
     for (const file of files) {
         const hasExtension = file.name.includes('.') && !file.name.startsWith('.');
         const extension = hasExtension ? `.${file.name.split('.').pop().toLowerCase()}` : '';
@@ -93,7 +101,17 @@ function filterUploadFiles(files) {
             showClientSideAlert(`Skipped "${file.name}": Exceeds maximum size limit of 30MB.`);
             continue;
         }
+        if (batchBytes + file.size > MAX_UPLOAD_BATCH_BYTES) {
+            showClientSideAlert(`Skipped "${file.name}": Total upload size would exceed the 30MB batch limit. Upload in smaller batches.`);
+            continue;
+        }
+        batchBytes += file.size;
         valid.push(file);
+    }
+    if (valid.length > MAX_UPLOAD_BATCH_COUNT) {
+        const skipped = valid.length - MAX_UPLOAD_BATCH_COUNT;
+        valid.length = MAX_UPLOAD_BATCH_COUNT;
+        showClientSideAlert(`Skipped ${skipped} file${skipped === 1 ? '' : 's'}: maximum ${MAX_UPLOAD_BATCH_COUNT} files per batch.`);
     }
     return valid;
 }
@@ -2454,7 +2472,8 @@ function _handleDocumentStateAction({ buttonClass, confirmMsg, endpointSuffix, d
         const docId = btn.dataset.docId;
         if (!docId) return;
 
-        if (confirmMsg && !confirm(confirmMsg)) {
+        const resolvedConfirmMsg = typeof confirmMsg === 'function' ? confirmMsg(btn) : confirmMsg;
+        if (resolvedConfirmMsg && !confirm(resolvedConfirmMsg)) {
             return;
         }
 
@@ -2488,7 +2507,18 @@ function _handleDocumentStateAction({ buttonClass, confirmMsg, endpointSuffix, d
 function initializeRetryActions() {
     _handleDocumentStateAction({
         buttonClass: '.btn-retry-doc',
-        confirmMsg: '',
+        // Restarting a COMPLETED document re-runs the full paid extraction
+        // pipeline and overwrites its curated content — including any manual
+        // refined_markdown edits, which have no undo. Every other destructive
+        // action on the surface confirms (delete, cancel, purge, even bulk
+        // restart); a completed-row restart must not be the silent exception.
+        confirmMsg: (btn) => {
+            const host = btn.closest('[data-status]');
+            const status = (btn.dataset.status || (host && host.dataset.status) || '').toUpperCase();
+            return status === 'COMPLETED'
+                ? 'Restarting curation re-runs the full extraction pipeline (provider cost applies) and overwrites the current curated content, including any manual edits. Continue?'
+                : '';
+        },
         endpointSuffix: 'retry',
         defaultErrorMsg: 'Failed to re-enqueue document.'
     });
