@@ -930,6 +930,67 @@ class ReaperBudgetDeferralPin(TestCase):
         mock_enqueue.assert_called_once()
 
 
+class ReconcileSourceAssetsWatermarkTests(TestCase):
+    """The reconciliation sweep must batch-advance the rotation watermark for
+    every row it selects — otherwise rows whose objects still exist keep the
+    oldest ordering position forever, get re-probed every sweep, and starve
+    every row beyond the scan limit."""
+
+    def _sources(self, count: int) -> list[dict]:
+        return [
+            {
+                "source_id": f"src-{i}",
+                "owner_id": "u1",
+                "doc_slug": f"doc-{i}",
+                "gcs_uri": f"gs://b/src-{i}.pdf",
+                "gcs_generation": 1,
+            }
+            for i in range(count)
+        ]
+
+    @patch("extractor.tasks.tasks_maintenance.default_storage")
+    @patch("extractor.surreal_db.mark_sources_reconciled")
+    @patch("extractor.surreal_db.list_active_gcs_sources")
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_sweep_watermarks_every_selected_row(self, mock_list, mock_mark, mock_storage):
+        from extractor.tasks.tasks_maintenance import _reconcile_source_assets
+
+        mock_list.return_value = self._sources(3)
+        mock_storage.exists.return_value = True  # all objects present — the survivor case
+        _reconcile_source_assets()
+        mock_mark.assert_called_once()
+        marked_ids = mock_mark.call_args.args[0]
+        self.assertEqual(sorted(marked_ids), ["src-0", "src-1", "src-2"])
+
+    @patch("extractor.tasks.tasks_maintenance.default_storage")
+    @patch("extractor.surreal_db.mark_sources_reconciled", side_effect=RuntimeError("engine blip"))
+    @patch("extractor.surreal_db.list_active_gcs_sources")
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_watermark_failure_never_gates_probe_work(self, mock_list, _mark, mock_storage):
+        """The watermark is rotation bookkeeping, not correctness-bearing: a
+        lost write only re-examines rows early, so its failure must not skip
+        the reconciliation probes themselves."""
+        from extractor.tasks.tasks_maintenance import _reconcile_source_assets
+
+        mock_list.return_value = self._sources(2)
+        mock_storage.exists.return_value = True
+        _reconcile_source_assets()  # must not raise
+        self.assertEqual(mock_storage.exists.call_count, 2)
+
+    @patch("extractor.tasks.tasks_maintenance.default_storage")
+    @patch("extractor.surreal_db.mark_sources_reconciled")
+    @patch("extractor.surreal_db.list_active_gcs_sources")
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_scan_failure_skips_watermark_and_probe(self, mock_list, mock_mark, _storage):
+        """No rows selected — nothing to watermark: the touch must not write
+        phantom positions for rows the sweep never saw."""
+        from extractor.tasks.tasks_maintenance import _reconcile_source_assets
+
+        mock_list.side_effect = RuntimeError("engine down")
+        _reconcile_source_assets()  # must not raise
+        mock_mark.assert_not_called()
+
+
 class BackfillChainingTestCase(TestCase):
     """The scheduler-triggered cleanup is the backfill sweep's only production
     activation path — in-process periodic threads are disabled in deployment."""
@@ -941,7 +1002,7 @@ class BackfillChainingTestCase(TestCase):
     @patch("extractor.surreal_db.purge_expired_kv_cache", return_value=0)
     @patch("extractor.surreal_db.purge_expired_rate_limits", return_value=0)
     @patch("extractor.surreal_db.purge_expired_user_memories", return_value=0)
-    def test_cleanup_dispatches_backfill_sweep_task(self, _um, _rl, _kv, _rag, _docs, mock_enqueue, _reconcile):
+    def test_cleanup_dispatches_backfill_sweep_task(self, _um, _rl, _kv, _rag, _docs, mock_enqueue, mock_reconcile):
         """The sweep must be dispatched as its own task, never run inline:
         provider 429 backoff inside the sweep can individually burn minutes,
         and the cleanup request answers to Cloud Scheduler's 3-minute default
@@ -951,6 +1012,7 @@ class BackfillChainingTestCase(TestCase):
             BACKFILL_ANCHOR_EMBEDDINGS_TASK,
             BACKFILL_CHUNK_EMBEDDINGS_TASK,
             BACKFILL_MEMORY_EMBEDDINGS_TASK,
+            RECONCILE_SOURCE_ASSETS_TASK,
         )
         from extractor.tasks.tasks_maintenance import cleanup_expired_documents_task
 
@@ -969,14 +1031,21 @@ class BackfillChainingTestCase(TestCase):
             (BACKFILL_ANCHOR_EMBEDDINGS_TASK, "backfill-anchor-"),
             (BACKFILL_CHUNK_EMBEDDINGS_TASK, "backfill-chunk-"),
             (BACKFILL_MEMORY_EMBEDDINGS_TASK, "backfill-memory-"),
+            (RECONCILE_SOURCE_ASSETS_TASK, "reconcile-source-assets-"),
         ]
-        self.assertEqual(len(mock_enqueue.call_args_list), 3)
+        self.assertEqual(len(mock_enqueue.call_args_list), 4)
         for call_obj, (lane_task, lane_prefix) in zip(mock_enqueue.call_args_list, expected_lanes):
             self.assertEqual(call_obj.args[0], lane_task)
             self.assertEqual(call_obj.args[1], {})
             preassigned = call_obj.kwargs.get("preassigned_task_name") or ""
             self.assertIn(f"/tasks/{lane_prefix}", preassigned)
             self.assertTrue(preassigned.endswith(hour_slot), preassigned)
+
+        # The reconciliation sweep is a periodic sweep like the backfill
+        # lanes: the maintenance contract forbids executing it inline inside
+        # the scheduler-driven cleanup — its serial storage probes compound
+        # with the purge work against the 3-minute Scheduler deadline.
+        mock_reconcile.assert_not_called()
 
     @patch("extractor.tasks.tasks_maintenance._reconcile_source_assets")
     @patch(
@@ -995,7 +1064,11 @@ class BackfillChainingTestCase(TestCase):
         cleanup_expired_documents_task()
 
     def test_registry_exposes_backfill_task(self):
-        from extractor.task_state import BACKFILL_ANCHOR_EMBEDDINGS_TASK, BACKFILL_CHUNK_EMBEDDINGS_TASK
+        from extractor.task_state import (
+            BACKFILL_ANCHOR_EMBEDDINGS_TASK,
+            BACKFILL_CHUNK_EMBEDDINGS_TASK,
+            RECONCILE_SOURCE_ASSETS_TASK,
+        )
         from extractor.tasks.task_handlers import ensure_task_registry
 
         registry = ensure_task_registry()
@@ -1003,6 +1076,17 @@ class BackfillChainingTestCase(TestCase):
         # The chunk sentinel sweep must be dispatch-addressable or it is dead
         # code in production — in-process threads are disabled in deployment.
         self.assertIn(BACKFILL_CHUNK_EMBEDDINGS_TASK, registry)
+        # Same activation contract for the reconciliation sweep.
+        self.assertIn(RECONCILE_SOURCE_ASSETS_TASK, registry)
+
+    def test_reconcile_task_handler_invokes_sweep(self):
+        """The registered handler must reach the sweep implementation — a
+        registry entry pointing at a no-op is dead code with extra steps."""
+        from extractor.tasks import tasks_maintenance as tm
+
+        with patch("extractor.tasks.tasks_maintenance._reconcile_source_assets") as sweep:
+            tm.reconcile_source_assets_task({})
+        sweep.assert_called_once_with()
 
 
 class AssertRlsPostureTestCase(TestCase):
@@ -1113,7 +1197,7 @@ class BackfillDispatchIdentityTests(SimpleTestCase):
     deliveries whose deterministic row selection embeds the same rows twice.
     """
 
-    def test_all_three_lanes_dispatch_with_deterministic_names(self):
+    def test_all_four_lanes_dispatch_with_deterministic_names(self):
         from extractor.tasks import tasks_maintenance as tm
 
         enqueued = []
@@ -1128,12 +1212,15 @@ class BackfillDispatchIdentityTests(SimpleTestCase):
             patch("extractor.tasks.cloud_tasks.enqueue", side_effect=fake_enqueue),
             patch.object(timezone, "now", return_value=frozen),
         ):
-            tm._chain_dispatch_backfill_sweeps()
+            tm._chain_dispatch_maintenance_sweeps()
 
-        self.assertEqual(len(enqueued), 3)
+        self.assertEqual(len(enqueued), 4)
         for task_name, preassigned in enqueued:
             self.assertIsNotNone(preassigned, f"{task_name} dispatched without a deterministic identity")
-            self.assertIn("/tasks/backfill-", preassigned)
+            self.assertTrue(
+                "/tasks/backfill-" in preassigned or "/tasks/reconcile-source-assets-" in preassigned,
+                preassigned,
+            )
         hour_slot = frozen.strftime("%Y%m%d%H")
         for _task_name, preassigned in enqueued:
             self.assertTrue(preassigned.endswith(hour_slot), preassigned)

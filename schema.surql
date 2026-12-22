@@ -344,6 +344,12 @@ DEFINE FIELD IF NOT EXISTS status          ON source TYPE string DEFAULT "active
 DEFINE FIELD IF NOT EXISTS custom_time     ON source TYPE option<datetime>;
 DEFINE FIELD IF NOT EXISTS created_at      ON source TYPE datetime DEFAULT time::now();
 DEFINE FIELD IF NOT EXISTS updated_at      ON source TYPE datetime DEFAULT time::now();
+-- Rotation watermark for the asset reconciliation sweep: the scan orders by
+-- this ascending (NONE — never-examined rows, including everything predating
+-- the field — sorts first) and batch-advances it per examined row, so live
+-- rows rotate to the back of the queue instead of being re-probed every sweep
+-- while rows beyond the limit starve.
+DEFINE FIELD IF NOT EXISTS reconciled_at    ON source TYPE option<datetime>;
 
 DEFINE INDEX IF NOT EXISTS idx_source_id     ON source FIELDS source_id UNIQUE;
 DEFINE INDEX IF NOT EXISTS idx_source_slug   ON source FIELDS doc_slug, owner_id;

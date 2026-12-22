@@ -419,6 +419,78 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
         self.assertIsNotNone(tombstoned)
         self.assertEqual(tombstoned["gcs_status"], "purged")
 
+    def _seed_active_source(self, source_id: str, slug: str = "doc") -> None:
+        surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                source_id=source_id,
+                doc_slug=slug,
+                owner_id="u1",
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri=f"gs://b/raw/latest/u1/{slug}/{source_id}.pdf",
+                sha256="aaa",
+            )
+        )
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_reconciliation_scan_orders_never_examined_first(self):
+        """Starvation pin: rows without a reconciliation watermark (NONE —
+        including everything predating the field) must sort ahead of examined
+        rows, or a corpus larger than the scan limit never examines its tail."""
+        self._seed_active_source("u1:a", "a")
+        self._seed_active_source("u1:b", "b")
+        self._seed_active_source("u1:c", "c")
+        # Only "u1:c" carries a watermark; a and b are unexamined.
+        surreal_db.mark_sources_reconciled(["u1:c"])
+
+        order = [row["source_id"] for row in surreal_db.list_active_gcs_sources(limit=10)]
+        self.assertEqual(order[-1], "u1:c")
+        self.assertEqual(sorted(order[:2]), ["u1:a", "u1:b"])
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_reconciliation_watermark_rotates_examined_rows_to_back(self):
+        """Rotation pin: once every row in the window is watermarked, the next
+        scan must present a DIFFERENT frontier — the failure mode being pinned
+        is the same rows re-probed every sweep while the tail starves."""
+        ids = [f"u1:row{i}" for i in range(4)]
+        for i, sid in enumerate(ids):
+            self._seed_active_source(sid, f"row{i}")
+
+        first_window = [row["source_id"] for row in surreal_db.list_active_gcs_sources(limit=2)]
+        self.assertEqual(len(first_window), 2)
+        surreal_db.mark_sources_reconciled(first_window)
+
+        second_window = [row["source_id"] for row in surreal_db.list_active_gcs_sources(limit=2)]
+        # Strict rotation: no overlap between consecutive windows until the
+        # whole corpus has had a turn.
+        self.assertFalse(set(first_window) & set(second_window))
+
+        surreal_db.mark_sources_reconciled(second_window)
+        third_window = [row["source_id"] for row in surreal_db.list_active_gcs_sources(limit=2)]
+        # Full cycle complete: the first rows come back around.
+        self.assertEqual(sorted(third_window), sorted(first_window))
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_offline_reingest_preserves_reconciliation_watermark(self):
+        """Parity pin: the live upsert is an UPSERT ... MERGE whose field list
+        never names reconciled_at, so re-ingestion must not reset a row's
+        rotation position."""
+        self._seed_active_source("u1:doc")
+        surreal_db.mark_sources_reconciled(["u1:doc"])
+        before = surreal_offline_store.offline_korda_sources["u1:doc"].get("reconciled_at")
+        self.assertIsNotNone(before)
+
+        self._seed_active_source("u1:doc")  # same-content re-ingest
+        after = surreal_offline_store.offline_korda_sources["u1:doc"].get("reconciled_at")
+        self.assertEqual(after, before)
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_mark_sources_reconciled_ignores_unknown_and_blank_ids(self):
+        """The batch watermark write is best-effort rotation bookkeeping, not
+        correctness-bearing: unknown or blank ids must not raise."""
+        surreal_db.mark_sources_reconciled([])
+        surreal_db.mark_sources_reconciled(["", "u1:missing"])
+
     @override_settings(SURREALDB_OFFLINE=True)
     def test_crystal_grounding_offline_verified_requires_owned_anchor(self):
         surreal_db.upsert_source(
