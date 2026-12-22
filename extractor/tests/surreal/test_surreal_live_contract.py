@@ -311,6 +311,103 @@ class SurrealLiveContractTests(SimpleTestCase):
         row = sdb.first_result(sdb.run("SELECT gcs_status FROM source WHERE source_id = $s;", {"s": source_id}))
         self.assertEqual(row[0]["gcs_status"], "purged")
 
+    def _insert_active_gcs_source(self, source_id: str) -> None:
+        self._insert(
+            "source",
+            {
+                "source_id": source_id,
+                "doc_slug": f"doc-{source_id}",
+                "owner_id": self.owner_a,
+                "sha256": f"sha-{source_id}",
+                "gcs_uri": f"gs://bucket/{source_id}.pdf",
+            },
+        )
+
+    def test_reconciliation_scan_orders_never_examined_first_live(self) -> None:
+        """Starvation pin (live SQL leg): ORDER BY reconciled_at ASC must sort
+        NONE watermarks — rows never examined, including everything predating
+        the field — ahead of examined rows, or a corpus larger than the scan
+        limit never examines its tail."""
+        tag = uuid.uuid4().hex[:8]
+        examined, unexamined = f"src-examined-{tag}", f"src-unexamined-{tag}"
+        self._insert_active_gcs_source(examined)
+        self._insert_active_gcs_source(unexamined)
+        sdb.mark_sources_reconciled([examined])
+
+        rows = sdb.first_result(
+            sdb.run(
+                "SELECT source_id FROM source WHERE source_id IN $ids ORDER BY reconciled_at ASC;",
+                {"ids": [examined, unexamined]},
+            )
+        )
+        self.assertEqual([r["source_id"] for r in rows], [unexamined, examined])
+        # And the scan itself presents the unexamined row ahead of the examined one.
+        scan = [
+            r["source_id"] for r in sdb.list_active_gcs_sources(limit=500) if r["source_id"] in (examined, unexamined)
+        ]
+        self.assertEqual(scan, [unexamined, examined])
+
+    def test_reconciliation_watermark_rotation_live(self) -> None:
+        """Rotation pin (live SQL leg): batch-advancing the watermark on the
+        scanned window must rotate those rows behind never-examined ones — the
+        failure mode being pinned is the same frontier re-probed every sweep."""
+        tag = uuid.uuid4().hex[:8]
+        ids = [f"src-rot{i}-{tag}" for i in range(3)]
+        for sid in ids:
+            self._insert_active_gcs_source(sid)
+
+        sdb.mark_sources_reconciled([ids[0], ids[1]])
+        scan = [r["source_id"] for r in sdb.list_active_gcs_sources(limit=500) if r["source_id"] in ids]
+        self.assertEqual(scan[0], ids[2])
+        self.assertEqual(sorted(scan[1:]), sorted(ids[:2]))
+
+        # The watermark value round-trips as a datetime on the row.
+        rows = sdb.first_result(sdb.run("SELECT reconciled_at FROM source WHERE source_id = $s;", {"s": ids[0]}))
+        self.assertIsNotNone(rows[0].get("reconciled_at"))
+
+    def test_upsert_preserves_reconciliation_watermark_live(self) -> None:
+        """Parity pin (live SQL leg): the ingest UPSERT ... MERGE field list
+        never names reconciled_at, so re-ingestion must not reset the row's
+        rotation position."""
+        source_id = f"src-wm-{uuid.uuid4().hex[:8]}"
+        doc_slug = f"doc-{uuid.uuid4().hex[:8]}"
+        uri = "gs://bucket/wm.pdf"
+        sdb.upsert_source(
+            sdb.SourceUpsert(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri=uri,
+                sha256="sha-wm",
+                gcs_generation=7,
+            )
+        )
+        sdb.mark_sources_reconciled([source_id])
+        before = sdb.first_result(sdb.run("SELECT reconciled_at FROM source WHERE source_id = $s;", {"s": source_id}))[
+            0
+        ]["reconciled_at"]
+        self.assertIsNotNone(before)
+
+        # Same-generation replay — the ingest write path must not clear it.
+        sdb.upsert_source(
+            sdb.SourceUpsert(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri=uri,
+                sha256="sha-wm",
+                gcs_generation=7,
+            )
+        )
+        after = sdb.first_result(sdb.run("SELECT reconciled_at FROM source WHERE source_id = $s;", {"s": source_id}))[
+            0
+        ]["reconciled_at"]
+        self.assertEqual(after, before)
+
     def test_upsert_source_ignores_older_gcs_generation(self) -> None:
         source_id = f"src-{uuid.uuid4().hex[:8]}"
         doc_slug = f"doc-{uuid.uuid4().hex[:8]}"

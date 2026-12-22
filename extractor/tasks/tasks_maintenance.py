@@ -56,6 +56,7 @@ from extractor.task_state import (
     PENDING_OP_REEMBED,
     PENDING_OPERATION,
     PROCESS_DOCUMENT_TASK,
+    RECONCILE_SOURCE_ASSETS_TASK,
     REEMBED_DOCUMENT_TASK,
     DocumentStatusValue,
     PendingOperationValue,
@@ -166,15 +167,17 @@ def _cleanup_single_expired_doc(doc: DocumentRecord, path_counts: dict[str, int]
     return True
 
 
-def _chain_dispatch_backfill_sweeps() -> None:
-    """Dispatch the embedding backfill sweeps as their own tasks — never inline.
+def _chain_dispatch_maintenance_sweeps() -> None:
+    """Dispatch the periodic maintenance sweeps as their own tasks — never inline.
 
     This is the sweeps' only production activation path: in-process periodic
     threads are disabled in deployment (the worker scales to zero), and the
     sweeps must never run inline because provider 429 backoff inside a sweep
     can individually burn minutes against Cloud Scheduler's 3-minute default
     deadline, pushing the cleanup response past it and causing retries of the
-    already-durable cleanup."""
+    already-durable cleanup. The provenance-asset reconciliation rides the
+    same mechanism: its serial storage probes compound with the cleanup's own
+    purge work against the same deadline."""
     import extractor.tasks.cloud_tasks as cloud_tasks
     from extractor.tasks.cloud_tasks import _resolve_queue_path
 
@@ -185,19 +188,25 @@ def _chain_dispatch_backfill_sweeps() -> None:
     # whose deterministic row selection would make both deliveries embed the
     # same rows (duplicate spend) before one CAS wins.
     hour_slot = timezone.now().strftime("%Y%m%d%H")
-    for lane_label, lane_task in (
-        ("anchor", BACKFILL_ANCHOR_EMBEDDINGS_TASK),
-        ("chunk", BACKFILL_CHUNK_EMBEDDINGS_TASK),
-        ("memory", BACKFILL_MEMORY_EMBEDDINGS_TASK),
+    for lane_label, lane_task, task_prefix in (
+        ("anchor embedding backfill", BACKFILL_ANCHOR_EMBEDDINGS_TASK, "backfill-anchor"),
+        ("chunk embedding backfill", BACKFILL_CHUNK_EMBEDDINGS_TASK, "backfill-chunk"),
+        ("memory embedding backfill", BACKFILL_MEMORY_EMBEDDINGS_TASK, "backfill-memory"),
+        # The provenance-asset reconciliation is a periodic sweep like the
+        # backfills: up to `limit` serial storage probes compound with the
+        # cleanup's own purge work inside the Scheduler deadline, and the
+        # maintenance contract forbids executing any sweep inline inside
+        # another scheduler-driven task.
+        ("source-asset reconciliation", RECONCILE_SOURCE_ASSETS_TASK, "reconcile-source-assets"),
     ):
         try:
             cloud_tasks.enqueue(
                 lane_task,
                 {},
-                preassigned_task_name=f"{_resolve_queue_path()}/tasks/backfill-{lane_label}-{hour_slot}",
+                preassigned_task_name=f"{_resolve_queue_path()}/tasks/{task_prefix}-{hour_slot}",
             )
         except Exception as exc:
-            logger.warning("[Cron] %s embedding backfill dispatch failed: %s", lane_label.capitalize(), exc)
+            logger.warning("[Cron] %s dispatch failed: %s", lane_label.capitalize(), exc)
 
 
 def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:
@@ -258,19 +267,18 @@ def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:
         except Exception as exc:
             logger.warning("[Cron] Failed to purge expired %s rows: %s", label, exc)
 
-    _reconcile_source_assets()
-
     # The production maintenance architecture is scheduler-triggered internal
     # tasks — in-process periodic threads are disabled in the deployment
-    # (ENABLE_PERIODIC_MAINTENANCE=False) — so this dispatch is the backfill's
-    # production activation path. It must NOT run inline: the sweep performs
-    # provider embedding calls whose 429 backoff can individually burn minutes,
-    # and the cleanup request answers to Cloud Scheduler's 3-minute default
-    # deadline — an inline sweep can push the response past it, and Scheduler
-    # would then retry the entire (already durable) cleanup. Dispatching as its
-    # own task gives the sweep its own request deadline and the queue retry
-    # policy; offline/self-hosted runtimes fall back to a daemon thread.
-    _chain_dispatch_backfill_sweeps()
+    # (ENABLE_PERIODIC_MAINTENANCE=False) — so this dispatch is the sweeps'
+    # production activation path. They must NOT run inline: the embedding
+    # lanes perform provider calls whose 429 backoff can individually burn
+    # minutes, and the cleanup request answers to Cloud Scheduler's 3-minute
+    # default deadline — an inline sweep can push the response past it, and
+    # Scheduler would then retry the entire (already durable) cleanup.
+    # Dispatching as their own tasks gives each sweep its own request deadline
+    # and the queue retry policy; offline/self-hosted runtimes fall back to a
+    # daemon thread.
+    _chain_dispatch_maintenance_sweeps()
 
     logger.info("[Cron] Cleanup finished. Deleted %s expired records.", purged_count)
 
@@ -311,23 +319,37 @@ def _assert_rls_posture() -> None:
         )
 
 
+def reconcile_source_assets_task(_payload: TaskPayload | None = None) -> None:
+    """Scheduler-dispatched entrypoint for provenance-asset reconciliation.
+
+    Registered in the task registry and chain-dispatched from the cleanup
+    sweep as its own task — never executed inline — per the periodic
+    maintenance contract: in-process periodic threads are disabled in
+    deployment, so this dispatch is the sweep's only production activation
+    path."""
+    _reconcile_source_assets()
+
+
 def _reconcile_source_assets(limit: int = 200) -> None:
     """Tombstone provenance sources whose backing GCS object no longer exists.
 
     raw/ephemeral objects are deleted by the bucket lifecycle rule without any
     delete event reaching the app, so sources would otherwise keep reporting
     gcs_status="active" and evidence cards would mint signed URLs for missing
-    objects. Bounded per run; tombstoned rows leave the active set so the
-    oldest-first scan rotates through the corpus.
+    objects. Bounded per run; the scan orders by the reconciled_at rotation
+    watermark and this sweep advances it for every examined row, so coverage
+    rotates strictly through the corpus — tombstoned rows leave the active
+    set, and survivors rotate to the back of the queue.
     """
     if is_offline():
         return
 
-    try:
-        sources = surreal_db.list_active_gcs_sources(limit=limit)
-    except Exception as exc:
-        logger.warning("[Cron] Failed to list active provenance sources: %s", exc)
-        return
+    # A listing failure must escape rather than return normally: this sweep
+    # runs as its own acknowledged Cloud Tasks delivery, so a quiet return
+    # acks a pass that examined nothing and the queue retry policy — the
+    # reason the sweep has its own dispatch — can never engage. An escaping
+    # exception answers 503 and the delivery is retried.
+    sources = surreal_db.list_active_gcs_sources(limit=limit)
 
     tombstoned = 0
     for src in sources:
@@ -336,6 +358,23 @@ def _reconcile_source_assets(limit: int = 200) -> None:
                 tombstoned += 1
         except Exception as exc:
             logger.warning("[Cron] Failed to reconcile provenance source %s: %s", src.get("source_id"), exc)
+        # Advance the rotation watermark per row AFTER its probe, whatever the
+        # outcome: rows whose objects still exist are never rewritten otherwise,
+        # so they would keep the oldest ordering position forever and be
+        # re-probed every sweep while rows beyond the scan limit starve. The
+        # watermark means "has had its turn this cycle" — even rows whose probe
+        # errors rotate, or they would re-concentrate at the front and starve
+        # the tail again. Per-row marking (rather than one batch write up
+        # front) keeps an interrupted lane from advancing rows it never probed:
+        # those keep their old ordering position and are selected first on the
+        # retry. The write is not correctness-bearing — a lost one only
+        # re-examines the row early — so a touch failure must not gate probes.
+        try:
+            surreal_db.mark_sources_reconciled([str(src.get("source_id") or "")])
+        except Exception as exc:
+            logger.warning(
+                "[Cron] Failed to advance the reconciliation watermark for %s: %s", src.get("source_id"), exc
+            )
     if tombstoned:
         logger.info("[Cron] Tombstoned %s provenance sources with missing GCS assets.", tombstoned)
 

@@ -30,7 +30,8 @@ from __future__ import annotations
 import hashlib
 import math
 from dataclasses import dataclass
-from typing import cast
+from datetime import UTC, datetime
+from typing import Any, cast
 
 from extractor.document_record import SourceRecord
 from extractor.provenance_state import (
@@ -233,19 +234,12 @@ def _offline_purge_tombstoned(existing: SourceRecord, incoming_generation: int, 
     )
 
 
-def _upsert_source_offline(source: SourceUpsert) -> SourceRecord:
-    existing = surreal_offline_store.offline_korda_sources.get(source.source_id)
-    if existing and existing.get("owner_id") != str(source.owner_id):
-        # ValueError is the permanent-failure vocabulary shared with the
-        # online THROW path (see permanent_owner_mismatch).
-        raise ValueError("Source record belongs to a different owner.")
-    existing_generation = int(existing.get("gcs_generation") or 0) if existing else 0
-    incoming_generation = int(source.gcs_generation or 0)
-    if existing is not None and 0 < incoming_generation < existing_generation:
-        return existing
-    if existing is not None and _offline_purge_tombstoned(existing, incoming_generation, existing_generation):
-        return existing
-    rec_version = _offline_source_version(existing, source)
+def _offline_build_source_record(source: SourceUpsert, existing: SourceRecord | None, rec_version: int) -> SourceRecord:
+    """Construct the offline source row, mirroring the live UPSERT field list.
+
+    The reconciliation watermark is not part of an ingest write — the live
+    UPSERT ... MERGE never names it — so it survives re-ingestion rather than
+    resetting the row's rotation position."""
     # Tombstone preservation parity with the live path: an equal-generation
     # replay must not resurrect a deletion tombstone; only a newer generation
     # (which allocates a fresh version) reactivates evidence.
@@ -267,6 +261,24 @@ def _upsert_source_offline(source: SourceUpsert) -> SourceRecord:
         "status": cast(SourceStatus, (existing or {}).get("status")) if tombstoned else SOURCE_STATUS_ACTIVE,
         "custom_time": source.custom_time,
     }
+    if existing is not None and existing.get("reconciled_at") is not None:
+        rec["reconciled_at"] = existing["reconciled_at"]
+    return rec
+
+
+def _upsert_source_offline(source: SourceUpsert) -> SourceRecord:
+    existing = surreal_offline_store.offline_korda_sources.get(source.source_id)
+    if existing and existing.get("owner_id") != str(source.owner_id):
+        # ValueError is the permanent-failure vocabulary shared with the
+        # online THROW path (see permanent_owner_mismatch).
+        raise ValueError("Source record belongs to a different owner.")
+    existing_generation = int(existing.get("gcs_generation") or 0) if existing else 0
+    incoming_generation = int(source.gcs_generation or 0)
+    if existing is not None and 0 < incoming_generation < existing_generation:
+        return existing
+    if existing is not None and _offline_purge_tombstoned(existing, incoming_generation, existing_generation):
+        return existing
+    rec = _offline_build_source_record(source, existing, _offline_source_version(existing, source))
     surreal_offline_store.offline_korda_sources[source.source_id] = rec
     return rec
 
@@ -485,12 +497,37 @@ def _tombstone_sql(
     )
 
 
+def _reconciled_watermark_key(source: SourceRecord) -> tuple[bool, Any]:
+    """Sort never-examined rows first, then oldest watermark — the offline
+    parity of the live ``ORDER BY reconciled_at ASC`` (NONE sorts first in
+    SurrealDB ascending order). The boolean guard keeps absent watermarks
+    homogeneous so datetime comparison never mixes types."""
+    watermark = source.get("reconciled_at")
+    return (watermark is not None, watermark if watermark is not None else 0)
+
+
 def list_active_gcs_sources(limit: int = 100) -> list[SourceRecord]:
-    """List sources still marked active with a GCS asset, for asset reconciliation."""
+    """List sources still marked active with a GCS asset, for asset reconciliation.
+
+    Ordered by the ``reconciled_at`` rotation watermark ascending: rows never
+    examined (NONE, including everything predating the field) sort first, and
+    the sweep batch-advances the watermark on every row it selects, so a row
+    whose object still exists rotates to the back of the queue. Ordering by
+    ``updated_at`` instead starved every row beyond the scan limit — examined
+    survivors were never rewritten, kept the oldest timestamps forever, and
+    were re-probed every single sweep while deeper rows never got a turn."""
     from extractor import surreal_db
 
     k_limit = max(1, min(int(limit), 500))
     if is_offline():
+        actives = sorted(
+            (
+                src
+                for src in surreal_offline_store.offline_korda_sources.values()
+                if src.get("gcs_status", GCS_STATUS_ACTIVE) == GCS_STATUS_ACTIVE and src.get("gcs_uri")
+            ),
+            key=_reconciled_watermark_key,
+        )
         return cast(
             list[SourceRecord],
             [
@@ -501,14 +538,41 @@ def list_active_gcs_sources(limit: int = 100) -> list[SourceRecord]:
                     "gcs_uri": src.get("gcs_uri", ""),
                     "gcs_generation": src.get("gcs_generation") or 0,
                 }
-                for src in surreal_offline_store.offline_korda_sources.values()
-                if src.get("gcs_status", GCS_STATUS_ACTIVE) == GCS_STATUS_ACTIVE and src.get("gcs_uri")
-            ][:k_limit],
+                for src in actives[:k_limit]
+            ],
         )
     sql = (
         "SELECT source_id, owner_id, doc_slug, gcs_uri, gcs_generation FROM source "
         "WHERE gcs_status = $gcs_status_active AND gcs_uri != '' "
-        "ORDER BY updated_at ASC LIMIT $limit;"
+        "ORDER BY reconciled_at ASC LIMIT $limit;"
     )
     rows = surreal_db.first_result(surreal_db.run(sql, {"limit": k_limit, _PARAM_GCS_STATUS_ACTIVE: GCS_STATUS_ACTIVE}))
     return cast(list[SourceRecord], [r for r in rows if isinstance(r, dict) and r.get("source_id")])
+
+
+def mark_sources_reconciled(source_ids: list[str]) -> None:
+    """Batch-advance the reconciliation watermark for the rows a sweep selected.
+
+    Written for every selected row — including probes that error or come back
+    indeterminate — because the watermark means "has had its turn this cycle",
+    not "verified present": strict rotation is what makes starvation
+    impossible, and a row skipped on error is re-examined after one full
+    corpus cycle rather than never. Tombstoned rows leave the active set
+    anyway, so their watermark is irrelevant. The write is not correctness-
+    bearing (a lost watermark only re-examines a row early), so it needs no
+    CAS and must not gate the sweep's probe work."""
+    ids = [str(sid) for sid in source_ids if sid]
+    if not ids:
+        return
+    if is_offline():
+        now = datetime.now(UTC)
+        for sid in ids:
+            row = surreal_offline_store.offline_korda_sources.get(sid)
+            if row is not None:
+                row["reconciled_at"] = now
+        return
+    from extractor import surreal_db
+
+    surreal_db.check_surreal_error(
+        surreal_db.run("UPDATE source SET reconciled_at = time::now() WHERE source_id IN $ids;", {"ids": ids})
+    )

@@ -61,6 +61,7 @@ from extractor.task_state import (
     DOCUMENT_TASK_NAMES,
     PROCESS_DOCUMENT_TASK,
     REAP_STALE_TASKS_TASK,
+    RECONCILE_SOURCE_ASSETS_TASK,
     REEMBED_DOCUMENT_TASK,
     STORE_USER_MEMORY_TASK,
     TaskPayload,
@@ -115,6 +116,7 @@ def _register() -> None:
                         BACKFILL_ANCHOR_EMBEDDINGS_TASK: tasks_maintenance.backfill_pending_anchor_embeddings,
                         BACKFILL_CHUNK_EMBEDDINGS_TASK: tasks_maintenance.backfill_null_chunk_embeddings,
                         BACKFILL_MEMORY_EMBEDDINGS_TASK: tasks_maintenance.backfill_pending_memory_embeddings,
+                        RECONCILE_SOURCE_ASSETS_TASK: tasks_maintenance.reconcile_source_assets_task,
                         DIGITALIZE_GCS_OBJECT_TASK: digitalize_gcs_object_task,
                     }
                 )

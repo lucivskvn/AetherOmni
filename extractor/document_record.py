@@ -287,6 +287,7 @@ class SourceRecord(TypedDict, total=False):
     custom_time: str | None
     created_at: TemporalValue
     updated_at: TemporalValue
+    reconciled_at: TemporalValue
 
 
 class AnchorRecord(TypedDict, total=False):
