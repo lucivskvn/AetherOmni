@@ -64,6 +64,130 @@ function clearTurnstileValidationError(tokenField) {
     tokenField.closest('form')?.querySelector('[data-turnstile-error]')?.remove();
 }
 
+// The widget resolves callbacks by name against window — bind explicitly so
+// the contract is deliberate rather than incidental to classic-script scoping.
+if (typeof window !== 'undefined') {
+    window.onTurnstileSuccess = onTurnstileSuccess;
+    window.onTurnstileExpired = onTurnstileExpired;
+    window.onTurnstileError = onTurnstileError;
+    window.onTurnstileSuccessRegister = onTurnstileSuccessRegister;
+    window.onTurnstileExpiredRegister = onTurnstileExpiredRegister;
+    window.onTurnstileErrorRegister = onTurnstileErrorRegister;
+    window.onTurnstileSuccessForgot = onTurnstileSuccessForgot;
+    window.onTurnstileExpiredForgot = onTurnstileExpiredForgot;
+    window.onTurnstileErrorForgot = onTurnstileErrorForgot;
+}
+
+// ---- Explicit Turnstile rendering bound to the site theme ----
+// The widget lives in a cross-origin iframe CSS cannot reach. Implicit
+// rendering themes it by the OS preference (auto), never the site's manual
+// toggle — so a light-mode session with a dark OS (or vice versa) renders a
+// clashing widget. Explicit rendering binds the widget theme to the effective
+// site theme at render time, and the theme toggle re-renders the widget so it
+// can never lag the surrounding surface. The API script is injected only when
+// a widget container exists on the page: every other page avoids the
+// third-party script entirely.
+function currentSiteTheme() {
+    return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+}
+
+function resolveTurnstileCallback(container, attr) {
+    const name = container.getAttribute(attr);
+    return name && typeof window[name] === 'function' ? window[name] : undefined;
+}
+
+function renderTurnstileWidget(container) {
+    if (!window.turnstile || typeof window.turnstile.render !== 'function') return;
+    const sitekey = container.getAttribute('data-sitekey');
+    if (!sitekey) return;
+    // Idempotent per container: rendering twice into the same container
+    // duplicates the widget (a toggle landing inside the api-load gap could
+    // otherwise race the onload pass).
+    if (container.dataset.turnstileWidgetId !== undefined) return;
+    const options = {
+        sitekey: sitekey,
+        theme: currentSiteTheme(),
+        'response-field': false,
+    };
+    const callback = resolveTurnstileCallback(container, 'data-callback');
+    const expired = resolveTurnstileCallback(container, 'data-expired-callback');
+    const errorCb = resolveTurnstileCallback(container, 'data-error-callback');
+    if (callback) options.callback = callback;
+    if (expired) options['expired-callback'] = expired;
+    if (errorCb) options['error-callback'] = errorCb;
+    try {
+        const widgetId = window.turnstile.render(container, options);
+        if (widgetId !== undefined) {
+            container.dataset.turnstileWidgetId = widgetId;
+            return true;
+        }
+    } catch (err) {
+        console.warn('Turnstile render failed:', err);
+    }
+    return false;
+}
+
+function renderAllTurnstileWidgets() {
+    document.querySelectorAll('.cf-turnstile[data-sitekey]').forEach(renderTurnstileWidget);
+}
+
+function rerenderTurnstileWidgetsForTheme() {
+    if (!window.turnstile) return;
+    document.querySelectorAll('.cf-turnstile[data-sitekey]').forEach((container) => {
+        const existing = container.dataset.turnstileWidgetId;
+        if (existing !== undefined) {
+            try {
+                window.turnstile.remove(existing);
+            } catch (err) {
+                // Keep the tracked widget rather than rendering a duplicate:
+                // the old instance survives a failed removal, so discarding
+                // its id would both strand it forever and let the re-render
+                // stack a second widget into the same container. A later
+                // toggle retries the removal.
+                console.warn('Turnstile remove failed:', err);
+                return;
+            }
+            delete container.dataset.turnstileWidgetId;
+        }
+        const rendered = renderTurnstileWidget(container);
+        if (rendered) {
+            // The replacement starts unsolved; a stale token in the hidden
+            // input must not submit against a visibly-fresh challenge. The
+            // clear is gated on the render landing: when replacement fails
+            // the container has no challenge to solve, so the user's
+            // already-issued token must survive — it remains server-valid
+            // inside its expiry window and is the form's only path forward.
+            const form = container.closest('form');
+            const tokenField = form ? form.querySelector('input[name="cf-turnstile-response"]') : null;
+            if (tokenField) tokenField.value = '';
+        }
+    });
+}
+
+function hasRenderableTurnstileWidget() {
+    return [...document.querySelectorAll('.cf-turnstile[data-sitekey]')].some(
+        (el) => el.getAttribute('data-sitekey').trim() !== ''
+    );
+}
+
+function loadTurnstileApiAndRender() {
+    if (!hasRenderableTurnstileWidget()) return;
+    if (window.turnstile && typeof window.turnstile.render === 'function') {
+        renderAllTurnstileWidgets();
+        return;
+    }
+    if (document.querySelector('script[data-turnstile-api]')) return;
+    const script = document.createElement('script');
+    script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+    script.async = true;
+    script.dataset.turnstileApi = 'true';
+    script.onload = renderAllTurnstileWidgets;
+    script.onerror = function () {
+        console.warn('Turnstile API failed to load; CAPTCHA-protected forms cannot complete.');
+    };
+    document.head.appendChild(script);
+}
+
 // Block incomplete challenges before the loading-spinner listener runs.
 // The server repeats this validation, so client-side validation only improves feedback.
 function initTurnstileFormWiring() {
@@ -126,6 +250,7 @@ function initThemeToggle() {
                 console.warn('Theme storage unavailable:', err);
             }
             updateThemeUI(newTheme);
+            rerenderTurnstileWidgetsForTheme();
         });
     }
 }
@@ -133,6 +258,7 @@ function initThemeToggle() {
 document.addEventListener('DOMContentLoaded', function() {
     initTurnstileFormWiring();
     initThemeToggle();
+    loadTurnstileApiAndRender();
 });
 
 
@@ -152,5 +278,11 @@ if (typeof module !== 'undefined' && module.exports) {
         clearTurnstileValidationError,
         initTurnstileFormWiring,
         initThemeToggle,
+        currentSiteTheme,
+        renderTurnstileWidget,
+        renderAllTurnstileWidgets,
+        rerenderTurnstileWidgetsForTheme,
+        loadTurnstileApiAndRender,
+        hasRenderableTurnstileWidget,
     };
 }

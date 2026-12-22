@@ -48,6 +48,10 @@
     --logo-gradient-start: #ffffff;
     --surface-raised: #111827;
     --surface-input: #0b1220;
+    --surface-input-focus: rgba(3, 7, 18, 0.85);
+    --surface-auth-card: rgba(15, 23, 42, 0.55);
+    --border-auth-card: rgba(255, 255, 255, 0.08);
+    --border-input: rgba(255, 255, 255, 0.1);
     --surface-hover: #1f2937;
     --border-subtle: #334155;
     --text-link: #a5b4fc;
@@ -102,6 +106,10 @@
     --logo-gradient-start: #0f172a;
     --surface-raised: #ffffff;
     --surface-input: #ffffff;
+    --surface-input-focus: #ffffff;
+    --surface-auth-card: rgba(255, 255, 255, 0.78);
+    --border-auth-card: rgba(15, 23, 42, 0.12);
+    --border-input: #cbd5e1;
     --surface-hover: #f1f5f9;
     --border-subtle: #cbd5e1;
     --text-link: #4338ca;
@@ -2316,53 +2324,6 @@ dialog.settings-dialog .dialog-footer button i {
 }
 
 /* Adaptations for Light Theme elements */
-[data-theme="light"] .login-card,
-[data-theme="light"] .register-card,
-[data-theme="light"] .forgot-card,
-[data-theme="light"] .reset-card {
-    background: rgba(255, 255, 255, 0.75) !important;
-    border-color: rgba(0, 0, 0, 0.08) !important;
-    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.06) !important;
-}
-
-[data-theme="light"] .login-input,
-[data-theme="light"] .register-input {
-    background: rgba(255, 255, 255, 0.8) !important;
-    border-color: rgba(0, 0, 0, 0.1) !important;
-    color: var(--text-main) !important;
-}
-
-[data-theme="light"] .login-input:focus,
-[data-theme="light"] .register-input:focus {
-    background: #ffffff !important;
-    border-color: var(--primary) !important;
-    box-shadow: 0 0 0 3px var(--primary-glow) !important;
-}
-
-[data-theme="light"] .login-header h2 {
-    background: linear-gradient(135deg, #0f172a 40%, #475569 100%) !important;
-    -webkit-background-clip: text !important;
-    -webkit-text-fill-color: transparent !important;
-}
-
-/* Keep the third-party sign-in affordance legible when the card is light. */
-[data-theme="light"] .btn-github-auth {
-    background: #1f2937;
-    border-color: #334155;
-    color: #ffffff;
-}
-
-[data-theme="light"] .btn-github-auth:hover {
-    background: #111827;
-    border-color: #1f2937;
-    color: #ffffff;
-}
-
-[data-theme="light"] .login-divider::before,
-[data-theme="light"] .login-divider::after {
-    border-color: rgba(15, 23, 42, 0.18);
-}
-
 /* Processing Pipeline card and other explicit dark backgrounds in light mode */
 [data-theme="light"] .processing-pipeline-card {
     background: rgba(241, 245, 249, 0.5) !important;
