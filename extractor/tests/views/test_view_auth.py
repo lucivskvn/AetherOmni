@@ -334,15 +334,23 @@ class SecurityAuthTestCase(TestCase):
         with self.settings(CF_TURNSTILE_SITE_KEY="test-site-key"):
             response = self.client.get(reverse("login"))
             self.assertEqual(response.status_code, 200)
-            self.assertContains(response, "https://challenges.cloudflare.com/turnstile/v0/api.js")
             self.assertContains(response, 'data-sitekey="test-site-key"')
+            # The loader script is deliberately absent server-side: base.js
+            # injects it in explicit-render mode only when a renderable widget
+            # exists, so the widget theme can bind to the effective site theme
+            # and re-render on toggle. A static tag would double-render.
+            self.assertNotContains(response, "turnstile/v0/api.js")
 
     def test_register_page_renders_turnstile_widget_when_configured(self):
         with self.settings(CF_TURNSTILE_SITE_KEY="test-site-key"):
             response = self.client.get(reverse("register"))
             self.assertEqual(response.status_code, 200)
-            self.assertContains(response, "https://challenges.cloudflare.com/turnstile/v0/api.js")
             self.assertContains(response, 'data-sitekey="test-site-key"')
+            # The loader script is deliberately absent server-side: base.js
+            # injects it in explicit-render mode only when a renderable widget
+            # exists, so the widget theme can bind to the effective site theme
+            # and re-render on toggle. A static tag would double-render.
+            self.assertNotContains(response, "turnstile/v0/api.js")
 
     @patch("extractor.http_utils.request")
     def test_supabase_app_metadata_admin_promotion(self, mock_request):
@@ -423,8 +431,12 @@ class SecurityAuthTestCase(TestCase):
         with self.settings(CF_TURNSTILE_SITE_KEY="test-site-key"):
             response = self.client.get(reverse("forgot_password"))
             self.assertEqual(response.status_code, 200)
-            self.assertContains(response, "https://challenges.cloudflare.com/turnstile/v0/api.js")
             self.assertContains(response, 'data-sitekey="test-site-key"')
+            # The loader script is deliberately absent server-side: base.js
+            # injects it in explicit-render mode only when a renderable widget
+            # exists, so the widget theme can bind to the effective site theme
+            # and re-render on toggle. A static tag would double-render.
+            self.assertNotContains(response, "turnstile/v0/api.js")
             self.assertContains(response, 'id="forgot-form"')
 
     def test_forgot_password_requires_turnstile_token_when_configured(self):
