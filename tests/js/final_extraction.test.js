@@ -365,6 +365,42 @@ describe('base.js explicit turnstile rendering', () => {
     expect(render.mock.calls[0][1].theme).toBe('dark');
   });
 
+  it('keeps the tracked widget and skips re-render when removal fails', () => {
+    widgetDom('dark');
+    const render = vi.fn().mockReturnValue('widget-1');
+    const remove = vi.fn(() => {
+      throw new Error('remove exploded');
+    });
+    window.turnstile = { render, remove };
+    renderAllTurnstileWidgets();
+    const container = document.querySelector('.cf-turnstile');
+    expect(container.dataset.turnstileWidgetId).toBe('widget-1');
+
+    rerenderTurnstileWidgetsForTheme();
+    // The failed removal must not strand the widget: the id stays tracked so
+    // a later toggle retries, and no duplicate render is attempted meanwhile.
+    expect(container.dataset.turnstileWidgetId).toBe('widget-1');
+    expect(render).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-renders after a later successful removal following a failure', () => {
+    widgetDom('dark');
+    let failOnce = true;
+    const render = vi.fn().mockReturnValue('widget-1');
+    const remove = vi.fn(() => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('transient remove failure');
+      }
+    });
+    window.turnstile = { render, remove };
+    renderAllTurnstileWidgets();
+
+    rerenderTurnstileWidgetsForTheme(); // removal fails, no re-render
+    rerenderTurnstileWidgetsForTheme(); // removal succeeds, re-render
+    expect(render).toHaveBeenCalledTimes(2);
+  });
+
   it('never renders twice into the same container', () => {
     widgetDom('dark');
     const render = vi.fn().mockReturnValue('widget-1');

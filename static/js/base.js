@@ -135,7 +135,13 @@ function rerenderTurnstileWidgetsForTheme() {
             try {
                 window.turnstile.remove(existing);
             } catch (err) {
+                // Keep the tracked widget rather than rendering a duplicate:
+                // the old instance survives a failed removal, so discarding
+                // its id would both strand it forever and let the re-render
+                // stack a second widget into the same container. A later
+                // toggle retries the removal.
                 console.warn('Turnstile remove failed:', err);
+                return;
             }
             delete container.dataset.turnstileWidgetId;
             // The re-rendered widget starts unsolved; a stale token in the
