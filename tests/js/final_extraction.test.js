@@ -14,6 +14,12 @@ import {
   clearTurnstileValidationError,
   initTurnstileFormWiring,
   initThemeToggle,
+  currentSiteTheme,
+  renderTurnstileWidget,
+  renderAllTurnstileWidgets,
+  rerenderTurnstileWidgetsForTheme,
+  loadTurnstileApiAndRender,
+  hasRenderableTurnstileWidget,
 } from '../../static/js/base.js';
 
 import {
@@ -302,5 +308,127 @@ describe('base.js wiring (direct init invocation)', () => {
     initThemeToggle();
     expect(document.getElementById('theme-sun-icon').style.display).toBe('inline-block');
     expect(document.getElementById('theme-moon-icon').style.display).toBe('none');
+  });
+});
+describe('base.js explicit turnstile rendering', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    document.documentElement.dataset.theme = 'dark';
+    delete window.turnstile;
+    document.head.querySelectorAll('script[data-turnstile-api]').forEach((s) => s.remove());
+  });
+
+  function widgetDom(theme) {
+    document.body.innerHTML = `
+      <form id="login-form">
+        <input type="hidden" name="cf-turnstile-response" id="cf-turnstile-response">
+        <div class="cf-turnstile-widget">
+          <div class="cf-turnstile" data-sitekey="site-key-1"
+            data-response-field="false"
+            data-callback="onTurnstileSuccess"
+            data-expired-callback="onTurnstileExpired"
+            data-error-callback="onTurnstileError"></div>
+        </div>
+      </form>`;
+    if (theme) document.documentElement.dataset.theme = theme;
+  }
+
+  it('currentSiteTheme maps the dataset theme with dark as the default', () => {
+    document.documentElement.dataset.theme = 'light';
+    expect(currentSiteTheme()).toBe('light');
+    document.documentElement.dataset.theme = 'dark';
+    expect(currentSiteTheme()).toBe('dark');
+    delete document.documentElement.dataset.theme;
+    expect(currentSiteTheme()).toBe('dark');
+  });
+
+  it('renders the widget with the effective site theme, not the OS theme', () => {
+    widgetDom('light');
+    const render = vi.fn().mockReturnValue('widget-1');
+    window.turnstile = { render };
+    renderAllTurnstileWidgets();
+    expect(render).toHaveBeenCalledTimes(1);
+    const options = render.mock.calls[0][1];
+    expect(options.theme).toBe('light');
+    expect(options.sitekey).toBe('site-key-1');
+    expect(options['response-field']).toBe(false);
+    expect(typeof options.callback).toBe('function');
+    expect(typeof options['expired-callback']).toBe('function');
+    expect(typeof options['error-callback']).toBe('function');
+  });
+
+  it('resolves the dark theme when the document is dark', () => {
+    widgetDom('dark');
+    const render = vi.fn().mockReturnValue('widget-1');
+    window.turnstile = { render };
+    renderAllTurnstileWidgets();
+    expect(render.mock.calls[0][1].theme).toBe('dark');
+  });
+
+  it('never renders twice into the same container', () => {
+    widgetDom('dark');
+    const render = vi.fn().mockReturnValue('widget-1');
+    window.turnstile = { render };
+    renderAllTurnstileWidgets();
+    renderAllTurnstileWidgets();
+    expect(render).toHaveBeenCalledTimes(1);
+  });
+
+  it('stores the widget id on the container for later removal', () => {
+    widgetDom('dark');
+    window.turnstile = { render: vi.fn().mockReturnValue('widget-9') };
+    renderAllTurnstileWidgets();
+    expect(document.querySelector('.cf-turnstile').dataset.turnstileWidgetId).toBe('widget-9');
+  });
+
+  it('theme toggle re-render removes the stale widget and re-renders with the new theme', () => {
+    widgetDom('dark');
+    const render = vi.fn().mockReturnValue('widget-1');
+    const remove = vi.fn();
+    window.turnstile = { render, remove };
+    renderAllTurnstileWidgets();
+    document.documentElement.dataset.theme = 'light';
+    rerenderTurnstileWidgetsForTheme();
+    expect(remove).toHaveBeenCalledWith('widget-1');
+    expect(render).toHaveBeenCalledTimes(2);
+    expect(render.mock.calls[1][1].theme).toBe('light');
+  });
+
+  it('re-render clears a stale token so the form cannot submit against a fresh challenge', () => {
+    widgetDom('dark');
+    document.getElementById('cf-turnstile-response').value = 'solved-token';
+    window.turnstile = { render: vi.fn().mockReturnValue('widget-1'), remove: vi.fn() };
+    renderAllTurnstileWidgets();
+    rerenderTurnstileWidgetsForTheme();
+    expect(document.getElementById('cf-turnstile-response').value).toBe('');
+  });
+
+  it('does not inject the API script when no widget container exists', () => {
+    loadTurnstileApiAndRender();
+    expect(document.querySelector('script[data-turnstile-api]')).toBeNull();
+  });
+
+  it('does not inject the API script for an empty sitekey (dev/offline surface)', () => {
+    document.body.innerHTML = '<div class="cf-turnstile" data-sitekey=""></div>';
+    expect(hasRenderableTurnstileWidget()).toBe(false);
+    loadTurnstileApiAndRender();
+    expect(document.querySelector('script[data-turnstile-api]')).toBeNull();
+  });
+
+  it('injects the API script in explicit mode when a renderable widget exists', () => {
+    widgetDom('dark');
+    expect(hasRenderableTurnstileWidget()).toBe(true);
+    loadTurnstileApiAndRender();
+    const script = document.querySelector('script[data-turnstile-api]');
+    expect(script).not.toBeNull();
+    expect(script.src).toContain('render=explicit');
+  });
+
+  it('renders immediately without re-injecting when the API global already exists', () => {
+    widgetDom('dark');
+    window.turnstile = { render: vi.fn().mockReturnValue('widget-1') };
+    loadTurnstileApiAndRender();
+    expect(document.querySelector('script[data-turnstile-api]')).toBeNull();
+    expect(window.turnstile.render).toHaveBeenCalledTimes(1);
   });
 });

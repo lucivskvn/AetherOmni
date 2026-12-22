@@ -2339,12 +2339,6 @@ dialog.settings-dialog .dialog-footer button i {
     box-shadow: 0 0 0 3px var(--primary-glow) !important;
 }
 
-[data-theme="light"] .login-header h2 {
-    background: linear-gradient(135deg, #0f172a 40%, #475569 100%) !important;
-    -webkit-background-clip: text !important;
-    -webkit-text-fill-color: transparent !important;
-}
-
 /* Keep the third-party sign-in affordance legible when the card is light. */
 [data-theme="light"] .btn-github-auth {
     background: #1f2937;
