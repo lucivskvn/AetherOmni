@@ -227,6 +227,98 @@ function normalizeEditorDraftForComparison(value) {
     return pythonStripExact(value.replaceAll('\0', ''));
 }
 
+// Server-side save normalization caps mirrored from _build_document_save_payload's
+// field_limits: metadata values strip and then truncate before persisting, so a
+// draft can only read as save-landed when compared after the same truncation.
+// Fields absent here compare with the whitespace strip alone — and any drift in
+// these caps errs toward restoring the draft, never toward discarding user work.
+const EDITOR_DRAFT_FIELD_CAPS = { title: 255, author: 255, language: 50 };
+
+function collectEditorDraftFields(editor) {
+    // The markdown textarea plus every named form-associated metadata input —
+    // the exact field set the dirty guard tracks. Unnamed inputs cannot be
+    // keyed in the draft object and do not submit either, so they drop out.
+    const fields = [];
+    if (editor && editor.name) fields.push(editor);
+    for (const input of document.querySelectorAll('input[form="editor-form"]')) {
+        if (input.name) fields.push(input);
+    }
+    return fields;
+}
+
+function normalizeEditorDraftFieldForComparison(field, editor, value) {
+    // Per-field mirror of the server-side save normalization: NUL stripping
+    // plus Python's exact strip for the markdown buffer; strip then length-cap
+    // for metadata text inputs. The cap slice iterates code points (spread)
+    // rather than UTF-16 units because Python slicing counts code points.
+    if (field === editor) {
+        return normalizeEditorDraftForComparison(value);
+    }
+    const stripped = pythonStripExact(value);
+    const cap = EDITOR_DRAFT_FIELD_CAPS[field.name];
+    return typeof cap === 'number' ? [...stripped].slice(0, cap).join('') : stripped;
+}
+
+function parseEditorDraftPayload(raw, markdownFieldName) {
+    // Current drafts are JSON objects keyed by field name; legacy drafts were
+    // the raw markdown string. A parse failure — or a valid JSON value that
+    // cannot be a field map (scalars, arrays, or an object lacking the
+    // markdown key, e.g. a markdown document that itself IS valid JSON) —
+    // falls back to treating the raw string as a legacy markdown-only draft.
+    try {
+        const parsed = JSON.parse(raw);
+        if (
+            parsed !== null &&
+            typeof parsed === 'object' &&
+            !Array.isArray(parsed) &&
+            typeof parsed[markdownFieldName] === 'string'
+        ) {
+            return parsed;
+        }
+    } catch {
+        // Non-JSON legacy draft — fall through to the markdown-only shape.
+    }
+    return { [markdownFieldName]: raw };
+}
+
+function _evaluateEditorDraftLanded(fields, draftFields, editor) {
+    // The save provably landed only when every persisted field matches its
+    // server-rendered value after server-side normalization; a single
+    // divergence means the rejection cost the user that field's edit. Keys
+    // without a live field element carry no restorable evidence and are
+    // ignored rather than blocking the landed verdict forever.
+    let comparableCount = 0;
+    let allLanded = true;
+    for (const field of fields) {
+        const draftValue = draftFields[field.name];
+        if (typeof draftValue !== 'string') continue;
+        comparableCount += 1;
+        if (normalizeEditorDraftFieldForComparison(field, editor, draftValue) !== field.value) {
+            allLanded = false;
+        }
+    }
+    return { comparableCount, allLanded };
+}
+
+function _restoreEditorDraftFields(fields, draftFields) {
+    for (const field of fields) {
+        const draftValue = draftFields[field.name];
+        if (typeof draftValue === 'string') {
+            field.value = draftValue;
+        }
+    }
+}
+
+function _showEditorDraftNotice() {
+    const statusBar = document.querySelector('.editor-status-bar');
+    if (statusBar && !document.getElementById('editor-draft-notice')) {
+        const notice = document.createElement('span');
+        notice.id = 'editor-draft-notice';
+        notice.textContent = 'Recovered unsaved draft — review and save again.';
+        statusBar.appendChild(notice);
+    }
+}
+
 function restoreEditorDraftIfNeeded(editor, editorForm) {
     if (!editor || !editorForm) return false;
     const draftKey = editorDraftKey(editorForm);
@@ -237,7 +329,10 @@ function restoreEditorDraftIfNeeded(editor, editorForm) {
         return false;
     }
     if (draft === null) return false;
-    if (normalizeEditorDraftForComparison(draft) === editor.value) {
+    const draftFields = parseEditorDraftPayload(draft, editor.name);
+    const fields = collectEditorDraftFields(editor);
+    const { comparableCount, allLanded } = _evaluateEditorDraftLanded(fields, draftFields, editor);
+    if (comparableCount > 0 && allLanded) {
         try {
             sessionStorage.removeItem(draftKey);
         } catch {
@@ -245,14 +340,19 @@ function restoreEditorDraftIfNeeded(editor, editorForm) {
         }
         return false;
     }
-    editor.value = draft;
-    const statusBar = document.querySelector('.editor-status-bar');
-    if (statusBar && !document.getElementById('editor-draft-notice')) {
-        const notice = document.createElement('span');
-        notice.id = 'editor-draft-notice';
-        notice.textContent = 'Recovered unsaved draft — review and save again.';
-        statusBar.appendChild(notice);
+    if (comparableCount === 0) {
+        // Nothing restorable: a corrupt draft or one keyed for fields the
+        // template no longer renders. Restoring would be a no-op loop with a
+        // false recovery notice, so the dead entry drops instead.
+        try {
+            sessionStorage.removeItem(draftKey);
+        } catch {
+            // Storage unavailable; nothing to clear.
+        }
+        return false;
     }
+    _restoreEditorDraftFields(fields, draftFields);
+    _showEditorDraftNotice();
     return true;
 }
 
@@ -265,24 +365,26 @@ function initializeEditorDirtyGuard(editor) {
     for (const metaInput of document.querySelectorAll('input[form="editor-form"]')) {
         initialMetaValues.set(metaInput, metaInput.value);
     }
-    let metadataDirty = false;
     let submittingForm = false;
-    const isDirty = () => submittingForm === false && (editor.value !== initialContent || metadataDirty);
+    // Compare live against initial rather than latching dirty: a
+    // value typed and then restored exactly is not an unsaved
+    // change, and the badge/guard must not claim one. Computing on read
+    // (rather than inside the input listener) also picks up programmatic
+    // restoration — a recovered draft never fires input events.
+    const computeMetadataDirty = () => {
+        for (const [input, initialVal] of initialMetaValues) {
+            if (input.value !== initialVal) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const isDirty = () => submittingForm === false && (editor.value !== initialContent || computeMetadataDirty());
     const refreshUnsavedBadge = () => {
         if (unsavedBadge) unsavedBadge.style.display = isDirty() ? 'inline' : 'none';
     };
     for (const metaInput of document.querySelectorAll('input[form="editor-form"]')) {
         metaInput.addEventListener('input', () => {
-            // Compare live against initial rather than latching dirty: a
-            // value typed and then restored exactly is not an unsaved
-            // change, and the badge/guard must not claim one.
-            metadataDirty = false;
-            for (const [input, initialVal] of initialMetaValues) {
-                if (input.value !== initialVal) {
-                    metadataDirty = true;
-                    break;
-                }
-            }
             refreshUnsavedBadge();
         });
     }
@@ -317,8 +419,18 @@ function initializeEditorDirtyGuard(editor) {
     if (editorForm) {
         const draftKey = editorDraftKey(editorForm);
         const writeDraft = () => {
+            // Persist every form-associated editable field keyed by stable
+            // name — the markdown buffer under its own key alongside the
+            // metadata inputs. A rejected save re-renders every field from
+            // the database, so a markdown-only draft would silently discard
+            // title/language/author edits exactly in the scenario the draft
+            // exists for.
+            const snapshot = {};
+            for (const field of collectEditorDraftFields(editor)) {
+                snapshot[field.name] = field.value;
+            }
             try {
-                sessionStorage.setItem(draftKey, editor.value);
+                sessionStorage.setItem(draftKey, JSON.stringify(snapshot));
             } catch {
                 // Quota exhaustion: an older draft surviving a failed newer
                 // write would restore over newer saved content and invite a
@@ -332,10 +444,16 @@ function initializeEditorDirtyGuard(editor) {
             }
         };
         let draftWriteTimer = null;
-        editor.addEventListener('input', () => {
+        const scheduleDraftWrite = () => {
             if (draftWriteTimer) clearTimeout(draftWriteTimer);
             draftWriteTimer = setTimeout(writeDraft, 400);
-        });
+        };
+        editor.addEventListener('input', scheduleDraftWrite);
+        // Metadata edits must persist on the same debounce: they are part of
+        // the rejected-save loss surface even when the markdown is untouched.
+        for (const metaInput of document.querySelectorAll('input[form="editor-form"]')) {
+            metaInput.addEventListener('input', scheduleDraftWrite);
+        }
         editorForm.addEventListener('submit', () => {
             if (draftWriteTimer) clearTimeout(draftWriteTimer);
             writeDraft();
@@ -1056,6 +1174,9 @@ if (typeof module !== 'undefined' && module.exports) {
         insertFormatting,
         applyPostRenderFeatures,
         restoreEditorDraftIfNeeded,
+        collectEditorDraftFields,
+        parseEditorDraftPayload,
+        normalizeEditorDraftFieldForComparison,
         editorDraftKey,
         initDeepLinkScroll,
         setupScrollSync,

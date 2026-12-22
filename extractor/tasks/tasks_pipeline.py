@@ -52,6 +52,7 @@ from extractor.llm.llm_results import RefinementResult
 from extractor.llm.llm_stages import run_stage2_editorial_refinement
 from extractor.models import DocumentStatus
 from extractor.rag.rag_embeddings import EmbeddingPassHalted, generate_surreal_embeddings
+from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import CANCEL_REQUESTED, CLOUD_TASK_NAME, REFINEMENT_COMPLETE, document_task_name
 from extractor.tasks.stage_results import Stage2Result
 from extractor.tasks.tasks_parsing import (
@@ -159,6 +160,51 @@ def _update_doc_metadata(doc_ref: DocumentRecord, parsed_meta: dict[str, str | N
 _STAGE2_FLEX_BUDGET_SECONDS = 240
 
 
+def _flush_incremental_cost(doc_uuid: str, delta: Decimal) -> bool:
+    """Best-effort atomic increment of the document's committed cost mid-stage.
+
+    The monthly budget snapshot reads only committed spend (ledger plus
+    document boundary writes), so spend that exists solely as an in-memory
+    accumulator is invisible to the per-chunk gate — both this loop's own
+    chunks and every concurrently running document's (audit round 8). Flushing
+    per chunk closes the blind spot within one chunk of latency while keeping
+    the disjoint-legs architecture intact (extraction spend stays in the
+    document leg; the ledger remains the interactive/embedding leg). Failure
+    is non-fatal: the unflushed remainder is committed at the stage boundary,
+    so a transient write failure never loses or double-counts spend.
+    """
+    if delta <= 0:
+        return True
+    try:
+        if is_offline():
+            from django.db.models import F
+
+            from extractor.models import SourceDocument
+
+            updated = SourceDocument.objects.filter(uuid=doc_uuid).update(cost_usd=F("cost_usd") + float(delta))
+            return bool(updated == 1)
+        res = surreal_db.run(
+            "UPDATE documents SET cost_usd = (cost_usd ?? 0) + $delta WHERE doc_uuid = $doc_uuid;",
+            {"delta": float(delta), "doc_uuid": doc_uuid},
+        )
+        surreal_db.check_surreal_error(res)
+        return True
+    except Exception as exc:
+        logger.warning("[Worker] Incremental cost flush failed for %s (+%s): %s", doc_uuid, delta, exc)
+        return False
+
+
+def _flushed_chunk_cost(doc_uuid: str, chunk_cost: Decimal) -> Decimal:
+    """Flush one chunk's cost to the document row, returning the committed amount.
+
+    Zero-cost chunks skip the write entirely; flush failures contribute nothing
+    so the uncommitted remainder is carried into the boundary write.
+    """
+    if chunk_cost <= 0:
+        return Decimal("0.0")
+    return chunk_cost if _flush_incremental_cost(doc_uuid, chunk_cost) else Decimal("0.0")
+
+
 def _stage2_chunk_halt_reason(doc_uuid: str) -> str | None:
     """Return the halt reason when the next chunk must not be refined, else None.
 
@@ -210,6 +256,7 @@ def _execute_stage2_chunks_refinement(
     yaml_metadata_block = ""
     qa_dataset: list[Any] = []
     stage2_cost = Decimal("0.0")
+    flushed_cost = Decimal("0.0")
     stage2_input_tokens = 0
     stage2_output_tokens = 0
 
@@ -252,9 +299,11 @@ def _execute_stage2_chunks_refinement(
             if len(qa_dataset) < 20:
                 qa_dataset.append(qa)
 
-        stage2_cost += Decimal(str(chunk_results["cost_usd"]))
+        chunk_cost = Decimal(str(chunk_results["cost_usd"]))
+        stage2_cost += chunk_cost
         stage2_input_tokens += chunk_results["input_tokens"]
         stage2_output_tokens += chunk_results["output_tokens"]
+        flushed_cost += _flushed_chunk_cost(doc_uuid, chunk_cost)
 
     refined_markdown = "\n\n---\n\n".join(p for p in refined_parts if p.strip())
 
@@ -280,6 +329,7 @@ def _execute_stage2_chunks_refinement(
         input_tokens=stage2_input_tokens,
         output_tokens=stage2_output_tokens,
         all_refined=all_refined,
+        flushed_cost_usd=flushed_cost,
     )
 
 
@@ -366,7 +416,12 @@ def _persist_stage2_results(
     # tasks_entry.py uses the same hardened idiom.
     input_tokens = (doc_ref.get("input_tokens") or 0) + stage2_result.input_tokens
     output_tokens = (doc_ref.get("output_tokens") or 0) + stage2_result.output_tokens
-    cost_usd = float(Decimal(str(doc_ref.get("cost_usd") or 0.0)) + stage2_result.cost_usd)
+    # Flushed chunks are already inside doc_ref.cost_usd (the persist reads
+    # the row after the loop), so only the unflushed remainder is added here —
+    # adding the full stage cost would double-count every flushed chunk.
+    cost_usd = float(
+        Decimal(str(doc_ref.get("cost_usd") or 0.0)) + (stage2_result.cost_usd - stage2_result.flushed_cost_usd)
+    )
 
     updated_data: DocumentWritePayload = {
         "refined_markdown": stage2_result.refined_markdown,

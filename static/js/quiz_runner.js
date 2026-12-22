@@ -387,10 +387,22 @@
                 ratingRequestInFlight = true;
                 ratingBtns.forEach((b) => { b.disabled = true; });
                 bar.setAttribute('aria-busy', 'true');
+                // Stall-bound the rating write the same way the exam
+                // submission below is bounded: a connection that stops
+                // emitting bytes without closing would otherwise never reach
+                // the finally block, latching all four confidence buttons
+                // disabled for the life of the results page. 30s matches the
+                // mutation-fetch default in main.js — a rating write is a
+                // small JSON POST with no provider latency. The retry is
+                // safe: rating the same attempt again converges onto the
+                // same scheduling state.
+                const ratingAbort = new AbortController();
+                const ratingTimeout = setTimeout(() => ratingAbort.abort(), 30000);
                 try {
                     const resp = await fetch(rateUrl, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrfToken(document) },
+                        signal: ratingAbort.signal,
                         body: JSON.stringify({ session_id: sessionId, item_id: itemId, rating: rt.val }),
                     });
                     if (!resp.ok) throw new Error('Rating failed');
@@ -398,8 +410,11 @@
                     status.textContent = 'Scheduled (' + rt.text + ')';
                 } catch (err) {
                     console.error('Failed to update recall rating:', err);
-                    status.textContent = 'Could not update recall rating.';
+                    status.textContent = err.name === 'AbortError'
+                        ? 'Rating update timed out — please retry.'
+                        : 'Could not update recall rating.';
                 } finally {
+                    clearTimeout(ratingTimeout);
                     ratingRequestInFlight = false;
                     ratingBtns.forEach((b) => { b.disabled = false; });
                     bar.removeAttribute('aria-busy');

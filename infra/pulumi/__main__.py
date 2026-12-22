@@ -582,6 +582,12 @@ web_component = ScaleToZeroWorker(
         memory="1Gi",
         min_instances=web_min_instances,
         max_instances=web_max_instances,
+        # Same one-slot-per-thread discipline as the worker (2 workers x 4
+        # threads): SSE generation streams pin a thread for their full
+        # duration, so the default 80 would pile up to nine times real
+        # capacity into one instance behind those streams instead of letting
+        # the platform layer redistribute to freshly scaled instances.
+        concurrency=8,
     ),
     is_public=True,
     legacy_name="korda-web",

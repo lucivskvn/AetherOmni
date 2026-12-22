@@ -2268,6 +2268,149 @@ class SurrealLiveContractTests(SimpleTestCase):
         rows = self._hash_rows(file_hash)
         self.assertEqual(len(rows), 1)
 
+    def test_create_document_same_uuid_replay_converges_idempotently(self) -> None:
+        """Round-8 H1 engine proof: the deterministic-record UPSERT makes a
+        transport-retried ambiguous commit replay converge — same doc_uuid
+        re-write succeeds instead of raising the dedupe violation the upload
+        view used to misclassify as a race loss (which destroyed the blob)."""
+        file_hash = f"hash-{uuid.uuid4().hex[:12]}"
+        doc_uuid = str(uuid.uuid4())
+        self._insert_upload_doc(doc_uuid, file_hash, self.owner_a)
+        # The replay must not raise — same content, same record id.
+        self._insert_upload_doc(doc_uuid, file_hash, self.owner_a)
+        rows = self._hash_rows(file_hash)
+        self.assertEqual(len(rows), 1)
+
+    def test_anchor_batch_accepted_for_source_missing_counter_row(self) -> None:
+        """Round-8 M4: a legacy/restored source whose source_version counter
+        row is absent must still accept its anchor batch — the counter is
+        seeded at the source's active version instead of rejecting every
+        batch forever into a poison-delivery loop."""
+        source_id = f"src-{uuid.uuid4().hex[:8]}"
+        doc_slug = f"doc-{uuid.uuid4().hex[:8]}"
+        sdb.upsert_source(
+            sdb.SourceUpsert(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://bucket/doc.pdf",
+                sha256="abc123",
+                version=1,
+            )
+        )
+        # Simulate the legacy/restored shape: counter row gone.
+        sdb.run(
+            "DELETE source_version WHERE owner_id = $owner_id AND doc_slug = $doc_slug;",
+            {"owner_id": self.owner_a, "doc_slug": doc_slug},
+        )
+        accepted = sdb.create_anchors_with_provenance(
+            sdb.AnchorBatchWrite(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                version=1,
+                anchors=[{"quote": "counterless source quote"}],
+            )
+        )
+        self.assertEqual(accepted, 1)
+        # The seed must land at the source's active version so future upserts
+        # allocate monotonically above it.
+        counter = sdb.first_result(
+            sdb.run(
+                "SELECT version FROM source_version WHERE owner_id = $owner_id AND doc_slug = $doc_slug;",
+                {"owner_id": self.owner_a, "doc_slug": doc_slug},
+            )
+        )
+        self.assertEqual(counter[0]["version"], 1)
+
+    def test_flagless_anchor_replay_preserves_embedding_live(self) -> None:
+        """Round-8 M3 engine proof: an idempotent replay omitting embedding
+        keys converges onto the stored vector state instead of manufacturing
+        the sweep-invisible (embedding NONE, pending false) anchor."""
+        source_id = f"src-{uuid.uuid4().hex[:8]}"
+        doc_slug = f"doc-{uuid.uuid4().hex[:8]}"
+        sdb.upsert_source(
+            sdb.SourceUpsert(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://bucket/doc.pdf",
+                sha256="abc123",
+                version=1,
+            )
+        )
+        # 768 dims: idx_anchor_hnsw declares DIMENSION 768 and the engine
+        # rejects the whole transaction on any other length.
+        vector = [0.1] * 768
+        sdb.create_anchors_with_provenance(
+            sdb.AnchorBatchWrite(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                version=1,
+                anchors=[{"quote": "embedded live quote", "embedding": vector}],
+            )
+        )
+        sdb.create_anchors_with_provenance(
+            sdb.AnchorBatchWrite(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                version=1,
+                anchors=[{"quote": "embedded live quote"}],
+            )
+        )
+        rows = sdb.first_result(
+            sdb.run(
+                "SELECT embedding, embedding_pending FROM anchor WHERE owner_id = $owner_id AND doc_slug = $doc_slug;",
+                {"owner_id": self.owner_a, "doc_slug": doc_slug},
+            )
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(list(rows[0]["embedding"] or []), vector)
+        self.assertFalse(rows[0]["embedding_pending"])
+
+    def test_vectorless_anchor_marked_pending_live(self) -> None:
+        """Round-8 M3 engine proof, debt direction: an anchor written without
+        any embedding carries embedding_pending=true so the healing sweep can
+        find it — the write boundary must never manufacture pending=false."""
+        source_id = f"src-{uuid.uuid4().hex[:8]}"
+        doc_slug = f"doc-{uuid.uuid4().hex[:8]}"
+        sdb.upsert_source(
+            sdb.SourceUpsert(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://bucket/doc.pdf",
+                sha256="abc123",
+                version=1,
+            )
+        )
+        sdb.create_anchors_with_provenance(
+            sdb.AnchorBatchWrite(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                version=1,
+                anchors=[{"quote": "vectorless live quote"}],
+            )
+        )
+        rows = sdb.first_result(
+            sdb.run(
+                "SELECT embedding, embedding_pending FROM anchor WHERE owner_id = $owner_id AND doc_slug = $doc_slug;",
+                {"owner_id": self.owner_a, "doc_slug": doc_slug},
+            )
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertIn(rows[0].get("embedding"), (None, []))
+        self.assertTrue(rows[0]["embedding_pending"])
+
 
 if __name__ == "__main__":
     unittest.main()

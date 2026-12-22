@@ -82,7 +82,9 @@ class RagCacheCrudTests(SimpleTestCase):
             ttl_seconds=60,
         )
         sql, params = mock_run.call_args[0]
-        self.assertIn("INSERT INTO rag_cache", sql)
+        # Deterministic record id: an ambiguous-commit transport retry must
+        # converge onto the same row instead of duplicating it (round-8 L9).
+        self.assertIn("UPSERT type::record('rag_cache', $record_key)", sql)
         self.assertEqual(params["user_id"], "user-1")
         self.assertEqual(params["query_text"], "query text")
         self.assertEqual(params["query_embedding"], [0.1, 0.2])
@@ -101,6 +103,28 @@ class RagCacheCrudTests(SimpleTestCase):
             surreal_cache.upsert_rag_cache(
                 user_id="user-1", query_text="q", query_embedding=[0.1], answer_text="a", sources=["d"]
             )
+
+    @patch("extractor.surreal_db.run")
+    def test_record_key_deterministic_and_scoped(self, mock_run):
+        """The replay-convergence key must be stable for identical writes and
+        distinct across the semantic scope components (user/query/model/
+        corpus revision/document membership)."""
+        base = {"user_id": "u", "query_text": "q", "query_embedding": [0.1], "answer_text": "a", "sources": ["d"]}
+        keys = []
+        for _ in range(2):
+            surreal_cache.upsert_rag_cache(**base)
+            keys.append(mock_run.call_args[0][1]["record_key"])
+        self.assertEqual(keys[0], keys[1])
+        for field, value in (
+            ("user_id", "other-user"),
+            ("query_text", "different query"),
+        ):
+            variant = {**base, field: value}
+            surreal_cache.upsert_rag_cache(**variant)
+            self.assertNotEqual(mock_run.call_args[0][1]["record_key"], keys[0], field)
+        # Non-keyed payloads (sources/answer/ttl) may differ freely: the key's
+        # job is retry convergence for one logical cache write, and the scope
+        # partitioning rides on user_id per the caller contract.
 
     @patch("extractor.surreal_db.check_surreal_error")
     @patch("extractor.surreal_db.run")

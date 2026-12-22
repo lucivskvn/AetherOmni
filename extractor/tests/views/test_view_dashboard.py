@@ -58,6 +58,42 @@ class UserIsolationDashboardAndRAGTestCase(TestCase):
 
         # No pgvector chunks to create (now stored in SurrealDB)
 
+    def test_shared_rows_hide_mutation_controls_for_non_owner(self):
+        """AUD-H3 regression pin: cancel/restart/delete are owner-or-staff
+        controls. Rendering them on shared-corpus rows was a UX deception —
+        the backend correctly rejected the mutation and the user discovered
+        it only through a silent no-op."""
+        # In-flight statuses render the cancel control, so pin all three
+        # mutation buttons in a single pass.
+        self.doc_a.status = "PENDING"
+        self.doc_a.save()
+        self.doc_system.status = "PENDING"
+        self.doc_system.save()
+        self.client.force_login(self.user_a)
+
+        response = self.client.get(reverse("dashboard"))
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        # user_a sees two rows (doc_a + doc_system); only the owned row may
+        # carry mutation controls.
+        self.assertEqual(html.count("btn-cancel-doc"), 1)
+        self.assertEqual(html.count("btn-retry-doc"), 1)
+        self.assertEqual(html.count("btn-delete-doc"), 1)
+        # The shared-corpus badge still marks the read-only row.
+        self.assertIn("badge-shared", html)
+
+    def test_staff_sees_mutation_controls_on_all_rows(self):
+        """The rule is owner-OR-STAFF: staff rows keep every control."""
+        staff = User.objects.create_user(username="staffviewer", password="password123", is_staff=True)
+        self.client.force_login(staff)
+        response = self.client.get(reverse("dashboard"))
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        # Staff sees all three documents (doc_a, doc_b, doc_system) with
+        # restart/delete controls on every row.
+        self.assertEqual(html.count("btn-retry-doc"), 3)
+        self.assertEqual(html.count("btn-delete-doc"), 3)
+
     def test_dashboard_stats_and_document_list_are_user_isolated(self):
         self.client.force_login(self.user_a)
 

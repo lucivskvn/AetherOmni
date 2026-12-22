@@ -52,3 +52,8 @@ class Stage2Result(NamedTuple):
     # chunks in the output. Cached refinements are complete by construction
     # (partial results are never cached), so the default is correct there.
     all_refined: bool = True
+    # Portion of cost_usd already flushed to the document row mid-loop (the
+    # per-chunk incremental commit that keeps in-flight spend visible to the
+    # monthly budget gate). The boundary persist must add only the unflushed
+    # remainder or the flushed chunks double-count.
+    flushed_cost_usd: Decimal = Decimal("0.0")

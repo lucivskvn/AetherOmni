@@ -227,6 +227,11 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    # Must run before every consumer of the request host/scheme: it strips
+    # X-Forwarded-Host/X-Forwarded-Proto written by anyone other than a
+    # TRUSTED_PROXY_CIDRS peer, since Django honors them from any client
+    # (unlike X-Forwarded-For, which is already CIDR-gated).
+    "core.middleware.TrustedProxyForwardedHeadersMiddleware",
     "core.middleware.ContentSecurityPolicyMiddleware",
     "django.middleware.security.SecurityMiddleware",
     # Must precede CommonMiddleware (APPEND_SLASH calls get_host) and
@@ -337,6 +342,9 @@ os.makedirs(os.path.join(BASE_DIR, "static"), exist_ok=True)
 # ── File Storage (GCS) ────────────────────────────────────────────────────────
 
 GS_BUCKET_NAME = os.getenv("GS_BUCKET_NAME", "").strip() or None
+# Injected by cloudbuild.yaml, both service manifests, and Pulumi for the
+# backup/restore job; without this definition the injected value was dead config.
+BACKUP_BUCKET_NAME = os.getenv("BACKUP_BUCKET_NAME", "")
 
 if "test" in sys.argv or "test_coverage" in sys.argv:
     GS_BUCKET_NAME = None
@@ -399,6 +407,8 @@ SURREAL_DB = os.getenv("SURREAL_DB", "extractor")
 SURREAL_USER = os.getenv("SURREAL_USER", "")
 SURREAL_PASS = os.getenv("SURREAL_PASS", "")
 SURREAL_EXECUTOR_WORKERS = max(1, int(os.getenv("SURREAL_EXECUTOR_WORKERS", "16")))
+# Per-call ceiling for the synchronous SurrealDB RPC dispatch in surreal_db.
+SURREAL_RPC_TIMEOUT_SECONDS = int(os.getenv("SURREAL_RPC_TIMEOUT_SECONDS", "60"))
 
 if (
     not DEBUG
@@ -428,6 +438,10 @@ WORKER_URL = os.getenv("WORKER_URL", "")
 WORKER_SERVICE_NAME = os.getenv("WORKER_SERVICE_NAME", "korda-worker")
 WEB_SERVICE_NAME = os.getenv("WEB_SERVICE_NAME", "korda-web")
 CLOUD_TASKS_SERVICE_ACCOUNT = os.getenv("CLOUD_TASKS_SERVICE_ACCOUNT", "")
+# Injected by cloudbuild.yaml, both service manifests, and Pulumi for the
+# Eventarc receiver's OIDC service-account allowlist; without this definition
+# the injected value was dead config.
+EVENTARC_SERVICE_ACCOUNT = os.getenv("EVENTARC_SERVICE_ACCOUNT", "")
 
 
 # ── Supabase Realtime ─────────────────────────────────────────────────────────
@@ -631,12 +645,17 @@ else:
 # ── Operational Settings ───────────────────────────────────────────────────────
 
 DATA_RETENTION_DAYS = max(1, int(os.getenv("DATA_RETENTION_DAYS", "30")))
+# Retention window for user-memory vectors; surreal_memory enforces it per row.
+USER_MEMORY_TTL_DAYS = max(1, int(os.getenv("USER_MEMORY_TTL_DAYS", "180")))
 MONTHLY_BUDGET_USD = float(os.getenv("MONTHLY_BUDGET_USD", "10.00"))
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 GEMINI_MODEL_LITE = os.getenv("GEMINI_MODEL_LITE", "gemini-3.5-flash-lite")
 # Single embedding-model selector: every producer/consumer must read this
 # setting — divergent models across paths silently corrupt vector-space compatibility.
 GEMINI_EMBEDDING_MODEL = os.getenv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001")
+# USD per 1M embedding input tokens for spend estimation in llm_pricing;
+# embedding responses carry no usage metadata, so cost is estimated from input size.
+GEMINI_EMBEDDING_COST_PER_1M = float(os.getenv("GEMINI_EMBEDDING_COST_PER_1M", "0.15"))
 # Batch/multimodal stage-1 model — injected by Cloud Build, Pulumi, and both
 # service manifests; without this setting the injected value was dead config
 # and the batch stage silently pinned to the code fallback.

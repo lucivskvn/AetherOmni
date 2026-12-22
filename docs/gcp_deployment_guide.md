@@ -12,7 +12,7 @@ The production system consists of:
 2. **Cloud Run Service (`korda-worker`)**: Private worker instance that processes heavy background OCR, visual diagram processing, and RAG ingestion; only Cloud Tasks OIDC delivery is authorized.
 3. **Google Cloud Tasks Queue (`extractor-tasks-v2`)**: Orchestrates background document processing. Tasks are dispatched from `web` to Cloud Tasks, which trigger HTTP POST callbacks targeting the `/internal/tasks/<task_name>/` endpoint on the `worker` service.
 4. **Remote SurrealDB (RPC via WebSockets)**: Deployed as a secure, standalone service (configured via `SURREAL_URL` WebSocket RPC). Production configuration must use `wss://`; the application rejects unencrypted transport outside debug/offline environments. It serves as the primary database store for all document metadata (`SourceDocument`), compliance audit logs (`AuditLog`), system settings (`SystemSettings`), vector chunk databases (`chunks`), and semantic search caches (`rag_cache`).
-5. **Vertex AI & Gemini Multi-Modal Gateway**: Direct Application Default Credentials (ADC) access (`roles/aiplatform.user`) for stable Vertex v1 Gemini 2.5 Flash / Flash-Lite and Vertex AI Vision.
+5. **Vertex AI & Gemini Multi-Modal Gateway**: Direct Application Default Credentials (ADC) access (`roles/aiplatform.user`) for stable Vertex v1 Gemini inference across the configured model fleet (`GEMINI_MODEL_*` settings) and Vertex AI Vision.
 6. **Cloud Storage (GCS)**: Stores raw, uploaded PDF assets securely in GCP bucket (`GS_BUCKET_NAME`).
 7. **Supabase Auth (GoTrue REST API)**: Handles user credentials, login, and registration securely (configured via `SUPABASE_URL`).
 8. **GCP Secret Manager (Source of Truth for Credentials)**: Sourced and mounted at container runtime into environment variables (`DJANGO_SECRET_KEY`, `SURREAL_URL`, `SURREAL_USER`, `SURREAL_PASS`, `GEMINI_API_KEY`, `SUPABASE_URL`, `SUPABASE_PUBLIC_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_DATABASE_URL`, `CF_TURNSTILE_SITE_KEY`, `SENTRY_DSN`, `ADMIN_EMAIL`).
@@ -787,11 +787,8 @@ To control regional placement and assess transfer costs:
    - Review current transfer pricing for the configured resource and queue regions; an independently placed queue does not imply that every data path is free.
 
 2. **Vertex AI Multimodal Regional Gateway Routing (Latency-Ranked)**:
-   - `extractor/llm/llm_transport.py` evaluates the local region **SG (`asia-southeast1` Singapore)** first for all Vertex AI Gemini 2.5 Flash and Flash-Lite inference calls.
-   - Cross-regional fallbacks cascade in strict order of network latency, data privacy, and carbon footprint:
-     1. **SG** (`asia-southeast1` — Singapore: primary APAC hub with full Gemini 2.5 Flash support)
-     2. **EU** (`europe-west9` / `europe-west4` — Paris/Netherlands: GDPR-compliant EU hubs)
-     3. **CA** (`northamerica-northeast1` — Montreal: low-carbon, on-par Canadian privacy hub)
+   - `extractor/llm/llm_transport.py` evaluates the configured primary region (`GCP_REGION`, defaulting to the Singapore APAC hub) first for all Vertex AI Gemini inference calls.
+   - Cross-regional fallbacks cascade through the ordered `VERTEX_REGION_FALLBACK_CHAIN` setting (env-overridable; see `core/settings.py` for the live order), whose legs are ranked by network latency, data-privacy residency, and carbon footprint — APAC, EU GDPR hubs, and the low-carbon Canadian region — and which terminates at the `global` endpoint backstop so extraction survives regional model-generation unavailability.
 
 3. **Signed URLs & Streaming Content Delivery**:
    - Large raw PDF documents and curated ZIP export bundles stream directly from GCS via short-lived signed URLs rather than being proxied through the Web service container memory, avoiding double egress billing.

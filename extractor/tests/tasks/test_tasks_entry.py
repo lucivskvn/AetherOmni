@@ -360,6 +360,42 @@ class StageOrchestrationTestCase(TestCase):
 
         self.assertEqual(result["raw_markdown"], "# Real OCR text")
         self.assertEqual(result["status"], "REFINING")
+        mock_bcast.assert_called_once()
+        self.assertEqual(mock_bcast.call_args.args[1], "REFINING")
+
+    @patch("extractor.tasks.tasks_entry.broadcast_status_change")
+    @patch("extractor.tasks.tasks_entry._acquire_stage1_raw_markdown")
+    @patch("extractor.tasks.tasks_entry._get_doc_info_stage1")
+    @patch("extractor.surreal_db.update_document", return_value=None)
+    def test_run_stage1_online_fenced_out_write_skips_refining_broadcast(
+        self, mock_update, mock_info, mock_acquire, mock_bcast
+    ):
+        """L2 regression pin: a fenced-out write (superseded worker or
+        cancelled document) never transitioned the row to REFINING, so
+        broadcasting REFINING would tell clients a lie that contradicts the
+        owning lane's status. The stage still falls back to the merged view
+        and the next check_pipeline_active fence aborts the cancelled work."""
+        from extractor.tasks.stage_results import Stage1Result
+        from extractor.tasks.tasks_entry import _run_extraction_stage
+
+        stale_doc = {"doc_uuid": "doc-1", "raw_markdown": None, "uploaded_by_id": "u1"}
+        mock_info.return_value = (stale_doc, "doc.pdf", "doc-1")
+        mock_acquire.return_value = Stage1Result(
+            raw_markdown="# Real OCR text",
+            doc_type="PDF",
+            page_count=3,
+            cost_usd=Decimal("0.01"),
+            input_tokens=10,
+            output_tokens=5,
+        )
+
+        with self.settings(SURREALDB_OFFLINE=False):
+            result = _run_extraction_stage("/tmp/unused", "doc-1")
+
+        mock_bcast.assert_not_called()
+        # The merged fallback still carries the stage output for the fence
+        # check downstream — only the broadcast is suppressed.
+        self.assertEqual(result["raw_markdown"], "# Real OCR text")
 
     @patch("extractor.gcp.gcs.get_gcs_bucket")
     @patch("extractor.surreal_db.get_document")

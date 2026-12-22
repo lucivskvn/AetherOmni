@@ -448,6 +448,13 @@ def _offline_tombstone_source(
             return None
         if expected_generation is not None and (src.get("gcs_generation") or 0) != expected_generation:
             return None
+        if expected_generation is None and src.get("gcs_generation"):
+            # Parity with the live CAS: a generation-less expectation matches
+            # only generation-less rows (gcs_generation = NONE in the engine),
+            # so a row carrying a real generation must reject the tombstone —
+            # skipping the check here would purge a live object reference the
+            # online leg provably keeps.
+            return None
     src["gcs_status"] = GCS_STATUS_PURGED
     src["gcs_uri"] = ""
     return src

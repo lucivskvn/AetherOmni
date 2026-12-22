@@ -115,12 +115,20 @@ class DocumentDetailView(LoginRequiredMixin, View):
 
         parsed_yaml = _parse_yaml_metadata(doc.yaml_metadata)
 
+        # Mutation affordances are owner-or-staff only — the exact predicate
+        # the save/delete/retry views enforce. Shared-corpus viewers (public
+        # documents are viewable through allow_public) must not be offered
+        # controls whose submissions the backend correctly rejects: rendering
+        # them was a UX deception indistinguishable from a working editor.
+        can_modify = view_common.request_is_doc_owner_or_staff(request, doc)
+
         context = {
             "document": doc,
             "rendered_refined": rendered_refined,
             "formatted_cost": formatted_cost,
             "currency_details": currency_details,
             "parsed_yaml": parsed_yaml,
+            "can_modify": can_modify,
         }
         return render(request, "extractor/document_detail.html", context)
 

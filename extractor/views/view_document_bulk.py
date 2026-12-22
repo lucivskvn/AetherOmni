@@ -224,10 +224,21 @@ def _handle_bulk_restart(request: HttpRequest, document_ids: list[str]) -> None:
         clean_ids = [view_common.extract_clean_doc_uuid(i) for i in document_ids if i]
         docs = surreal_db.get_documents(clean_ids)
 
+    # Requested ids that resolved to no processable document — nonexistent,
+    # or excluded by the owner-or-staff scope filter — are silent no-ops
+    # unless they surface in the failure tally: the user selected them and
+    # the feedback must reflect the partial/no-op outcome (AUD-H3).
+    failed_count += len(document_ids) - len(docs)
     for doc in docs:
         try:
             if _restart_single_document(doc, request, cloud_tasks):
                 restarted_count += 1
+            else:
+                # Authorization rejections, in-flight statuses, and exhausted
+                # retry caps all return False — every one is a document the
+                # user selected that did not re-enqueue, and silence here was
+                # the zero-feedback no-op the audit flagged.
+                failed_count += 1
         except Exception:
             # One enqueue/update failure must not abort the whole batch;
             # matches _handle_bulk_delete's per-document isolation.
@@ -376,7 +387,11 @@ def _handle_bulk_delete(request: HttpRequest, document_ids: list[str]) -> None:
     path_ref_counts = _get_path_ref_counts(file_paths)
 
     deleted_count = 0
-    failed_count = 0
+    # The doc fetch re-checks ownership per document: non-owned (and
+    # nonexistent) selections never reach the loop below. Counting them as
+    # failures keeps bulk delete consistent with bulk restart — a partial
+    # selection must read as a partial outcome, not a full success (AUD-H3).
+    failed_count = len(document_ids) - len(docs)
     skipped_paths: set[str] = set()
     for doc in docs:
         try:

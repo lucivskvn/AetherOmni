@@ -280,7 +280,7 @@ def _write_provenance_raw_object(saved_path: str, orig_name: str, title: str, fi
 
 
 def _resolve_dedupe_race_loss(
-    request, saved_path: str, orig_name: str, file_hash: str, actor_id: str
+    request, saved_path: str, orig_name: str, file_hash: str, actor_id: str, own_uuid: str = ""
 ) -> dict[str, str]:
     """Resolve a lost same-bytes upload race (P2-6) through dedupe semantics.
 
@@ -293,11 +293,23 @@ def _resolve_dedupe_race_loss(
     """
     from django.core.files.storage import default_storage
 
+    winner = _find_existing_doc_by_hash(file_hash, actor_id)
+    if winner is not None and own_uuid and str(view_common.doc_field(winner, "doc_uuid") or "") == own_uuid:
+        # The collision winner is this request's own row — an ambiguous-commit
+        # replay rather than a concurrent upload. The blob backs that committed
+        # row, so it must NOT be deleted, and no task was ever enqueued for it,
+        # so the upload contract is fulfilled by dispatching here.
+        logger.warning(
+            "[Upload] Dedupe collision resolved to own committed row %s; dispatching without re-insert", own_uuid
+        )
+        import extractor.tasks.cloud_tasks as cloud_tasks
+
+        cloud_tasks.enqueue_document_task(PROCESS_DOCUMENT_TASK, offline_doc=winner, surreal_uuid=own_uuid)
+        return {"status": "success", "name": orig_name}
     try:
         default_storage.delete(saved_path)
     except Exception as cleanup_exc:
         logger.warning("[Upload] Failed to clean up race-loser file %s: %s", saved_path, cleanup_exc)
-    winner = _find_existing_doc_by_hash(file_hash, actor_id)
     if winner is not None:
         resolution = _resolve_existing_doc_match(request, winner, orig_name, file_hash, actor_id)
         if resolution is not None:
@@ -365,7 +377,9 @@ def _create_fresh_uploaded_doc(request, uploaded_file, file_hash: str) -> dict[s
         _write_provenance_raw_object(saved_path, orig_name, title_guess, file_hash, str(data["uploaded_by_id"]))
     except Exception as exc:
         if not doc_created and "idx_documents_dedupe" in str(exc):
-            return _resolve_dedupe_race_loss(request, saved_path, orig_name, file_hash, str(data["uploaded_by_id"]))
+            return _resolve_dedupe_race_loss(
+                request, saved_path, orig_name, file_hash, str(data["uploaded_by_id"]), own_uuid=new_uuid
+            )
         if doc_created:
             # Remove the Surreal record too — otherwise the reaper picks up a
             # PENDING doc whose backing file was just deleted and burns a

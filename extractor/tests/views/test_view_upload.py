@@ -237,6 +237,62 @@ class UploadViewTestCase(TestCase):
         self.assertEqual(result["status"], "error")
         self.assertIn("changed state during upload", result["error"])
 
+    def test_own_row_collision_dispatches_without_blob_delete(self):
+        """Round-8: a dedupe collision whose winner is this request's OWN row
+        (ambiguous-commit replay) must not delete the backing blob — it backs
+        the committed row — and must dispatch the never-enqueued task instead
+        of lying that a background worker is already processing it."""
+        import uuid as uuid_mod
+
+        from extractor.views.view_upload import _create_fresh_uploaded_doc
+
+        own_uuid = "11111111-2222-3333-4444-555555555555"
+        SourceDocument.objects.create(
+            uuid=own_uuid,
+            original_filename="winner.txt",
+            file_hash="race-hash-own",
+            title="Winner",
+            status="PENDING",
+            uploaded_by=self.user,
+        )
+        uploaded_file = SimpleUploadedFile("loser.txt", b"same bytes")
+        with (
+            patch("extractor.surreal_db.create_document", side_effect=self._race_loss_violation()),
+            patch("django.core.files.storage.default_storage.delete") as mock_delete,
+            patch("extractor.tasks.cloud_tasks.enqueue_document_task") as mock_dispatch,
+            patch("uuid.uuid4", return_value=uuid_mod.UUID(own_uuid)),
+        ):
+            result = _create_fresh_uploaded_doc(self._race_request(), uploaded_file, "race-hash-own")
+
+        self.assertEqual(result["status"], "success")
+        mock_delete.assert_not_called()
+        mock_dispatch.assert_called_once()
+        self.assertEqual(mock_dispatch.call_args.kwargs.get("surreal_uuid"), own_uuid)
+
+    def test_foreign_winner_still_deletes_loser_blob(self):
+        """The own-row protection must not widen: a collision against a
+        DIFFERENT row (genuine concurrent upload) keeps the loser cleanup."""
+        from extractor.views.view_upload import _create_fresh_uploaded_doc
+
+        SourceDocument.objects.create(
+            uuid="99999999-8888-7777-6666-555555555555",
+            original_filename="winner.txt",
+            file_hash="race-hash-foreign",
+            title="Winner",
+            status="PENDING",
+            uploaded_by=self.user,
+        )
+        uploaded_file = SimpleUploadedFile("loser.txt", b"same bytes")
+        with (
+            patch("extractor.surreal_db.create_document", side_effect=self._race_loss_violation()),
+            patch("django.core.files.storage.default_storage.delete") as mock_delete,
+        ):
+            result = _create_fresh_uploaded_doc(self._race_request(), uploaded_file, "race-hash-foreign")
+
+        self.assertEqual(result["status"], "error")
+        self.assertIn("already being processed", result["error"])
+        mock_delete.assert_called_once()
+
     def test_non_dedupe_insert_failure_still_propagates(self):
         """The race catch must only swallow dedupe-index violations — every
         other insert failure keeps the original propagate-and-cleanup path."""

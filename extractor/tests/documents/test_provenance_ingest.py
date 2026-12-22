@@ -629,7 +629,7 @@ class ProvenanceIngestTests(TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(json.loads(resp.content)["status"], "ignored")
 
-    @override_settings(DEBUG=False, WORKER_URL="https://worker.example.run.app")
+    @override_settings(DEBUG=False, WORKER_URL="https://worker.example.run.app", GS_BUCKET_NAME="korda-media")
     def test_eventarc_gcs_raw_view_verifies_audience_and_digitalizes(self):
         payload = json.dumps(
             {
@@ -686,6 +686,7 @@ class ProvenanceIngestTests(TestCase):
         request = self.factory.post("/internal/events/gcs-raw/", data=payload, content_type="application/json")
         view = eventarc_gcs.EventarcGCSRawView()
         with (
+            override_settings(GS_BUCKET_NAME="korda-media"),
             patch.object(eventarc_gcs, "verify_oidc_token", return_value=True),
             patch("extractor.surreal_db.upsert_source") as mock_upsert,
         ):

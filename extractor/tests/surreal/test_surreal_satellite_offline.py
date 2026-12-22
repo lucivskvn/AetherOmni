@@ -381,6 +381,102 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
         self.assertEqual(tombstoned["sha256"], "aaa")
 
     @override_settings(SURREALDB_OFFLINE=True)
+    def test_tombstone_generation_less_expectation_rejects_generationed_row(self):
+        """Offline/live parity pin: a generation-less expectation matches only
+        generation-less rows — the live CAS requires gcs_generation NONE in
+        that case (NONE = NONE in the engine), so a row carrying a real
+        generation must reject the tombstone rather than purge a live object
+        reference the online leg provably keeps."""
+        surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://b/raw/latest/u1/doc/a.pdf",
+                sha256="aaa",
+                gcs_generation=5,
+            )
+        )
+        # The URI matches exactly but the generation-less expectation must not
+        # tombstone a row that stores a real generation.
+        self.assertIsNone(
+            surreal_db.tombstone_source(
+                "u1", "u1:doc", expected_gcs_uri="gs://b/raw/latest/u1/doc/a.pdf", expected_generation=None
+            )
+        )
+        row = surreal_offline_store.offline_korda_sources["u1:doc"]
+        self.assertEqual(row.get("gcs_status"), "active")
+        self.assertTrue(row.get("gcs_uri"))
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_tombstone_generation_less_expectation_matches_generation_less_row(self):
+        """Complement parity pin: a generation-less legacy row matches the
+        generation-less expectation — live NONE = NONE semantics."""
+        surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                source_id="u1:legacy",
+                doc_slug="legacy",
+                owner_id="u1",
+                title="Legacy",
+                mime_type="application/pdf",
+                gcs_uri="gs://b/raw/latest/u1/legacy/a.pdf",
+                sha256="aaa",
+            )
+        )
+        self.assertIsNone(surreal_offline_store.offline_korda_sources["u1:legacy"].get("gcs_generation"))
+        tombstoned = surreal_db.tombstone_source(
+            "u1", "u1:legacy", expected_gcs_uri="gs://b/raw/latest/u1/legacy/a.pdf", expected_generation=None
+        )
+        self.assertIsNotNone(tombstoned)
+        self.assertEqual(tombstoned["gcs_status"], "purged")
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_record_attempt_duplicate_attempt_id_rejected_across_sessions(self):
+        """Offline/live parity pin: the live leg creates attempt rows at
+        type::record('attempt', attempt_id) — the record id is globally unique,
+        so a duplicate attempt_id fails the transaction even across sessions
+        and the collision catch returns not-created False. The offline store
+        must mirror that collision instead of persisting a second row."""
+        for item_id in ("item-1", "item-2"):
+            surreal_db.save_exam_items(
+                "u1",
+                [
+                    {
+                        "item_id": item_id,
+                        "topic": "T",
+                        "difficulty": "Easy",
+                        "item_format": "MCQ",
+                        "stem": "Q?",
+                        "choices": ["A", "B"],
+                        "correct_answer": "A",
+                    }
+                ],
+            )
+        first = surreal_db.ExamAttempt(
+            attempt_id="att-shared",
+            session_id="sess-1",
+            item_id="item-1",
+            owner_id="u1",
+            is_correct=True,
+            rating=4,
+        )
+        self.assertTrue(surreal_db.record_attempt(first))
+        # Same attempt_id, different session AND item: the triple dedup does
+        # not fire — only the global record-id collision can reject it.
+        cross_session = surreal_db.ExamAttempt(
+            attempt_id="att-shared",
+            session_id="sess-2",
+            item_id="item-2",
+            owner_id="u1",
+            is_correct=False,
+            rating=1,
+        )
+        self.assertFalse(surreal_db.record_attempt(cross_session))
+        self.assertEqual(len(surreal_offline_store.offline_korda_attempts), 1)
+
+    @override_settings(SURREALDB_OFFLINE=True)
     def test_tombstone_source_cas_refuses_racing_reactivation(self):
         """Sweep compare-and-swap pin: the sweep probes the object it read; a
         re-upload reactivating the row between read and write allocates a
@@ -588,6 +684,110 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
                     status="verified",
                 )
             )
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_flagless_replay_preserves_stored_embedding_and_marks_debt(self):
+        """Round-8 M3: an idempotent replay whose payload omits embedding keys
+        must converge onto the stored vector state — never wipe the embedding
+        or leave a vectorless anchor unmarked (invisible to the healing sweep)."""
+        surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://b/raw/latest/u1/doc/a.pdf",
+                sha256="sha-v1",
+                version=1,
+            )
+        )
+        surreal_db.create_anchors_with_provenance(
+            surreal_db.AnchorBatchWrite(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                version=1,
+                anchors=[{"quote": "embedded quote", "embedding": [0.1, 0.2, 0.3]}],
+            )
+        )
+        stored = surreal_offline_store.offline_korda_anchors["u1:doc:v1:0"]
+        self.assertEqual(stored.get("embedding"), [0.1, 0.2, 0.3])
+        self.assertFalse(stored.get("embedding_pending"))
+
+        # Flagless replay of the same batch (no embedding keys — the AUD-263
+        # idempotent redelivery shape): stored vector state must survive.
+        surreal_db.create_anchors_with_provenance(
+            surreal_db.AnchorBatchWrite(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                version=1,
+                anchors=[{"quote": "embedded quote"}],
+            )
+        )
+        replayed = surreal_offline_store.offline_korda_anchors["u1:doc:v1:0"]
+        self.assertEqual(replayed.get("embedding"), [0.1, 0.2, 0.3])
+        self.assertFalse(replayed.get("embedding_pending"))
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_vectorless_anchor_is_marked_pending_for_the_sweep(self):
+        """Round-8 M3: an anchor written without any embedding must carry
+        embedding_pending=true so the backfill sweep can find it — never the
+        manufactured invisible state (embedding NONE + pending false)."""
+        surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://b/raw/latest/u1/doc/a.pdf",
+                sha256="sha-v1",
+                version=1,
+            )
+        )
+        surreal_db.create_anchors_with_provenance(
+            surreal_db.AnchorBatchWrite(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                version=1,
+                anchors=[{"quote": "plain quote"}],
+            )
+        )
+        stored = surreal_offline_store.offline_korda_anchors["u1:doc:v1:0"]
+        self.assertIsNone(stored.get("embedding"))
+        self.assertTrue(stored.get("embedding_pending"))
+
+    @override_settings(SURREALDB_OFFLINE=True)
+    def test_inline_embedding_clears_pending_debt(self):
+        """A batch carrying a fresh inline embedding writes pending=false —
+        the embedding-pass debt marker must never outlive the vector itself."""
+        surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://b/raw/latest/u1/doc/a.pdf",
+                sha256="sha-v1",
+                version=1,
+            )
+        )
+        surreal_db.create_anchors_with_provenance(
+            surreal_db.AnchorBatchWrite(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                version=1,
+                anchors=[{"quote": "q", "embedding": [0.9], "embedding_pending": True}],
+            )
+        )
+        stored = surreal_offline_store.offline_korda_anchors["u1:doc:v1:0"]
+        self.assertEqual(stored.get("embedding"), [0.9])
+        self.assertFalse(stored.get("embedding_pending"))
 
     @override_settings(SURREALDB_OFFLINE=True)
     def test_record_attempt_offline_dedup_and_rating_update(self):

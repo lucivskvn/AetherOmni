@@ -681,7 +681,7 @@ def _build_eventarc_audiences(request) -> list[str]:
 
 def _eventarc_service_accounts() -> tuple[str, ...]:
     candidates = (
-        getattr(settings, "EVENTARC_SERVICE_ACCOUNT", "") or os.getenv("EVENTARC_SERVICE_ACCOUNT", ""),
+        settings.EVENTARC_SERVICE_ACCOUNT or os.getenv("EVENTARC_SERVICE_ACCOUNT", ""),
         getattr(settings, ENV_CLOUD_TASKS_SA, "") or os.getenv(ENV_CLOUD_TASKS_SA, ""),
     )
     return tuple(sa.strip() for sa in candidates if sa and sa.strip())
@@ -841,7 +841,11 @@ def _raw_upload_ignore_reason(object_name: str, bucket_name: str, configured_buc
     """Return the ignore reason for non-raw-path or foreign-bucket deliveries, else None."""
     if not object_name.startswith("raw/") or ".." in object_name.split("/") or not bucket_name:
         return "non-raw-prefix"
-    if configured_bucket and bucket_name != configured_bucket:
+    # Fail closed when GS_BUCKET_NAME is unconfigured: an empty configured
+    # bucket must never accept every delivery — without it the receiver cannot
+    # distinguish the provisioned media bucket from a foreign one, and the
+    # immutable event can never become valid on redelivery either way.
+    if not configured_bucket or bucket_name != configured_bucket:
         return "unrecognized-bucket"
     return None
 

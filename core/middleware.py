@@ -102,6 +102,34 @@ def _has_loopback_referer(request) -> bool:
     return bool(host) and host.strip("[]").lower() in ("localhost", "127.0.0.1", "::1")
 
 
+class TrustedProxyForwardedHeadersMiddleware:
+    """Strip X-Forwarded-Host/X-Forwarded-Proto when the direct peer is not a trusted proxy.
+
+    USE_X_FORWARDED_HOST and SECURE_PROXY_SSL_HEADER honor those headers from
+    ANY peer — unlike X-Forwarded-For, which get_client_ip already gates on
+    TRUSTED_PROXY_CIDRS. A direct client could otherwise forge the request's
+    host and scheme for absolute-URL generation, the SSL-redirect decision,
+    and secure-cookie handling. Reuses the same CIDR parsing as the XFF gate;
+    behind Cloud Run the Google frontend (169.254.0.0/16 in production) is the
+    trusted writer, so anything arriving from another peer is spoofed input.
+    A missing/unparseable REMOTE_ADDR or an empty CIDR set fails closed and
+    strips — Django then falls back to the direct Host header, which is the
+    correct posture for a non-proxy peer.
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        from extractor.request_utils import _configured_proxy_networks, is_ip_in_networks
+
+        remote_addr = str(request.META.get("REMOTE_ADDR", "")).strip()
+        if not is_ip_in_networks(remote_addr, _configured_proxy_networks()):
+            request.META.pop("HTTP_X_FORWARDED_HOST", None)
+            request.META.pop("HTTP_X_FORWARDED_PROTO", None)
+        return self.get_response(request)
+
+
 class KordaCsrfViewMiddleware(CsrfViewMiddleware):
     """CsrfViewMiddleware with request-scoped trusted-origin hydration.
 
