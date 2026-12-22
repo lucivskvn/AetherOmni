@@ -439,6 +439,50 @@ describe('base.js explicit turnstile rendering', () => {
     expect(document.getElementById('cf-turnstile-response').value).toBe('');
   });
 
+  it('re-render preserves the solved token when the replacement render fails', () => {
+    widgetDom('dark');
+    document.getElementById('cf-turnstile-response').value = 'solved-token';
+    let failRender = false;
+    const render = vi.fn(() => {
+      if (failRender) throw new Error('transient render failure');
+      return 'widget-1';
+    });
+    window.turnstile = { render, remove: vi.fn() };
+    renderAllTurnstileWidgets();
+    failRender = true;
+    rerenderTurnstileWidgetsForTheme();
+    // The container now has no challenge to solve; clearing the token would
+    // leave the form with neither a solvable widget nor a submittable token.
+    // The already-issued token stays server-valid inside its expiry window.
+    expect(document.getElementById('cf-turnstile-response').value).toBe('solved-token');
+    expect(document.querySelector('.cf-turnstile').dataset.turnstileWidgetId).toBeUndefined();
+  });
+
+  it('a later successful toggle clears the token once the replacement lands', () => {
+    widgetDom('dark');
+    let failRender = false;
+    const render = vi.fn(() => {
+      if (failRender) throw new Error('transient render failure');
+      return 'widget-1';
+    });
+    window.turnstile = { render, remove: vi.fn() };
+    renderAllTurnstileWidgets();
+    expect(render).toHaveBeenCalledTimes(1);
+    document.getElementById('cf-turnstile-response').value = 'solved-token';
+    // First toggle: removal lands, replacement render fails, token survives
+    // as the form's only path forward.
+    failRender = true;
+    rerenderTurnstileWidgetsForTheme();
+    expect(document.getElementById('cf-turnstile-response').value).toBe('solved-token');
+    expect(document.querySelector('.cf-turnstile').dataset.turnstileWidgetId).toBeUndefined();
+    // Second toggle: nothing tracked, so the render retries directly — once
+    // the replacement lands, the stale token must finally clear.
+    failRender = false;
+    rerenderTurnstileWidgetsForTheme();
+    expect(render).toHaveBeenCalledTimes(3);
+    expect(document.getElementById('cf-turnstile-response').value).toBe('');
+  });
+
   it('does not inject the API script when no widget container exists', () => {
     loadTurnstileApiAndRender();
     expect(document.querySelector('script[data-turnstile-api]')).toBeNull();

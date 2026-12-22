@@ -117,10 +117,14 @@ function renderTurnstileWidget(container) {
     if (errorCb) options['error-callback'] = errorCb;
     try {
         const widgetId = window.turnstile.render(container, options);
-        if (widgetId !== undefined) container.dataset.turnstileWidgetId = widgetId;
+        if (widgetId !== undefined) {
+            container.dataset.turnstileWidgetId = widgetId;
+            return true;
+        }
     } catch (err) {
         console.warn('Turnstile render failed:', err);
     }
+    return false;
 }
 
 function renderAllTurnstileWidgets() {
@@ -144,13 +148,19 @@ function rerenderTurnstileWidgetsForTheme() {
                 return;
             }
             delete container.dataset.turnstileWidgetId;
-            // The re-rendered widget starts unsolved; a stale token in the
-            // hidden input must not submit against a visibly-fresh challenge.
+        }
+        const rendered = renderTurnstileWidget(container);
+        if (rendered) {
+            // The replacement starts unsolved; a stale token in the hidden
+            // input must not submit against a visibly-fresh challenge. The
+            // clear is gated on the render landing: when replacement fails
+            // the container has no challenge to solve, so the user's
+            // already-issued token must survive — it remains server-valid
+            // inside its expiry window and is the form's only path forward.
             const form = container.closest('form');
             const tokenField = form ? form.querySelector('input[name="cf-turnstile-response"]') : null;
             if (tokenField) tokenField.value = '';
         }
-        renderTurnstileWidget(container);
     });
 }
 
