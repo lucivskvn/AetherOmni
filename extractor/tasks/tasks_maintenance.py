@@ -344,23 +344,12 @@ def _reconcile_source_assets(limit: int = 200) -> None:
     if is_offline():
         return
 
-    try:
-        sources = surreal_db.list_active_gcs_sources(limit=limit)
-    except Exception as exc:
-        logger.warning("[Cron] Failed to list active provenance sources: %s", exc)
-        return
-
-    # Advance the rotation watermark for every selected row BEFORE probing:
-    # rows whose objects still exist are never rewritten otherwise, so they
-    # would keep the oldest ordering position forever and be re-probed every
-    # sweep while rows beyond the scan limit starve. The watermark means "has
-    # had its turn this cycle" — even rows whose probe errors rotate, and a
-    # lost write only re-examines rows early — so a touch failure must not
-    # gate the probe work itself.
-    try:
-        surreal_db.mark_sources_reconciled([str(src.get("source_id") or "") for src in sources])
-    except Exception as exc:
-        logger.warning("[Cron] Failed to advance the reconciliation watermark: %s", exc)
+    # A listing failure must escape rather than return normally: this sweep
+    # runs as its own acknowledged Cloud Tasks delivery, so a quiet return
+    # acks a pass that examined nothing and the queue retry policy — the
+    # reason the sweep has its own dispatch — can never engage. An escaping
+    # exception answers 503 and the delivery is retried.
+    sources = surreal_db.list_active_gcs_sources(limit=limit)
 
     tombstoned = 0
     for src in sources:
@@ -369,6 +358,23 @@ def _reconcile_source_assets(limit: int = 200) -> None:
                 tombstoned += 1
         except Exception as exc:
             logger.warning("[Cron] Failed to reconcile provenance source %s: %s", src.get("source_id"), exc)
+        # Advance the rotation watermark per row AFTER its probe, whatever the
+        # outcome: rows whose objects still exist are never rewritten otherwise,
+        # so they would keep the oldest ordering position forever and be
+        # re-probed every sweep while rows beyond the scan limit starve. The
+        # watermark means "has had its turn this cycle" — even rows whose probe
+        # errors rotate, or they would re-concentrate at the front and starve
+        # the tail again. Per-row marking (rather than one batch write up
+        # front) keeps an interrupted lane from advancing rows it never probed:
+        # those keep their old ordering position and are selected first on the
+        # retry. The write is not correctness-bearing — a lost one only
+        # re-examines the row early — so a touch failure must not gate probes.
+        try:
+            surreal_db.mark_sources_reconciled([str(src.get("source_id") or "")])
+        except Exception as exc:
+            logger.warning(
+                "[Cron] Failed to advance the reconciliation watermark for %s: %s", src.get("source_id"), exc
+            )
     if tombstoned:
         logger.info("[Cron] Tombstoned %s provenance sources with missing GCS assets.", tombstoned)
 

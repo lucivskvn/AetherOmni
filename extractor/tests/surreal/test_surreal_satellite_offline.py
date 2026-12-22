@@ -491,6 +491,19 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
         surreal_db.mark_sources_reconciled([])
         surreal_db.mark_sources_reconciled(["", "u1:missing"])
 
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_mark_sources_reconciled_surfaces_statement_errors(self):
+        """run() returns ERR envelopes without raising; an unchecked response
+        would let the watermark write fail silently — the exact silent-starvation
+        class the field exists to close."""
+        from unittest.mock import patch
+
+        with (
+            patch("extractor.surreal_db.run", return_value=[{"status": "ERR", "detail": "write conflict"}]),
+            self.assertRaises(RuntimeError),
+        ):
+            surreal_db.mark_sources_reconciled(["u1:a"])
+
     @override_settings(SURREALDB_OFFLINE=True)
     def test_crystal_grounding_offline_verified_requires_owned_anchor(self):
         surreal_db.upsert_source(

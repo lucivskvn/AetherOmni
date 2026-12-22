@@ -931,10 +931,11 @@ class ReaperBudgetDeferralPin(TestCase):
 
 
 class ReconcileSourceAssetsWatermarkTests(TestCase):
-    """The reconciliation sweep must batch-advance the rotation watermark for
-    every row it selects — otherwise rows whose objects still exist keep the
-    oldest ordering position forever, get re-probed every sweep, and starve
-    every row beyond the scan limit."""
+    """The reconciliation sweep must advance the rotation watermark for every
+    row it probes — otherwise rows whose objects still exist keep the oldest
+    ordering position forever, get re-probed every sweep, and starve every row
+    beyond the scan limit. Marking is per-row after the probe so an interrupted
+    lane never advances rows it never examined."""
 
     def _sources(self, count: int) -> list[dict]:
         return [
@@ -958,9 +959,27 @@ class ReconcileSourceAssetsWatermarkTests(TestCase):
         mock_list.return_value = self._sources(3)
         mock_storage.exists.return_value = True  # all objects present — the survivor case
         _reconcile_source_assets()
-        mock_mark.assert_called_once()
-        marked_ids = mock_mark.call_args.args[0]
-        self.assertEqual(sorted(marked_ids), ["src-0", "src-1", "src-2"])
+        self.assertEqual(mock_mark.call_count, 3)
+        marked_ids = sorted(call.args[0][0] for call in mock_mark.call_args_list)
+        self.assertEqual(marked_ids, ["src-0", "src-1", "src-2"])
+
+    @patch("extractor.tasks.tasks_maintenance.default_storage")
+    @patch("extractor.surreal_db.mark_sources_reconciled")
+    @patch("extractor.surreal_db.list_active_gcs_sources")
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_watermark_follows_each_rows_probe(self, mock_list, mock_mark, mock_storage):
+        """The mark must trail its row's probe: batch-advancing up front would
+        let an interrupted lane skip unprobed rows for a full rotation cycle —
+        per-row marking leaves them at the front of the queue for the retry."""
+        from extractor.tasks.tasks_maintenance import _reconcile_source_assets
+
+        mock_list.return_value = self._sources(2)
+        mock_storage.exists.return_value = True
+        events = []
+        mock_storage.exists.side_effect = lambda key: events.append(f"probe:{key}") or True
+        mock_mark.side_effect = lambda ids: events.append(f"mark:{ids[0]}")
+        _reconcile_source_assets()
+        self.assertEqual(events, ["probe:src-0.pdf", "mark:src-0", "probe:src-1.pdf", "mark:src-1"])
 
     @patch("extractor.tasks.tasks_maintenance.default_storage")
     @patch("extractor.surreal_db.mark_sources_reconciled", side_effect=RuntimeError("engine blip"))
@@ -981,13 +1000,17 @@ class ReconcileSourceAssetsWatermarkTests(TestCase):
     @patch("extractor.surreal_db.mark_sources_reconciled")
     @patch("extractor.surreal_db.list_active_gcs_sources")
     @override_settings(SURREALDB_OFFLINE=False)
-    def test_scan_failure_skips_watermark_and_probe(self, mock_list, mock_mark, _storage):
-        """No rows selected — nothing to watermark: the touch must not write
-        phantom positions for rows the sweep never saw."""
+    def test_scan_failure_raises_so_the_delivery_retries(self, mock_list, mock_mark, _storage):
+        """The sweep runs as its own acknowledged Cloud Tasks delivery: a
+        listing failure means nothing was examined, so returning normally
+        would ack an empty pass and defeat the queue retry policy that the
+        dispatch split exists to engage. The exception must escape — and no
+        watermark may be written for rows the sweep never saw."""
         from extractor.tasks.tasks_maintenance import _reconcile_source_assets
 
         mock_list.side_effect = RuntimeError("engine down")
-        _reconcile_source_assets()  # must not raise
+        with self.assertRaises(RuntimeError):
+            _reconcile_source_assets()
         mock_mark.assert_not_called()
 
 

@@ -573,4 +573,6 @@ def mark_sources_reconciled(source_ids: list[str]) -> None:
         return
     from extractor import surreal_db
 
-    surreal_db.run("UPDATE source SET reconciled_at = time::now() WHERE source_id IN $ids;", {"ids": ids})
+    surreal_db.check_surreal_error(
+        surreal_db.run("UPDATE source SET reconciled_at = time::now() WHERE source_id IN $ids;", {"ids": ids})
+    )
