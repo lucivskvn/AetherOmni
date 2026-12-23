@@ -37,6 +37,12 @@ class Stage1Result(NamedTuple):
     cost_usd: Decimal
     input_tokens: int
     output_tokens: int
+    # Portion of cost_usd already committed to the document row by the
+    # production-time flush (spend commits before its result becomes
+    # cacheable — audit round 9 review on #577). The offline boundary
+    # increments, so it must add only the unflushed remainder; the live
+    # boundary writes preread+total absolutely and needs no adjustment.
+    flushed_cost_usd: Decimal = Decimal("0.0")
 
 
 class Stage2Result(NamedTuple):

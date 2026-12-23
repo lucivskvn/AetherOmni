@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import logging
 import re
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
 from extractor import surreal_db
 from extractor.documents.document_projection import DocumentLike, doc_field, doc_owner_id
@@ -176,25 +176,19 @@ def extract_cached_ocr(
         logger.info("[Worker/Stage 1] Found cached OCR result in KV Cache for file_hash %s", file_hash)
         doc_type = cached_ocr.get("document_type") or fallback_doc_type(lower_name)
         page_cnt = cached_ocr.get("page_count") or determine_actual_page_count(working_path, doc_type)
-        # Spend re-attachment (audit round 9 R9-1 / lens B1): a cache hit is
-        # only reachable when the originating execution died before its stage
-        # boundary committed — cancellation, redelivery, worker death — so the
-        # provider spend exists nowhere durable. Zero-cost hits were structural
-        # budget evasion. The charge lands in the consuming execution's stage
-        # accumulator and commits exactly once at ITS boundary, so redelivery
-        # can never double-count: entries predating cost carriage read as zero
-        # (honest degradation, not evasion).
-        try:
-            cached_cost = Decimal(str(cached_ocr.get("cost_usd") or "0"))
-        except InvalidOperation, ValueError:
-            cached_cost = Decimal("0.0")
+        # Zero-cost hit — correct, not evasion: spend now commits at
+        # production time strictly BEFORE the cache write that makes any hit
+        # reachable (audit round 9 review on #577 — the reattachment design
+        # double-counted whenever the producer's commit partially landed).
+        # Entries may carry informational cost fields written during the
+        # brief reattachment window; they are never consumed.
         return Stage1Result(
             raw_markdown=cached_ocr["raw_markdown"],
             doc_type=doc_type,
             page_count=page_cnt,
-            cost_usd=cached_cost,
-            input_tokens=int(cached_ocr.get("input_tokens") or 0),
-            output_tokens=int(cached_ocr.get("output_tokens") or 0),
+            cost_usd=Decimal("0.0"),
+            input_tokens=0,
+            output_tokens=0,
         )
     return None
 

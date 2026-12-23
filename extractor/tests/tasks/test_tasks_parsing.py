@@ -270,7 +270,7 @@ class ExtractCachedOcrTests(SimpleTestCase):
         }
         result = tp.extract_cached_ocr("h", "/tmp/x", "x.pdf", doc={"uploaded_by_id": 1})
         self.assertIsNotNone(result)
-        text, doc_type, page_cnt, cost, _it, _ot = result
+        text, doc_type, page_cnt, cost, _it, _ot, _flushed = result
         self.assertEqual(text, "# cached")
         self.assertEqual(doc_type, "PDF")
         self.assertEqual(page_cnt, 3)
@@ -286,13 +286,18 @@ class ExtractCachedOcrTests(SimpleTestCase):
         mock_pages.assert_called_once()
 
 
-class OcrCacheCostReattachmentTests(SimpleTestCase):
-    """Round-9 R9-1 / lens B1: cache hits must re-attach the producing
-    execution's spend — a hit is only reachable when that spend never
-    committed anywhere durable, and zero-cost hits were budget evasion."""
+class OcrCacheHitCostTests(SimpleTestCase):
+    """Round-9 review on #577: cache hits attach zero cost — CORRECTLY, not as
+    evasion — because production spend now commits strictly before the cache
+    write that makes any hit reachable. The reattachment design this replaces
+    double-counted whenever the producer's commit partially landed."""
 
     @patch("extractor.surreal_db.kv_cache_get")
-    def test_hit_reattaches_cached_cost_and_tokens(self, mock_get):
+    def test_hit_attaches_zero_cost_even_when_entry_carries_cost_fields(self, mock_get):
+        # Entries written during the brief reattachment window carry
+        # informational cost fields — they must never be consumed, or a
+        # successful producer's fully-committed spend would double-count
+        # into every consumer.
         mock_get.return_value = {
             "raw_markdown": "# cached",
             "document_type": "PDF",
@@ -303,9 +308,9 @@ class OcrCacheCostReattachmentTests(SimpleTestCase):
         }
         result = tp.extract_cached_ocr("h", "/tmp/x", "x.pdf", doc={"uploaded_by_id": 1})
         self.assertIsNotNone(result)
-        self.assertEqual(result.cost_usd, Decimal("0.025"))
-        self.assertEqual(result.input_tokens, 100)
-        self.assertEqual(result.output_tokens, 50)
+        self.assertEqual(result.cost_usd, Decimal("0.0"))
+        self.assertEqual(result.input_tokens, 0)
+        self.assertEqual(result.output_tokens, 0)
 
     @patch("extractor.surreal_db.kv_cache_get")
     def test_legacy_entry_without_cost_reads_zero_not_error(self, mock_get):
@@ -314,10 +319,3 @@ class OcrCacheCostReattachmentTests(SimpleTestCase):
         self.assertIsNotNone(result)
         self.assertEqual(result.cost_usd, Decimal("0.0"))
         self.assertEqual(result.input_tokens, 0)
-
-    @patch("extractor.surreal_db.kv_cache_get")
-    def test_malformed_cost_reads_zero_not_crash(self, mock_get):
-        mock_get.return_value = {"raw_markdown": "# weird", "cost_usd": "not-a-number"}
-        result = tp.extract_cached_ocr("h", "/tmp/x.pdf", "x.pdf", doc={"uploaded_by_id": 1})
-        self.assertIsNotNone(result)
-        self.assertEqual(result.cost_usd, Decimal("0.0"))

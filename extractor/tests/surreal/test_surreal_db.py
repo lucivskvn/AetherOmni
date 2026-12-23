@@ -340,16 +340,26 @@ class SurrealDBClientTestCase(TestCase):
     @override_settings(SURREALDB_OFFLINE=False)
     @patch("extractor.surreal_db.run")
     def test_purge_expired_kv_cache_counts_and_deletes_only_expired(self, mock_run):
-        # AUD-375: count + delete now run in a single transaction.
+        # AUD-375: count + delete run in a single transaction. Round-9 review
+        # on #577 added the second leg: pre-TTL content rows (ocr:/refine:
+        # with expires_at NONE) are reclaimed in the same sweep — they would
+        # otherwise retain full document text forever.
         mock_run.return_value = [{"status": "OK", "result": [{"n": 7}]}]
 
         self.assertEqual(surreal_db.purge_expired_kv_cache(), 7)
-        self.assertEqual(mock_run.call_count, 1)
-        sql = mock_run.call_args.args[0]
-        self.assertIn("BEGIN TRANSACTION", sql)
-        self.assertIn("kv_cache", sql)
-        self.assertIn("expires_at < time::now()", sql)
-        self.assertIn("DELETE FROM kv_cache", sql)
+        self.assertEqual(mock_run.call_count, 2)
+        txn_sql = mock_run.call_args_list[0].args[0]
+        self.assertIn("BEGIN TRANSACTION", txn_sql)
+        self.assertIn("kv_cache", txn_sql)
+        self.assertIn("expires_at < time::now()", txn_sql)
+        self.assertIn("DELETE FROM kv_cache", txn_sql)
+        legacy_sql = mock_run.call_args_list[1].args[0]
+        self.assertIn("expires_at IS NONE", legacy_sql)
+        self.assertIn("ocr:", legacy_sql)
+        self.assertIn("refine:", legacy_sql)
+        # Operational no-expiry rows (rate-limit counters, reference pricing)
+        # must survive: the predicate is prefix-scoped to content keys only.
+        self.assertNotIn("rate_limit", legacy_sql)
 
     @override_settings(SURREALDB_OFFLINE=False)
     @patch("extractor.surreal_db.run")

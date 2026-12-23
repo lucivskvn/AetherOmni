@@ -842,17 +842,47 @@ def _check_deadline_margin_contract(errors: list[str]) -> None:
     that can drift together."""
     pipeline_src = _read("extractor/tasks/tasks_pipeline.py")
     maintenance_src = _read("extractor/tasks/tasks_maintenance.py")
-    interval_m = re.search(r"_HEARTBEAT_INTERVAL_SECONDS\s*=\s*([0-9.]+)", pipeline_src)
-    max_m = re.search(r"_HEARTBEAT_MAX_SECONDS\s*=\s*([0-9.]+)", pipeline_src)
-    stale_m = re.search(
-        r"stale_threshold\s*=\s*timezone\.now\(\)\s*-\s*timedelta\(minutes=([0-9.]+)\)", maintenance_src
+
+    def numeric_constant(src: str, pattern: str, label: str) -> float | None:
+        """Evaluate the COMPLETE assigned expression as a numeric constant.
+
+        Regex prefix capture accepts ``1650.0e-3`` as ``1650.0`` — a wrong-value
+        pass exactly when the margin collapses (CodeRabbit round-1 on #577).
+        Parse the full expression with ast and fail closed on anything that is
+        not a plain numeric literal so the contract stays machine-checkable.
+        """
+        match = re.search(pattern, src)
+        if not match:
+            errors.append(f"Deadline-margin constants must remain parseable: {label} assignment missing.")
+            return None
+        try:
+            node = ast.parse(match.group(1), mode="eval").body
+        except SyntaxError:
+            errors.append(f"Deadline-margin constants must remain parseable: {label} expression is not valid Python.")
+            return None
+        sign = 1.0
+        while isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+            if isinstance(node.op, ast.USub):
+                sign = -sign
+            node = node.operand
+        if not (isinstance(node, ast.Constant) and isinstance(node.value, (int, float))):
+            errors.append(
+                f"Deadline-margin constants must stay plain numeric literals: {label} is a compound expression "
+                "the checker refuses to evaluate (use the literal, not arithmetic)."
+            )
+            return None
+        return sign * float(node.value)
+
+    interval = numeric_constant(pipeline_src, r"_HEARTBEAT_INTERVAL_SECONDS\s*=\s*([^\n#]+)", "heartbeat interval")
+    heartbeat_max = numeric_constant(pipeline_src, r"_HEARTBEAT_MAX_SECONDS\s*=\s*([^\n#]+)", "heartbeat max")
+    staleness_minutes = numeric_constant(
+        maintenance_src,
+        r"stale_threshold\s*=\s*timezone\.now\(\)\s*-\s*timedelta\(minutes=([^)\n]+)\)",
+        "reaper staleness",
     )
-    if not (interval_m and max_m and stale_m):
-        errors.append("Deadline-margin constants must remain parseable: heartbeat interval/max and reaper staleness.")
+    if interval is None or heartbeat_max is None or staleness_minutes is None:
         return
-    interval = float(interval_m.group(1))
-    heartbeat_max = float(max_m.group(1))
-    staleness = float(stale_m.group(1)) * 60.0
+    staleness = staleness_minutes * 60.0
     dispatch_deadline = 1740.0
     margin = staleness - (dispatch_deadline - heartbeat_max + interval)
     if margin < 120.0:

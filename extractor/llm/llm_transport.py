@@ -130,6 +130,58 @@ _ABNORMAL_FINISH_REASONS = frozenset(
 )
 
 
+class GeminiProcessingError(Exception):
+    """Raised when the Gemini API processing or upload fails."""
+
+
+class AbnormalFinishError(GeminiProcessingError):
+    """A generation terminated for an input-deterministic reason (truncation,
+    safety, malformed output). Distinct from recoverable provider errors in
+    two ways that both carry spend-correctness consequences:
+
+    - Fallback must not retry it across tiers/regions: the same input and
+      generation config deterministically reproduces the same termination,
+      so a cascade converts one rejection into several billed failures
+      (CodeRabbit round-1 on #577).
+    - The provider still billed the partial generation's tokens. The
+      exception carries them so the owning accounting path can persist the
+      spend before propagating the failure (CodeRabbit round-1 on #577).
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        finish_reason: str = "",
+        served_flex: bool = False,
+    ):
+        super().__init__(message)
+        self.input_tokens = input_tokens
+        self.output_tokens = output_tokens
+        self.finish_reason = finish_reason
+        self.served_flex = served_flex
+
+
+def extract_usage_tokens(response: Any) -> tuple[int, int]:
+    """Best-effort (input, output) token extraction from a response envelope.
+
+    Absence reads as zero — the validator path must never crash on shape
+    drift, and zero merely degrades the rejection accounting to the
+    pre-carriage behavior rather than corrupting it."""
+    try:
+        usage = getattr(response, "usage_metadata", None)
+        if usage is None:
+            return 0, 0
+        return (
+            int(getattr(usage, "prompt_token_count", 0) or 0),
+            int(getattr(usage, "candidates_token_count", 0) or 0),
+        )
+    except Exception:
+        return 0, 0
+
+
 def raise_if_truncated(response: Any, lane: str) -> None:
     """Reject truncated generations before their partial text is consumed.
 
@@ -139,14 +191,24 @@ def raise_if_truncated(response: Any, lane: str) -> None:
     caches (audit round 9 R9-5 / lens B2). Only enumerated abnormal
     terminations raise: the validator must not fail closed on vocabulary it
     does not recognize, or an SDK enum extension would silently kill every
-    extraction lane."""
+    extraction lane. The raise carries provider-reported token usage so the
+    rejection's spend can still be accounted (the tokens were billed whether
+    or not the output is usable)."""
     reason = extract_finish_reason(response)
     if reason in _ABNORMAL_FINISH_REASONS:
-        raise GeminiProcessingError(f"{lane} generation terminated abnormally ({reason}); refusing partial output")
-
-
-class GeminiProcessingError(Exception):
-    """Raised when the Gemini API processing or upload fails."""
+        input_tokens, output_tokens = extract_usage_tokens(response)
+        served_flex = False
+        try:
+            served_flex = usage_traffic_type(response) == TRAFFIC_TYPE_FLEX
+        except Exception:
+            served_flex = False
+        raise AbnormalFinishError(
+            f"{lane} generation terminated abnormally ({reason}); refusing partial output",
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            finish_reason=reason,
+            served_flex=served_flex,
+        )
 
 
 def get_openrouter_api_key() -> str:

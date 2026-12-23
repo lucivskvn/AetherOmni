@@ -38,6 +38,7 @@ from extractor.json_security import loads_json_within_budget
 from extractor.llm import llm_gateway as _llm
 from extractor.llm.llm_pricing import usage_token_counts
 from extractor.llm.llm_results import AnchorResult
+from extractor.llm.llm_transport import AbnormalFinishError
 from extractor.provenance_state import ANCHOR_EMBEDDING_PENDING_KEY, EMBEDDING_DIMENSION
 
 logger = logging.getLogger(__name__)
@@ -172,6 +173,12 @@ def _attempt_flex_extraction(model_name: str, part: Any, prompt: str, config_kwa
         _llm.raise_if_truncated(outcome, f"flex extraction {model_name}")
         logger.info("[VertexURI] Extraction served on flex tier for model %s", model_name)
         return outcome
+    except AbnormalFinishError:
+        # Same tier-independent determinism as the generation lane: a
+        # same-model same-config rejection rebills identically at standard
+        # tier, so the rejection propagates rather than cascading (CodeRabbit
+        # round-1 on #577).
+        raise
     except Exception as flex_exc:
         logger.info("[VertexURI] Flex attempt failed (%s); cascading at standard tier", flex_exc)
         return None

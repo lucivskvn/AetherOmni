@@ -200,7 +200,20 @@ def kv_cache_delete_pattern(prefix: str) -> None:
 
 
 def purge_expired_kv_cache() -> int:
-    """Delete expired kv_cache rows (e.g. 24h RAG search cache); permanent entries are kept."""
+    """Delete expired kv_cache rows (e.g. 24h RAG search cache); permanent entries are kept.
+
+    Exception for the document-content prefixes: ocr:/refine: rows written
+    before the TTL era carry expires_at=NONE and would otherwise retain full
+    document text forever (CodeRabbit round-1 on #577). Content entries are
+    redelivery optimizations — never correctness-bearing — so reclaiming a
+    no-expiry one costs at worst one re-extraction, while keeping it is a
+    permanent GDPR retention leak. Rows written since the TTL era all carry
+    expiry and are untouched by the legacy leg."""
+    from extractor import surreal_db
     from extractor.surreal import surreal_cache
 
-    return surreal_cache.purge_expired_table("kv_cache")
+    reclaimed = surreal_cache.purge_expired_table("kv_cache")
+    surreal_db.run(
+        "DELETE FROM kv_cache WHERE expires_at IS NONE AND (string::starts_with(cache_key, 'ocr:') OR string::starts_with(cache_key, 'refine:'));"
+    )
+    return reclaimed

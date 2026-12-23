@@ -554,6 +554,36 @@ class FlexFirstGenerationTests(SimpleTestCase):
                 llm_stages.execute_generate_content_with_fallback(primary, "gemini-3.5-flash-lite", contents=["x"])
         mock_llm.get_vertex_flex_client.assert_not_called()
 
+    def test_abnormal_finish_propagates_instead_of_standard_fallthrough(self):
+        """Fq (round-1 on #577): an input-shaped rejection must not convert
+        into a second billed generation at standard tier — same model and
+        config deterministically reproduce the termination."""
+        from extractor.llm.llm_transport import AbnormalFinishError
+
+        calls, flex_client, primary, llm_stages = self._run_lane(flex_first=True)
+
+        class _RejectingModels:
+            def generate_content(self, model=None, contents=None, config=None):
+                calls.append(("flex", model))
+                raise AbnormalFinishError(
+                    "flex truncated", input_tokens=10, output_tokens=5, finish_reason="MAX_TOKENS"
+                )
+
+        flex_client.models = _RejectingModels()
+        with patch.object(llm_stages, "_llm") as mock_llm:
+            mock_llm.get_vertex_flex_client.return_value = flex_client
+            mock_llm.resolve_model_name.side_effect = lambda m: m
+            mock_llm.MODEL_GEMINI_FLASH = "gemini-3.8-flash"
+            mock_llm.MODEL_GEMINI_FLASH_LITE = "gemini-3.5-flash-lite"
+            with (
+                patch.object(llm_stages, "_attempt_generate_content") as mock_primary,
+                self.assertRaises(AbnormalFinishError),
+            ):
+                llm_stages.execute_generate_content_with_fallback(
+                    primary, "gemini-3.5-flash-lite", contents=["x"], flex_first=True
+                )
+        mock_primary.assert_not_called()
+
 
 class FinishReasonValidationTests(TestCase):
     """Round-9 R9-5 / lens B2: truncated generations must never be consumed as

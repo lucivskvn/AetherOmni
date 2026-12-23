@@ -39,6 +39,7 @@ from google.genai.errors import APIError  # noqa: F401
 
 from extractor.llm import llm_gateway as _llm
 from extractor.llm.llm_results import GenerateContentOutcome
+from extractor.llm.llm_transport import AbnormalFinishError
 
 logger = logging.getLogger(__name__)
 
@@ -250,6 +251,12 @@ def _attempt_flex_first(
         logger.info("[Gateway] Generation served on flex tier for model %s", model_name)
         _llm.raise_if_truncated(flex_response, f"flex {model_name}")
         return GenerateContentOutcome(flex_response, model_name)
+    except AbnormalFinishError:
+        # Input-shaped rejections (truncation, safety) reproduce at the same
+        # model and generation config regardless of service tier — falling
+        # through converts one rejection into a second billed failure at full
+        # price (CodeRabbit round-1 on #577). Propagate terminally.
+        raise
     except Exception as flex_exc:
         logger.info("[Gateway] Flex attempt failed (%s); continuing at standard tier", flex_exc)
         return None

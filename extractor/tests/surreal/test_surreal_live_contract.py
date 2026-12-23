@@ -2595,6 +2595,57 @@ class SurrealLiveContractTests(SimpleTestCase):
                 f"{prefix} content cache survived deletion",
             )
 
+    def test_deletion_aborts_retryably_when_content_erasure_fails(self) -> None:
+        """Round-1 on #577 (Fy) engine proof: a content-erasure failure must
+        abort the deletion BEFORE any destructive write — the document row
+        survives with its key inputs, so the user retry can recompute the
+        erasure keys. The pre-fix ordering erased after the commit and
+        swallowed failures, leaving unerased text behind a successful delete."""
+        from unittest.mock import patch
+
+        from extractor import surreal_db as sdb_mod
+        from extractor.surreal.surreal_documents import delete_document_with_mirror
+
+        doc_uuid = uuid.uuid4().hex
+        file_hash = f"fh-{uuid.uuid4().hex[:10]}"
+        sdb.create_document(
+            {
+                "doc_uuid": doc_uuid,
+                "uploaded_by_id": self.owner_a,
+                "original_filename": "abort.pdf",
+                "file_hash": file_hash,
+                "status": "COMPLETED",
+                "file": "gs://bucket/abort.pdf",
+            }
+        )
+        doc = sdb.get_document(doc_uuid)
+        with (
+            patch.object(sdb_mod, "kv_cache_delete", side_effect=RuntimeError("backend sick")),
+            self.assertRaises(RuntimeError),
+        ):
+            delete_document_with_mirror(doc_uuid, doc)
+        # The destructive transaction never ran: the row survives for retry.
+        self.assertIsNotNone(sdb.get_document(doc_uuid))
+
+    def test_legacy_noexpiry_content_rows_reclaimed_live(self) -> None:
+        """Round-1 on #577 (Fy) engine proof: ocr:/refine: rows predating the
+        TTL era carry expires_at=NONE — the periodic sweep must reclaim them
+        (document text cannot be retained forever) while operational no-expiry
+        rows (rate-limit counters, reference pricing) survive."""
+        from extractor import surreal_db as sdb_mod
+        from extractor.surreal.surreal_kv import purge_expired_kv_cache
+
+        suffix = uuid.uuid4().hex[:8]
+        legacy_ocr = f"ocr:owner-x:legacy-{suffix}"
+        legacy_refine = f"refine:owner-x:legacy-{suffix}"
+        operational = f"ratelimit:bucket-{suffix}"
+        for key in (legacy_ocr, legacy_refine, operational):
+            sdb_mod.kv_cache_set(key, {"v": 1})  # no ttl — the pre-TTL shape
+        purge_expired_kv_cache()
+        self.assertIsNone(sdb_mod.kv_cache_get(legacy_ocr), "legacy ocr row survived the sweep")
+        self.assertIsNone(sdb_mod.kv_cache_get(legacy_refine), "legacy refine row survived the sweep")
+        self.assertEqual(sdb_mod.kv_cache_get(operational), {"v": 1}, "operational no-expiry row was reclaimed")
+
     def test_purge_all_erases_content_prefixes_preserves_operational_live(self) -> None:
         """Round-9 R9-2 engine proof: Reset Memory must erase ocr:/refine:
         content rows while operational kv rows (rate limits, reference data)
