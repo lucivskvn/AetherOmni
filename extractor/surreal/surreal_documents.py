@@ -1513,10 +1513,13 @@ def delete_document(doc_uuid: str) -> None:
     # availability coupling the delete did not already carry.
     _purge_document_content_cache(doc_uuid, file_hash, owner_id, doc)
     params = {"doc_uuid": doc_uuid, "file_hash": file_hash, "owner_id": lineage_owner}
-    res = surreal_db.run(sql, params)
     # Surface statement-level ERR entries: an unchecked failure would report a
-    # completed delete while leaving ghost document/chunk rows behind.
-    surreal_db.check_surreal_error(res)
+    # completed delete while leaving ghost document/chunk rows behind. The
+    # conflict-retrying primitive covers the transient snapshot-conflict
+    # class: every statement is keyed on this document's uuid, so replays
+    # after an ambiguous commit are trivially safe, and a raw run would
+    # report transient contention as a hard deletion failure.
+    surreal_db.execute_write_transaction(sql, params)
 
 
 def _purge_document_content_cache(doc_uuid: str, file_hash: str, owner_id: str, doc: DocumentLike) -> None:

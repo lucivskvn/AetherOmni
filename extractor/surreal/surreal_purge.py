@@ -56,7 +56,13 @@ def purge_all() -> None:
         raise RuntimeError("Document costs could not be recorded; purge aborted.")
     # Atomic purge: an unchecked multi-statement run can leave a partial
     # corpus (documents gone, chunks/caches orphaned) while reporting success.
-    res = surreal_db.run(
+    # The conflict-retrying primitive is mandatory here, not optional: this
+    # transaction writes to every content table at once, so ANY concurrent
+    # pipeline or user write collides with it — a raw run reports the
+    # transient snapshot conflict as a hard Reset Memory failure even though
+    # the DELETEs are trivially replay-safe (CI flake on #577 exposed the
+    # production gap).
+    surreal_db.execute_write_transaction(
         "BEGIN TRANSACTION;"
         "DELETE FROM documents; DELETE FROM chunks; DELETE FROM rag_cache; DELETE FROM user_memories; "
         "DELETE FROM source; DELETE FROM source_version; DELETE FROM anchor; DELETE FROM anchored_in; "
@@ -64,9 +70,9 @@ def purge_all() -> None:
         "DELETE FROM exam_item; DELETE FROM attempt; DELETE FROM tests; DELETE FROM attempted_on; "
         "DELETE FROM entities; DELETE FROM chunk_references; DELETE FROM entity_relations; "
         "DELETE FROM context_cache;"
-        "COMMIT TRANSACTION;"
+        "COMMIT TRANSACTION;",
+        {},
     )
-    surreal_db.check_surreal_error(res)
     # GDPR content erasure (audit round 9 R9-2): OCR/refine kv entries carry
     # full document text. The preserve-kv_cache justification covers only
     # operational rows (rate-limit buckets, reference pricing, locks) — never
