@@ -33,7 +33,8 @@ dependencies = [
     "python-dotenv>=1.2.3",
     "pyyaml>=6.0.3",
     # <3 ceiling: the client wraps the SurrealDB wire protocol used by every
-    # satellite store; cap pending 3.x protocol compat eval.
+    # satellite store; the server is pinned at v3.3.5 while the 3.x client
+    # stays capped pending protocol compat evaluation.
     "surrealdb>=2.0.0,<3.0.0",
     "websockets>=16",
     "whitenoise>=6.12.0",

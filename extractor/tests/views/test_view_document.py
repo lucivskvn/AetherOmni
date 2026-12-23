@@ -31,6 +31,102 @@ class DocumentViewTestCase(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.context["document"], self.doc)
 
+    def test_document_detail_owner_gets_can_modify_controls(self):
+        """can_modify=True for owner-or-staff: inputs, save, restart, and delete render."""
+        response = self.client.get(reverse("document_detail", args=[self.doc.uuid]))
+        self.assertEqual(response.status_code, 200)
+        self.assertIs(response.context["can_modify"], True)
+        html = response.content.decode()
+        self.assertIn('id="doc-title-input"', html)
+        self.assertIn('id="doc-language-input"', html)
+        self.assertIn('id="doc-author-input"', html)
+        self.assertIn("btn-save-curation", html)
+        self.assertIn('id="delete-document-form"', html)
+        self.assertIn("btn-retry-doc", html)
+        textarea_open = html.split("<textarea", 1)[1].split(">", 1)[0]
+        self.assertNotIn("readonly", textarea_open)
+
+    def test_document_detail_shared_corpus_viewer_gets_read_only_surface(self):
+        """AUD-H3 regression pin: a non-owner viewing a shared public document
+        must not be offered mutation controls whose submissions the backend
+        correctly rejects — metadata renders as text, the textarea is
+        read-only, and save/restart/delete are absent."""
+        viewer = User.objects.create_user(username="shared_viewer", password="Password123!")
+        owner = User.objects.create_user(username="shared_owner", password="Password123!")
+        shared_doc = SourceDocument.objects.create(
+            original_filename="shared_corpus.txt",
+            file_hash="mock-hash-shared-corpus",
+            title="Shared Corpus Doc",
+            status="COMPLETED",
+            raw_markdown="Raw Shared",
+            refined_markdown="Refined Shared",
+            uploaded_by=owner,
+            is_public=True,
+        )
+        self.client.force_login(viewer)
+        response = self.client.get(reverse("document_detail", args=[shared_doc.uuid]))
+        self.assertEqual(response.status_code, 200)
+        self.assertIs(response.context["can_modify"], False)
+
+        html = response.content.decode()
+        # Metadata renders as read-only text, never as editor-form inputs.
+        self.assertNotIn('id="doc-title-input"', html)
+        self.assertNotIn('id="doc-language-input"', html)
+        self.assertNotIn('id="doc-author-input"', html)
+        # Save/restart/cancel/delete controls are hidden; view affordances stay.
+        self.assertNotIn("btn-save-curation", html)
+        self.assertNotIn('id="delete-document-form"', html)
+        self.assertNotIn("btn-retry-doc", html)
+        self.assertNotIn("btn-cancel-doc", html)
+        self.assertIn("btn-copy-markdown", html)
+        self.assertIn("btn-fullscreen-toggle", html)
+        # The markdown buffer survives as a read-only reading surface.
+        textarea_open = html.split("<textarea", 1)[1].split(">", 1)[0]
+        self.assertIn("readonly", textarea_open)
+        # The editing keyboard hint is accurate by absence for read-only viewers.
+        self.assertNotIn('id="editor-keyboard-hint"', html)
+
+    def test_document_detail_shared_corpus_viewer_in_flight_doc_hides_cancel(self):
+        """The in-flight cancel control is the one mutation button gated on
+        status rather than can_modify alone — pin it explicitly: present for
+        the owner, absent for the shared-corpus viewer."""
+        viewer = User.objects.create_user(username="inflight_viewer", password="Password123!")
+        owner = User.objects.create_user(username="inflight_owner", password="Password123!")
+        inflight_shared = SourceDocument.objects.create(
+            original_filename="inflight_shared.txt",
+            file_hash="mock-hash-inflight-shared",
+            title="In-flight Shared Doc",
+            status="EXTRACTING",
+            uploaded_by=owner,
+            is_public=True,
+        )
+        self.client.force_login(viewer)
+        response = self.client.get(reverse("document_detail", args=[inflight_shared.uuid]))
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("btn-cancel-doc", response.content.decode())
+
+        self.client.force_login(owner)
+        owner_response = self.client.get(reverse("document_detail", args=[inflight_shared.uuid]))
+        self.assertEqual(owner_response.status_code, 200)
+        self.assertIn("btn-cancel-doc", owner_response.content.decode())
+
+    def test_document_detail_shared_corpus_viewer_failed_doc_hides_retry(self):
+        """The FAILED-card retry control is owner-only as well."""
+        viewer = User.objects.create_user(username="failed_viewer", password="Password123!")
+        failed_shared = SourceDocument.objects.create(
+            original_filename="failed_shared.txt",
+            file_hash="mock-hash-failed-shared",
+            title="Failed Shared Doc",
+            status="FAILED",
+            uploaded_by=None,
+            is_public=True,
+        )
+        self.client.force_login(viewer)
+        response = self.client.get(reverse("document_detail", args=[failed_shared.uuid]))
+        self.assertEqual(response.status_code, 200)
+        self.assertIs(response.context["can_modify"], False)
+        self.assertNotIn("btn-retry-doc", response.content.decode())
+
     def test_document_detail_view_get_not_found(self):
         response = self.client.get(reverse("document_detail", args=["00000000-0000-0000-0000-000000000000"]))
         self.assertEqual(response.status_code, 404)

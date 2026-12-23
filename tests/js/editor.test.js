@@ -861,10 +861,13 @@ describe('editor draft persistence', () => {
 
   beforeEach(() => {
     sessionStorage.clear();
+    // Field name attributes mirror the production template exactly: the draft
+    // object is keyed by stable field name, so nameless fixtures would test a
+    // DOM the application never renders.
     document.body.innerHTML = `
       <form id="editor-form" action="/docs/abc123/save/"></form>
-      <textarea id="markdown-input">server content</textarea>
-      <input form="editor-form" id="meta-title" value="T" />
+      <textarea id="markdown-input" name="refined_markdown">server content</textarea>
+      <input form="editor-form" id="meta-title" name="title" value="T" />
       <div id="unsaved-badge"></div>
       <div class="editor-status-bar"><span id="editor-char-word-count"></span></div>
     `;
@@ -935,12 +938,15 @@ describe('editor draft persistence', () => {
     editor.value = 'final keystrokes';
     editor.dispatchEvent(new Event('input', { bubbles: true }));
     form.dispatchEvent(new Event('submit'));
-    expect(sessionStorage.getItem('korda-editor-draft:/docs/abc123/save/')).toBe('final keystrokes');
+    // The draft object is keyed by stable field name: the markdown buffer
+    // rides under its own key alongside the form-associated metadata inputs.
+    const flushed = JSON.parse(sessionStorage.getItem('korda-editor-draft:v2:/docs/abc123/save/'));
+    expect(flushed.refined_markdown).toBe('final keystrokes');
   });
 
   it('drops a stale draft when a newer write fails instead of keeping a clobber landmine', async () => {
     initializeEditorDirtyGuard(editor);
-    sessionStorage.setItem('korda-editor-draft:/docs/abc123/save/', 'older draft B');
+    sessionStorage.setItem('korda-editor-draft:v2:/docs/abc123/save/', JSON.stringify({ refined_markdown: 'older draft B' }));
     const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new DOMException('quota', 'QuotaExceededError');
     });
@@ -948,7 +954,7 @@ describe('editor draft persistence', () => {
       editor.value = 'newer content C';
       editor.dispatchEvent(new Event('input', { bubbles: true }));
       await new Promise((resolve) => setTimeout(resolve, 500));
-      expect(sessionStorage.getItem('korda-editor-draft:/docs/abc123/save/')).toBeNull();
+      expect(sessionStorage.getItem('korda-editor-draft:v2:/docs/abc123/save/')).toBeNull();
     } finally {
       spy.mockRestore();
     }
@@ -959,6 +965,7 @@ describe('editor draft persistence', () => {
     editor.value = 'typed work';
     editor.dispatchEvent(new Event('input', { bubbles: true }));
     await new Promise((resolve) => setTimeout(resolve, 500));
-    expect(sessionStorage.getItem('korda-editor-draft:/docs/abc123/save/')).toBe('typed work');
+    const persisted = JSON.parse(sessionStorage.getItem('korda-editor-draft:v2:/docs/abc123/save/'));
+    expect(persisted.refined_markdown).toBe('typed work');
   });
 });

@@ -38,6 +38,7 @@ import os
 from collections.abc import Iterator
 
 import httpx
+from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from google.cloud import storage
 from httpx import HTTPError as _HTTPError
@@ -105,7 +106,7 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
-        backup_bucket = os.getenv("BACKUP_BUCKET_NAME", "").strip()
+        backup_bucket = (settings.BACKUP_BUCKET_NAME or os.getenv("BACKUP_BUCKET_NAME", "")).strip()
         surreal_url = os.getenv("SURREAL_URL", "").strip()
         surreal_user = os.getenv("SURREAL_USER", "").strip()
         surreal_pass = os.getenv("SURREAL_PASS", "").strip()

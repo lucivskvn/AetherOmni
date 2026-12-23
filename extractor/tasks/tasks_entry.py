@@ -562,7 +562,11 @@ def _run_extraction_stage(working_path: str, doc_key: str | int) -> Any:
         "status": DocumentStatus.REFINING,
     }
     updated = surreal_db.update_document(str(doc.get("doc_uuid")), updated_data)
-    broadcast_status_change(str(doc.get("doc_uuid")), DocumentStatus.REFINING, owner_id=doc.get("uploaded_by_id"))
+    # A fenced-out write (updated is None) means this worker was superseded or
+    # the document was cancelled — broadcasting REFINING would tell clients a
+    # transition that never happened and contradict the owning lane's status.
+    if updated:
+        broadcast_status_change(str(doc.get("doc_uuid")), DocumentStatus.REFINING, owner_id=doc.get("uploaded_by_id"))
     # Return the post-write view: ``doc`` was fetched before Stage 1 and still
     # carries the upload-time (empty) raw_markdown, but Stage 2 consumes
     # ``doc["raw_markdown"]`` — handing it the stale dict would refine "".
@@ -883,9 +887,9 @@ def reembed_edited_document_task(payload: TaskPayload) -> None:
             # Budget exhaustion is transient-by-month and the corpus is intact
             # (the budget fence fires before any paid batch, so chunk
             # replacement never ran). Failing the document would strand it
-            # FAILED+reembed — a state no sweep scans (the reaper's recovery
-            # leg matches COMPLETED+reembed only) — permanently orphaning the
-            # re-embed debt behind a false failure verdict on healthy content.
+            # FAILED+reembed — the reaper's terminal scan leg re-drives that
+            # debt, but only behind a false failure verdict on healthy content
+            # and after a full staleness window of user-visible FAILED.
             # prior_status=PENDING is not exotic: the editor save path writes
             # PENDING+reembed directly, so EVERY capped re-embed of a manually
             # edited document lands here — the COMPLETED-only guard covered

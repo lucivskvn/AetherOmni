@@ -32,6 +32,8 @@ from extractor.documents.document_lifecycle import requeue_document_for_reproces
 from extractor.models import AuditAction, DocumentStatus
 from extractor.task_state import (
     CANCEL_REQUESTED,
+    PENDING_OP_REEMBED,
+    PENDING_OPERATION,
     PROCESS_DOCUMENT_TASK,
     REEMBED_DOCUMENT_TASK,
 )
@@ -55,8 +57,12 @@ class DocumentRetryView(LoginRequiredMixin, View):
     - Standard form POST requests receive a HTTP redirect to the dashboard view.
     """
 
-    def _retry_status_gate(self, doc):
-        is_restart = doc.status in [DocumentStatus.COMPLETED, DocumentStatus.PENDING]
+    def _retry_status_gate(self, doc, raw_doc=None):
+        # PENDING is not restartable: a still-queued document already has its
+        # delivery waiting behind the worker, so re-queueing would dispatch a
+        # second concurrent task on the same document — only terminal-state
+        # COMPLETED restarts bypass the retry-count gate.
+        is_restart = doc.status == DocumentStatus.COMPLETED
         retry_cnt = doc.retry_count
 
         # Refuse to re-queue a document that is actively in mid-flight (EXTRACTING, REFINING, EMBEDDING)
@@ -65,7 +71,21 @@ class DocumentRetryView(LoginRequiredMixin, View):
         if doc.status in _ACTIVE_PROCESSING:
             return "Document is currently being processed. Stop it first before retrying.", 409, is_restart, retry_cnt
 
-        if not is_restart and retry_cnt >= 3:
+        # A still-queued PENDING document is the same conflict class as the
+        # in-flight statuses: the queued delivery is live work, and a second
+        # enqueue would race it (the reaper recovers genuinely lost deliveries
+        # once the recorded task leaves the queue). The requeue CAS would also
+        # reset the retry counter on a row that consumed no attempt.
+        if doc.status == DocumentStatus.PENDING:
+            return "Document is already queued for processing.", 409, is_restart, retry_cnt
+
+        # Re-embed debt is exempt from the extraction retry ceiling: a row
+        # carrying the reembed marker only ever dispatches the re-embed lane
+        # (the requeue preserves the marker), so the ceiling — an extraction
+        # retry semantic — must not strand user edits behind a count the
+        # extraction pipeline consumed. The claim path accepts FAILED rows.
+        owes_reembed = bool(raw_doc) and (raw_doc.get(PENDING_OPERATION) or "") == PENDING_OP_REEMBED
+        if not is_restart and retry_cnt >= 3 and not owes_reembed:
             return "Maximum retry limit of 3 exceeded for this document.", 400, is_restart, retry_cnt
 
         return None, None, is_restart, retry_cnt
@@ -116,7 +136,7 @@ class DocumentRetryView(LoginRequiredMixin, View):
             err_msg, status_code = "Permission denied to retry this document.", 403
             is_restart = retry_cnt = None
         else:
-            err_msg, status_code, is_restart, retry_cnt = self._retry_status_gate(authorized.doc)
+            err_msg, status_code, is_restart, retry_cnt = self._retry_status_gate(authorized.doc, authorized.raw_doc)
         if err_msg:
             return view_common.error_redirect_response(request, err_msg, status=status_code, is_ajax=is_ajax)
 

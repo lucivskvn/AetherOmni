@@ -703,10 +703,261 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         with self.settings(SURREALDB_OFFLINE=False):
             reaped = reap_stale_tasks()
             self.assertEqual(reaped, 0)
-            # One fetch for in-flight statuses, one for COMPLETED docs
-            # carrying the reembed marker.
+            # One fetch for in-flight statuses, one for terminal docs
+            # (COMPLETED or FAILED) carrying the reembed marker.
             self.assertEqual(mock_run.call_count, 2)
             self.assertEqual(mock_first_res.call_count, 2)
+
+    @patch("extractor.surreal_db.run")
+    @patch("extractor.surreal_db.first_result", return_value=None)
+    def test_stale_scan_terminal_leg_includes_failed_reembed_rows(self, mock_first_res, mock_run):
+        """The FAILED+reembed zombie heal: the terminal scan leg must cover
+        FAILED rows carrying the marker, not just COMPLETED — the reaper's
+        terminal marking pins the marker into FAILED, so a COMPLETED-only scan
+        never recovers the re-embed debt."""
+        from extractor.tasks.tasks_maintenance import reap_stale_tasks
+
+        with self.settings(SURREALDB_OFFLINE=False):
+            reap_stale_tasks()
+        terminal_sql = mock_run.call_args_list[1].args[0]
+        self.assertIn("'FAILED'", terminal_sql)
+        self.assertIn("'COMPLETED'", terminal_sql)
+        self.assertIn("pending_operation = 'reembed'", terminal_sql)
+
+
+class ReaperFailedReembedRecoveryTests(TestCase):
+    """FAILED+reembed zombie recovery: the reaper must re-drive the re-embed
+    lane for FAILED rows carrying the marker — uncapped by the extraction
+    retry ceiling, without consuming the extraction retry counter."""
+
+    def _make_stale_doc(self, base_time, *, status, retry_count, pending_operation="reembed", **extra):
+        from datetime import timedelta
+
+        doc = SourceDocument.objects.create(
+            original_filename=extra.pop("original_filename", "zombie.pdf"),
+            file_hash=extra.pop("file_hash", "zombie-hash"),
+            status=status,
+            retry_count=retry_count,
+            pending_operation=pending_operation,
+            **extra,
+        )
+        SourceDocument.objects.filter(id=doc.id).update(updated_at=base_time - timedelta(minutes=6))
+        return doc
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    @patch("django.utils.timezone.now")
+    def test_failed_reembed_doc_redrives_reembed_lane_uncapped(self, mock_now, mock_enqueue):
+        """Regression pin: before the heal, FAILED+reembed rows were invisible
+        to every scan — the re-embed debt (user edits) never embedded. The
+        reaper must re-drive the reembed task even though retry_count is at
+        the extraction ceiling, and the redrive must not inflate the terminal
+        extraction retry record."""
+        from datetime import datetime
+
+        from extractor.task_state import REEMBED_DOCUMENT_TASK
+        from extractor.tasks.tasks_maintenance import reap_stale_tasks
+
+        base_time = datetime(2026, 6, 19, 12, 0, 0, tzinfo=UTC)
+        mock_now.return_value = base_time
+
+        zombie = self._make_stale_doc(base_time, status="FAILED", retry_count=3)
+        # Control: a plain FAILED doc without the marker owes no work and must
+        # never be scanned or re-driven.
+        plain_failed = self._make_stale_doc(
+            base_time,
+            status="FAILED",
+            retry_count=1,
+            pending_operation="",
+            original_filename="plain.pdf",
+            file_hash="plain-hash",
+        )
+
+        reaped = reap_stale_tasks()
+        zombie.refresh_from_db()
+        plain_failed.refresh_from_db()
+
+        self.assertEqual(reaped, 1)
+        self.assertEqual(zombie.status, "PENDING")
+        # The marker contract: retry/requeue paths preserve the reembed marker
+        # and enqueue only the re-embed task — never full re-extraction, which
+        # would destroy the user's edited refined_markdown.
+        self.assertEqual(zombie.pending_operation, "reembed")
+        self.assertEqual(mock_enqueue.call_args.args[0], REEMBED_DOCUMENT_TASK)
+        # The redrive does not burn extraction retry semantics: the counter is
+        # a terminal extraction record and stays at its consumed ceiling.
+        self.assertEqual(zombie.retry_count, 3)
+        self.assertEqual(plain_failed.status, "FAILED")
+        self.assertEqual(plain_failed.retry_count, 1)
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    @patch("django.utils.timezone.now")
+    def test_failed_reembed_under_ceiling_redrives_without_counting(self, mock_now, mock_enqueue):
+        """A FAILED+reembed row below the ceiling (re-embed failed after chunk
+        replacement on an early attempt) takes the same non-counting re-drive:
+        extraction retry semantics never apply to re-embed debt."""
+        from datetime import datetime
+
+        from extractor.tasks.tasks_maintenance import reap_stale_tasks
+
+        base_time = datetime(2026, 6, 19, 12, 0, 0, tzinfo=UTC)
+        mock_now.return_value = base_time
+
+        zombie = self._make_stale_doc(base_time, status="FAILED", retry_count=1)
+        reaped = reap_stale_tasks()
+        zombie.refresh_from_db()
+
+        self.assertEqual(reaped, 1)
+        self.assertEqual(zombie.status, "PENDING")
+        self.assertEqual(zombie.retry_count, 1)
+        self.assertEqual(zombie.pending_operation, "reembed")
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    @patch("django.utils.timezone.now")
+    def test_completed_reembed_redrive_still_consumes_retry(self, mock_now, mock_enqueue):
+        """Mirror-parity pin: COMPLETED+reembed rows keep today's counted
+        re-drive — only the terminal FAILED zombie lane is uncapped."""
+        from datetime import datetime
+
+        from extractor.tasks.tasks_maintenance import reap_stale_tasks
+
+        base_time = datetime(2026, 6, 19, 12, 0, 0, tzinfo=UTC)
+        mock_now.return_value = base_time
+
+        doc = self._make_stale_doc(base_time, status="COMPLETED", retry_count=1)
+        reaped = reap_stale_tasks()
+        doc.refresh_from_db()
+
+        self.assertEqual(reaped, 1)
+        self.assertEqual(doc.retry_count, 2)
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    @patch("extractor.tasks.cloud_tasks.document_task_still_queued", return_value=True)
+    def test_failed_reembed_with_live_queued_task_is_not_double_dispatched(self, mock_queued, mock_enqueue):
+        """A FAILED+reembed row whose recorded reembed delivery is verifiably
+        still queued is genuinely queued work: the claim lane accepts FAILED
+        rows, so reaping would double-dispatch the same delivery."""
+        from extractor.tasks.tasks_maintenance import _reap_single_stale_doc
+
+        doc = {
+            "doc_uuid": "failed-reembed-queued",
+            "status": "FAILED",
+            "pending_operation": "reembed",
+            "retry_count": 3,
+            "cancel_requested": False,
+            "cloud_task_name": "tasks/live-reembed",
+        }
+        self.assertFalse(_reap_single_stale_doc(doc))
+        mock_enqueue.assert_not_called()
+
+    @patch("extractor.tasks.tasks_maintenance._reembed_budget_capped", return_value=True)
+    @patch("extractor.tasks.cloud_tasks.enqueue_document_task")
+    @patch("extractor.tasks.cloud_tasks.document_task_still_queued", return_value=False)
+    def test_failed_reembed_redrive_defers_while_budget_capped(self, _mock_queued, mock_enqueue, _mock_capped):
+        """The FAILED+reembed re-drive is uncapped, so the budget deferral must
+        cover it regardless of retry count — otherwise every capped pass churns
+        a delivery that halts at the spend fence."""
+        from extractor.tasks.tasks_maintenance import _reap_single_stale_doc
+
+        doc = {
+            "doc_uuid": "failed-reembed-capped",
+            "status": "FAILED",
+            "pending_operation": "reembed",
+            "retry_count": 3,
+            "cancel_requested": False,
+            "cloud_task_name": "dead-task",
+        }
+        with patch("extractor.surreal_db.update_document_cas") as mock_cas:
+            result = _reap_single_stale_doc(doc)
+        self.assertFalse(result)
+        mock_cas.assert_not_called()
+        mock_enqueue.assert_not_called()
+
+    @patch("extractor.tasks.cloud_tasks.enqueue_document_task")
+    @patch("extractor.tasks.cloud_tasks.document_task_still_queued", return_value=False)
+    def test_failed_reembed_cancelled_row_is_not_redriven(self, _mock_queued, mock_enqueue):
+        """The cancel marker is a durable stop: no lane re-drives it."""
+        from extractor.tasks.tasks_maintenance import _reap_single_stale_doc
+
+        doc = {
+            "doc_uuid": "failed-reembed-cancelled",
+            "status": "FAILED",
+            "pending_operation": "reembed",
+            "retry_count": 3,
+            "cancel_requested": True,
+            "cloud_task_name": "dead-task",
+        }
+        with patch("extractor.surreal_db.update_document_cas") as mock_cas:
+            _reap_single_stale_doc(doc)
+        redrive_calls = [c for c in mock_cas.call_args_list if c.args[1].get("status") == "PENDING"]
+        self.assertEqual(redrive_calls, [])
+        mock_enqueue.assert_not_called()
+
+
+class ReaperRollbackIdentityPinTests(TestCase):
+    """L1 regression pins: the reaper's enqueue-failure rollback must be pinned
+    to the minted task identity and restore the pre-CAS cloud_task_name — an
+    unpinned rollback flaps a concurrent producer's rotated row back to the
+    scanned status, orphaning its live dispatch behind a dead state."""
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    @patch("django.utils.timezone.now")
+    def test_enqueue_failure_restores_pre_cas_identity_offline(self, mock_now, mock_enqueue):
+        """End-to-end offline: the rollback must return the row to its exact
+        pre-CAS shape — scanned status AND the pre-CAS cloud_task_name — not
+        leave the never-dispatched minted identity dangling on the row."""
+        from datetime import datetime, timedelta
+
+        from extractor.tasks.tasks_maintenance import reap_stale_tasks
+
+        base_time = datetime(2026, 6, 19, 12, 0, 0, tzinfo=UTC)
+        mock_now.return_value = base_time
+        mock_enqueue.side_effect = RuntimeError("queue deleted")
+
+        doc = SourceDocument.objects.create(
+            original_filename="rollback.pdf",
+            file_hash="rollback-hash",
+            status="EXTRACTING",
+            retry_count=1,
+            cloud_task_name="tasks/pre-cas-identity",
+        )
+        SourceDocument.objects.filter(id=doc.id).update(updated_at=base_time - timedelta(minutes=6))
+
+        reap_stale_tasks()
+        doc.refresh_from_db()
+
+        self.assertEqual(doc.status, "EXTRACTING")
+        self.assertEqual(doc.cloud_task_name, "tasks/pre-cas-identity")
+        # The retry increment is still consumed — a failed dispatch is an attempt.
+        self.assertEqual(doc.retry_count, 2)
+
+    @patch("extractor.tasks.cloud_tasks.enqueue_document_task", side_effect=RuntimeError("queue down"))
+    @patch("extractor.tasks.cloud_tasks.mint_document_task_identity", return_value="tasks/minted-T2")
+    @patch("extractor.surreal_db.update_document_cas")
+    def test_rollback_cas_pins_the_minted_identity(self, mock_cas, _mock_mint, _mock_enqueue):
+        """Unit pin on the rollback write itself: it must CAS on
+        allowed_cloud_task_names=[the minted identity] so a concurrent
+        producer's rotation voids the rollback instead of being clobbered by it."""
+        from extractor.tasks.tasks_maintenance import _reap_single_stale_doc
+
+        mock_cas.return_value = {"doc_uuid": "doc-race", "status": "PENDING"}
+        doc = {
+            "doc_uuid": "doc-race",
+            "status": "EXTRACTING",
+            "retry_count": 0,
+            "cancel_requested": False,
+            "cloud_task_name": "tasks/pre-cas-T1",
+            "original_filename": "race.pdf",
+        }
+        result = _reap_single_stale_doc(doc)
+        self.assertFalse(result)
+
+        self.assertEqual(mock_cas.call_count, 2)
+        rollback_payload = mock_cas.call_args_list[1].args[1]
+        rollback_kwargs = mock_cas.call_args_list[1].kwargs
+        self.assertEqual(rollback_payload["status"], "EXTRACTING")
+        self.assertEqual(rollback_payload["cloud_task_name"], "tasks/pre-cas-T1")
+        self.assertEqual(rollback_kwargs["allowed_cloud_task_names"], ["tasks/minted-T2"])
+        self.assertEqual(rollback_kwargs["allowed_statuses"], ["PENDING"])
 
 
 class ChunkEmbedBackfillTestCase(TestCase):

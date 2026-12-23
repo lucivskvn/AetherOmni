@@ -53,6 +53,7 @@ This is the canonical scanner reference for AetherOmni. `AGENTS.md` defines cros
 - Use the MCP for read-only project, issue, hotspot, measure, branch, pull-request, and quality-gate retrieval. Do not assume issue-transition, mutation, or write tools are available.
 - Use `branch` for branch-based analysis and `pullRequest` only for a SonarCloud pull-request key; never pass a Git branch name to a pull-request parameter.
 - Remote results reflect completed server analysis and can lag local edits. Do not use them to verify a just-created local fix before a remote analysis exists, and treat snippet or single-file analysis as advisory rather than a substitute for hosted analysis or `run_checks.sh`.
+- SonarCloud pull-request check publication can lag the completed analysis by anything from minutes to tens of minutes, and the GitHub check may never appear for the current head while the server-side quality gate is already green. Twice-proven remediation (rounds 7–8): verify the analysis covers the current head sha and the server-side gate is green, then close and reopen the pull request — publication follows within minutes, and because the head sha is unchanged the already-green checks still count toward auto-merge. Prefer one bounded wait (on the order of 20 minutes) before retriggering; do not push empty commits as a workaround, since a new sha invalidates the green checks that already count.
 
 ## Semgrep
 

@@ -528,6 +528,44 @@ class ProductionDeploymentContractTestCase(TestCase):
         spec = worker_manifest.get("spec", {}).get("template", {}).get("spec", {})
         self.assertEqual(spec.get("containerConcurrency"), 4)
 
+    def test_web_concurrency_matches_gunicorn_thread_capacity(self):
+        """The web service runs 2 gunicorn workers x 4 threads = 8 request slots.
+        SSE generation streams pin a thread for their full duration, so the
+        platform default (80) would pile up to nine times real capacity into
+        one instance behind those streams — the same head-of-line hazard the
+        worker contract exists for. All three web deployment surfaces must pin
+        concurrency=8."""
+        pulumi_tree = self._repo_ast("infra", "pulumi", "__main__.py")
+        cloudbuild_doc = self._repo_yaml("infra", "gcp", "cloudbuild.yaml")
+        web_manifest = self._repo_yaml("infra", "gcp", "service.yaml")
+
+        # Duck-typed scoping mirroring the worker pin: the web sizing call is
+        # the one with memory='1Gi' (worker uses 2Gi).
+        def _is_web_sizing_call(node):
+            if not isinstance(node, ast.Call):
+                return False
+            args = {kw.arg: kw.value for kw in node.keywords}
+            memory = args.get("memory")
+            return isinstance(memory, ast.Constant) and memory.value == "1Gi"
+
+        web_sizing_calls = [node for node in ast.walk(pulumi_tree) if _is_web_sizing_call(node)]
+        self.assertTrue(web_sizing_calls, "web sizing call not found in pulumi")
+        self.assertTrue(
+            any(
+                kw.arg == "concurrency" and isinstance(kw.value, ast.Constant) and kw.value.value == 8
+                for node in web_sizing_calls
+                for kw in node.keywords
+            ),
+            "web sizing must set concurrency=8 in pulumi",
+        )
+        steps = cloudbuild_doc.get("steps", [])
+        web_step = next((s for s in steps if "deploy korda-web" in str(s.get("args", ""))), None)
+        self.assertIsNotNone(web_step, "deploy-web step missing from cloudbuild.yaml")
+        self.assertIn("--concurrency=8", str(web_step.get("args", "")))
+
+        spec = web_manifest.get("spec", {}).get("template", {}).get("spec", {})
+        self.assertEqual(spec.get("containerConcurrency"), 8)
+
     def test_pulumi_grants_deployer_preflight_reader_role(self):
         """The Cloud Build trigger identity must be able to run verify_gcp_prerequisites.py.
 

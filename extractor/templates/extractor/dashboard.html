@@ -243,6 +243,8 @@
                                             <a href="{% url 'document_detail' d.obj.uuid %}" class="btn btn-secondary" title="View Details" aria-label="View Details for {{ d.obj.title }}">
                                                 <i data-lucide="eye"></i>
                                             </a>
+                                            {% if d.exportable %}
+                                            {# Mutation controls are owner-or-staff only — the same rule the export flag carries. Rendering them on shared-corpus rows was a UX deception: the backend correctly rejected the mutation, but the user only discovered it through a silent no-op. #}
                                             {% if d.obj.status == 'PENDING' or d.obj.status == 'EXTRACTING' or d.obj.status == 'REFINING' or d.obj.status == 'EMBEDDING' %}
                                             <button type="button" class="btn btn-secondary btn-cancel-doc db-cancel-btn" data-doc-id="{{ d.obj.uuid }}" title="Stop Processing" aria-label="Stop Processing for {{ d.obj.title }}">
                                                 <i data-lucide="square"></i>
@@ -254,6 +256,7 @@
                                             <button type="button" class="btn btn-secondary btn-delete-doc" data-doc-id="{{ d.obj.uuid }}" title="Delete" aria-label="Delete {{ d.obj.title }}">
                                                 <i data-lucide="trash-2"></i>
                                             </button>
+                                            {% endif %}
                                         </div>
                                     </td>
                                 </tr>

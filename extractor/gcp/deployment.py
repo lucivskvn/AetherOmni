@@ -234,13 +234,12 @@ def get_gcp_project_details() -> GcpProjectDetails:
         "region": region,
         # Service names are configurable via environment variables so renaming
         # Cloud Run services (e.g. data-extractor-web -> korda-web) requires
-        # only a YAML env var change, not a code change.
-        "web_service": os.getenv("GCP_WEB_SERVICE")
-        or getattr(django_settings, "GCP_WEB_SERVICE", "korda-web")
-        or "korda-web",
-        "worker_service": os.getenv("GCP_WORKER_SERVICE")
-        or getattr(django_settings, "GCP_WORKER_SERVICE", "korda-worker")
-        or "korda-worker",
+        # only a YAML env var change, not a code change. WEB_SERVICE_NAME /
+        # WORKER_SERVICE_NAME in core/settings.py are the single knob pair —
+        # the view layer reads them directly, so this resolution must not
+        # diverge onto a parallel pair.
+        "web_service": django_settings.WEB_SERVICE_NAME or "korda-web",
+        "worker_service": django_settings.WORKER_SERVICE_NAME or "korda-worker",
     }
 
 

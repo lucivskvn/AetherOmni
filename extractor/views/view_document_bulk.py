@@ -210,6 +210,61 @@ def _restart_single_document(doc: DocumentRecord, request: HttpRequest, cloud_ta
     return True
 
 
+def _canon_document_identity(text: str) -> str:
+    """Canonicalize one document identity the way split_document_ids does.
+
+    UUID-parseable values (including undashed 32-hex spellings) normalize to
+    dashed lowercase form, integer-lookalikes drop leading zeros, everything
+    else keeps its cleaned spelling. Without this a selection of "05" or
+    undashed hex counts as unresolved against the very row it resolved to
+    (CodeRabbit PRRT_kwDOTRHqtc7H57EH)."""
+    uuid_strs, int_ids, unparsed = view_common.split_document_ids([text])
+    if uuid_strs:
+        return uuid_strs[0]
+    if int_ids:
+        return str(int_ids[0])
+    return unparsed[0] if unparsed else text
+
+
+def _resolved_document_keys(docs: Collection) -> set[str]:
+    """Build the canonical identity-key set a fetched document collection answers to."""
+    resolved_keys: set[str] = set()
+    for doc in docs:
+        uuid_text = view_common.extract_clean_doc_uuid(doc)
+        if uuid_text:
+            resolved_keys.add(_canon_document_identity(uuid_text))
+        raw_id = doc.get("id") if isinstance(doc, dict) else getattr(doc, "id", None)
+        if raw_id is not None:
+            # Normalize through the same cleaner so a ``documents:``-prefixed
+            # surreal record id and an offline integer pk both land in the
+            # same key shape the selection side produces.
+            resolved_keys.add(_canon_document_identity(view_common.extract_clean_doc_uuid(str(raw_id))))
+    return resolved_keys
+
+
+def _count_unresolved_selections(document_ids: list[str], docs: Collection) -> int:
+    """Count distinct selected document identities that resolved to nothing.
+
+    Raw-string dedupe misses equivalent forms of the same row — ``UUID`` and
+    ``documents:UUID`` survive as separate entries, and offline an integer id
+    plus the same row's uuid do too — so naive ``len(ids) - len(docs)``
+    subtraction reports a failure on selections that fully succeeded
+    (CodeRabbit PRRT_kwDOTRHqtc7H1GdI)."""
+    resolved_keys = _resolved_document_keys(docs)
+    seen: set[str] = set()
+    unresolved = 0
+    for raw in document_ids:
+        if not raw:
+            continue
+        key = _canon_document_identity(view_common.extract_clean_doc_uuid(raw) or str(raw).strip())
+        if key in seen:
+            continue
+        seen.add(key)
+        if key not in resolved_keys:
+            unresolved += 1
+    return unresolved
+
+
 def _handle_bulk_restart(request: HttpRequest, document_ids: list[str]) -> None:
 
     import extractor.tasks.cloud_tasks as cloud_tasks
@@ -224,10 +279,21 @@ def _handle_bulk_restart(request: HttpRequest, document_ids: list[str]) -> None:
         clean_ids = [view_common.extract_clean_doc_uuid(i) for i in document_ids if i]
         docs = surreal_db.get_documents(clean_ids)
 
+    # Requested ids that resolved to no processable document — nonexistent,
+    # or excluded by the owner-or-staff scope filter — are silent no-ops
+    # unless they surface in the failure tally: the user selected them and
+    # the feedback must reflect the partial/no-op outcome (AUD-H3).
+    failed_count += _count_unresolved_selections(document_ids, docs)
     for doc in docs:
         try:
             if _restart_single_document(doc, request, cloud_tasks):
                 restarted_count += 1
+            else:
+                # Authorization rejections, in-flight statuses, and exhausted
+                # retry caps all return False — every one is a document the
+                # user selected that did not re-enqueue, and silence here was
+                # the zero-feedback no-op the audit flagged.
+                failed_count += 1
         except Exception:
             # One enqueue/update failure must not abort the whole batch;
             # matches _handle_bulk_delete's per-document isolation.
@@ -376,7 +442,11 @@ def _handle_bulk_delete(request: HttpRequest, document_ids: list[str]) -> None:
     path_ref_counts = _get_path_ref_counts(file_paths)
 
     deleted_count = 0
-    failed_count = 0
+    # The doc fetch re-checks ownership per document: non-owned (and
+    # nonexistent) selections never reach the loop below. Counting them as
+    # failures keeps bulk delete consistent with bulk restart — a partial
+    # selection must read as a partial outcome, not a full success (AUD-H3).
+    failed_count = _count_unresolved_selections(document_ids, docs)
     skipped_paths: set[str] = set()
     for doc in docs:
         try:

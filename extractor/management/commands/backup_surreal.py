@@ -48,7 +48,7 @@ class Command(BaseCommand):
     help = "Export SurrealDB namespace/database snapshot and upload to BACKUP_BUCKET_NAME."
 
     def handle(self, *args, **options):
-        backup_bucket = os.getenv("BACKUP_BUCKET_NAME", "").strip()
+        backup_bucket = (settings.BACKUP_BUCKET_NAME or os.getenv("BACKUP_BUCKET_NAME", "")).strip()
         surreal_url = os.getenv("SURREAL_URL", "").strip()
         surreal_user = os.getenv("SURREAL_USER", "").strip()
         surreal_pass = os.getenv("SURREAL_PASS", "").strip()

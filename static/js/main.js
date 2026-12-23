@@ -1538,7 +1538,17 @@ function initializeRAGSearch() {
                 li.appendChild(spanTitle);
             }
             const span = document.createElement('span');
-            span.textContent = ` (Lang: ${src.language || 'auto'}, Chunk: #${Number(src.chunk_index) + 1})`;
+            // Cached semantic hits deliberately arrive with chunk_index null
+            // (rag_cache retains only source UUIDs — see _hydrate_source_from_uuid):
+            // Number(null) is 0, so an unconditional render would fabricate a
+            // phantom "Chunk: #1" coordinate the grounding never produced.
+            // Only a genuine integer coordinate may be rendered; the citation
+            // simply omits it otherwise.
+            const sourceDetails = [`Lang: ${src.language || 'auto'}`];
+            if (Number.isInteger(src.chunk_index)) {
+                sourceDetails.push(`Chunk: #${src.chunk_index + 1}`);
+            }
+            span.textContent = ` (${sourceDetails.join(', ')})`;
             li.appendChild(span);
             ragSourcesList.appendChild(li);
         });
@@ -2229,6 +2239,13 @@ function updateDocumentsTable(documents, complete = false, visibleIds = []) {
             row.style.opacity = '0';
             setTimeout(() => {
                 if (row.parentNode) row.remove();
+                // A pruned row takes its checkbox out of the DOM with it, so
+                // the selection affordance must resync here — deferred, not
+                // synchronously, because the faded row still counts until the
+                // removal above lands. applyLibraryFilter cannot cover this:
+                // it only runs on the non-empty-filter path and even there it
+                // executes before the deferred removal.
+                toggleExportFooter();
             }, 300);
         }
     });
@@ -2271,6 +2288,76 @@ function _updateDetailMetaFields(currentDoc, currentStatus) {
     }
 }
 
+/**
+ * Persistent, non-dismissible deletion notice for the detail page. Renders
+ * through the shared alert-card visual language but deliberately omits the
+ * close button and never attaches the auto-dismiss wiring: the notice must
+ * survive for the life of the page because the mutation controls it explains
+ * stay disabled. Idempotent — the poller re-delivers the same deletion truth
+ * every cycle.
+ */
+function _showDocumentRemovedNotice() {
+    if (document.getElementById('document-removed-notice')) return;
+    let container = document.querySelector('.alert-container');
+    if (!container) {
+        container = document.createElement('div');
+        container.className = 'alert-container';
+        document.body.appendChild(container);
+    }
+    container.setAttribute('aria-live', 'polite');
+    container.setAttribute('aria-atomic', 'true');
+    const card = document.createElement('div');
+    card.className = 'alert-card alert-error';
+    card.id = 'document-removed-notice';
+    card.setAttribute('role', 'alert');
+    card.innerHTML = `
+        <i data-lucide="alert-triangle"></i>
+        <span class="alert-msg-span"></span>
+    `;
+    card.querySelector('.alert-msg-span').textContent = 'This document was deleted — it no longer exists in the workspace. Save, restart, and delete actions are disabled; copy any unsaved edits somewhere safe before leaving this page.';
+    container.appendChild(card);
+    if (typeof lucide !== 'undefined' && lucide.createIcons) {
+        lucide.createIcons();
+    }
+}
+
+/**
+ * Close every mutation commit-path on the detail page once the document is
+ * known to be deleted: saving would 404 mid-edit, and retry/cancel/delete
+ * have no row to act on. The editor textarea itself stays fully editable so
+ * the user can still select and copy unsaved work out — only the commit
+ * buttons close, and nothing is reloaded or navigated away.
+ */
+function _disableDetailMutationControls() {
+    document.querySelectorAll(
+        '.btn-save-curation, .btn-retry-doc, .btn-cancel-doc, #delete-document-form button[type="submit"]'
+    ).forEach(btn => {
+        btn.disabled = true;
+        btn.setAttribute('aria-disabled', 'true');
+    });
+    // Disabling the button does not close the keyboard path — Ctrl+S calls
+    // editor-form.requestSubmit() without consulting button state, and the
+    // missing-document handler then redirects away despite the deletion
+    // notice. Mark the form so the editor script can refuse the submission
+    // while keeping the textarea available for copying unsaved work.
+    const editorForm = document.getElementById('editor-form');
+    if (editorForm) editorForm.dataset.deletionConfirmed = 'true';
+}
+
+/**
+ * Adjudicates an absent current document against the snapshot's completeness
+ * contract. The status API is a complete user-scoped snapshot where absence
+ * implies deletion — but only when the response declares completeness. A
+ * capped/partial snapshot is not authoritative, so absence there must stay
+ * a silent no-op rather than a false deletion alarm.
+ */
+function _handleAbsentDetailDocument(data) {
+    if (data.documents_complete === true) {
+        _showDocumentRemovedNotice();
+        _disableDetailMutationControls();
+    }
+}
+
 function updateDocumentDetailScreen(data) {
     const detailTimelineContainer = document.querySelector('.timeline-container');
     if (!detailTimelineContainer) return;
@@ -2280,7 +2367,10 @@ function updateDocumentDetailScreen(data) {
 
     const targetId = match[1];
     const currentDoc = data.documents.find(d => String(d.uuid) === targetId || String(d.id) === targetId);
-    if (!currentDoc) return;
+    if (!currentDoc) {
+        _handleAbsentDetailDocument(data);
+        return;
+    }
 
     _updateDetailMetaFields(currentDoc, currentDoc.status);
 

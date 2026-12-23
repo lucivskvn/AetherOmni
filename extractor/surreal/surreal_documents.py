@@ -65,6 +65,7 @@ from extractor.task_state import (
     STATUS_COMPLETED,
     STATUS_EMBEDDING,
     STATUS_EXTRACTING,
+    STATUS_FAILED,
     STATUS_PENDING,
     DocumentStatusValue,
     PendingOperationValue,
@@ -165,8 +166,19 @@ def create_document(data: DocumentWritePayload) -> DocumentRecord:
             payload[dt_field] = surreal_db.coerce_datetime_field(payload[dt_field])
     for k in payload:
         _validate_field_name(k)
-    sql = "INSERT INTO documents $payload;"
-    rows = surreal_db.first_result(surreal_db.run(sql, {"payload": payload}))
+    # Deterministic record id derived from doc_uuid: a transport-retried
+    # ambiguous commit then replays as an idempotent same-content UPSERT
+    # instead of raising the dedupe-index violation that the upload view
+    # would misclassify as a concurrent race loss (audit round 8 — the
+    # misclassification deleted the committed row's own backing blob).
+    # Genuine concurrent same-hash uploads mint distinct doc_uuids, so the
+    # unique dedupe index still arbitrates them unchanged.
+    # MERGE rather than CONTENT: a replay must converge onto the committed
+    # row, and CONTENT's full-replace would strip schema-defaulted fields
+    # (author/title TYPE string DEFAULT …) the payload legitimately omits —
+    # re-adding them as NONE violates the type coercion (live-contract pin).
+    sql = "UPSERT type::record('documents', $record_uuid) MERGE $payload;"
+    rows = surreal_db.first_result(surreal_db.run(sql, {"record_uuid": payload.get("doc_uuid"), "payload": payload}))
     return cast(DocumentRecord, rows[0]) if rows else {}
 
 
@@ -352,7 +364,13 @@ def _update_document_worker_offline(
             return surreal_db.model_to_dict(doc) if doc else None
         if query.update(**values, updated_at=timezone.now()) != 1:
             return None
-        return surreal_db.model_to_dict(source_document.objects.get(**lookup))
+        # Mirror _cas_update_document_offline / claim_document_for_processing:
+        # a concurrent delete landing between the atomic update and this read
+        # must yield the None no-write sentinel, not crash the worker.
+        try:
+            return surreal_db.model_to_dict(source_document.objects.get(**lookup))
+        except source_document.DoesNotExist:
+            return None
 
     return cast(DocumentRecord | None, retry_sqlite_lock(conditional_update))
 
@@ -375,8 +393,18 @@ def _update_document_offline(doc_uuid, data: DocumentWritePayload) -> DocumentRe
         return _update_document_worker_offline(SourceDocument, lookup, data, user_model, expected_task)
 
     with transaction.atomic():
+        # Mirror the Surreal leg's _surreal_task_fence exactly as the worker
+        # leg above applies it: under a worker task context the identity +
+        # cancel guards constrain the row regardless of payload shape — a
+        # superseded or cancelled worker must not write through this leg
+        # either. A fence-missed row surfaces as DoesNotExist and returns the
+        # same None no-write sentinel the online zero-row UPDATE yields.
+        fenced_lookup = dict(lookup)
+        if expected_task:
+            fenced_lookup["cloud_task_name"] = expected_task
+            fenced_lookup["cancel_requested"] = False
         try:
-            doc = SourceDocument.objects.select_for_update().get(**lookup)
+            doc = SourceDocument.objects.select_for_update().get(**fenced_lookup)
         except SourceDocument.DoesNotExist:
             return None
 
@@ -1218,12 +1246,16 @@ def list_expired_documents(now: datetime) -> list[DocumentRecord]:
 
 
 def list_stale_documents(*, states: Sequence[DocumentStatusValue], threshold: datetime) -> list[DocumentRecord]:
-    """In-flight documents stale before ``threshold`` plus COMPLETED docs
-    carrying a pending ``reembed`` marker past the same threshold.
+    """In-flight documents stale before ``threshold`` plus terminal docs
+    (COMPLETED or FAILED) carrying a pending ``reembed`` marker past the same
+    threshold.
 
     ``states`` is the caller's in-flight status vocabulary (e.g.
     ``task_state.IN_FLIGHT_STATUSES``); the re-embed leg is fixed by the
-    document lifecycle contract.
+    document lifecycle contract. FAILED rows carry the same re-embed debt as
+    COMPLETED rows — the reaper's terminal marking pins the marker into
+    FAILED rather than clearing it — so excluding them stranded the debt in
+    a state no scan recovered (the FAILED+reembed zombie).
     """
 
     from extractor import surreal_db
@@ -1233,7 +1265,9 @@ def list_stale_documents(*, states: Sequence[DocumentStatusValue], threshold: da
 
         stale = SourceDocument.objects.filter(status__in=states, updated_at__lte=threshold)
         marked = SourceDocument.objects.filter(
-            status=DocumentStatus.COMPLETED, pending_operation=PENDING_OP_REEMBED, updated_at__lte=threshold
+            status__in=[DocumentStatus.COMPLETED, DocumentStatus.FAILED],
+            pending_operation=PENDING_OP_REEMBED,
+            updated_at__lte=threshold,
         )
         return [surreal_db.model_to_dict(d) for d in list(stale) + list(marked)]
 
@@ -1250,7 +1284,7 @@ def list_stale_documents(*, states: Sequence[DocumentStatusValue], threshold: da
             {"states": list(states), "threshold": threshold_str},
         )
     )
-    sql = f"SELECT * FROM documents WHERE status = '{STATUS_COMPLETED}' AND pending_operation = '{PENDING_OP_REEMBED}' AND updated_at IS NOT NONE AND updated_at <= <datetime> $threshold;"  # nosec B608 # noqa: S608 -- constant literals; threshold bound
+    sql = f"SELECT * FROM documents WHERE status INSIDE ['{STATUS_COMPLETED}', '{STATUS_FAILED}'] AND pending_operation = '{PENDING_OP_REEMBED}' AND updated_at IS NOT NONE AND updated_at <= <datetime> $threshold;"  # nosec B608 # noqa: S608 -- constant literals; threshold bound
     marked = surreal_db.first_result(surreal_db.run(sql, {"threshold": threshold_str}))
     return cast(list[DocumentRecord], (in_flight or []) + (marked or []))
 

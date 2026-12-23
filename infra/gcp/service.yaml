@@ -16,6 +16,11 @@ spec:
     spec:
       serviceAccountName: "${SERVICE_ACCOUNT}"
       timeoutSeconds: 900
+      # One slot per gunicorn thread (2 workers x 4 threads): SSE generation
+      # streams pin a thread for their full duration, so a larger admission
+      # piles requests into one instance behind those streams instead of
+      # letting the platform layer redistribute them.
+      containerConcurrency: 8
       containers:
       - image: "${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/cloud-run-source-deploy/korda:${RELEASE_VERSION}"
         name: web

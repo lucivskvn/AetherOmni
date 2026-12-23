@@ -407,6 +407,60 @@ def _tombstone_source_if_missing(src: SourceRecord, default_storage) -> bool:
     )
 
 
+def _reap_has_live_queued_delivery(doc: DocumentRecord, current_status: str, owes_reembed: bool) -> bool:
+    """True when the row's recorded Cloud Task still exists in the queue.
+
+    A PENDING document whose recorded task still exists is genuinely queued
+    behind a busy worker, not dead — reaping it would burn retry budget and
+    eventually mark a healthy backlog item FAILED (AUD-315). COMPLETED docs
+    carrying the reembed marker are equally "queued work": a live reembed
+    delivery keeps them at COMPLETED until it claims. FAILED+reembed rows are
+    the same shape — the reembed claim accepts FAILED rows, so a live delivery
+    keeps the row at FAILED until it claims, and reaping would double-dispatch
+    the lane.
+    """
+    import extractor.tasks.cloud_tasks as cloud_tasks
+
+    if current_status == DocumentStatus.PENDING or (
+        current_status in (DocumentStatus.COMPLETED, DocumentStatus.FAILED) and owes_reembed
+    ):
+        recorded_task = doc.get(CLOUD_TASK_NAME)
+        if recorded_task and cloud_tasks.document_task_still_queued(recorded_task):
+            return True
+    return False
+
+
+def _reap_reembed_budget_deferred(
+    doc: DocumentRecord, doc_uuid: str, task_name: str, retry_count: int, failed_owes_reembed: bool
+) -> bool:
+    """True when a re-embed redispatch must defer behind the monthly spend cap.
+
+    Redispatching while the cap is active burns the row's reaper retries inside
+    the budget window — each delivery halts at the spend fence, the row goes
+    stale again, and the third reap marks it FAILED+reembed — a false failure
+    verdict on healthy content the terminal scan leg then has to re-drive.
+    Deferring costs nothing: the row stays stale and the next pass re-probes;
+    the cap is transient by construction (monthly window), so the debt is
+    re-driven exactly when success becomes possible. Ledger-unreadable probes
+    defer too: redeliveries must not spend blind. The deferral covers
+    FAILED+reembed rows regardless of retry count: their re-drive is uncapped,
+    so without the deferral each capped pass would churn a delivery that halts
+    at the spend fence.
+    """
+    if (
+        task_name == REEMBED_DOCUMENT_TASK
+        and (retry_count < 3 or failed_owes_reembed)
+        and not doc.get(CANCEL_REQUESTED)
+        and _reembed_budget_capped()
+    ):
+        logger.info(
+            "[Reaper] Document %s owes re-embed but budget is capped; deferring redispatch without consuming a retry.",
+            doc_uuid,
+        )
+        return True
+    return False
+
+
 def _reap_single_stale_doc(doc: DocumentRecord) -> bool:
     """Check one stale document; auto-retry if under retry limit or mark FAILED. Returns True if reaped."""
     doc_uuid = str(doc.get("doc_uuid") or "")
@@ -418,8 +472,6 @@ def _reap_single_stale_doc(doc: DocumentRecord) -> bool:
     retry_count = int(doc.get("retry_count") or 0)
     current_status = doc.get("status", "UNKNOWN")
 
-    import extractor.tasks.cloud_tasks as cloud_tasks
-
     # Documents saved via the editor await re-embedding, not a full pipeline
     # re-run; re-enqueue the matching task type so a lost delivery cannot
     # overwrite user edits with fresh extraction (AUD-318).
@@ -427,42 +479,33 @@ def _reap_single_stale_doc(doc: DocumentRecord) -> bool:
     task_name = REEMBED_DOCUMENT_TASK if pending_operation == PENDING_OP_REEMBED else PROCESS_DOCUMENT_TASK
     owes_reembed = pending_operation == PENDING_OP_REEMBED
 
-    # A PENDING document whose recorded Cloud Task still exists is genuinely
-    # queued behind a busy worker, not dead — reaping it would burn retry
-    # budget and eventually mark a healthy backlog item FAILED (AUD-315).
-    # COMPLETED docs carrying the reembed marker are equally "queued work":
-    # a live reembed delivery keeps them at COMPLETED until it claims.
-    if current_status == DocumentStatus.PENDING or (current_status == DocumentStatus.COMPLETED and owes_reembed):
-        recorded_task = doc.get(CLOUD_TASK_NAME)
-        if recorded_task and cloud_tasks.document_task_still_queued(recorded_task):
-            return False
+    # FAILED rows carrying the reembed marker owe re-embed work, not extraction:
+    # their retry ceiling was already consumed reaching FAILED, so the
+    # extraction retry semantics below neither gate nor count their re-drive.
+    failed_owes_reembed = current_status == DocumentStatus.FAILED and owes_reembed
 
-    # Budget-capped re-embed deferral: redispatching a reembed delivery while
-    # the monthly cap is active burns the row's three reaper retries inside the
-    # budget window — each delivery halts at the spend fence, the row goes
-    # stale again, and the third reap marks it FAILED+reembed, a state no scan
-    # recovers. Deferring costs nothing: the row stays stale (invisible to
-    # users as anything but its pre-claim state after the restore path), and
-    # the next pass re-probes. The cap is transient by construction — the
-    # window resets monthly — so the debt is re-driven exactly when success
-    # becomes possible. Ledger-unreadable probes defer too: redeliveries must
-    # not spend blind.
-    if (
-        task_name == REEMBED_DOCUMENT_TASK
-        and retry_count < 3
-        and not doc.get(CANCEL_REQUESTED)
-        and _reembed_budget_capped()
-    ):
-        logger.info(
-            "[Reaper] Document %s owes re-embed but budget is capped; deferring redispatch without consuming a retry.",
-            doc_uuid,
-        )
+    if _reap_has_live_queued_delivery(doc, current_status, owes_reembed):
+        return False
+
+    if _reap_reembed_budget_deferred(doc, doc_uuid, task_name, retry_count, failed_owes_reembed):
         return False
 
     # If document is stuck in PENDING or had a worker restart and has retries left, auto-re-enqueue it
-    # only if the user has not explicitly requested cancellation.
-    if retry_count < 3 and not doc.get(CANCEL_REQUESTED):
+    # only if the user has not explicitly requested cancellation. FAILED rows
+    # carrying re-embed debt take the uncapped re-drive below instead — their
+    # count is a terminal extraction record, not a re-embed budget.
+    if retry_count < 3 and not doc.get(CANCEL_REQUESTED) and not failed_owes_reembed:
         return _reap_auto_retry(doc, doc_uuid, task_name, retry_count, current_status)
+
+    # FAILED+reembed zombie recovery: the terminal marking pinned the reembed
+    # marker into FAILED rather than clearing it, so the debt survives and
+    # must stay re-driveable — otherwise the user's edits never embed. The
+    # re-drive dispatches only the re-embed lane (the marker contract forbids
+    # full re-extraction, which would destroy the edited refined_markdown)
+    # and does not consume the extraction retry counter: that counter caps
+    # extraction retries, and this row never re-enters extraction.
+    if failed_owes_reembed and not doc.get(CANCEL_REQUESTED):
+        return _reap_auto_retry(doc, doc_uuid, task_name, retry_count, current_status, consume_retry=False)
 
     return _reap_mark_failed(doc, doc_uuid, current_status)
 
@@ -474,8 +517,15 @@ def _reap_allowed_statuses(doc: DocumentRecord, current_status: str) -> list[Doc
     # _fetch_stale_docs precisely because they owe re-embed work; the CAS
     # must be allowed to move them back to PENDING/FAILED like any other
     # stuck document. Marker-less COMPLETED docs are never scanned.
-    if current_status == DocumentStatus.COMPLETED and (doc.get(PENDING_OPERATION) or "") == PENDING_OP_REEMBED:
+    owes_reembed = (doc.get(PENDING_OPERATION) or "") == PENDING_OP_REEMBED
+    if current_status == DocumentStatus.COMPLETED and owes_reembed:
         allowed.append(DocumentStatus.COMPLETED)
+    # FAILED docs carrying the marker are scanned by the same re-embed leg —
+    # the terminal marking pins the marker into FAILED rather than clearing
+    # it — so the re-drive CAS must be allowed to leave FAILED exactly like
+    # the COMPLETED case. Marker-less FAILED docs are never scanned.
+    if current_status == DocumentStatus.FAILED and owes_reembed:
+        allowed.append(DocumentStatus.FAILED)
     return allowed
 
 
@@ -499,15 +549,29 @@ def _reembed_budget_capped() -> bool:
     return False
 
 
-def _reap_auto_retry(doc: DocumentRecord, doc_uuid: str, task_name: str, retry_count: int, current_status: str) -> bool:
-    """CAS-claim a stale doc back to PENDING and re-enqueue its task."""
+def _reap_auto_retry(
+    doc: DocumentRecord,
+    doc_uuid: str,
+    task_name: str,
+    retry_count: int,
+    current_status: str,
+    *,
+    consume_retry: bool = True,
+) -> bool:
+    """CAS-claim a stale doc back to PENDING and re-enqueue its task.
+
+    ``consume_retry=False`` re-drives without incrementing the retry counter:
+    FAILED+reembed rows owe re-embed work rather than extraction, and their
+    counter is a terminal extraction record the re-embed lane must not burn.
+    """
     import extractor.tasks.cloud_tasks as cloud_tasks
 
+    next_retry_count = retry_count + 1 if consume_retry else retry_count
     logger.info(
         "[Reaper] Document %s was stuck in '%s' (attempt %s/3). Auto-re-enqueuing task...",
         doc_uuid,
         current_status,
-        retry_count + 1,
+        next_retry_count,
     )
     # The status-guarded write is a compare-and-swap: if a live worker moved the
     # document to a terminal state after the scan, the UPDATE matches zero rows
@@ -521,12 +585,13 @@ def _reap_auto_retry(doc: DocumentRecord, doc_uuid: str, task_name: str, retry_c
     # delivery could claim between the two writes and orphan the document with
     # a live-looking claim. The full-payload CAS is required because the
     # lifecycle variant whitelists cloud_task_name out of its write set.
+    pre_cas_task_identity = doc.get(CLOUD_TASK_NAME) or ""
     task_identity = cloud_tasks.mint_document_task_identity()
     claimed = surreal_db.update_document_cas(
         doc_uuid,
         {
             "status": DocumentStatus.PENDING,
-            "retry_count": retry_count + 1,
+            "retry_count": next_retry_count,
             "error_message": "",
             CANCEL_REQUESTED: False,
             CLOUD_TASK_NAME: task_identity,
@@ -536,7 +601,7 @@ def _reap_auto_retry(doc: DocumentRecord, doc_uuid: str, task_name: str, retry_c
         # A concurrent producer (user retry, editor save, a second reaper pass
         # racing this one) rotates the identity first; this write must then
         # fail rather than double-dispatch the pipeline.
-        allowed_cloud_task_names=[doc.get(CLOUD_TASK_NAME) or ""],
+        allowed_cloud_task_names=[pre_cas_task_identity],
     )
     if claimed is None:
         logger.info(
@@ -557,6 +622,24 @@ def _reap_auto_retry(doc: DocumentRecord, doc_uuid: str, task_name: str, retry_c
         return True
     except Exception as enq_err:
         logger.warning("[Reaper] Auto-retry enqueue failed for %s: %s", doc_uuid, enq_err)
+        # Ambiguous-commit adjudication before any rollback: Cloud Tasks may
+        # have accepted the task and lost the response. Rolling back the
+        # identity in that case strands the accepted delivery — its claim
+        # finds the reverted pre-CAS identity, is acked as superseded, and
+        # the retained retry-count increment burns the document to FAILED
+        # with no live task left (CodeRabbit PRRT_kwDOTRHqtc7H1Gcb). Probe
+        # the minted task first: exists OR unverifiable both resolve to
+        # identity preservation, because the failure modes are asymmetric —
+        # a wrongly-preserved identity self-heals on the next sweep (stale
+        # PENDING re-drive re-mints and re-enqueues), while a wrongly-reverted
+        # identity is terminal. Only a definitive NotFound rolls back.
+        if cloud_tasks.document_task_still_queued(task_identity):
+            logger.info(
+                "[Reaper] Enqueue for %s raised but the minted task exists or is unverifiable; "
+                "preserving identity for the in-flight delivery.",
+                doc_uuid,
+            )
+            return True
         # Only roll back while the document is still the PENDING row we just wrote;
         # an unconditional write could clobber a concurrent worker transition.
         # The retry_count increment is NOT rolled back: a failed dispatch is a
@@ -564,11 +647,19 @@ def _reap_auto_retry(doc: DocumentRecord, doc_uuid: str, task_name: str, retry_c
         # persistent enqueue failure (deleted queue, missing IAM) — the document
         # would churn PENDING→EXTRACTING indefinitely and never reach the FAILED
         # threshold.
-        surreal_db.update_document_lifecycle_if_status(
+        # The rollback is pinned to the minted identity and restores the
+        # pre-CAS cloud_task_name: a concurrent producer that rotated the
+        # identity and dispatched its own delivery must not be flapped back to
+        # the scanned status — its claim would then find the wrong state and
+        # the row would orphan behind a live-looking identity. The full-payload
+        # CAS is required because the lifecycle variant whitelists
+        # cloud_task_name out of its write set.
+        surreal_db.update_document_cas(
             doc_uuid,
-            {"status": current_status},
+            {"status": current_status, CLOUD_TASK_NAME: pre_cas_task_identity},
             allowed_statuses=[DocumentStatus.PENDING],
             allowed_pending_operations=[doc.get(PENDING_OPERATION) or ""],
+            allowed_cloud_task_names=[task_identity],
         )
         return False
 

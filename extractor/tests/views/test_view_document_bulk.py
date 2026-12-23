@@ -103,6 +103,151 @@ class BulkDocumentActionTestCase(TestCase):
         # Verify audit logs created
         self.assertTrue(AuditLog.objects.filter(action=AuditAction.DOCUMENT_REQUEUED, user=self.user).exists())
 
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    def test_bulk_restart_counts_non_owned_docs_as_failures(self, mock_enqueue):
+        """AUD-H3 regression pin: bulk restart of a document owned by another
+        user must surface in the failure tally — the authorization rejection
+        was previously a silent no-op with zero feedback."""
+        other_user = User.objects.create_user(username="other_bulk_owner", password="Password123!")
+        foreign_doc = SourceDocument.objects.create(
+            original_filename="foreign.pdf",
+            file_hash="hash-foreign",
+            title="Foreign Doc",
+            status="COMPLETED",
+            uploaded_by=other_user,
+        )
+        self.client.force_login(self.user)
+
+        response = self.client.post(
+            reverse("bulk_action"),
+            {
+                "action": "restart",
+                "selected_documents": [str(self.doc1.uuid), str(foreign_doc.uuid)],
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+
+        feedback = " ".join(str(message) for message in get_messages(response.wsgi_request))
+        self.assertIn("Successfully queued 1 tasks for reprocessing.", feedback)
+        self.assertIn("1 documents could not be re-enqueued.", feedback)
+
+        # The owned document restarted; the foreign document is untouched.
+        self.doc1.refresh_from_db()
+        self.assertEqual(self.doc1.status, "PENDING")
+        foreign_doc.refresh_from_db()
+        self.assertEqual(foreign_doc.status, "COMPLETED")
+
+    @override_settings(SURREALDB_OFFLINE=False)
+    def test_bulk_restart_surreal_mode_counts_authz_rejections(self):
+        """Surreal-mode twin of the offline pin: non-owned documents are NOT
+        scope-filtered at fetch time in production — the rejection happens
+        inside _restart_single_document — so the failure tally must come from
+        the per-doc False return rather than the missing-count alone."""
+        from types import SimpleNamespace
+
+        from extractor.views.view_document_bulk import _handle_bulk_restart
+
+        user = User.objects.create_user(username="surreal_mode_viewer", password="Password123!")
+        request = MagicMock()
+        request.user = user
+        request.session = {"supabase_user_id": "viewer-subject-1"}
+
+        owned_uuid = "11111111-1111-1111-1111-111111111111"
+        foreign_uuid = "22222222-2222-2222-2222-222222222222"
+        missing_uuid = "33333333-3333-3333-3333-333333333333"
+        fetched = [
+            {
+                "doc_uuid": owned_uuid,
+                "uploaded_by_id": "viewer-subject-1",
+                "status": "COMPLETED",
+                "retry_count": 0,
+                "title": "Owned",
+            },
+            {
+                "doc_uuid": foreign_uuid,
+                "uploaded_by_id": "other-subject-9",
+                "status": "COMPLETED",
+                "retry_count": 0,
+                "title": "Foreign",
+            },
+        ]
+        with (
+            patch("extractor.views.view_document_bulk.surreal_db.get_documents", return_value=fetched),
+            patch(
+                "extractor.views.view_document_bulk.requeue_document_for_reprocessing",
+                return_value=SimpleNamespace(reembed_only=False),
+            ) as mock_requeue,
+            patch("extractor.tasks.cloud_tasks.enqueue_document_task"),
+            patch("extractor.views.view_document_bulk.broadcast_status_change"),
+            patch("extractor.views.view_common.invalidate_doc_rag_caches"),
+            patch("extractor.views.view_common.record_view_audit"),
+            patch("extractor.views.view_document_bulk.messages") as mock_messages,
+        ):
+            _handle_bulk_restart(request, [owned_uuid, foreign_uuid, missing_uuid])
+
+        # The owned document restarted exactly once.
+        self.assertEqual(mock_requeue.call_count, 1)
+        self.assertEqual(mock_requeue.call_args.args[0], owned_uuid)
+        mock_messages.success.assert_called_once_with(request, "Successfully queued 1 tasks for reprocessing.")
+        # Failures tally both mechanisms exactly once each: the non-owned
+        # document rejected per-doc, and the requested id no row resolved for.
+        mock_messages.warning.assert_called_once_with(request, "2 documents could not be re-enqueued.")
+
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    def test_bulk_restart_in_flight_doc_reports_failure_not_silence(self, mock_enqueue):
+        """A selected document the pipeline is already processing cannot
+        re-enqueue; the feedback message must reflect the no-op rather than
+        reporting nothing at all."""
+        self.doc1.status = "EXTRACTING"
+        self.doc1.save()
+        self.client.force_login(self.user)
+
+        response = self.client.post(
+            reverse("bulk_action"),
+            {
+                "action": "restart",
+                "selected_documents": [str(self.doc1.uuid)],
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+
+        feedback = " ".join(str(message) for message in get_messages(response.wsgi_request))
+        self.assertIn("1 documents could not be re-enqueued.", feedback)
+        self.assertNotIn("Successfully queued", feedback)
+
+    @patch("django.core.files.storage.default_storage.exists", return_value=False)
+    @patch("django.core.files.storage.default_storage.delete")
+    @patch("extractor.surreal_db.delete_chunks")
+    def test_bulk_delete_counts_non_owned_docs_as_failures(
+        self, mock_delete_chunks, mock_storage_delete, mock_storage_exists
+    ):
+        """Bulk delete alignment: the per-doc ownership re-check silently
+        dropped non-owned selections from the batch — they must surface in
+        the failure tally exactly like bulk restart."""
+        other_user = User.objects.create_user(username="other_del_owner", password="Password123!")
+        foreign_doc = SourceDocument.objects.create(
+            original_filename="foreign_delete.pdf",
+            file_hash="hash-foreign-delete",
+            title="Foreign Delete Doc",
+            status="COMPLETED",
+            uploaded_by=other_user,
+        )
+        self.client.force_login(self.user)
+
+        response = self.client.post(
+            reverse("bulk_action"),
+            {
+                "action": "delete",
+                "selected_documents": [self.doc1.id, foreign_doc.id],
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+
+        feedback = " ".join(str(message) for message in get_messages(response.wsgi_request))
+        self.assertIn("Deleted 1 documents; 1 could not be removed.", feedback)
+        self.assertFalse(SourceDocument.objects.filter(id=self.doc1.id).exists())
+        self.assertTrue(SourceDocument.objects.filter(id=foreign_doc.id).exists())
+
     @patch("django.core.files.storage.default_storage.exists", return_value=False)
     @patch("django.core.files.storage.default_storage.delete")
     @patch("extractor.surreal_db.delete_chunks")
@@ -246,6 +391,48 @@ class BulkDocumentActionTestCase(TestCase):
 
         self.assertEqual(response.status_code, 302)
         mock_storage_delete.assert_not_called()
+
+
+class UnresolvedSelectionCountTests(TestCase):
+    """CodeRabbit PRRT_kwDOTRHqtc7H1GdI: equivalent forms of the same row —
+    ``UUID`` and ``documents:UUID``, or offline int id plus uuid — must not
+    count as an unresolved failure when the selection fully resolves."""
+
+    def test_duplicate_identity_forms_count_zero_unresolved(self):
+        from extractor.views.view_document_bulk import _count_unresolved_selections
+
+        uid = "11111111-1111-4111-8111-111111111111"
+        docs = [{"doc_uuid": uid, "id": f"documents:{uid}"}]
+        # Both raw forms resolve to the same document — nothing is unresolved.
+        self.assertEqual(_count_unresolved_selections([uid, f"documents:{uid}"], docs), 0)
+
+    def test_genuinely_missing_selection_counts_once_per_distinct_identity(self):
+        from extractor.views.view_document_bulk import _count_unresolved_selections
+
+        uid = "11111111-1111-4111-8111-111111111111"
+        missing = "22222222-2222-4222-8222-222222222222"
+        docs = [{"doc_uuid": uid}]
+        # The missing id in both forms is ONE unresolved document, not two.
+        self.assertEqual(_count_unresolved_selections([uid, missing, f"documents:{missing}"], docs), 1)
+
+    def test_undashed_hex_and_leading_zero_spellings_canonicalize(self):
+        """CodeRabbit PRRT_kwDOTRHqtc7H57EH: alternate spellings of the same
+        identity must not phantom-fail — UUID() accepts undashed hex and the
+        lookup canonicalizes both sides identically."""
+        from extractor.views.view_document_bulk import _count_unresolved_selections
+
+        dashed = "11111111-1111-4111-8111-111111111111"
+        undashed = dashed.replace("-", "").upper()
+        docs = [{"doc_uuid": dashed, "id": 5}]
+        self.assertEqual(_count_unresolved_selections([undashed], docs), 0)
+        self.assertEqual(_count_unresolved_selections(["05"], docs), 0)
+
+    def test_offline_int_id_and_uuid_of_same_row_resolve_together(self):
+        from extractor.views.view_document_bulk import _count_unresolved_selections
+
+        uid = "11111111-1111-4111-8111-111111111111"
+        docs = [{"doc_uuid": uid, "id": 5}]
+        self.assertEqual(_count_unresolved_selections(["5", uid], docs), 0)
 
 
 class BulkActionRegressionTests(TestCase):

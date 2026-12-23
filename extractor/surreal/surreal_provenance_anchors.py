@@ -45,6 +45,7 @@ from extractor.provenance_state import (
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_embedding_identity import EMBEDDING_MODEL_FIELD, current_embedding_model
 from extractor.surreal.surreal_offline_store import is_offline
+from extractor.surreal.surreal_provenance_sources import _source_version_key
 
 logger = logging.getLogger(__name__)
 
@@ -162,6 +163,38 @@ def _offline_downgrade_crystals_citing(owner_id: str, superseded_ids: set[str]) 
             crystal["status"] = CRYSTAL_STATUS_DRAFT
 
 
+def _apply_offline_vector_state(item: dict[str, Any], prior: dict[str, Any], merged: dict[str, Any]) -> None:
+    """Resolve embedding/embedding_pending for an offline anchor write.
+
+    Parity with the live MERGE: a flagless replay converges onto the stored
+    vector state instead of wiping it, and a vectorless anchor is never left
+    unmarked — the sweep can only heal pending=true rows. Preservation is
+    quote-conditional: positional anchor ids can map to different quotes
+    across overlapping equal-generation deliveries, and keeping the earlier
+    quote's vector under the later quote's text manufactures a misaligned
+    embedding invisible to the backfill (which selects embedding = NONE).
+    """
+    quote_matches_prior = bool(prior) and prior.get("quote") == item.get("quote")
+    if item.get("embedding") is None and quote_matches_prior and prior.get("embedding") is not None:
+        merged["embedding"] = prior["embedding"]
+        if prior.get(EMBEDDING_MODEL_FIELD):
+            merged[EMBEDDING_MODEL_FIELD] = prior[EMBEDDING_MODEL_FIELD]
+    elif item.get("embedding") is None:
+        # Mismatched or absent prior quote: the stored vector (if the **item
+        # spread carried one forward) does not describe this quote — drop it
+        # so the row is visible to the backfill sweep.
+        merged["embedding"] = None
+        merged[EMBEDDING_MODEL_FIELD] = ""
+    if item.get("embedding") is not None:
+        merged[ANCHOR_EMBEDDING_PENDING_KEY] = False
+    elif item.get(ANCHOR_EMBEDDING_PENDING_KEY) is True:
+        merged[ANCHOR_EMBEDDING_PENDING_KEY] = True
+    elif merged.get("embedding") is not None:
+        merged[ANCHOR_EMBEDDING_PENDING_KEY] = False
+    else:
+        merged[ANCHOR_EMBEDDING_PENDING_KEY] = True
+
+
 def _persist_offline_anchors(
     source_id: str, doc_slug: str, owner_id: str, ver: int, payload_anchors: list[dict[str, Any]]
 ) -> int:
@@ -188,17 +221,17 @@ def _persist_offline_anchors(
         superseded_ids = _offline_supersede_prior_anchors(owner_id, doc_slug, ver)
         _offline_downgrade_crystals_citing(owner_id, superseded_ids)
     for item in payload_anchors:
-        surreal_offline_store.offline_korda_anchors[item["anchor_id"]] = cast(
-            AnchorRecord,
-            {
-                **item,
-                "source_id": source_id,
-                "doc_slug": doc_slug,
-                "owner_id": str(owner_id),
-                "version": ver,
-                "status": ANCHOR_STATUS_ACTIVE,
-            },
-        )
+        prior: dict[str, Any] = dict(surreal_offline_store.offline_korda_anchors.get(item["anchor_id"]) or {})
+        merged: dict[str, Any] = {
+            **item,
+            "source_id": source_id,
+            "doc_slug": doc_slug,
+            "owner_id": str(owner_id),
+            "version": ver,
+            "status": ANCHOR_STATUS_ACTIVE,
+        }
+        _apply_offline_vector_state(item, prior, merged)
+        surreal_offline_store.offline_korda_anchors[item["anchor_id"]] = cast(AnchorRecord, merged)
     return len(payload_anchors)
 
 
@@ -264,14 +297,42 @@ def create_anchors_with_provenance(batch: AnchorBatchWrite) -> int:
         UPDATE $s SET version = $version;
     };
     LET $counter_row = (SELECT * FROM source_version WHERE owner_id = $owner_id AND doc_slug = $doc_slug LIMIT 1)[0];
-    LET $counter_version = IF $counter_row != NONE AND $counter_row.version != NONE THEN $counter_row.version ELSE 0 END;
+    // Slug-wide evidence ceiling for counter recovery: multiple source ids
+    // share a doc_slug by design, so seeding from the batch's own version
+    // alone would accept older evidence as the counter and then strand the
+    // slug's LATEST source — a B/v2 batch rejected behind a counter seeded
+    // to A/v1 (CodeRabbit PRRT_kwDOTRHqtc7H57D8). Tombstoned rows count too:
+    // the counter must never regress below evidence a tombstone deliberately
+    // holds. Anchor versions are evidence of the same slug history.
+    LET $slug_source_max_row = (SELECT math::max(version) AS mv FROM source WHERE owner_id = $owner_id AND doc_slug = $doc_slug GROUP ALL)[0];
+    LET $slug_source_max = $slug_source_max_row.mv ?? 0;
+    LET $anchor_max_row = (SELECT math::max(version) AS mv FROM anchor WHERE owner_id = $owner_id AND doc_slug = $doc_slug GROUP ALL)[0];
+    LET $slug_evidence_max = math::max([$slug_source_max, $anchor_max_row.mv ?? 0]);
+    // Legacy/restored sources can lack their counter row (it is only created
+    // inside upsert_source's transaction). Rejecting then strands every batch
+    // for the slug forever — the webhook reads write-contention and loops a
+    // poison delivery. When the source is otherwise current the correct
+    // counter value is the slug-wide evidence ceiling, so seed it and treat
+    // it as the effective counter (audit round 8); the seed is keyed on the
+    // same deterministic record id upsert_source uses, so concurrent
+    // allocations still conflict at commit instead of double-seeding. An
+    // existing counter stays authoritative — it is the allocation log.
+    LET $seed_version = math::max([$slug_evidence_max, $version]);
+    LET $counter_version = IF $counter_row != NONE AND $counter_row.version != NONE THEN $counter_row.version ELSE (IF $source_current THEN $seed_version ELSE 0 END) END;
+    IF $counter_row = NONE AND $source_current {
+        UPSERT type::record("source_version", $version_key) MERGE {
+            owner_id: $owner_id,
+            doc_slug: $doc_slug,
+            version: $seed_version,
+            updated_at: time::now()
+        };
+    };
     // Conditionally write the slug's version counter so anchor batches conflict
     // with source upserts and with each other at commit instead of allowing
     // snapshot-isolated write skew across source_ids that share a doc_slug.
     LET $lock_rows = UPDATE source_version SET updated_at = time::now()
     WHERE owner_id = $owner_id AND doc_slug = $doc_slug;
-    LET $max_row = (SELECT math::max(version) AS max_ver FROM anchor WHERE owner_id = $owner_id AND doc_slug = $doc_slug GROUP ALL)[0];
-    LET $max_ver = $max_row.max_ver ?? 0;
+    LET $max_ver = $anchor_max_row.mv ?? 0;
     LET $accepted = $source_current AND array::len($lock_rows) > 0 AND $version = $counter_version AND $version >= $max_ver;
     IF $accepted {
         // Supersede prior-version anchors for this owner+slug so hybrid search
@@ -302,6 +363,12 @@ def create_anchors_with_provenance(batch: AnchorBatchWrite) -> int:
         );
         FOR $anc IN $anchors {
             LET $a = type::record("anchor", $anc.anchor_id);
+            // Snapshot the stored vector state before merging: an idempotent
+            // replay whose payload omits embedding keys must converge, not
+            // overwrite — forcing embedding NONE with pending false would
+            // manufacture exactly the unmarked, vector-invisible anchor the
+            // healing sweep can never find (audit round 8).
+            LET $prior_anchor = (SELECT embedding, embedding_model, embedding_pending, quote FROM $a)[0];
             // UPSERT + edge cleanup keeps re-ingest idempotent: a retried Eventarc
             // delivery converges instead of colliding on idx_anchor_id or
             // duplicating anchored_in edges (AUD-263).
@@ -319,9 +386,17 @@ def create_anchors_with_provenance(batch: AnchorBatchWrite) -> int:
                 start_sec: IF $anc.start_sec != NONE AND $anc.start_sec != NULL THEN $anc.start_sec ELSE NONE END,
                 end_sec: IF $anc.end_sec != NONE AND $anc.end_sec != NULL THEN $anc.end_sec ELSE NONE END,
                 figure_id: IF $anc.figure_id != NONE AND $anc.figure_id != NULL THEN $anc.figure_id ELSE NONE END,
-                embedding: IF $anc.embedding != NONE AND $anc.embedding != NULL THEN $anc.embedding ELSE NONE END,
-                embedding_model: IF $anc.embedding_model != NONE AND $anc.embedding_model != NULL THEN $anc.embedding_model ELSE "" END,
-                embedding_pending: IF $anc.embedding_pending != NONE AND $anc.embedding_pending != NULL THEN $anc.embedding_pending ELSE false END
+                // Vector preservation is quote-conditional: positional anchor ids
+                // can map to DIFFERENT quotes across overlapping equal-generation
+                // deliveries, and retaining the earlier quote's vector under the
+                // later quote's text manufactures a misaligned embedding the
+                // backfill never repairs (it selects only embedding = NONE rows
+                // and this row would carry a vector). Mismatched-quote rows drop
+                // the vector and go pending so the healing sweep re-embeds the
+                // quote actually stored (CodeRabbit PRRT_kwDOTRHqtc7H1GcZ).
+                embedding: IF $anc.embedding != NONE AND $anc.embedding != NULL THEN $anc.embedding ELSE (IF $prior_anchor.quote = $anc.quote THEN $prior_anchor.embedding ELSE NONE END) END,
+                embedding_model: IF $anc.embedding_model != NONE AND $anc.embedding_model != NULL THEN $anc.embedding_model ELSE (IF $anc.embedding != NONE AND $anc.embedding != NULL THEN "" ELSE (IF $prior_anchor.quote = $anc.quote THEN (IF $prior_anchor.embedding_model != NONE AND $prior_anchor.embedding_model != NULL THEN $prior_anchor.embedding_model ELSE "" END) ELSE "" END) END) END,
+                embedding_pending: IF $anc.embedding != NONE AND $anc.embedding != NULL THEN false ELSE (IF $anc.embedding_pending = true THEN true ELSE (IF $prior_anchor.quote = $anc.quote AND $prior_anchor.embedding != NONE AND $prior_anchor.embedding != NULL THEN false ELSE true END) END) END
             };
             RELATE $a->anchored_in->$s;
         };
@@ -337,6 +412,7 @@ def create_anchors_with_provenance(batch: AnchorBatchWrite) -> int:
             "owner_id": str(batch.owner_id),
             "version": ver,
             "anchors": payload_anchors,
+            "version_key": _source_version_key(str(batch.owner_id), batch.doc_slug),
             "anchor_status_active": ANCHOR_STATUS_ACTIVE,
             "gcs_status_active": GCS_STATUS_ACTIVE,
             "anchor_status_superseded": ANCHOR_STATUS_SUPERSEDED,

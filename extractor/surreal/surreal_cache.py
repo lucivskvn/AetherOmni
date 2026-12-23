@@ -28,6 +28,7 @@ KV cache lives in ``surreal_kv``, atomic rate limiting in
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from typing import Any, cast
 
@@ -57,8 +58,15 @@ def upsert_rag_cache(
     from extractor import surreal_db
 
     # Server-clock expiry: client-clock timestamps mis-expire under host skew.
+    # Deterministic record id: a transport-retried ambiguous commit replays as
+    # a converging UPSERT instead of inserting a duplicate row (audit round 8).
+    # Scope-safety is inherited from user_id itself — the caller partitions it
+    # by corpus fingerprint/scope, so identical keys can only arise within one
+    # legitimate cache partition, where overwrite-with-fresh-answer is correct.
+    model = current_embedding_model()
+    record_key = "k" + hashlib.sha256(f"{user_id}\x00{query_text}\x00{model}".encode()).hexdigest()
     sql = (
-        "INSERT INTO rag_cache {"
+        "UPSERT type::record('rag_cache', $record_key) MERGE {"
         "  user_id: $user_id,"
         "  query_text: $query_text,"
         "  query_embedding: $query_embedding,"
@@ -71,10 +79,11 @@ def upsert_rag_cache(
     res = surreal_db.run(
         sql,
         {
+            "record_key": record_key,
             "user_id": user_id,
             "query_text": query_text,
             "query_embedding": query_embedding,
-            EMBEDDING_MODEL_FIELD: current_embedding_model(),
+            EMBEDDING_MODEL_FIELD: model,
             "answer_text": answer_text,
             "sources": sources,
             "window_sec": max(1, int(ttl_seconds)),

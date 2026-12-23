@@ -3,7 +3,7 @@
 from decimal import Decimal
 from unittest.mock import patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 
 import extractor.tasks.tasks_pipeline as tp
 
@@ -552,3 +552,151 @@ class Stage2AdaptiveFlexTests(SimpleTestCase):
         # First chunk fast, second chunk slow — adaptation fires mid-loop
         calls = self._run_loop([0, 10, 10, 400, 400, 401, 401, 402])
         self.assertEqual(calls, [True, True, False, False])
+
+
+class IncrementalCostFlushTests(TestCase):
+    """Round-8 M2: mid-loop cost flushes keep in-flight extraction spend
+    visible to the monthly budget gate without double-counting at the
+    stage boundary."""
+
+    def setUp(self):
+        from django.contrib.auth.models import User
+
+        from extractor.models import SourceDocument
+
+        self.user = User.objects.create_user(username="flushuser", password="pw")
+        self.doc = SourceDocument.objects.create(
+            uuid="11111111-1111-4111-8111-111111111111",
+            original_filename="d.pdf",
+            file_hash="flush-hash",
+            title="D",
+            status="REFINING",
+            uploaded_by=self.user,
+            cost_usd=1.0,
+        )
+
+    def test_flush_increments_atomically_offline(self):
+        updated = tp._flush_incremental_cost("11111111-1111-4111-8111-111111111111", Decimal("0.25"))
+        self.assertTrue(updated)
+        self.doc.refresh_from_db()
+        self.assertAlmostEqual(float(self.doc.cost_usd), 1.25)
+        tp._flush_incremental_cost("11111111-1111-4111-8111-111111111111", Decimal("0.25"))
+        self.doc.refresh_from_db()
+        self.assertAlmostEqual(float(self.doc.cost_usd), 1.50)
+
+    def test_flush_missing_row_returns_false_for_remainder_accounting(self):
+        self.assertFalse(tp._flush_incremental_cost("no-such-doc", Decimal("0.25")))
+
+    def test_flush_resolves_integer_pk_payload_shape_offline(self):
+        """CodeRabbit PRRT_kwDOTRHqtc7H1Gck: offline task payloads key documents
+        by Django pk — process_document_task str()s it straight through, so the
+        flush receives a digit string. Filtering uuid= with digits raises and
+        the broad except silently returned False for every chunk: offline
+        flushes never landed. The shared lookup helper resolves either shape."""
+        updated = tp._flush_incremental_cost(str(self.doc.id), Decimal("0.25"))
+        self.assertTrue(updated)
+        self.doc.refresh_from_db()
+        self.assertAlmostEqual(float(self.doc.cost_usd), 1.25)
+
+    def test_flush_zero_delta_is_noop_true(self):
+        self.assertTrue(tp._flush_incremental_cost("11111111-1111-4111-8111-111111111111", Decimal("0")))
+        self.doc.refresh_from_db()
+        self.assertAlmostEqual(float(self.doc.cost_usd), 1.0)
+
+    def test_loop_flushes_each_chunk_spend(self):
+        """The loop must commit each chunk's cost as it lands — the gate's
+        next iteration then sees the spend in the committed snapshot."""
+        chunks = ["alpha chunk text", "beta chunk text", "gamma chunk text"]
+        per_chunk = Decimal("0.10")
+
+        def fake_refine(chunk, selected_model, flex_first, idx, total):
+            return (
+                {
+                    "refined_markdown": f"refined {idx}",
+                    "yaml_metadata": "",
+                    "qa_dataset": [],
+                    "cost_usd": per_chunk,
+                    "input_tokens": 5,
+                    "output_tokens": 5,
+                },
+                flex_first,
+            )
+
+        with (
+            patch.object(tp, "split_markdown_into_chunks", return_value=chunks),
+            patch.object(tp, "_refine_chunk_adaptive", side_effect=fake_refine),
+            patch.object(tp, "_stage2_chunk_halt_reason", return_value=None),
+        ):
+            result = tp._execute_stage2_chunks_refinement("raw md", "auto", "", "11111111-1111-4111-8111-111111111111")
+
+        self.doc.refresh_from_db()
+        # 1.0 pre-existing + 3 x 0.10 flushed inline.
+        self.assertAlmostEqual(float(self.doc.cost_usd), 1.30)
+        self.assertEqual(result.cost_usd, Decimal("0.30"))
+        self.assertEqual(result.flushed_cost_usd, Decimal("0.30"))
+
+    def test_unreadable_baseline_disables_incremental_flushing(self):
+        """CodeRabbit PRRT_kwDOTRHqtc7H7OjU: when the committed-cost baseline
+        cannot be read, the execution must not flush incrementally at all —
+        an ambiguous-commit flush would be unrecoverable and the boundary
+        write would double-count it. Boundary-only accounting degrades cost
+        visibility for one execution but is never wrong."""
+        chunks = ["alpha chunk text", "beta chunk text"]
+        per_chunk = Decimal("0.10")
+
+        def fake_refine(chunk, selected_model, flex_first, idx, total):
+            return (
+                {
+                    "refined_markdown": f"refined {idx}",
+                    "yaml_metadata": "",
+                    "qa_dataset": [],
+                    "cost_usd": per_chunk,
+                    "input_tokens": 5,
+                    "output_tokens": 5,
+                },
+                flex_first,
+            )
+
+        with (
+            patch.object(tp, "split_markdown_into_chunks", return_value=chunks),
+            patch.object(tp, "_refine_chunk_adaptive", side_effect=fake_refine),
+            patch.object(tp, "_stage2_chunk_halt_reason", return_value=None),
+            patch.object(tp, "_read_committed_cost", return_value=None),
+        ):
+            result = tp._execute_stage2_chunks_refinement("raw md", "auto", "", "11111111-1111-4111-8111-111111111111")
+
+        self.doc.refresh_from_db()
+        # Nothing flushed mid-loop: the row still holds only its pre-stage cost,
+        # so the boundary remainder (full stage cost) commits exactly once.
+        self.assertAlmostEqual(float(self.doc.cost_usd), 1.0)
+        self.assertEqual(result.cost_usd, Decimal("0.20"))
+        self.assertEqual(result.flushed_cost_usd, Decimal("0.0"))
+
+    def test_persist_adds_only_unflushed_remainder(self):
+        """Boundary math: flushed chunks are already inside the row's cost —
+        adding full stage cost would double-count them."""
+        from extractor.tasks.stage_results import Stage2Result
+
+        stage2_result = Stage2Result(
+            refined_markdown="refined body",
+            yaml_metadata="",
+            qa_dataset=[],
+            cost_usd=Decimal("0.30"),
+            input_tokens=10,
+            output_tokens=10,
+            all_refined=True,
+            flushed_cost_usd=Decimal("0.20"),
+        )
+        parsed = {"title": "D", "author": None, "language": "en", "document_type": "PDF"}
+        with patch.object(tp, "parse_yaml_metadata", return_value=parsed):
+            pass  # parse not needed — _persist receives parsed_meta directly
+        updated = tp._persist_stage2_results(
+            {"doc_uuid": "11111111-1111-4111-8111-111111111111"},
+            "11111111-1111-4111-8111-111111111111",
+            parsed,
+            stage2_result,
+        )
+        self.doc.refresh_from_db()
+        # 1.0 + (0.30 - 0.20) = 1.10 — the flushed 0.20 must not re-add.
+        self.assertAlmostEqual(float(self.doc.cost_usd), 1.10)
+        self.assertEqual(updated.get("status"), "EMBEDDING")
