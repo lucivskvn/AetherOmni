@@ -39,7 +39,7 @@ import threading
 import time
 import uuid
 from datetime import timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any, cast
 
 from django.conf import settings
@@ -509,13 +509,23 @@ def _execute_stage2_chunks_refinement(
     # TTL would permanently suppress re-refinement of this file and propagate
     # the degraded output to same-owner re-uploads of the same bytes.
     if refine_cache_key and refined_markdown and all_refined:
+        # Bounded TTL: refinement content is user document text — permanent
+        # retention defeated deletion/GDPR erasure (audit round 9 R9-2). 24h
+        # covers every redelivery/dedupe convergence window while leaked keys
+        # expire instead of accumulating forever.
+        # Cost rides along for the same reattachment reason as the OCR cache
+        # (R9-1): a hit implies the originator's spend never committed.
         surreal_db.kv_cache_set(
             refine_cache_key,
             {
                 "refined_markdown": refined_markdown,
                 "yaml_metadata": yaml_metadata_block,
                 "qa_dataset": qa_dataset,
+                "cost_usd": str(stage2_cost),
+                "input_tokens": stage2_input_tokens,
+                "output_tokens": stage2_output_tokens,
             },
+            ttl_seconds=86400,
         )
 
     flushed_cost = _apply_flush_recovery(doc_uuid, flush_baseline, flush_attempts, flushed_cost)
@@ -529,6 +539,27 @@ def _execute_stage2_chunks_refinement(
         output_tokens=stage2_output_tokens,
         all_refined=all_refined,
         flushed_cost_usd=flushed_cost,
+    )
+
+
+def _refine_cache_hit_result(cached_refine: dict[str, Any]) -> Stage2Result:
+    """Build the Stage2Result for a refinement cache hit with spend re-attachment.
+
+    Mirrors the OCR cache hit (audit round 9 R9-1): a hit means the producing
+    execution died before committing, so its spend exists nowhere durable;
+    the charge commits once at this execution's boundary. Entries predating
+    cost carriage read as zero — honest degradation, not evasion."""
+    try:
+        cached_cost = Decimal(str(cached_refine.get("cost_usd") or "0"))
+    except InvalidOperation, ValueError:
+        cached_cost = Decimal("0.0")
+    return Stage2Result(
+        refined_markdown=cached_refine["refined_markdown"],
+        yaml_metadata=cached_refine.get("yaml_metadata", ""),
+        qa_dataset=cached_refine.get("qa_dataset", []),
+        cost_usd=cached_cost,
+        input_tokens=int(cached_refine.get("input_tokens") or 0),
+        output_tokens=int(cached_refine.get("output_tokens") or 0),
     )
 
 
@@ -571,14 +602,7 @@ def run_refinement_stage(raw_markdown: str, doc_uuid: str) -> DocumentRecord:
 
     if isinstance(cached_refine, dict) and cached_refine.get("refined_markdown"):
         logger.info("[Worker/Stage 2] Found cached Refinement result for file_hash %s", file_hash)
-        stage2_result = Stage2Result(
-            refined_markdown=cached_refine["refined_markdown"],
-            yaml_metadata=cached_refine.get("yaml_metadata", ""),
-            qa_dataset=cached_refine.get("qa_dataset", []),
-            cost_usd=Decimal("0.0"),
-            input_tokens=0,
-            output_tokens=0,
-        )
+        stage2_result = _refine_cache_hit_result(cached_refine)
     else:
         stage2_result = _execute_stage2_chunks_refinement(raw_markdown, selected_model, refine_key, doc_uuid)
 
@@ -602,6 +626,23 @@ def _persist_stage2_results(
     """Save stage 2 refined content, token usage, and metadata to SurrealDB."""
     doc_ref = surreal_db.get_document(doc_uuid)
     if not doc_ref or not check_pipeline_active(doc_uuid):
+        # Orphaned-spend visibility (audit round 9 R9-7): the uncommitted
+        # remainder evaporates from accounting here — the committed flush leg
+        # is captured by the deletion-time cost flush, but this in-flight
+        # remainder exists nowhere durable. Proper attribution needs an
+        # additive reconciliation path: document_spend_reconciliations is
+        # delete+create whole-document keyed, so two writers would clobber
+        # each other. Until that schema lands, log the evaporating amount
+        # loudly rather than losing it silently.
+        orphaned = stage2_result.cost_usd - stage2_result.flushed_cost_usd
+        if orphaned > 0:
+            logger.error(
+                "[Stage 2] SPEND-ORPHAN doc=%s uncommitted_cost=%s (total stage cost %s, flushed %s) — incurred but never recorded",
+                doc_uuid,
+                orphaned,
+                stage2_result.cost_usd,
+                stage2_result.flushed_cost_usd,
+            )
         logger.warning("[Stage 2] Pipeline no longer active for %s; aborting stage 2 update.", doc_uuid)
         return doc
 
@@ -799,9 +840,14 @@ def check_pipeline_active(doc_uuid: str) -> bool:
 
 
 _HEARTBEAT_INTERVAL_SECONDS = 60.0
-# Cloud Tasks HTTP dispatch deadlines top out near 30 minutes; a pipeline that
-# has run longer than this is treated as dead and allowed to go stale again.
-_HEARTBEAT_MAX_SECONDS = 1500.0
+# Heartbeat coverage must reach near the end of the dispatch lifetime: the
+# reaper fires at last-beat + staleness, so the invariant is
+# staleness > dispatch_deadline(1740) - heartbeat_max + interval + safety.
+# A max of 1500 with 300s staleness left zero safety margin — one GIL-starved
+# beat and the reaper duplicated a legitimately running execution (audit
+# round 9 R9-6 / lens B3 PROBE-HEARTBEAT-SCHEDULE). 1650 covers work until
+# near-death while still bounding a genuinely hung pipeline's zombie beats.
+_HEARTBEAT_MAX_SECONDS = 1650.0
 
 
 def start_pipeline_heartbeat(doc_uuid: str) -> threading.Event:

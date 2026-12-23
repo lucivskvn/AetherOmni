@@ -700,3 +700,50 @@ class IncrementalCostFlushTests(TestCase):
         # 1.0 + (0.30 - 0.20) = 1.10 — the flushed 0.20 must not re-add.
         self.assertAlmostEqual(float(self.doc.cost_usd), 1.10)
         self.assertEqual(updated.get("status"), "EMBEDDING")
+
+
+class RefineCacheCostReattachmentTests(TestCase):
+    """Round-9 R9-1: refinement cache hits re-attach the producing execution's
+    spend — identical contract to the OCR lane."""
+
+    def test_hit_reattaches_cost_and_tokens(self):
+        doc_record = {
+            "doc_uuid": "doc-r1",
+            "refined_markdown": "",
+            "yaml_metadata": "",
+            "file_hash": "fh1",
+            "title": "T",
+            "author": "",
+            "language": "",
+            "document_type": "pdf",
+            "uploaded_by_id": "owner-1",
+        }
+        cached = {
+            "refined_markdown": "# refined",
+            "yaml_metadata": "title: T",
+            "qa_dataset": [],
+            "cost_usd": "0.045",
+            "input_tokens": 200,
+            "output_tokens": 100,
+        }
+        captured = {}
+
+        def fake_persist(doc, doc_uuid, parsed_meta, stage2_result):
+            captured["cost"] = stage2_result.cost_usd
+            captured["it"] = stage2_result.input_tokens
+            captured["ot"] = stage2_result.output_tokens
+            return doc
+
+        with (
+            patch.object(tp.surreal_db, "get_document", return_value=doc_record),
+            patch.object(tp.surreal_db, "kv_cache_get", return_value=cached),
+            patch.object(
+                tp.surreal_db, "get_or_create_system_settings_record", return_value={"selected_model": "auto"}
+            ),
+            patch.object(tp, "_persist_stage2_results", side_effect=fake_persist),
+        ):
+            tp.run_refinement_stage("# raw", "doc-r1")
+
+        self.assertEqual(captured["cost"], Decimal("0.045"))
+        self.assertEqual(captured["it"], 200)
+        self.assertEqual(captured["ot"], 100)

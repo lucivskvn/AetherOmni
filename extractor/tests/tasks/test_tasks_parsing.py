@@ -284,3 +284,40 @@ class ExtractCachedOcrTests(SimpleTestCase):
         self.assertEqual(result[1], "PDF")  # fallback_doc_type from .pdf
         self.assertEqual(result[2], 9)
         mock_pages.assert_called_once()
+
+
+class OcrCacheCostReattachmentTests(SimpleTestCase):
+    """Round-9 R9-1 / lens B1: cache hits must re-attach the producing
+    execution's spend — a hit is only reachable when that spend never
+    committed anywhere durable, and zero-cost hits were budget evasion."""
+
+    @patch("extractor.surreal_db.kv_cache_get")
+    def test_hit_reattaches_cached_cost_and_tokens(self, mock_get):
+        mock_get.return_value = {
+            "raw_markdown": "# cached",
+            "document_type": "PDF",
+            "page_count": 3,
+            "cost_usd": "0.025",
+            "input_tokens": 100,
+            "output_tokens": 50,
+        }
+        result = tp.extract_cached_ocr("h", "/tmp/x", "x.pdf", doc={"uploaded_by_id": 1})
+        self.assertIsNotNone(result)
+        self.assertEqual(result.cost_usd, Decimal("0.025"))
+        self.assertEqual(result.input_tokens, 100)
+        self.assertEqual(result.output_tokens, 50)
+
+    @patch("extractor.surreal_db.kv_cache_get")
+    def test_legacy_entry_without_cost_reads_zero_not_error(self, mock_get):
+        mock_get.return_value = {"raw_markdown": "# legacy", "document_type": "PDF", "page_count": 1}
+        result = tp.extract_cached_ocr("h", "/tmp/x", "x.pdf", doc={"uploaded_by_id": 1})
+        self.assertIsNotNone(result)
+        self.assertEqual(result.cost_usd, Decimal("0.0"))
+        self.assertEqual(result.input_tokens, 0)
+
+    @patch("extractor.surreal_db.kv_cache_get")
+    def test_malformed_cost_reads_zero_not_crash(self, mock_get):
+        mock_get.return_value = {"raw_markdown": "# weird", "cost_usd": "not-a-number"}
+        result = tp.extract_cached_ocr("h", "/tmp/x.pdf", "x.pdf", doc={"uploaded_by_id": 1})
+        self.assertIsNotNone(result)
+        self.assertEqual(result.cost_usd, Decimal("0.0"))

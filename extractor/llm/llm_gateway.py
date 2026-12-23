@@ -331,6 +331,7 @@ from extractor.llm.llm_transport import (  # noqa: F401
     is_quota_cap_error,
     is_rate_limit_error,
     primary_vertex_region,
+    raise_if_truncated,
     stream_gemini_direct,
     usage_traffic_type,
     vertex_region_fallback_chain,

@@ -96,6 +96,55 @@ class UnifiedResponse:
     model_used: str
 
 
+def extract_finish_reason(response: Any) -> str:
+    """Best-effort finish-reason extraction from a google-genai response.
+
+    Returns the enum's name string (``"MAX_TOKENS"``, ``"STOP"``, ...) or ""
+    when the shape carries no candidates — absence must never crash the lane
+    that merely inspects completeness."""
+    try:
+        candidates = getattr(response, "candidates", None) or []
+        if not candidates:
+            return ""
+        reason = getattr(candidates[0], "finish_reason", None)
+        return getattr(reason, "name", None) or (str(reason) if reason is not None else "")
+    except Exception:
+        return ""
+
+
+# Finish reasons that never carry complete document text: truncation,
+# safety/policy termination, and malformed-output termination. Unknown or
+# unparseable shapes pass — the validator must never fail closed on a
+# vocabulary it does not recognize (older SDK shapes, partial envelopes).
+_ABNORMAL_FINISH_REASONS = frozenset(
+    {
+        "MAX_TOKENS",
+        "SAFETY",
+        "RECITATION",
+        "BLOCKLIST",
+        "PROHIBITED_CONTENT",
+        "MALFORMED_FUNCTION_CALL",
+        "LANGUAGE",
+        "OTHER",
+    }
+)
+
+
+def raise_if_truncated(response: Any, lane: str) -> None:
+    """Reject truncated generations before their partial text is consumed.
+
+    ``response.text`` concatenates whatever partial output the provider
+    produced — a MAX_TOKENS-terminated OCR or refinement is silently
+    incomplete yet structurally valid, and downstream it poisons permanent
+    caches (audit round 9 R9-5 / lens B2). Only enumerated abnormal
+    terminations raise: the validator must not fail closed on vocabulary it
+    does not recognize, or an SDK enum extension would silently kill every
+    extraction lane."""
+    reason = extract_finish_reason(response)
+    if reason in _ABNORMAL_FINISH_REASONS:
+        raise GeminiProcessingError(f"{lane} generation terminated abnormally ({reason}); refusing partial output")
+
+
 class GeminiProcessingError(Exception):
     """Raised when the Gemini API processing or upload fails."""
 
@@ -333,9 +382,6 @@ def _try_vertex_fallback_chain(model_name, contents, config) -> UnifiedResponse 
                 response = execute_with_backoff(
                     vertex_client.models.generate_content, model=model_name, contents=contents, config=config
                 )
-                input_tokens, output_tokens = usage_token_counts(getattr(response, "usage_metadata", None))
-                cost = calculate_gemini_cost(model_name, input_tokens, output_tokens)
-                return UnifiedResponse(response.text, input_tokens, output_tokens, cost, model_name)
             except Exception as e:
                 if is_quota_cap_error(e):
                     # All fallback-chain regions share the same project quota;
@@ -348,6 +394,15 @@ def _try_vertex_fallback_chain(model_name, contents, config) -> UnifiedResponse 
                     # but still allow the independent AI Studio quota pool.
                     return None
                 logger.warning("[Gateway] Vertex AI generation in region %s failed: %s.", region, e)
+            else:
+                # Truncation/abnormal termination is input-deterministic —
+                # cascading it region-to-region would burn quota for the same
+                # partial output, so it must raise OUTSIDE the cascade's
+                # failure handling rather than feed it (audit round 9 R9-5).
+                input_tokens, output_tokens = usage_token_counts(getattr(response, "usage_metadata", None))
+                cost = calculate_gemini_cost(model_name, input_tokens, output_tokens)
+                raise_if_truncated(response, f"Vertex {model_name}")
+                return UnifiedResponse(response.text, input_tokens, output_tokens, cost, model_name)
     return None
 
 
@@ -357,17 +412,19 @@ def _try_ai_studio_fallback(model_name, contents, config) -> UnifiedResponse | N
         api_key = None
 
     if api_key:
+        client = genai.Client(api_key=api_key)
         try:
             logger.info("[Gateway] Attempting generation on AI Studio fallback using model %s...", model_name)
-            client = genai.Client(api_key=api_key)
             response = execute_with_backoff(
                 client.models.generate_content, model=model_name, contents=contents, config=config
             )
-            input_tokens, output_tokens = usage_token_counts(getattr(response, "usage_metadata", None))
-            cost = calculate_gemini_cost(model_name, input_tokens, output_tokens)
-            return UnifiedResponse(response.text or "", input_tokens, output_tokens, cost, model_name)
         except Exception as e:
             logger.warning("[Gateway] AI Studio generation failed: %s.", e)
+        else:
+            input_tokens, output_tokens = usage_token_counts(getattr(response, "usage_metadata", None))
+            cost = calculate_gemini_cost(model_name, input_tokens, output_tokens)
+            raise_if_truncated(response, f"AI Studio {model_name}")
+            return UnifiedResponse(response.text or "", input_tokens, output_tokens, cost, model_name)
     return None
 
 

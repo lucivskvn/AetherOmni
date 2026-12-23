@@ -476,9 +476,24 @@ def _acquire_stage1_raw_markdown(
     page_cnt = determine_actual_page_count(working_path, doc_type)
 
     if file_hash and raw_md:
+        # Bounded TTL: OCR output is the document's full text — permanent
+        # retention defeated deletion/GDPR erasure (audit round 9 R9-2). 24h
+        # covers every redelivery/dedupe convergence window. The production
+        # cost rides along: a cache hit is only reachable when the originating
+        # execution died before its stage boundary committed, so the spend
+        # exists nowhere durable — re-attaching it on consume is the only
+        # honest accounting (audit round 9 R9-1 / lens B1).
         surreal_db.kv_cache_set(
             ocr_cache_key(file_hash, doc),
-            {"raw_markdown": raw_md, "document_type": doc_type, "page_count": page_cnt},
+            {
+                "raw_markdown": raw_md,
+                "document_type": doc_type,
+                "page_count": page_cnt,
+                "cost_usd": str(ocr_res["cost_usd"]),
+                "input_tokens": ocr_res["input_tokens"],
+                "output_tokens": ocr_res["output_tokens"],
+            },
+            ttl_seconds=86400,
         )
 
     return Stage1Result(

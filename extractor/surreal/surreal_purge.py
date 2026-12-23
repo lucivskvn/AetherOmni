@@ -34,10 +34,12 @@ def purge_all() -> None:
 
     Covers the full derived corpus — documents, chunks, rag_cache, sources,
     source-version counters, anchors, crystals, exam items/attempts (including their tests and
-    attempted_on graph edges), entity graph, context cache, and user
-    memories — while preserving monthly_spend_ledger,
-    document_spend_reconciliations, audit_logs, system_settings, and kv_cache
-    (which carries spend/settings state required for budget accounting).
+    attempted_on graph edges), entity graph, context cache, user
+    memories, and the OCR/refinement content entries of kv_cache — while
+    preserving monthly_spend_ledger,
+    document_spend_reconciliations, audit_logs, system_settings, and the
+    operational rows of kv_cache (rate-limit buckets, reference pricing,
+    transient locks — none of which carry document content).
     """
     from extractor import surreal_db
     from extractor.surreal import surreal_audit
@@ -65,3 +67,16 @@ def purge_all() -> None:
         "COMMIT TRANSACTION;"
     )
     surreal_db.check_surreal_error(res)
+    # GDPR content erasure (audit round 9 R9-2): OCR/refine kv entries carry
+    # full document text. The preserve-kv_cache justification covers only
+    # operational rows (rate-limit buckets, reference pricing, locks) — never
+    # document content — so the content prefixes are erased here while
+    # operational keys stay. Best-effort per keyspace: the 24h TTL bounds any
+    # leak, and a kv failure must not roll back the completed corpus purge.
+    try:
+        for content_prefix in ("ocr:", "refine:"):
+            surreal_db.kv_cache_delete_pattern(content_prefix)
+    except Exception as exc:
+        import logging
+
+        logging.getLogger(__name__).error("[Purge] kv-cache content-prefix erasure failed: %s", exc)

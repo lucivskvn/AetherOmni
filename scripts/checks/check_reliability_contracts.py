@@ -830,6 +830,39 @@ def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> 
     _check_settings_write_contracts(errors, sources)
 
 
+def _check_deadline_margin_contract(errors: list[str]) -> None:
+    """The reaper/heartbeat/dispatch-deadline margin invariant (audit round 9 R9-6).
+
+    The reaper duplicates any execution whose heartbeat stopped more than
+    ``staleness`` seconds ago. Legitimate executions heart-beat until
+    heartbeat_max and die at the dispatch deadline (1740s). Unless
+    staleness > deadline - heartbeat_max + beat_interval, a single jittered
+    beat lets the reaper double-drive provider spend on live work. Parse the
+    actual constants and verify the arithmetic rather than pinning numbers
+    that can drift together."""
+    pipeline_src = _read("extractor/tasks/tasks_pipeline.py")
+    maintenance_src = _read("extractor/tasks/tasks_maintenance.py")
+    interval_m = re.search(r"_HEARTBEAT_INTERVAL_SECONDS\s*=\s*([0-9.]+)", pipeline_src)
+    max_m = re.search(r"_HEARTBEAT_MAX_SECONDS\s*=\s*([0-9.]+)", pipeline_src)
+    stale_m = re.search(
+        r"stale_threshold\s*=\s*timezone\.now\(\)\s*-\s*timedelta\(minutes=([0-9.]+)\)", maintenance_src
+    )
+    if not (interval_m and max_m and stale_m):
+        errors.append("Deadline-margin constants must remain parseable: heartbeat interval/max and reaper staleness.")
+        return
+    interval = float(interval_m.group(1))
+    heartbeat_max = float(max_m.group(1))
+    staleness = float(stale_m.group(1)) * 60.0
+    dispatch_deadline = 1740.0
+    margin = staleness - (dispatch_deadline - heartbeat_max + interval)
+    if margin < 120.0:
+        errors.append(
+            f"Reaper/heartbeat margin is {margin:.0f}s (<120s floor): staleness({staleness:.0f}) must exceed "
+            f"dispatch_deadline({dispatch_deadline:.0f}) - heartbeat_max({heartbeat_max:.0f}) + beat_interval({interval:.0f}) "
+            "plus real safety, or jittered heartbeats duplicate live executions."
+        )
+
+
 def _check_migration_contract(errors: list[str], surreal_schema: str) -> None:
     migrator = _read("scripts/ops/migrate_surreal_namespace.py")
     schema_tables = set(re.findall(r"DEFINE TABLE IF NOT EXISTS (\w+)", surreal_schema))
@@ -856,6 +889,7 @@ def main() -> int:
 
     errors: list[str] = []
     _check_application_contracts(errors, sources)
+    _check_deadline_margin_contract(errors)
     _check_migration_contract(errors, sources["surreal_schema"])
     _check_infra_contracts(
         errors,

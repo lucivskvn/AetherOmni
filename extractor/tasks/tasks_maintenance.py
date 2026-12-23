@@ -713,11 +713,17 @@ def _reap_mark_failed(doc: DocumentRecord, doc_uuid: str, current_status: str) -
 
 def reap_stale_tasks(_payload: TaskPayload | None = None) -> int:
     """
-    Scans for documents stuck in PENDING, EXTRACTING, REFINING, or EMBEDDING for >5 minutes.
+    Scans for documents stuck in PENDING, EXTRACTING, REFINING, or EMBEDDING for >8 minutes.
     Automatically re-enqueues them up to 3 times, or marks them FAILED if retries are exhausted.
     """
     logger.info("[Reaper] Scanning for stale or stuck tasks...")
-    stale_threshold = timezone.now() - timedelta(minutes=5)
+    # Margin invariant (audit round 9 R9-6 / lens B3): staleness must exceed
+    # dispatch_deadline(1740s) - heartbeat_max(1650s) + beat_interval(60s) plus
+    # real safety, or jittered heartbeats let the reaper duplicate executions
+    # that are still legitimately running. 480s yields 330s of headroom;
+    # genuinely dead tasks pay 3 extra minutes of recovery latency, the right
+    # trade for never double-driving provider spend.
+    stale_threshold = timezone.now() - timedelta(minutes=8)
 
     stale_docs = surreal_db.list_stale_documents(states=IN_FLIGHT_STATUSES, threshold=stale_threshold)
     reaped_count = 0

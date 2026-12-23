@@ -553,3 +553,60 @@ class FlexFirstGenerationTests(SimpleTestCase):
                 mock_primary.return_value = GenerateContentOutcome(primary_resp, "gemini-3.5-flash-lite")
                 llm_stages.execute_generate_content_with_fallback(primary, "gemini-3.5-flash-lite", contents=["x"])
         mock_llm.get_vertex_flex_client.assert_not_called()
+
+
+class FinishReasonValidationTests(TestCase):
+    """Round-9 R9-5 / lens B2: truncated generations must never be consumed as
+    complete — response.text concatenates partial output, and permanent OCR /
+    refinement caches would otherwise freeze the truncation forever."""
+
+    @staticmethod
+    def _response_with_reason(reason_name):
+        from unittest.mock import MagicMock
+
+        response = MagicMock()
+        candidate = MagicMock()
+        if reason_name is None:
+            candidate.finish_reason = None
+        else:
+            import types as _t
+
+            candidate.finish_reason = _t.SimpleNamespace(name=reason_name)
+        response.candidates = [candidate]
+        return response
+
+    def test_stop_and_absent_reasons_pass(self):
+        from extractor.llm.llm_transport import raise_if_truncated
+
+        raise_if_truncated(self._response_with_reason("STOP"), "lane")
+        raise_if_truncated(self._response_with_reason(None), "lane")
+
+    def test_max_tokens_raises(self):
+        from extractor.llm.llm_transport import GeminiProcessingError, raise_if_truncated
+
+        with self.assertRaises(GeminiProcessingError) as ctx:
+            raise_if_truncated(self._response_with_reason("MAX_TOKENS"), "lane")
+        self.assertIn("MAX_TOKENS", str(ctx.exception))
+
+    def test_safety_and_malformed_raise(self):
+        from extractor.llm.llm_transport import GeminiProcessingError, raise_if_truncated
+
+        for reason in ("SAFETY", "RECITATION", "MALFORMED_FUNCTION_CALL"):
+            with self.assertRaises(GeminiProcessingError, msg=reason):
+                raise_if_truncated(self._response_with_reason(reason), "lane")
+
+    def test_extraction_tolerates_broken_shapes(self):
+        from extractor.llm.llm_transport import extract_finish_reason
+
+        self.assertEqual(extract_finish_reason(None), "")
+        self.assertEqual(extract_finish_reason(object()), "")
+
+    def test_real_enum_shape_extracts(self):
+        from google.genai import types
+
+        from extractor.llm.llm_transport import extract_finish_reason
+
+        self.assertEqual(extract_finish_reason(self._response_with_reason("MAX_TOKENS")), "MAX_TOKENS")
+        # The SDK enum exposes .name — confirm the attribute contract the
+        # extraction relies on actually exists on the real type.
+        self.assertEqual(types.FinishReason.MAX_TOKENS.name, "MAX_TOKENS")

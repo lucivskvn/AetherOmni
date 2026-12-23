@@ -1505,6 +1505,37 @@ def delete_document(doc_uuid: str) -> None:
     # Surface statement-level ERR entries: an unchecked failure would report a
     # completed delete while leaving ghost document/chunk rows behind.
     surreal_db.check_surreal_error(res)
+    _purge_document_content_cache(doc_uuid, file_hash, owner_id, doc)
+
+
+def _purge_document_content_cache(doc_uuid: str, file_hash: str, owner_id: str, doc: DocumentLike) -> None:
+    """Erase the document's ocr:/refine: kv entries after deletion commits.
+
+    Content-cache erasure (audit round 9 R9-2): the OCR/refine kv entries
+    hold the document's full extracted text keyed by owner-scope+hash, and
+    the deletion transaction cannot reach them because their keys derive in
+    Python. Deletion must erase them or "delete my document" leaves the
+    content behind indefinitely — and a same-bytes re-upload would then
+    resurrect the text through the cache. Best-effort rather than
+    transactional: the TTL bounds any leak, and a hard failure here must
+    not brick deletion itself. The owner scope recomputation mirrors
+    ocr_cache_owner exactly — duplicated inline because tasks_parsing
+    imports this module and the reverse edge would cycle."""
+    if file_hash == "\x00-no-lineage":
+        return
+    from extractor import surreal_db as _sdb
+
+    try:
+        if owner_id:
+            scope = owner_id
+        elif doc.get("is_public") if isinstance(doc, dict) else getattr(doc, "is_public", False):
+            scope = "public"
+        else:
+            scope = f"unowned:{doc_uuid}"
+        for prefix in ("ocr", "refine"):
+            _sdb.kv_cache_delete(f"{prefix}:{scope}:{file_hash}")
+    except Exception as exc:
+        logger.error("[Delete] kv-cache content purge failed for doc %s: %s", doc_uuid, exc)
 
 
 def delete_document_with_mirror(doc_uuid: str, doc: DocumentLike) -> None:

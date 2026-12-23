@@ -2563,6 +2563,64 @@ class SurrealLiveContractTests(SimpleTestCase):
         # evaporating it as a phantom success.
         self.assertFalse(_flush_incremental_cost(uuid.uuid4().hex, D("0.10"), run_nonce, 2))
 
+    def test_document_deletion_erases_content_cache_live(self) -> None:
+        """Round-9 R9-2 / lens C-F1 engine proof: deleting a document must erase
+        its ocr:/refine: kv entries — they carry the document's full text, and
+        retention past deletion defeats erasure and resurrects content into
+        same-bytes re-uploads."""
+        from extractor import surreal_db as sdb_mod
+        from extractor.surreal.surreal_documents import delete_document_with_mirror
+
+        doc_uuid = uuid.uuid4().hex
+        file_hash = f"fh-{uuid.uuid4().hex[:10]}"
+        sdb.create_document(
+            {
+                "doc_uuid": doc_uuid,
+                "uploaded_by_id": self.owner_a,
+                "original_filename": "erase.pdf",
+                "file_hash": file_hash,
+                "status": "COMPLETED",
+                "file": "gs://bucket/erase.pdf",
+            }
+        )
+        for prefix in ("ocr", "refine"):
+            sdb_mod.kv_cache_set(
+                f"{prefix}:{self.owner_a}:{file_hash}", {"raw_markdown": "full document text"}, ttl_seconds=86400
+            )
+        doc = sdb.get_document(doc_uuid)
+        delete_document_with_mirror(doc_uuid, doc)
+        for prefix in ("ocr", "refine"):
+            self.assertIsNone(
+                sdb_mod.kv_cache_get(f"{prefix}:{self.owner_a}:{file_hash}"),
+                f"{prefix} content cache survived deletion",
+            )
+
+    def test_purge_all_erases_content_prefixes_preserves_operational_live(self) -> None:
+        """Round-9 R9-2 engine proof: Reset Memory must erase ocr:/refine:
+        content rows while operational kv rows (rate limits, reference data)
+        survive — the preserve-justification covers only those."""
+        from extractor import surreal_db as sdb_mod
+        from extractor.surreal.surreal_purge import purge_all
+
+        sdb.create_document(
+            {
+                "doc_uuid": uuid.uuid4().hex,
+                "uploaded_by_id": self.owner_a,
+                "original_filename": "purge.pdf",
+                "file_hash": f"fh-{uuid.uuid4().hex[:8]}",
+                "status": "COMPLETED",
+                "file": "gs://bucket/purge.pdf",
+            }
+        )
+        fhash = f"fh-{uuid.uuid4().hex[:8]}"
+        sdb_mod.kv_cache_set(f"ocr:{self.owner_a}:{fhash}", {"raw_markdown": "secret text"}, ttl_seconds=86400)
+        sdb_mod.kv_cache_set(f"refine:{self.owner_a}:{fhash}", {"refined_markdown": "secret text"}, ttl_seconds=86400)
+        sdb_mod.kv_cache_set("usd_exchange_rates", {"EUR": 0.9}, ttl_seconds=86400)
+        purge_all()
+        self.assertIsNone(sdb_mod.kv_cache_get(f"ocr:{self.owner_a}:{fhash}"))
+        self.assertIsNone(sdb_mod.kv_cache_get(f"refine:{self.owner_a}:{fhash}"))
+        self.assertIsNotNone(sdb_mod.kv_cache_get("usd_exchange_rates"), "operational reference data must survive")
+
     def test_flush_fenced_out_for_superseded_execution_live(self) -> None:
         """CodeRabbit PRRT_kwDOTRHqtc7H7OjZ engine proof: a cancelled
         execution's late flush must not commit into a document a replacement
