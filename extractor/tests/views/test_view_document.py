@@ -165,6 +165,70 @@ class DocumentViewTestCase(TestCase):
             assert preassigned
             assert self.doc.cloud_task_name == preassigned
 
+    def test_document_save_with_stale_base_rejected_as_conflict(self):
+        # R9-12: two editors holding the same render-time revision must not
+        # silently clobber each other — the first save rotates the task
+        # identity, so the second editor's stale base fails the CAS
+        # precondition atomically. The rejection copy must disclose both the
+        # conflict and the draft preservation honestly.
+        with (
+            patch("django.db.transaction.on_commit", lambda f: f()),
+            patch("extractor.tasks.cloud_tasks.enqueue"),
+        ):
+            first = self.client.post(
+                reverse("save_document", args=[self.doc.uuid]),
+                {"refined_markdown": "first editor content", "base_task_name": ""},
+            )
+            self.assertEqual(first.status_code, 302)
+            self.doc.refresh_from_db()
+            self.assertEqual(self.doc.refined_markdown, "first editor content")
+            rotated = self.doc.cloud_task_name
+            self.assertTrue(rotated)
+            # Simulate the re-embed completing: the identity persists but the
+            # document returns to an editable terminal status. Without this
+            # the rejection below would be attributable to the status
+            # predicate alone and the pin could not discriminate.
+            SourceDocument.objects.filter(pk=self.doc.pk).update(status="COMPLETED", pending_operation="")
+            self.doc.refresh_from_db()
+
+            # The concurrent editor still holds the pre-save (empty) base.
+            second = self.client.post(
+                reverse("save_document", args=[self.doc.uuid]),
+                {"refined_markdown": "second editor clobber attempt", "base_task_name": ""},
+            )
+            self.assertEqual(second.status_code, 302)
+            self.doc.refresh_from_db()
+            # The stale write must not land: first editor's content survives.
+            self.assertEqual(self.doc.refined_markdown, "first editor content")
+            msgs = [str(m) for m in second.wsgi_request._messages]
+            self.assertTrue(
+                any("changed while you were editing" in m and "draft" in m for m in msgs),
+                f"no honest conflict message in {msgs}",
+            )
+
+    def test_document_save_with_current_base_succeeds(self):
+        # The inverse: an editor whose base matches the live identity saves
+        # normally — the precondition must not over-reject sequential work.
+        with (
+            patch("django.db.transaction.on_commit", lambda f: f()),
+            patch("extractor.tasks.cloud_tasks.enqueue"),
+        ):
+            first = self.client.post(
+                reverse("save_document", args=[self.doc.uuid]),
+                {"refined_markdown": "v1", "base_task_name": ""},
+            )
+            self.assertEqual(first.status_code, 302)
+            self.doc.refresh_from_db()
+            rotated = self.doc.cloud_task_name
+            SourceDocument.objects.filter(pk=self.doc.pk).update(status="COMPLETED", pending_operation="")
+
+            self.client.post(
+                reverse("save_document", args=[self.doc.uuid]),
+                {"refined_markdown": "v2", "base_task_name": rotated},
+            )
+            self.doc.refresh_from_db()
+            self.assertEqual(self.doc.refined_markdown, "v2")
+
     def test_document_delete_view_post_success(self):
         doc_to_delete = SourceDocument.objects.create(
             original_filename="delete_me.txt", file_hash="mock-hash-delete", title="Delete Me", status="COMPLETED"

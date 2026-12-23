@@ -388,7 +388,7 @@ def generate_curated_zip_bundle(
 
     zip_buffer = BytesIO()
 
-    manifest = {
+    manifest: dict[str, Any] = {
         "exported_at": datetime.now(UTC).isoformat(),
         "document_count": len(docs_list),
         "total_cost_usd": float(sum(d.cost_usd for d in docs_list)),

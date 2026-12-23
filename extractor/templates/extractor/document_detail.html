@@ -273,6 +273,13 @@
 <!-- Dual Screen Markdown Split-Pane Workspace -->
 <form id="editor-form" action="{% url 'save_document' document.uuid %}" method="post">
     {% csrf_token %}
+    {# Concurrent-editor conflict detection (audit round 9 R9-12): the save
+       rotates cloud_task_name on every successful write, so the value rendered
+       here IS the document's revision. The save CAS uses this submitted base
+       as its precondition — a concurrent save landing in between rotates the
+       identity and fails the precondition atomically instead of silently
+       clobbering the first editor's work. #}
+    <input type="hidden" name="base_task_name" value="{{ document.cloud_task_name|default:'' }}">
     <div class="editor-grid" id="curation-workspace-grid">
         <!-- Editor Input Panel -->
         <section class="glass-card pane" aria-labelledby="editor-title">

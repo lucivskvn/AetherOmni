@@ -156,7 +156,9 @@ class DashboardReliabilityTests(TestCase):
         data = response.json()
         self.assertTrue(data["documents_complete"])
         self.assertEqual(len(data["documents"]), 102)
-        self.assertEqual(len(data["dashboard_document_ids"]), 50)
+        # R9-4: the poll ids cover every rendered row — the old 50-row cap
+        # silently excluded rows 51+ from ever triggering their render reload.
+        self.assertEqual(len(data["dashboard_document_ids"]), 102)
         self.assertEqual(data["stats"]["total_docs_count"], 102)
 
     def test_dashboard_flags_incomplete_spend_when_ledger_read_fails(self):

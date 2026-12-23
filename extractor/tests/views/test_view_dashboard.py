@@ -323,6 +323,80 @@ class DashboardViewSmokeTests(TestCase):
 
 
 class DocumentStatusApiDisplayTests(TestCase):
+    def test_dashboard_renders_rows_beyond_legacy_fifty_cap(self):
+        # R9-4: the render hard-capped at 50 rows although the snapshot probe
+        # already fetches the full window — rows 51+ were unreachable by any
+        # UI path. Every snapshot row must render now.
+        user = User.objects.create_user(username="heavy_user", password="Password123!")
+        self.client.force_login(user)
+        SourceDocument.objects.bulk_create(
+            [
+                SourceDocument(
+                    original_filename=f"bulk-{i}.pdf",
+                    file_hash=f"bulk-hash-{i}",
+                    title=f"Bulk Doc {i}",
+                    status="COMPLETED",
+                    uploaded_by=user,
+                )
+                for i in range(55)
+            ]
+        )
+        response = self.client.get(reverse("dashboard"))
+        self.assertEqual(response.status_code, 200)
+        rendered_titles = {d["obj"].title for d in response.context["documents"]}
+        expected = {f"Bulk Doc {i}" for i in range(55)}
+        self.assertTrue(expected.issubset(rendered_titles), f"missing rows: {sorted(expected - rendered_titles)[:5]}")
+        # Below the snapshot window the cap notice must not appear at all.
+        self.assertFalse(response.context["snapshot_capped"])
+
+    def test_dashboard_document_ids_cover_every_rendered_row(self):
+        # R9-4: the poll's visible-id list was capped at 50, so a newly
+        # appeared document beyond row 50 never triggered its render reload.
+        user = User.objects.create_user(username="heavy_ids", password="Password123!")
+        self.client.force_login(user)
+        SourceDocument.objects.bulk_create(
+            [
+                SourceDocument(
+                    original_filename=f"ids-{i}.pdf",
+                    file_hash=f"ids-hash-{i}",
+                    title=f"Ids Doc {i}",
+                    status="COMPLETED",
+                    uploaded_by=user,
+                )
+                for i in range(55)
+            ]
+        )
+        response = self.client.get(reverse("document_status_api"))
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        owned_ids = {str(d.id) for d in SourceDocument.objects.filter(uploaded_by=user)}
+        self.assertTrue(owned_ids.issubset(set(data["dashboard_document_ids"])))
+
+    def test_success_rate_count_basis_is_library_wide_not_row_window(self):
+        # R9-4: the success-rate numerator (unbounded COMPLETED count) over a
+        # capped-or-filtered row-count denominator could render above 100%.
+        # The denominator must come from the same unbounded aggregate read.
+        user = User.objects.create_user(username="rate_user", password="Password123!")
+        self.client.force_login(user)
+        SourceDocument.objects.bulk_create(
+            [
+                SourceDocument(
+                    original_filename=f"rate-{i}.pdf",
+                    file_hash=f"rate-hash-{i}",
+                    title=f"Rate Doc {i}",
+                    status="COMPLETED" if i % 2 == 0 else "FAILED",
+                    uploaded_by=user,
+                )
+                for i in range(10)
+            ]
+        )
+        # A filter matching nothing must not shrink the denominator: the
+        # rate describes the library, not the row window.
+        response = self.client.get(reverse("dashboard") + "?q=no-such-document-title")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["total_docs_count"], 10)
+        self.assertEqual(len(response.context["documents"]), 0)
+
     def test_document_status_api_status_display(self):
         """Verify DocumentStatusAPIView returns mapped status_display for queued and extracting states."""
         user = User.objects.create_user(username="status_api_tester", password="Password123!")
