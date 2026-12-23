@@ -170,3 +170,58 @@ def safe_metadata_source_link(value: object) -> str:
     if addr is not None and (addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_reserved):
         return ""
     return source_link
+
+
+def acquire_single_flight_slot(*, surreal_key: str, cache_key: str, window_seconds: int) -> bool:
+    """Acquire a single-flight in-flight-work guard, or False when already held.
+
+    Rate limiting meters pressure over a window; this guards WORK — at most
+    one holder at a time per key, with the window as the crash backstop and
+    explicit release (``release_single_flight_slot``) as the normal path.
+    Production acquires through the atomic distributed primitive so
+    concurrent web instances cannot both win; offline/debug uses the cache
+    backend's atomic add. Fail-closed on backend errors like every other
+    enforcement read: an indeterminate backend must never open a paid-work
+    duplication channel.
+    """
+    if not getattr(settings, "DEBUG", False) and not is_offline():
+        try:
+            from extractor import surreal_db
+
+            return bool(
+                surreal_db.consume_rate_limit_slot_atomic(surreal_key, max_requests=1, window_seconds=window_seconds)
+            )
+        except Exception as surreal_err:
+            logger.warning("[SingleFlight] SurrealDB acquire error for %s: %s", surreal_key, surreal_err)
+            return False
+
+    from django.core.cache import cache
+
+    try:
+        return bool(cache.add(cache_key, 1, window_seconds))
+    except Exception as exc:
+        logger.warning("[SingleFlight] Cache acquire error for %s: %s", cache_key, exc)
+        return False
+
+
+def release_single_flight_slot(*, surreal_key: str, cache_key: str) -> None:
+    """Release a single-flight guard after the guarded work finishes.
+
+    Best-effort in both backends: the acquire window expiry is the crash
+    backstop, so a failed release costs at most one window of blocking —
+    never a correctness leak. Releasing on failure outcomes is exactly what
+    distinguishes this from a fixed-window dedupe: a transiently failed
+    generation must stay retryable immediately.
+    """
+    if not getattr(settings, "DEBUG", False) and not is_offline():
+        from extractor.surreal import surreal_rate_limit
+
+        surreal_rate_limit.release_rate_limit_window(surreal_key)
+        return
+
+    from django.core.cache import cache
+
+    try:
+        cache.delete(cache_key)
+    except Exception as exc:
+        logger.debug("[SingleFlight] Cache release error for %s (expiry backstop governs): %s", cache_key, exc)

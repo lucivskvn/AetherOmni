@@ -145,7 +145,14 @@
                 </div>
 
                 {% if snapshot_capped %}
-                <p class="text-muted db-cap-note">Showing the most recent documents only; statistics reflect your full library.</p>
+                {# Honest cap disclosure (audit round 9 R9-4): the snapshot probe
+                   bounds the row window, so beyond it rows are genuinely
+                   unreachable — the notice must say so plainly. "Most recent"
+                   was doubly wrong: the window follows the active sort, and the
+                   old 50-row render cap meant the notice never fired for the
+                   users actually truncated. Statistics stay accurate because
+                   they aggregate unbounded reads. #}
+                <p class="text-muted db-cap-note">Your library exceeds the display window — rows past the window are not shown and cannot be selected here; statistics reflect your full library.</p>
                 {% endif %}
                 <div class="table-container">
                     <table>

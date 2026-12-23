@@ -88,6 +88,72 @@ class QuizApiClientTests(TestCase):
         self.assertEqual(response.json()["status"], "ok")
         self.assertEqual(response.json()["count"], 1)
 
+    def test_quiz_generate_concurrent_flight_conflict_returns_409(self):
+        # R9-9: generation is paid work with no natural idempotency — a second
+        # tab or client-timeout retry must never fire a full-price duplicate.
+        with (
+            patch("extractor.views.view_guards.acquire_single_flight_slot", return_value=False) as mock_acquire,
+            patch("extractor.documents.quiz_studio.generate_and_persist_quiz") as mock_generate,
+        ):
+            response = _json_post(
+                self.client,
+                "quiz_generate",
+                {"count": 1},
+                patches=[
+                    patch(
+                        "extractor.views.view_quiz._load_quiz_crystals",
+                        return_value=[{"crystal_id": "c1"}],
+                    ),
+                ],
+            )
+        self.assertEqual(response.status_code, 409)
+        mock_acquire.assert_called_once()
+        # The conflict answer must be cheap: no paid generation may start.
+        mock_generate.assert_not_called()
+
+    def test_quiz_generate_releases_flight_on_success(self):
+        # The guard ends with the work, not the window: a completed generation
+        # must free the actor for immediate legitimate regeneration.
+        with (
+            patch("extractor.views.view_guards.acquire_single_flight_slot", return_value=True),
+            patch("extractor.views.view_guards.release_single_flight_slot") as mock_release,
+            patch(
+                "extractor.views.view_quiz._load_quiz_crystals",
+                return_value=[{"crystal_id": "c1"}],
+            ),
+            patch(
+                "extractor.documents.quiz_studio.generate_and_persist_quiz",
+                return_value=[{"item_id": "i1"}],
+            ),
+            patch(
+                "extractor.documents.quiz_studio.build_mock_exam_session",
+                return_value={"session_id": "s1", "questions": []},
+            ),
+        ):
+            response = _json_post(self.client, "quiz_generate", {"count": 1})
+        self.assertEqual(response.status_code, 200)
+        mock_release.assert_called_once()
+
+    def test_quiz_generate_releases_flight_on_failure(self):
+        # A transiently failed generation must stay immediately retryable —
+        # the release is exactly what separates the single-flight guard from
+        # a fixed-window dedupe that would punish users for provider hiccups.
+        with (
+            patch("extractor.views.view_guards.acquire_single_flight_slot", return_value=True),
+            patch("extractor.views.view_guards.release_single_flight_slot") as mock_release,
+            patch(
+                "extractor.views.view_quiz._load_quiz_crystals",
+                return_value=[{"crystal_id": "c1"}],
+            ),
+            patch(
+                "extractor.documents.quiz_studio.generate_and_persist_quiz",
+                side_effect=RuntimeError("provider hiccup"),
+            ),
+        ):
+            response = _json_post(self.client, "quiz_generate", {"count": 1})
+        self.assertEqual(response.status_code, 503)
+        mock_release.assert_called_once()
+
     def test_quiz_generate_invalid_count_returns_400(self):
         response = _json_post(self.client, "quiz_generate", {"count": "abc"})
         self.assertEqual(response.status_code, 400)

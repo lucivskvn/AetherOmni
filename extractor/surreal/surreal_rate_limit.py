@@ -125,6 +125,28 @@ def consume_rate_limit_slot_atomic(key: str, max_requests: int, *, window_second
         return False
 
 
+def release_rate_limit_window(key: str) -> None:
+    """Best-effort delete of a fixed-window row — the single-flight release half.
+
+    ``consume_rate_limit_slot_atomic`` windows are fixed and self-expiring,
+    which is correct for quota pressure but wrong for in-flight work
+    duplication guards: there the window must end when the WORK ends, not
+    when the clock does. Explicit release after the guarded operation lets
+    the next legitimate attempt proceed immediately (success or failure),
+    while the window expiry remains the crash backstop. Best-effort because
+    the backstop already bounds the worst case — a release failure must
+    never break the guarded operation's own outcome. Idempotent by nature.
+    """
+    if is_offline():
+        return
+    try:
+        from extractor import surreal_db
+
+        surreal_db.run("DELETE FROM rate_limits WHERE key = $key;", {"key": key})
+    except Exception as exc:
+        logger.warning("[RateLimit] Window release failed for %s (expiry backstop governs): %s", key, exc)
+
+
 def consume_rate_limit_slot_pair_atomic(
     *,
     key1: str,

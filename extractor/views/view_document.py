@@ -221,11 +221,19 @@ class DocumentSaveView(LoginRequiredMixin, View):
 
         task_identity = cloud_tasks.mint_document_task_identity()
         payload[CLOUD_TASK_NAME] = task_identity
+        # Concurrent-editor conflict detection (audit round 9 R9-12): the
+        # identity precondition comes from the editor's RENDER-TIME base, not
+        # the just-re-read value. Every successful save rotates the identity,
+        # so a second writer landing since this editor loaded rotates it too
+        # — the CAS then fails atomically instead of clobbering the first
+        # writer's edits in silence. Pipeline re-dispatches rotate the same
+        # identity, so content churned mid-edit is rejected by the same gate.
+        base_task_name = request.POST.get("base_task_name", "")
         doc_ref = surreal_db.update_document_cas(
             doc_uuid,
             payload,
             allowed_statuses=[DocumentStatus.COMPLETED, DocumentStatus.FAILED],
-            allowed_cloud_task_names=[raw_doc.get(CLOUD_TASK_NAME) or ""],
+            allowed_cloud_task_names=[base_task_name],
         )
         if doc_ref is None:
             # raw_doc is a pre-write snapshot; a stop/restart landing between
@@ -239,7 +247,8 @@ class DocumentSaveView(LoginRequiredMixin, View):
             else:
                 messages.error(
                     request,
-                    "Document state changed while saving (it may be processing now). Please retry.",
+                    "This document changed while you were editing — another save or processing run completed first. "
+                    "Your edits are preserved in the editor draft; review the current content before saving again.",
                 )
             return redirect(view_common.ROUTE_DOCUMENT_DETAIL, doc_uuid=doc_uuid)
         doc_wrapped = view_common.wrap_surreal_doc(doc_ref, authorized.users_map)

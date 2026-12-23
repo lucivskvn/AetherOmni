@@ -76,6 +76,7 @@ class DashboardStats(TypedDict):
     formatted_budget_cap: str
     currency_details: CurrencyDetails
     docs: list[Any]
+    library_docs_count: int
     snapshot_capped: bool
 
 
@@ -143,6 +144,12 @@ def _get_dashboard_stats(request: HttpRequest, document_limit: int | None = None
 
     # Status stats — keys come from the canonical enum, not literal duplicates.
     stats_dict = {status: agg["status_counts"].get(status, 0) for status in DocumentStatus.values}
+    # Library-wide document count from the same unbounded aggregate read as the
+    # per-status counts: the success-rate numerator (stats.COMPLETED) is
+    # unbounded, so a denominator derived from the capped display snapshot
+    # could render success rates above 100% for heavy users — and filtered
+    # row counts would skew it further (audit round 9 R9-4).
+    library_docs_count = sum(int(n) for n in agg["status_counts"].values())
 
     total_pages = agg["total_pages"]
 
@@ -172,6 +179,7 @@ def _get_dashboard_stats(request: HttpRequest, document_limit: int | None = None
         "formatted_budget_cap": formatted_cap,
         "currency_details": currency_details,
         "docs": docs,
+        "library_docs_count": library_docs_count,
         SNAPSHOT_CAPPED: snapshot_capped,
     }
 
@@ -265,13 +273,13 @@ class DashboardView(LoginRequiredMixin, View):
                 "exportable": is_document_owner_or_staff(request.user, actor_id, d, offline=is_offline()),
                 **view_common.document_row_display_fields(d, stats["currency_details"]),
             }
-            for d in sorted_docs[:50]
+            for d in sorted_docs
         ]
 
         context = {
             "documents": list_docs,
             "stats": stats["stats_dict"],
-            "total_docs_count": len(docs),
+            "total_docs_count": stats["library_docs_count"],
             "total_pages": stats["total_pages"],
             "total_tokens": stats["total_tokens_spent"],
             "prompt_tokens": stats["prompt_tokens"],
@@ -332,17 +340,21 @@ class DocumentStatusAPIView(LoginRequiredMixin, View):
             "documents": docs_list,
             "documents_complete": not stats[SNAPSHOT_CAPPED],
             SNAPSHOT_CAPPED: stats[SNAPSHOT_CAPPED],
+            # Ids of every row the render would show — never a narrower slice:
+            # the poll uses them to decide whether a newly appeared document
+            # belongs in the visible table, and a cap here silently excluded
+            # rows 51+ from ever triggering their render reload (R9-4).
             "dashboard_document_ids": [
                 str(d.id)
                 for d in _sort_dashboard_docs(
                     _filter_dashboard_docs(docs, request.GET.get("q", "").strip()),
                     request.GET.get("sort_by", "-date"),
-                )[:50]
+                )
             ],
             "stats": {
                 **{status: stats["stats_dict"].get(status, 0) for status in DocumentStatus.values},
                 "percent_spent": stats["percent_spent"],
-                "total_docs_count": len(docs),
+                "total_docs_count": stats["library_docs_count"],
                 "total_pages": stats["total_pages"],
                 "total_tokens": stats["total_tokens_spent"],
                 "prompt_tokens": stats["prompt_tokens"],

@@ -58,6 +58,21 @@ EXPORT_RATE_LIMIT_MSG = "Export rate limit exceeded. Please wait 60 seconds befo
 EXPORT_FAILURE_MSG = "Export generation failed. Please try again later."
 EXPORT_BUSY_MSG = "Another export is already in progress for your account. Please wait for it to finish."
 
+
+def export_skip_report_msg(exported: int, requested: int) -> str:
+    """Honest partial-export disclosure (audit round 9 R9-12).
+
+    The download response cannot render page feedback itself, so this message
+    surfaces on the next render — silence was the alternative, and silence
+    let users archive incomplete selections believing them whole."""
+    skipped = requested - exported
+    return (
+        f"Export contains {exported} of {requested} selected documents: "
+        f"{skipped} row{'s were' if skipped != 1 else ' was'} skipped — incomplete processing, "
+        "duplicate selections, or rows owned by others are never exported."
+    )
+
+
 _CURATED_EXPORT_ERROR_MESSAGES = frozenset(
     {NO_COMPLETED_DOCS_MSG, EXPORT_MAX_LIMIT_MSG, EXPORT_TOO_LARGE_MSG, EXPORT_SHARED_ONLY_MSG}
 )
@@ -257,6 +272,11 @@ def _run_document_export_post(request: HttpRequest, spec: _ExportSpec) -> HttpRe
         export_docs = _get_export_docs(document_ids, request.user, actor_id=actor_id)
         export_data = spec.generate(document_ids, user=request.user, actor_id=actor_id, prefetched_docs=export_docs)
         exported_count = len(export_docs)
+        if exported_count < len(document_ids):
+            # The artifact is already final at this point — the user must
+            # still learn it is partial, or "select all → export" archives
+            # an incomplete library behind a successful-looking download.
+            messages.warning(request, export_skip_report_msg(exported_count, len(document_ids)))
         view_common.record_view_audit(
             request,
             AuditAction.EXPORT,

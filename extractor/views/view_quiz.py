@@ -34,6 +34,7 @@ from django.views.decorators.cache import never_cache
 from django.views.generic import TemplateView as _TemplateView
 
 import extractor.views.view_common as view_common
+import extractor.views.view_guards as view_guards
 from extractor import surreal_db
 from extractor.document_record import CrystalRecord
 from extractor.provenance_state import CRYSTAL_STATUS_VERIFIED
@@ -208,6 +209,21 @@ class QuizGenerateAPIView(LoginRequiredMixin, View):
             return JsonResponse({"error": "formats must be a list."}, status=400)
 
         weights = body.get("blueprint_weights")
+        # Single-flight guard (audit round 9 R9-9): generation is paid work
+        # with no natural idempotency — a second tab, a client-timeout retry,
+        # or a scripted loop each fires a full-price duplicate while the
+        # per-minute rate limit happily admits them all. One generation per
+        # actor at a time; the release in the finally path ends the guard
+        # with the work itself so failures stay immediately retryable, and
+        # the window is only the crash backstop.
+        flight_key = f"quiz_gen_flight:{actor_id}"
+        if not view_guards.acquire_single_flight_slot(surreal_key=flight_key, cache_key=flight_key, window_seconds=300):
+            return JsonResponse(
+                {
+                    "error": "A quiz generation is already in progress for your account. Wait for it to finish before starting another."
+                },
+                status=409,
+            )
         try:
             crystals = _load_quiz_crystals(actor_id, body)
             if not crystals:
@@ -229,6 +245,8 @@ class QuizGenerateAPIView(LoginRequiredMixin, View):
         except Exception as exc:
             logger.exception("[QuizGenerate] Unexpected error for actor=%s: %s", actor_id, exc)
             return JsonResponse({"error": view_common.ERR_SERVICE_UNAVAILABLE}, status=503)
+        finally:
+            view_guards.release_single_flight_slot(surreal_key=flight_key, cache_key=flight_key)
 
         return JsonResponse(
             {"status": "ok", "count": len(items), "session": quiz_studio.build_mock_exam_session(items)}
