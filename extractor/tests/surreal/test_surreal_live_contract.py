@@ -2326,11 +2326,15 @@ class SurrealLiveContractTests(SimpleTestCase):
                 version=1,
             )
         )
-        # Simulate the legacy/restored shape: counter row gone.
-        sdb.run(
+        # Simulate the legacy/restored shape: counter row gone. Verified —
+        # a conflict-lost DELETE would leave the counter in place and the
+        # recovery assertions below would never exercise recovery (CodeRabbit
+        # PRRT_kwDOTRHqtc7H7Ojd).
+        _run_conflict_tolerant(
             "DELETE source_version WHERE owner_id = $owner_id AND doc_slug = $doc_slug;",
             {"owner_id": self.owner_a, "doc_slug": doc_slug},
         )
+        self.assertEqual(sdb.get_source_version_counter(self.owner_a, doc_slug), 0)
         accepted = sdb.create_anchors_with_provenance(
             sdb.AnchorBatchWrite(
                 source_id=source_id,
@@ -2559,6 +2563,47 @@ class SurrealLiveContractTests(SimpleTestCase):
         # evaporating it as a phantom success.
         self.assertFalse(_flush_incremental_cost(uuid.uuid4().hex, D("0.10"), run_nonce, 2))
 
+    def test_flush_fenced_out_for_superseded_execution_live(self) -> None:
+        """CodeRabbit PRRT_kwDOTRHqtc7H7OjZ engine proof: a cancelled
+        execution's late flush must not commit into a document a replacement
+        delivery owns — the replacement's baseline-diff recovery is exact only
+        while foreign increments cannot land after its baseline snapshot."""
+        from decimal import Decimal as D
+
+        from extractor.task_state import document_task_name
+        from extractor.tasks.tasks_pipeline import _flush_incremental_cost
+
+        doc_uuid = uuid.uuid4().hex
+        sdb.create_document(
+            {
+                "doc_uuid": doc_uuid,
+                "uploaded_by_id": self.owner_a,
+                "original_filename": "fence.pdf",
+                "file_hash": f"fh-{uuid.uuid4().hex[:8]}",
+                "status": "REFINING",
+                "file": "gs://bucket/fence.pdf",
+                "cloud_task_name": "task-replacement-B",
+            }
+        )
+        run_nonce = uuid.uuid4().hex
+        # The superseded execution A flushes with ITS stale identity: fenced
+        # out — nothing commits, the helper answers False, cost unmoved.
+        token = document_task_name.set("task-cancelled-A")
+        try:
+            self.assertFalse(_flush_incremental_cost(doc_uuid, D("0.25"), run_nonce, 1))
+        finally:
+            document_task_name.reset(token)
+        rows = sdb.first_result(sdb.run("SELECT cost_usd FROM documents WHERE doc_uuid = $u;", {"u": doc_uuid}))
+        self.assertAlmostEqual(float(rows[0]["cost_usd"]), 0.0, places=8)
+        # The owning delivery flushes with the matching identity: commits.
+        token = document_task_name.set("task-replacement-B")
+        try:
+            self.assertTrue(_flush_incremental_cost(doc_uuid, D("0.10"), run_nonce, 2))
+        finally:
+            document_task_name.reset(token)
+        rows = sdb.first_result(sdb.run("SELECT cost_usd FROM documents WHERE doc_uuid = $u;", {"u": doc_uuid}))
+        self.assertAlmostEqual(float(rows[0]["cost_usd"]), 0.10, places=8)
+
     def test_counter_recovery_seeds_slug_wide_ceiling_live(self) -> None:
         """CodeRabbit PRRT_kwDOTRHqtc7H57D8 engine proof: sources A/v1 and B/v2
         share a slug with the counter row absent. Seeding from the batch's own
@@ -2581,9 +2626,20 @@ class SurrealLiveContractTests(SimpleTestCase):
                 )
             )
         # Simulate the legacy/restored shape: counter row absent entirely.
-        sdb.run(
+        # Conflict-tolerant and verified — a write-conflict ERR envelope does
+        # not raise through bare sdb.run, and a surviving counter would let
+        # the assertions below pass without exercising recovery at all
+        # (CodeRabbit PRRT_kwDOTRHqtc7H7Ojd).
+        _run_conflict_tolerant(
             "DELETE source_version WHERE owner_id = $owner_id AND doc_slug = $doc_slug;",
             {"owner_id": self.owner_a, "doc_slug": slug},
+        )
+        # Counter versions are >= 1, so 0 is the absent shape — the helper
+        # reserves None for indeterminate reads.
+        self.assertEqual(
+            sdb.get_source_version_counter(self.owner_a, slug),
+            0,
+            "counter must be absent or the recovery path is never exercised",
         )
         # Stale evidence: A/v1's batch must NOT seed the counter to 1 — that
         # would permanently strand B/v2 behind it.

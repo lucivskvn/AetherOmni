@@ -635,6 +635,43 @@ class IncrementalCostFlushTests(TestCase):
         self.assertEqual(result.cost_usd, Decimal("0.30"))
         self.assertEqual(result.flushed_cost_usd, Decimal("0.30"))
 
+    def test_unreadable_baseline_disables_incremental_flushing(self):
+        """CodeRabbit PRRT_kwDOTRHqtc7H7OjU: when the committed-cost baseline
+        cannot be read, the execution must not flush incrementally at all —
+        an ambiguous-commit flush would be unrecoverable and the boundary
+        write would double-count it. Boundary-only accounting degrades cost
+        visibility for one execution but is never wrong."""
+        chunks = ["alpha chunk text", "beta chunk text"]
+        per_chunk = Decimal("0.10")
+
+        def fake_refine(chunk, selected_model, flex_first, idx, total):
+            return (
+                {
+                    "refined_markdown": f"refined {idx}",
+                    "yaml_metadata": "",
+                    "qa_dataset": [],
+                    "cost_usd": per_chunk,
+                    "input_tokens": 5,
+                    "output_tokens": 5,
+                },
+                flex_first,
+            )
+
+        with (
+            patch.object(tp, "split_markdown_into_chunks", return_value=chunks),
+            patch.object(tp, "_refine_chunk_adaptive", side_effect=fake_refine),
+            patch.object(tp, "_stage2_chunk_halt_reason", return_value=None),
+            patch.object(tp, "_read_committed_cost", return_value=None),
+        ):
+            result = tp._execute_stage2_chunks_refinement("raw md", "auto", "", "11111111-1111-4111-8111-111111111111")
+
+        self.doc.refresh_from_db()
+        # Nothing flushed mid-loop: the row still holds only its pre-stage cost,
+        # so the boundary remainder (full stage cost) commits exactly once.
+        self.assertAlmostEqual(float(self.doc.cost_usd), 1.0)
+        self.assertEqual(result.cost_usd, Decimal("0.20"))
+        self.assertEqual(result.flushed_cost_usd, Decimal("0.0"))
+
     def test_persist_adds_only_unflushed_remainder(self):
         """Boundary math: flushed chunks are already inside the row's cost —
         adding full stage cost would double-count them."""

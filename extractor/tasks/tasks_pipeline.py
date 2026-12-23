@@ -187,9 +187,13 @@ def _flush_incremental_cost(doc_uuid: str, delta: Decimal, flush_run: str = "", 
             # column — filtering uuid= with a digit string raises and the
             # flush silently never landed offline. The shared lookup helper
             # resolves either shape exactly like get_document does.
-            updated = SourceDocument.objects.filter(**offline_document_lookup_kwargs(doc_uuid)).update(
-                cost_usd=F("cost_usd") + float(delta)
-            )
+            lookup = offline_document_lookup_kwargs(doc_uuid)
+            offline_identity = document_task_name.get()
+            if offline_identity:
+                # Fence parity with the live path: a superseded delivery must
+                # not commit into the row a replacement owns.
+                lookup[CLOUD_TASK_NAME] = offline_identity
+            updated = SourceDocument.objects.filter(**lookup).update(cost_usd=F("cost_usd") + float(delta))
             return bool(updated == 1)
         # Watermark-guarded increment: surreal_db.run retries transport
         # failures, and a retry of a committed increment would double-apply —
@@ -198,37 +202,71 @@ def _flush_incremental_cost(doc_uuid: str, delta: Decimal, flush_run: str = "", 
         # a transport retry replays the SAME pair and the guard row-matches
         # zero rows, while a genuinely new flush (higher seq, or a fresh
         # per-execution nonce) always advances past it (CodeRabbit
-        # PRRT_kwDOTRHqtc7H1Gcr).
-        res = surreal_db.run(
+        # PRRT_kwDOTRHqtc7H1Gcr). The task-identity fence keeps the single-
+        # writer invariant true: a cancelled execution's late flush must not
+        # commit into a document a replacement delivery now owns, because the
+        # replacement's baseline-diff recovery would misattribute the foreign
+        # increment to itself (CodeRabbit PRRT_kwDOTRHqtc7H7OjZ). The identity
+        # claim strictly precedes the replacement's baseline read, so fenced
+        # executions can only commit before the flip — hence before the
+        # baseline — and attribution is exact.
+        task_identity = document_task_name.get()
+        params: dict[str, Any] = {
+            "delta": float(delta),
+            "doc_uuid": doc_uuid,
+            "flush_run": flush_run,
+            "flush_seq": flush_seq,
+        }
+        flush_sql = (
             "UPDATE documents SET cost_usd = (cost_usd ?? 0) + $delta, cost_flush_run = $flush_run, "
             "cost_flush_seq = $flush_seq WHERE doc_uuid = $doc_uuid "
-            "AND NOT (cost_flush_run = $flush_run AND cost_flush_seq >= $flush_seq);",
-            {"delta": float(delta), "doc_uuid": doc_uuid, "flush_run": flush_run, "flush_seq": flush_seq},
+            "AND NOT (cost_flush_run = $flush_run AND cost_flush_seq >= $flush_seq);"
         )
+        if task_identity:
+            # Static fenced variant — never interpolated, so the SQL shape
+            # stays scanner-verifiable in both branches.
+            flush_sql = (
+                "UPDATE documents SET cost_usd = (cost_usd ?? 0) + $delta, cost_flush_run = $flush_run, "
+                "cost_flush_seq = $flush_seq WHERE doc_uuid = $doc_uuid AND cloud_task_name = $task_identity "
+                "AND NOT (cost_flush_run = $flush_run AND cost_flush_seq >= $flush_seq);"
+            )
+            params["task_identity"] = task_identity
+        res = surreal_db.run(flush_sql, params)
         surreal_db.check_surreal_error(res)
         if surreal_db.first_result(res):
             return True
-        # Zero rows updated is ambiguous between the two cases the guard
+        # Zero rows updated is ambiguous across three cases the guard
         # deliberately conflates: a transport retry replaying an ALREADY-
-        # COMMITTED increment (success — the watermark matched) versus the
-        # document having been deleted mid-pipeline (vacuous — nothing
-        # committed anywhere, and treating it as success evaporates the
-        # spend; audit round 9 C-F2). Only the zero-row path pays for the
-        # disambiguating probe; the common committed path costs one round
-        # trip as before.
-        exists = surreal_db.first_result(
+        # COMMITTED increment (success — the watermark pair is present),
+        # a fenced-out superseded execution or a deleted document (failure —
+        # nothing committed anywhere, and treating it as success evaporates
+        # the spend; audit round 9 C-F2). The probe therefore checks the
+        # watermark pair itself, not mere row existence: only a row carrying
+        # this (run, seq) proves the increment committed.
+        probe = surreal_db.first_result(
             surreal_db.run(
-                "SELECT doc_uuid FROM documents WHERE doc_uuid = $doc_uuid LIMIT 1;",
+                "SELECT cost_flush_run, cost_flush_seq FROM documents WHERE doc_uuid = $doc_uuid LIMIT 1;",
                 {"doc_uuid": doc_uuid},
             )
         )
-        if exists:
+        if (
+            probe
+            and probe[0].get("cost_flush_run") == flush_run
+            and int(probe[0].get("cost_flush_seq") or 0) >= flush_seq
+        ):
             return True  # watermark replay — the first attempt committed it
-        logger.error(
-            "[Worker] Incremental cost flush matched no document for %s (+%s) — document deleted mid-pipeline, spend uncommitted",
-            doc_uuid,
-            delta,
-        )
+        if probe:
+            logger.warning(
+                "[Worker] Incremental cost flush for %s (+%s) did not commit — superseded by a newer delivery or lost to conflict",
+                doc_uuid,
+                delta,
+            )
+        else:
+            logger.error(
+                "[Worker] Incremental cost flush matched no document for %s (+%s) — document deleted mid-pipeline, spend uncommitted",
+                doc_uuid,
+                delta,
+            )
         return False
     except Exception as exc:
         logger.warning("[Worker] Incremental cost flush failed for %s (+%s): %s", doc_uuid, delta, exc)
@@ -241,7 +279,7 @@ def _flushed_chunk_cost(doc_uuid: str, chunk_cost: Decimal, flush_run: str, flus
     Zero-cost chunks skip the write entirely; flush failures contribute nothing
     so the uncommitted remainder is carried into the boundary write.
     """
-    if chunk_cost <= 0:
+    if chunk_cost <= 0 or not flush_run:
         return Decimal("0.0")
     return chunk_cost if _flush_incremental_cost(doc_uuid, chunk_cost, flush_run, flush_seq) else Decimal("0.0")
 
@@ -420,8 +458,19 @@ def _execute_stage2_chunks_refinement(
     # Baseline for the recovery diff: the flush lane is the only writer of
     # cost_usd mid-stage, so end-of-stage minus this snapshot is exactly the
     # committed flush total regardless of which individual flushes reported
-    # success. None degrades recovery to the helper-confirmed tally.
+    # success. When the baseline is unreadable the execution must NOT flush
+    # incrementally at all: an ambiguous-commit flush without a baseline has
+    # no recovery path, and the boundary write would double-count it
+    # (CodeRabbit PRRT_kwDOTRHqtc7H7OjU). Boundary-only accounting for one
+    # execution is the bounded degradation — correctness preserved, cost
+    # visibility deferred to stage end, exactly the pre-flush behavior.
     flush_baseline = _read_committed_cost(doc_uuid)
+    if flush_baseline is None:
+        logger.warning(
+            "[Worker] Committed-cost baseline unreadable for %s — incremental flushing disabled for this execution",
+            doc_uuid,
+        )
+        flush_run = ""
     for idx, chunk in enumerate(chunks, 1):
         halt_reason = _stage2_chunk_halt_reason(doc_uuid)
         if halt_reason is not None:
