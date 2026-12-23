@@ -106,7 +106,7 @@ def _attempt_vertex_model(
         contents=vertex_contents,
         config=config,
     )
-    _llm.raise_if_truncated(response, f"Vertex {region} {attempt_model}")
+    _llm.raise_if_truncated(response, f"Vertex {region} {attempt_model}", billed_model=attempt_model)
     logger.info("[Gateway/Vertex] Success: model '%s' in region '%s'", attempt_model, region)
     return response
 
@@ -214,7 +214,7 @@ def _attempt_generate_content(
     # Truncation is input-deterministic — validating here, outside the cascade
     # failure handling, so a MAX_TOKENS-terminated partial never masquerades as
     # a complete generation or feeds permanent caches (audit round 9 R9-5).
-    _llm.raise_if_truncated(response, f"generate_content {attempt_model}")
+    _llm.raise_if_truncated(response, f"generate_content {attempt_model}", billed_model=attempt_model)
     return GenerateContentOutcome(response, attempt_model)
 
 
@@ -249,7 +249,7 @@ def _attempt_flex_first(
         flex_contents = _prepare_vertex_contents(contents, file_path_for_vertex)
         flex_response = flex_client.models.generate_content(model=model_name, contents=flex_contents, config=config)
         logger.info("[Gateway] Generation served on flex tier for model %s", model_name)
-        _llm.raise_if_truncated(flex_response, f"flex {model_name}")
+        _llm.raise_if_truncated(flex_response, f"flex {model_name}", billed_model=model_name)
         return GenerateContentOutcome(flex_response, model_name)
     except AbnormalFinishError:
         # Input-shaped rejections (truncation, safety) reproduce at the same

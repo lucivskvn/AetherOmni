@@ -1989,6 +1989,48 @@ class SurrealLiveContractTests(SimpleTestCase):
         self.assertEqual(sdb.kv_cache_get(permanent_key), {"v": 1})
         self.assertIsNone(sdb.kv_cache_get(expired_key))
 
+    def test_fenced_cache_write_suppressed_after_document_deletion(self) -> None:
+        """Round-2 on #577 (T4): the content-cache write must be existence-
+        fenced atomically — a pipeline completing after its document's
+        deletion commits must not resurrect the erased full text under the
+        content key for the TTL window."""
+        suffix = uuid.uuid4().hex[:8]
+        live_doc = str(uuid.uuid4())
+        gone_doc = str(uuid.uuid4())
+        self._create_doc(live_doc, expires_at=None)
+        # gone_doc deliberately never created: the fence must suppress the
+        # write exactly as it does for a row deletion already committed.
+        live_key = f"ocr:owner-fence-{suffix}:h1"
+        gone_key = f"ocr:owner-fence-{suffix}:h2"
+
+        wrote_live = sdb.kv_cache_set_if_document_exists(live_key, {"raw_markdown": "text"}, live_doc, ttl_seconds=60)
+        wrote_gone = sdb.kv_cache_set_if_document_exists(gone_key, {"raw_markdown": "text"}, gone_doc, ttl_seconds=60)
+
+        self.assertTrue(wrote_live)
+        self.assertFalse(wrote_gone)
+        self.assertEqual(sdb.kv_cache_get(live_key), {"raw_markdown": "text"})
+        self.assertIsNone(sdb.kv_cache_get(gone_key))
+
+    def test_delete_document_post_commit_repurge_erases_interleaved_write(self) -> None:
+        """Round-2 on #577 (T4 second layer): a content-cache write that
+        committed BEFORE the delete transaction but AFTER the pre-purge must
+        be erased by the post-commit re-purge."""
+        doc_uuid = str(uuid.uuid4())
+        self._create_doc(doc_uuid, expires_at=None)
+        # The key inputs mirror the deletion cascade: owner scope and hash.
+        content_key = f"ocr:{self.owner_a}:hash-{doc_uuid}"
+
+        # Simulate the race outcome directly: content present at delete time.
+        sdb.kv_cache_set(content_key, {"raw_markdown": "resurrect-me-not"}, ttl_seconds=3600)
+        self.assertIsNotNone(sdb.kv_cache_get(content_key))
+
+        sdb.delete_document(doc_uuid)
+
+        self.assertIsNone(
+            sdb.kv_cache_get(content_key),
+            "content key survived deletion — resurrection window open",
+        )
+
     def test_monthly_ledger_retry_reapplication_never_double_counts(self) -> None:
         # Ambiguous-commit transport retries re-send identical params: the
         # per-event deterministic record id must make the retry UPSERT-collide

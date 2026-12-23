@@ -61,6 +61,7 @@ from extractor.documents.document_chunking import build_chunk_payload, chunk_doc
 from extractor.documents.document_projection import (
     DocumentLike,
     DocumentView,
+    doc_field,
     extract_clean_doc_uuid,
     resolve_user_by_id,
 )
@@ -446,7 +447,10 @@ def _flush_rejection_spend(doc_uuid: str, ocr_model: str, rejection: AbnormalFin
     whether or not it is usable, so rejection-shaped inputs would otherwise
     burn unrecorded spend (CodeRabbit round-1 on #577)."""
     rejection_cost = calculate_gemini_cost(
-        ocr_model, rejection.input_tokens, rejection.output_tokens, served_flex=rejection.served_flex
+        rejection.billed_model or ocr_model,
+        rejection.input_tokens,
+        rejection.output_tokens,
+        served_flex=rejection.served_flex,
     )
     _flush_incremental_cost(doc_uuid, rejection_cost, uuid.uuid4().hex, 1)
 
@@ -490,13 +494,20 @@ def _write_ocr_cache_when_committed(
     if not (file_hash and raw_md):
         return
     if production_cost <= 0 or flushed >= production_cost:
-        surreal_db.kv_cache_set(
+        # Existence-fenced write: a pipeline completing after the document's
+        # deletion commits must not resurrect the erased full text under the
+        # content key for the TTL window (CodeRabbit round-2 on #577). A
+        # suppressed write costs only the redelivery optimization — boundary
+        # accounting already committed.
+        doc_uuid = str(doc_field(doc, "doc_uuid") or doc_field(doc, "uuid") or doc_field(doc, "id") or "")
+        surreal_db.kv_cache_set_if_document_exists(
             ocr_cache_key(file_hash, doc),
             {
                 "raw_markdown": raw_md,
                 "document_type": doc_type,
                 "page_count": page_cnt,
             },
+            doc_uuid,
             ttl_seconds=86400,
         )
     else:

@@ -667,7 +667,7 @@ def _generate_rag_answer(query_cleaned: str, context_str: str, user_memories_blo
         # path, but the provider billed the partial output — record it through
         # the ledger leg before propagating (CodeRabbit round-1 on #577).
         record_llm_spend(
-            selected_model,
+            rejection.billed_model or selected_model,
             rejection.input_tokens,
             rejection.output_tokens,
             log_tag="[RAG Spend/Rejection]",

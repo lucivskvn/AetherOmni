@@ -170,7 +170,7 @@ def _attempt_flex_extraction(model_name: str, part: Any, prompt: str, config_kwa
             contents=[part, prompt],
             config=types.GenerateContentConfig(**config_kwargs),
         )
-        _llm.raise_if_truncated(outcome, f"flex extraction {model_name}")
+        _llm.raise_if_truncated(outcome, f"flex extraction {model_name}", billed_model=model_name)
         logger.info("[VertexURI] Extraction served on flex tier for model %s", model_name)
         return outcome
     except AbnormalFinishError:

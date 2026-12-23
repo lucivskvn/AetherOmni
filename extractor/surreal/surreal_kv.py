@@ -104,6 +104,85 @@ def kv_cache_set(key: str, value: Any, *, ttl_seconds: int | None = None) -> Non
         logger.debug("[KVCache] Set failed for key %r: %s", key, exc)
 
 
+def kv_cache_set_if_document_exists(key: str, value: Any, doc_uuid: str, *, ttl_seconds: int | None = None) -> bool:
+    """Existence-fenced KV write for document-content cache entries.
+
+    Deletion-resurrection closure (CodeRabbit round-2 on #577): the content
+    cache key derives from owner+hash, not from the document row, so the
+    deletion transaction cannot cover it — a pipeline completing AFTER the
+    delete commits would resurrect the erased full text for the TTL window.
+    Fencing the write inside the same transaction as the existence check
+    makes the interleaving impossible rather than merely narrow: SurrealDB
+    serializes the two transactions, so either this write commits first (and
+    the deletion's post-commit re-purge erases it) or the deletion committed
+    first (and the existence check suppresses the write). Returns True when
+    the write executed. Best-effort like every cache write: transport or
+    serialization failures degrade to a skipped write, never a raised error.
+    """
+    if not doc_uuid:
+        return False
+
+    from extractor import surreal_db
+
+    if surreal_db.is_offline():
+        # Offline run() is a no-op envelope with no kv storage at all; the
+        # fence still honors the existence predicate through the ORM so test
+        # semantics match the production contract.
+        try:
+            from extractor.models import SourceDocument
+            from extractor.surreal.surreal_documents import offline_document_lookup_kwargs
+
+            return bool(SourceDocument.objects.filter(**offline_document_lookup_kwargs(doc_uuid)).exists())
+        except Exception:
+            return False
+
+    expiry_sql = (
+        "time::now() + type::duration(string::concat(<string> $window_sec, 's'))" if ttl_seconds is not None else "NONE"
+    )
+    window_sec = max(1, int(ttl_seconds)) if ttl_seconds is not None else 1
+    # expiry_sql is one of two static literals selected by the Python
+    # conditional above — no untrusted data enters the composition. The IF
+    # block is the statement form proven in surreal_exam: writes execute only
+    # when the document row exists at transaction commit time.
+    sql = (
+        "BEGIN TRANSACTION;"  # noqa: S608 -- expiry_sql is a static literal selected above
+        "LET $rows = (SELECT id FROM documents WHERE doc_uuid = $doc_uuid LIMIT 1);"
+        "IF array::len($rows) > 0 {"
+        "  DELETE FROM kv_cache WHERE cache_key = $cache_key;"
+        "  INSERT INTO kv_cache {"
+        "    cache_key: $cache_key,"
+        "    cache_value: $cache_value,"
+        f"    expires_at: {expiry_sql} "  # nosec B608
+        "  };"
+        "};"
+        "COMMIT TRANSACTION;"
+        "RETURN array::len($rows) > 0;"
+    )
+    try:
+        json_value = json.dumps(value)
+        res = surreal_db.run(
+            sql,
+            {
+                "cache_key": key,
+                "cache_value": json_value,
+                "window_sec": window_sec,
+                "doc_uuid": str(doc_uuid),
+            },
+        )
+        surreal_db.check_surreal_error(res)
+        # The trailing RETURN carries the fence verdict (the LET binding
+        # survives COMMIT — engine-verified): True means the document existed
+        # at commit time and the write executed inside the IF block.
+        for envelope in reversed(res):
+            verdict = envelope.get("result") if isinstance(envelope, dict) else None
+            if isinstance(verdict, bool):
+                return verdict
+        return False
+    except Exception as exc:
+        logger.debug("[KVCache] Fenced set failed for key %r: %s", key, exc)
+        return False
+
+
 def kv_cache_add(key: str, value: Any, *, ttl_seconds: int | None = None) -> bool:
     """INSERT-if-absent KV write: returns False when an unexpired key already exists.
 

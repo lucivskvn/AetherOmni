@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import ast
+import math
 import re
 import sys
 from pathlib import Path
@@ -871,7 +872,18 @@ def _check_deadline_margin_contract(errors: list[str]) -> None:
                 "the checker refuses to evaluate (use the literal, not arithmetic)."
             )
             return None
-        return sign * float(node.value)
+        value = sign * float(node.value)
+        if not math.isfinite(value):
+            # 1e309 parses as a plain literal yet overflows to infinity: the
+            # margin arithmetic then trivially passes while timedelta(minutes=...)
+            # raises OverflowError at runtime — a wrong-value pass exactly when
+            # the constant is most broken (CodeRabbit round-2 on #577).
+            errors.append(
+                f"Deadline-margin constants must stay finite: {label} evaluates to {value}, "
+                "which overflows the timedelta arithmetic it feeds."
+            )
+            return None
+        return value
 
     interval = numeric_constant(pipeline_src, r"_HEARTBEAT_INTERVAL_SECONDS\s*=\s*([^\n#]+)", "heartbeat interval")
     heartbeat_max = numeric_constant(pipeline_src, r"_HEARTBEAT_MAX_SECONDS\s*=\s*([^\n#]+)", "heartbeat max")

@@ -218,6 +218,13 @@ def _run_ocr_with_upload(client: Any, file_path: str, model_name: str, ocr_promp
             vertex_client = _llm.get_vertex_client()
             if vertex_client:
                 return run_ocr_vertex(vertex_client, file_path, model_name, ocr_prompt)
+        except AbnormalFinishError:
+            # The fallback's own rejection is the terminal signal, not the
+            # upload failure that opened the fallback: re-raising the original
+            # error here would strip the billed-usage carriage and misclassify
+            # an input-deterministic rejection as a transient upload failure
+            # (CodeRabbit round-2 on #577).
+            raise
         except Exception as v_err:
             logger.warning("[OCR Stage 1] Vertex AI direct fallback also encountered: %s", v_err)
         raise

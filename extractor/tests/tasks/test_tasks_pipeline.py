@@ -421,7 +421,7 @@ class Stage2SpendLivenessTests(SimpleTestCase):
             patch.object(tp, "enforce_monthly_budget"),
             patch.object(tp, "check_pipeline_active", return_value=True),
             patch.object(tp, "run_stage2_editorial_refinement", side_effect=fake_refine),
-            patch.object(tp.surreal_db, "kv_cache_set") as mock_cache,
+            patch.object(tp.surreal_db, "kv_cache_set_if_document_exists") as mock_cache,
         ):
             result = tp._execute_stage2_chunks_refinement("# md", "auto", "refine:owner:hash", "doc-1")
 
@@ -451,7 +451,7 @@ class Stage2SpendLivenessTests(SimpleTestCase):
             # is pinned separately below).
             patch.object(tp, "_read_committed_cost", return_value=Decimal("0.0")),
             patch.object(tp, "_flush_incremental_cost", return_value=True),
-            patch.object(tp.surreal_db, "kv_cache_set") as mock_cache,
+            patch.object(tp.surreal_db, "kv_cache_set_if_document_exists") as mock_cache,
         ):
             tp._execute_stage2_chunks_refinement("# md", "auto", "refine:owner:hash", "doc-1")
 
@@ -484,7 +484,7 @@ class Stage2SpendLivenessTests(SimpleTestCase):
             patch.object(tp, "run_stage2_editorial_refinement", side_effect=fake_refine),
             patch.object(tp, "_read_committed_cost", return_value=Decimal("0.0")),
             patch.object(tp, "_flush_incremental_cost", return_value=False),
-            patch.object(tp.surreal_db, "kv_cache_set") as mock_cache,
+            patch.object(tp.surreal_db, "kv_cache_set_if_document_exists") as mock_cache,
         ):
             result = tp._execute_stage2_chunks_refinement("# md", "auto", "refine:owner:hash", "doc-1")
 
@@ -525,7 +525,7 @@ class Stage2SpendLivenessTests(SimpleTestCase):
             patch.object(tp, "_read_committed_cost", return_value=Decimal("0.0")),
             patch.object(tp, "_flush_incremental_cost", side_effect=fake_flush),
             patch.object(tp, "calculate_gemini_cost", return_value=Decimal("0.02")),
-            patch.object(tp.surreal_db, "kv_cache_set"),
+            patch.object(tp.surreal_db, "kv_cache_set_if_document_exists"),
         ):
             result = tp._execute_stage2_chunks_refinement("# md", "auto", "refine:owner:hash", "doc-rj")
 
@@ -536,6 +536,114 @@ class Stage2SpendLivenessTests(SimpleTestCase):
         self.assertEqual(result.cost_usd, Decimal("0.03"))  # 0.01 success + 0.02 rejection
         self.assertEqual(result.input_tokens, 51)  # 1 success + 50 rejection
         self.assertEqual(result.output_tokens, 901)
+
+    def test_rejection_flush_skipped_when_baseline_unreadable(self):
+        """Round-2 on #577 (T5): when the committed-cost baseline is unreadable,
+        incremental flushing is disabled for the whole execution — the rejection
+        lane must not flush either, because an ambiguous commit has no recovery
+        path and the boundary would re-add it. The cost still joins stage totals
+        so the boundary records it exactly once."""
+        from extractor.llm.llm_transport import AbnormalFinishError
+
+        def fake_refine(chunk, model_name=None, *, flex_first=True):
+            raise AbnormalFinishError("truncated", input_tokens=50, output_tokens=900, finish_reason="MAX_TOKENS")
+
+        flushes = []
+
+        def fake_flush(doc_uuid, delta, run, seq):
+            flushes.append((str(doc_uuid), delta, seq))
+            return True
+
+        with (
+            patch.object(tp, "split_markdown_into_chunks", return_value=["c1"]),
+            patch.object(tp, "enforce_monthly_budget"),
+            patch.object(tp, "check_pipeline_active", return_value=True),
+            patch.object(tp, "run_stage2_editorial_refinement", side_effect=fake_refine),
+            patch.object(tp, "_read_committed_cost", return_value=None),
+            patch.object(tp, "_flush_incremental_cost", side_effect=fake_flush),
+            patch.object(tp, "calculate_gemini_cost", return_value=Decimal("0.02")),
+            patch.object(tp.surreal_db, "kv_cache_set_if_document_exists"),
+        ):
+            result = tp._execute_stage2_chunks_refinement("# md", "auto", "refine:owner:hash", "doc-dis")
+
+        self.assertEqual(flushes, [], f"flushing disabled yet rejection flushed: {flushes}")
+        # The rejection cost still joins the stage totals so the boundary
+        # commits it once — nothing is evaded, nothing is double-counted.
+        self.assertEqual(result.cost_usd, Decimal("0.02"))
+        self.assertEqual(result.flushed_cost_usd, Decimal("0.0"))
+
+    def test_confirmed_remainder_flush_credited_when_recovery_read_fails(self):
+        """Round-2 on #577 (T6): a remainder flush the helper confirms must be
+        credited even when the post-flush recovery read fails — otherwise the
+        boundary re-adds the committed remainder and double-counts it."""
+
+        def fake_refine(chunk, model_name=None, *, flex_first=True):
+            return {
+                "refined_markdown": f"refined-{chunk}",
+                "yaml_metadata": "",
+                "qa_dataset": [],
+                "cost_usd": 0.01,
+                "input_tokens": 1,
+                "output_tokens": 1,
+            }
+
+        # First read is the baseline; every recovery read afterwards fails.
+        read_results = iter([Decimal("0.0"), None, None, None])
+
+        def fake_flush(doc_uuid, delta, run, seq):
+            # Chunk flushes report failure (carrying the remainder into the
+            # final flush); the remainder flush commits confirmed.
+            return seq == 2
+
+        with (
+            patch.object(tp, "split_markdown_into_chunks", return_value=["c1"]),
+            patch.object(tp, "enforce_monthly_budget"),
+            patch.object(tp, "check_pipeline_active", return_value=True),
+            patch.object(tp, "run_stage2_editorial_refinement", side_effect=fake_refine),
+            patch.object(tp, "_read_committed_cost", side_effect=lambda *a: next(read_results)),
+            patch.object(tp, "_flush_incremental_cost", side_effect=fake_flush),
+            patch.object(tp.surreal_db, "kv_cache_set_if_document_exists"),
+        ):
+            result = tp._execute_stage2_chunks_refinement("# md", "auto", "refine:owner:hash", "doc-rem")
+
+        # The confirmed remainder commit survives the failed recovery reads:
+        # the tally must not fall below the genuinely committed spend.
+        self.assertEqual(result.flushed_cost_usd, Decimal("0.01"))
+
+    def test_rejection_pricing_prefers_billed_model(self):
+        """Round-2 on #577 (T3): a rejection raised inside the model fallback
+        carries the model that actually billed it — pricing must use that
+        identity, not the requested model."""
+        from extractor.llm.llm_transport import AbnormalFinishError
+
+        def fake_refine(chunk, model_name=None, *, flex_first=True):
+            raise AbnormalFinishError(
+                "truncated",
+                input_tokens=50,
+                output_tokens=900,
+                finish_reason="MAX_TOKENS",
+                billed_model="gemini-2.5-flash",
+            )
+
+        cost_calls = []
+
+        def fake_cost(model, input_tokens, output_tokens, *, served_flex=False):
+            cost_calls.append(model)
+            return Decimal("0.02")
+
+        with (
+            patch.object(tp, "split_markdown_into_chunks", return_value=["c1"]),
+            patch.object(tp, "enforce_monthly_budget"),
+            patch.object(tp, "check_pipeline_active", return_value=True),
+            patch.object(tp, "run_stage2_editorial_refinement", side_effect=fake_refine),
+            patch.object(tp, "_read_committed_cost", return_value=Decimal("0.0")),
+            patch.object(tp, "_flush_incremental_cost", return_value=True),
+            patch.object(tp, "calculate_gemini_cost", side_effect=fake_cost),
+            patch.object(tp.surreal_db, "kv_cache_set_if_document_exists"),
+        ):
+            tp._execute_stage2_chunks_refinement("# md", "auto", "refine:owner:hash", "doc-bm")
+
+        self.assertIn("gemini-2.5-flash", cost_calls, f"billed model not used for pricing: {cost_calls}")
 
     def test_cache_written_when_refinement_zero_cost(self):
         """Zero-cost refinements carry no spend to commit — the invariant is
@@ -557,7 +665,7 @@ class Stage2SpendLivenessTests(SimpleTestCase):
             patch.object(tp, "check_pipeline_active", return_value=True),
             patch.object(tp, "run_stage2_editorial_refinement", side_effect=fake_refine),
             patch.object(tp, "_read_committed_cost", return_value=Decimal("0.0")),
-            patch.object(tp.surreal_db, "kv_cache_set") as mock_cache,
+            patch.object(tp.surreal_db, "kv_cache_set_if_document_exists") as mock_cache,
         ):
             tp._execute_stage2_chunks_refinement("# md", "auto", "refine:owner:hash", "doc-1")
 
@@ -645,7 +753,7 @@ class Stage2AdaptiveFlexTests(SimpleTestCase):
             patch.object(tp, "_stage2_chunk_halt_reason", return_value=None),
             patch("time.monotonic", side_effect=lambda: next(clock)),
             patch.object(tp, "split_markdown_into_chunks", return_value=["c1", "c2", "c3", "c4"]),
-            patch.object(tp.surreal_db, "kv_cache_set"),
+            patch.object(tp.surreal_db, "kv_cache_set_if_document_exists"),
         ):
             tp._execute_stage2_chunks_refinement("raw", "m", "", "doc-1")
         return calls

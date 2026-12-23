@@ -577,7 +577,7 @@ class Stage1ProductionFlushTests(TestCase):
             patch("extractor.tasks.tasks_entry.run_stage1_multimodal_ocr", return_value=self._ocr_result()),
             patch("extractor.tasks.tasks_entry.determine_actual_page_count", return_value=2),
             patch("extractor.tasks.tasks_entry._flush_incremental_cost", return_value=True) as mock_flush,
-            patch("extractor.tasks.tasks_entry.surreal_db.kv_cache_set") as mock_cache,
+            patch("extractor.tasks.tasks_entry.surreal_db.kv_cache_set_if_document_exists") as mock_cache,
         ):
             result = self._run_acquire()
 
@@ -597,7 +597,7 @@ class Stage1ProductionFlushTests(TestCase):
             patch("extractor.tasks.tasks_entry.run_stage1_multimodal_ocr", return_value=self._ocr_result()),
             patch("extractor.tasks.tasks_entry.determine_actual_page_count", return_value=2),
             patch("extractor.tasks.tasks_entry._flush_incremental_cost", return_value=False),
-            patch("extractor.tasks.tasks_entry.surreal_db.kv_cache_set") as mock_cache,
+            patch("extractor.tasks.tasks_entry.surreal_db.kv_cache_set_if_document_exists") as mock_cache,
         ):
             result = self._run_acquire()
 
@@ -618,7 +618,7 @@ class Stage1ProductionFlushTests(TestCase):
             patch("extractor.tasks.tasks_entry.run_stage1_multimodal_ocr", side_effect=rejection),
             patch("extractor.tasks.tasks_entry._flush_incremental_cost", return_value=True) as mock_flush,
             patch("extractor.tasks.tasks_entry.calculate_gemini_cost", return_value=Decimal("0.012")) as mock_cost,
-            patch("extractor.tasks.tasks_entry.surreal_db.kv_cache_set") as mock_cache,
+            patch("extractor.tasks.tasks_entry.surreal_db.kv_cache_set_if_document_exists") as mock_cache,
             self.assertRaises(AbnormalFinishError),
         ):
             self._run_acquire()

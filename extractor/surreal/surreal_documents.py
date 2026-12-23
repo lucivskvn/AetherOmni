@@ -1520,6 +1520,25 @@ def delete_document(doc_uuid: str) -> None:
     # after an ambiguous commit are trivially safe, and a raw run would
     # report transient contention as a hard deletion failure.
     surreal_db.execute_write_transaction(sql, params)
+    # Post-commit re-purge (CodeRabbit round-2 on #577): the content-cache
+    # writers are existence-fenced, but a fenced write that committed BEFORE
+    # this delete transaction still post-dates the pre-purge — only a
+    # post-commit sweep covers that interleaving. Together the two layers
+    # close the resurrection race completely: a write committing after the
+    # delete is suppressed by the fence, and one committing before it is
+    # erased here. Failure is bounded-residual rather than fatal (the row is
+    # already gone, so a retry cannot recompute the keys) — but the fence
+    # makes this sweep redundant in the common path, and anything it does
+    # catch expires with the 24h TTL.
+    try:
+        _purge_document_content_cache(doc_uuid, file_hash, owner_id, doc)
+    except Exception as post_purge_exc:
+        logger.error(
+            "[Delete] Post-commit content-cache re-purge failed for doc_uuid=%s: %s — "
+            "residual entries (if any) expire with their TTL",
+            doc_uuid,
+            post_purge_exc,
+        )
 
 
 def _purge_document_content_cache(doc_uuid: str, file_hash: str, owner_id: str, doc: DocumentLike) -> None:

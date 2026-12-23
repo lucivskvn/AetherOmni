@@ -156,12 +156,19 @@ class AbnormalFinishError(GeminiProcessingError):
         output_tokens: int = 0,
         finish_reason: str = "",
         served_flex: bool = False,
+        billed_model: str = "",
     ):
         super().__init__(message)
         self.input_tokens = input_tokens
         self.output_tokens = output_tokens
         self.finish_reason = finish_reason
         self.served_flex = served_flex
+        # The model that actually produced (and billed) the rejection. This is
+        # NOT necessarily the requested model: a lite request that 404s into the
+        # Flash fallback bills Flash, and pricing the requested model would
+        # misrecord the spend (CodeRabbit round-2 on #577). Empty only for
+        # legacy construction sites; handlers must prefer it when present.
+        self.billed_model = billed_model
 
 
 def extract_usage_tokens(response: Any) -> tuple[int, int]:
@@ -182,7 +189,7 @@ def extract_usage_tokens(response: Any) -> tuple[int, int]:
         return 0, 0
 
 
-def raise_if_truncated(response: Any, lane: str) -> None:
+def raise_if_truncated(response: Any, lane: str, *, billed_model: str = "") -> None:
     """Reject truncated generations before their partial text is consumed.
 
     ``response.text`` concatenates whatever partial output the provider
@@ -208,6 +215,7 @@ def raise_if_truncated(response: Any, lane: str) -> None:
             output_tokens=output_tokens,
             finish_reason=reason,
             served_flex=served_flex,
+            billed_model=billed_model,
         )
 
 
@@ -463,7 +471,7 @@ def _try_vertex_fallback_chain(model_name, contents, config) -> UnifiedResponse 
                 # failure handling rather than feed it (audit round 9 R9-5).
                 input_tokens, output_tokens = usage_token_counts(getattr(response, "usage_metadata", None))
                 cost = calculate_gemini_cost(model_name, input_tokens, output_tokens)
-                raise_if_truncated(response, f"Vertex {model_name}")
+                raise_if_truncated(response, f"Vertex {model_name}", billed_model=model_name)
                 return UnifiedResponse(response.text, input_tokens, output_tokens, cost, model_name)
     return None
 
@@ -485,7 +493,7 @@ def _try_ai_studio_fallback(model_name, contents, config) -> UnifiedResponse | N
         else:
             input_tokens, output_tokens = usage_token_counts(getattr(response, "usage_metadata", None))
             cost = calculate_gemini_cost(model_name, input_tokens, output_tokens)
-            raise_if_truncated(response, f"AI Studio {model_name}")
+            raise_if_truncated(response, f"AI Studio {model_name}", billed_model=model_name)
             return UnifiedResponse(response.text or "", input_tokens, output_tokens, cost, model_name)
     return None
 

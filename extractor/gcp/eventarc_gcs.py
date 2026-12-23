@@ -606,7 +606,23 @@ def _digitalize_gcs_object(payload: dict[str, Any], bucket_name: str, object_nam
 
     from extractor.gcp import gcs as gcs_helpers
 
-    extracted = _extract_pinned_generation(meta, gcs_helpers, llm_stages, bucket_name, object_name)
+    try:
+        extracted = _extract_pinned_generation(meta, gcs_helpers, llm_stages, bucket_name, object_name)
+    except llm_gateway.AbnormalFinishError as rejection:
+        # The rejection is input-deterministic — the same object bytes, model,
+        # and generation config reproduce it on every redelivery, so this
+        # delivery must classify terminally at the boundary rather than loop
+        # the billed regeneration for the whole subscription retention window
+        # (CodeRabbit round-2 on #577). The provider billed the partial output
+        # either way; record the spend here so both boundary legs (webhook and
+        # deferred task) share the single accounting point.
+        _record_eventarc_spend(
+            rejection.billed_model or settings.GEMINI_MODEL_LITE,
+            rejection.input_tokens,
+            rejection.output_tokens,
+            served_flex=rejection.served_flex,
+        )
+        raise
     _record_eventarc_spend(
         str(extracted.get("model_used") or settings.GEMINI_MODEL_LITE),
         int(extracted.get("input_tokens") or 0),
@@ -793,6 +809,17 @@ def digitalize_gcs_object_task(task_payload: TaskPayload) -> None:
         # Same contract as _defer_digitalization: a swallowed enqueue
         # failure would ack this delivery and strand the object.
         _enqueue_digitalization_retry(bucket_name, object_name, event)
+    except llm_gateway.AbnormalFinishError as exc:
+        # Terminal for the same reason the webhook leg ack-drops it: the
+        # rejection is input-deterministic, and its spend was recorded at the
+        # extraction site. Retrying would only rebill the same doomed
+        # generation (CodeRabbit round-2 on #577).
+        logger.warning(
+            "[EventarcGCSRaw] Deferred digitalization hit terminal abnormal finish for gs://%s/%s (%s); ending chain",
+            bucket_name,
+            object_name,
+            exc.finish_reason or exc,
+        )
     except ValueError as exc:
         # The Eventarc receiver treats ValueError as a permanent 400. A deferred
         # task must use the same terminal classification; otherwise Cloud Tasks
@@ -819,6 +846,20 @@ def _digitalize_or_error_response(payload, bucket_name, object_name):
         logger.warning("[EventarcGCSRaw] Monthly budget exceeded for gs://%s/%s: %s", bucket_name, object_name, exc)
         _defer_digitalization(payload, bucket_name, object_name)
         return None, JsonResponse({"status": "deferred", "reason": "monthly-budget-exceeded"}, status=202)
+    except llm_gateway.AbnormalFinishError as exc:
+        # Same terminality as the validation leg: an abnormal finish is
+        # input-deterministic, so redelivery can only rebill the same doomed
+        # generation. Spend was already recorded at the extraction site;
+        # ack-drop here or Pub/Sub loops the poison delivery for the full
+        # retention window with nothing but repeated spend to show for it
+        # (CodeRabbit round-2 on #577).
+        logger.warning(
+            "[EventarcGCSRaw] Terminal abnormal finish for gs://%s/%s (%s); dropping delivery",
+            bucket_name,
+            object_name,
+            exc.finish_reason or exc,
+        )
+        return None, JsonResponse({"status": "dropped", "reason": "abnormal-generation-finish"})
     except ValueError as exc:
         # ValueError outcomes are terminal: they derive from immutable object
         # properties (path, slug, metadata, generation), so no redelivery can
