@@ -1747,6 +1747,42 @@ class AbnormalFinishBoundaryTests(TestCase):
         self.assertEqual(recorded[0][1:3], (100, 1500))
         self.assertTrue(recorded[0][3])
 
+    def test_rejection_escapes_missing_object_conversion(self):
+        """Round-3 on #577: an AbnormalFinishError raised inside extraction must
+        propagate as the rejection vocabulary even when the pinned object has
+        simultaneously disappeared — laundering it into ObjectGonePermanentlyError
+        would bypass the spend-recording handler and strand billed usage in the
+        wrong terminal class."""
+        from extractor.llm.llm_transport import AbnormalFinishError
+
+        rejection = self._rejection()
+        meta = {
+            "owner_id": "owner-1",
+            "source_id": "owner-1:doc",
+            "doc_slug": "doc",
+            "gcs_generation": 7,
+            "title": "t",
+            "mime_type": "application/pdf",
+            "gcs_uri": "gs://b/raw/x.pdf",
+            "sha256": "abc",
+        }
+        from extractor.gcp import gcs as gcs_helpers
+        from extractor.llm import llm_stages
+
+        with (
+            patch.object(gcs_helpers, "generate_v4_signed_url", return_value="https://signed"),
+            patch.object(llm_stages, "extract_anchors_from_gcs_uri", side_effect=rejection),
+            patch.object(eventarc_gcs, "_pinned_generation_missing", return_value=True),
+            self.assertRaises(AbnormalFinishError) as caught,
+        ):
+            eventarc_gcs._extract_pinned_generation(meta, gcs_helpers, llm_stages, "b", "raw/x.pdf")
+
+        self.assertIs(caught.exception, rejection, "rejection was laundered into another exception type")
+        self.assertFalse(
+            isinstance(caught.exception, eventarc_gcs.ObjectGonePermanentlyError),
+            "rejection must never convert to the object-gone class",
+        )
+
     def test_deferred_task_swallows_abnormal_finish_terminally(self):
         with (
             patch.object(eventarc_gcs, "_deferred_object_still_exists", return_value=True),

@@ -891,9 +891,137 @@ class IncrementalCostFlushTests(TestCase):
         self.assertEqual(result.cost_usd, Decimal("0.20"))
         self.assertEqual(result.flushed_cost_usd, Decimal("0.0"))
 
+    def test_ambiguous_chunk_commit_cannot_double_count_with_blind_recovery(self):
+        """Round-3 on #577: a chunk flush that commits but reports failure, with
+        EVERY recovery read failing, must still be recorded exactly once — the
+        absolute boundary write (baseline + full stage total) recomputes the
+        correct total independent of flush verdicts, so neither the remainder
+        flush nor the boundary can re-add the ambiguous commit."""
+        from extractor.tasks.stage_results import Stage2Result  # noqa: F401
+
+        committed = {"total": Decimal("1.0")}
+
+        def fake_refine(chunk, model_name=None, *, flex_first=True):
+            return {
+                "refined_markdown": f"refined-{chunk}",
+                "yaml_metadata": "",
+                "qa_dataset": [],
+                "cost_usd": 0.01,
+                "input_tokens": 1,
+                "output_tokens": 1,
+            }
+
+        def fake_flush(doc_uuid, delta, run, seq):
+            # Every flush commits its increment against the row truth but
+            # reports failure — the maximally adversarial ambiguity: chunk,
+            # remainder, all misreported.
+            committed["total"] += delta
+            return False
+
+        # Baseline read succeeds (1.0); every later recovery read fails.
+        read_results = iter([Decimal("1.0"), None, None, None, None, None])
+
+        with (
+            patch.object(tp, "split_markdown_into_chunks", return_value=["c1"]),
+            patch.object(tp, "enforce_monthly_budget"),
+            patch.object(tp, "check_pipeline_active", return_value=True),
+            patch.object(tp, "run_stage2_editorial_refinement", side_effect=fake_refine),
+            patch.object(tp, "_read_committed_cost", side_effect=lambda *a: next(read_results)),
+            patch.object(tp, "_flush_incremental_cost", side_effect=fake_flush),
+            patch.object(tp.surreal_db, "kv_cache_set_if_document_exists"),
+        ):
+            result = tp._execute_stage2_chunks_refinement("# md", "auto", "refine:owner:hash", "doc-amb")
+
+        self.assertEqual(result.cost_usd, Decimal("0.01"))
+        self.assertEqual(
+            result.baseline_cost_usd,
+            Decimal("1.0"),
+            "baseline must ride the result so persistence can write absolutely",
+        )
+
+        # Persist with the row carrying the ambiguously-committed spend —
+        # offline get/update_document hit the ORM row truthfully, so no
+        # patching is needed at the persistence layer.
+        self.doc.cost_usd = float(committed["total"])
+        self.doc.save(update_fields=["cost_usd"])
+        parsed = {"title": "D", "author": None, "language": "en", "document_type": "PDF"}
+        tp._persist_stage2_results(
+            {"doc_uuid": str(self.doc.uuid)},
+            str(self.doc.uuid),
+            parsed,
+            result,
+        )
+        self.doc.refresh_from_db()
+        # baseline(1.0) + total(0.01) — exactly once. The committed-but-
+        # misreported flushes inside the row are overwritten, not re-added.
+        self.assertAlmostEqual(float(self.doc.cost_usd), 1.01)
+
+    def test_persist_absolute_write_discards_flush_verdict_dependence(self):
+        """Round-3 on #577: with a known baseline the boundary write is
+        baseline + full stage cost — even when flushed_cost_usd undercounts
+        committed spend, the total cannot exceed exactly-once."""
+        from extractor.tasks.stage_results import Stage2Result
+
+        stage2_result = Stage2Result(
+            refined_markdown="refined body",
+            yaml_metadata="",
+            qa_dataset=[],
+            cost_usd=Decimal("0.30"),
+            input_tokens=10,
+            output_tokens=10,
+            all_refined=True,
+            flushed_cost_usd=Decimal("0.0"),
+            baseline_cost_usd=Decimal("1.0"),
+        )
+        # The row carries 0.25 of ambiguously-committed flushes on top of the
+        # 1.0 baseline; a verdict-derived write would add 0.30 on top of 1.25.
+        self.doc.cost_usd = 1.25
+        self.doc.save(update_fields=["cost_usd"])
+        parsed = {"title": "D", "author": None, "language": "en", "document_type": "PDF"}
+        tp._persist_stage2_results(
+            {"doc_uuid": str(self.doc.uuid)},
+            str(self.doc.uuid),
+            parsed,
+            stage2_result,
+        )
+        self.doc.refresh_from_db()
+        self.assertAlmostEqual(float(self.doc.cost_usd), 1.30)
+
+    def test_persist_legacy_increment_when_baseline_unknown(self):
+        """Round-3 on #577: without a baseline, flushing was disabled for the
+        whole execution — nothing committed mid-stage, so the fresh-read
+        increment of the full stage cost remains exactly correct."""
+        from extractor.tasks.stage_results import Stage2Result
+
+        stage2_result = Stage2Result(
+            refined_markdown="refined body",
+            yaml_metadata="",
+            qa_dataset=[],
+            cost_usd=Decimal("0.30"),
+            input_tokens=10,
+            output_tokens=10,
+            all_refined=True,
+            flushed_cost_usd=Decimal("0.0"),
+            baseline_cost_usd=None,
+        )
+        self.doc.cost_usd = 1.0
+        self.doc.save(update_fields=["cost_usd"])
+        parsed = {"title": "D", "author": None, "language": "en", "document_type": "PDF"}
+        tp._persist_stage2_results(
+            {"doc_uuid": str(self.doc.uuid)},
+            str(self.doc.uuid),
+            parsed,
+            stage2_result,
+        )
+        self.doc.refresh_from_db()
+        self.assertAlmostEqual(float(self.doc.cost_usd), 1.30)
+
     def test_persist_adds_only_unflushed_remainder(self):
-        """Boundary math: flushed chunks are already inside the row's cost —
-        adding full stage cost would double-count them."""
+        """Legacy fallback boundary math (baseline unreadable): flushed chunks
+        are already inside the row's cost — adding full stage cost would
+        double-count them. Round-3 note: with a known baseline the write is
+        absolute instead; this pin covers the baseline-less execution where
+        incremental flushing was disabled wholesale."""
         from extractor.tasks.stage_results import Stage2Result
 
         stage2_result = Stage2Result(

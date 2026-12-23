@@ -185,6 +185,17 @@ def _handle_stage_failure(doc_uuid: str, stage_name: str, exception: Exception) 
         doc_uuid,
         err_msg,
     )
+    pending_spend = getattr(exception, "unflushed_spend", None)
+    if pending_spend:
+        rejection_cost, nonce = pending_spend
+        # Same watermark identity as the original attempt: replay is idempotent
+        # whether or not the first commit landed (round-3 thread on #577).
+        if not _flush_incremental_cost(doc_uuid, rejection_cost, nonce, 1):
+            logger.error(
+                "[Worker] SPEND-UNRECORDED doc=%s cost=%s — rejection spend flush failed at both the extraction boundary and the failure boundary; the billed partial generation exists nowhere in accounting",
+                doc_uuid,
+                rejection_cost,
+            )
     _fail_document(
         doc_uuid,
         error_message=_user_facing_stage_error(stage_name, exception),
@@ -452,7 +463,18 @@ def _flush_rejection_spend(doc_uuid: str, ocr_model: str, rejection: AbnormalFin
         rejection.output_tokens,
         served_flex=rejection.served_flex,
     )
-    _flush_incremental_cost(doc_uuid, rejection_cost, uuid.uuid4().hex, 1)
+    if rejection_cost <= 0 or not doc_uuid:
+        return
+    nonce = uuid.uuid4().hex
+    if not _flush_incremental_cost(doc_uuid, rejection_cost, nonce, 1):
+        # The rejection aborts the stage, so unlike flushed chunks there is no
+        # stage-boundary fallback behind this spend. Carry the retry context
+        # on the exception: the failure-boundary handler re-flushes with the
+        # SAME (nonce, seq) watermark identity, which makes the retry safe by
+        # construction — a first attempt that committed but misreported is
+        # deduped by the watermark, while a genuinely uncommitted attempt
+        # lands here (CodeRabbit round-3 on #577).
+        rejection.unflushed_spend = (rejection_cost, nonce)
 
 
 def _commit_ocr_production_cost(doc_uuid: str, production_cost: Decimal) -> Decimal:

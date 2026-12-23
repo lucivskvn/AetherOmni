@@ -632,9 +632,14 @@ def _execute_stage2_chunks_refinement(
     # only then make the result reusable through the cache. A cache entry can
     # therefore only exist when its production spend already landed, so hits
     # correctly attach zero cost — the R9-1 evasion (producer dying before
-    # its boundary commit) is impossible for anything cacheable, and the
-    # remainder computation is read-derived rather than verdict-derived so an
-    # ambiguous chunk commit cannot double-count.
+    # its boundary commit) is impossible for anything cacheable. Since the
+    # round-3 redesign the boundary write is absolute (baseline + full stage
+    # cost), so this remainder flush no longer carries correctness weight at
+    # all: it exists for budget-gate observability (mid-stage spend visible
+    # within one chunk of latency) and for exactness of the committed tally
+    # should the stage abort before its boundary — the read-derived
+    # computation keeps that observability honest even under ambiguous
+    # per-chunk verdicts.
     flushed_cost, remainder, cache_spend_committed = _flush_stage2_remainder(
         doc_uuid, flush_run, flush_baseline, flush_attempts, flushed_cost, stage2_cost, total_chunks
     )
@@ -658,6 +663,7 @@ def _execute_stage2_chunks_refinement(
         output_tokens=stage2_output_tokens,
         all_refined=all_refined,
         flushed_cost_usd=flushed_cost,
+        baseline_cost_usd=flush_baseline,
     )
 
 
@@ -772,12 +778,26 @@ def _persist_stage2_results(
     # tasks_entry.py uses the same hardened idiom.
     input_tokens = (doc_ref.get("input_tokens") or 0) + stage2_result.input_tokens
     output_tokens = (doc_ref.get("output_tokens") or 0) + stage2_result.output_tokens
-    # Flushed chunks are already inside doc_ref.cost_usd (the persist reads
-    # the row after the loop), so only the unflushed remainder is added here —
-    # adding the full stage cost would double-count every flushed chunk.
-    cost_usd = float(
-        Decimal(str(doc_ref.get("cost_usd") or 0.0)) + (stage2_result.cost_usd - stage2_result.flushed_cost_usd)
-    )
+    if stage2_result.baseline_cost_usd is not None:
+        # Absolute boundary write (round-3 redesign, the pattern stage 1
+        # already uses): baseline read before any flush could commit, plus
+        # the FULL stage cost. Under the single-writer invariant the only
+        # interim writers of cost_usd are this execution's own flushes — all
+        # of which are part of the stage total — so writing the total over
+        # the baseline makes every flush verdict irrelevant to correctness:
+        # an ambiguous chunk commit can no longer double-count through the
+        # remainder or the boundary however the recovery reads turn out
+        # (CodeRabbit round-3 on #577). The flush lane's role degrades to
+        # what it was always meant to be — budget-gate observability.
+        cost_usd = float(stage2_result.baseline_cost_usd + stage2_result.cost_usd)
+    else:
+        # Baseline unreadable → incremental flushing was disabled for the
+        # whole execution (flush_run blanked), so nothing committed mid-stage
+        # and the unflushed remainder IS the full stage cost. The fresh-read
+        # increment is exactly correct in that case.
+        cost_usd = float(
+            Decimal(str(doc_ref.get("cost_usd") or 0.0)) + (stage2_result.cost_usd - stage2_result.flushed_cost_usd)
+        )
 
     updated_data: DocumentWritePayload = {
         "refined_markdown": stage2_result.refined_markdown,

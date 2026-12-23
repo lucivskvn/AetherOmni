@@ -60,6 +60,17 @@ class Stage2Result(NamedTuple):
     all_refined: bool = True
     # Portion of cost_usd already flushed to the document row mid-loop (the
     # per-chunk incremental commit that keeps in-flight spend visible to the
-    # monthly budget gate). The boundary persist must add only the unflushed
-    # remainder or the flushed chunks double-count.
+    # monthly budget gate). Retained for orphaned-spend observability; the
+    # boundary write no longer depends on it when the baseline is known
+    # (round-3 redesign — see baseline_cost_usd).
     flushed_cost_usd: Decimal = Decimal("0.0")
+    # Committed-cost baseline read at stage start, before any flush could
+    # commit. When present, the boundary write is ABSOLUTE (baseline + stage
+    # total) — the self-healing pattern stage 1 already uses: every interim
+    # flush increment is part of the stage total, so writing the total
+    # over the baseline makes flush verdicts irrelevant to correctness and
+    # closes the ambiguous-commit double-count class by construction
+    # (CodeRabbit round-3 on #577). None when the baseline read failed —
+    # incremental flushing is disabled in that case, so the legacy
+    # fresh-read increment remains exactly correct.
+    baseline_cost_usd: Decimal | None = None

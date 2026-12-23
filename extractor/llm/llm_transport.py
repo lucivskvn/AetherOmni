@@ -169,6 +169,13 @@ class AbnormalFinishError(GeminiProcessingError):
         # misrecord the spend (CodeRabbit round-2 on #577). Empty only for
         # legacy construction sites; handlers must prefer it when present.
         self.billed_model = billed_model
+        # Retry context for a failed rejection-spend flush: (cost, nonce). The
+        # nonce is the watermark identity minted at the first flush attempt —
+        # the failure boundary replays the SAME pair so a first attempt that
+        # committed but misreported is deduped rather than double-charged
+        # (CodeRabbit round-3 on #577). None when the first flush confirmed or
+        # no flush has been attempted yet.
+        self.unflushed_spend: tuple[Decimal, str] | None = None
 
 
 def extract_usage_tokens(response: Any) -> tuple[int, int]:

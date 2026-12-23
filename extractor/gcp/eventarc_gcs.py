@@ -516,6 +516,8 @@ def _extract_pinned_generation(meta, gcs_helpers, llm_stages, bucket_name: str, 
     RuntimeError indistinguishable from transient flakes — which raise
     SigningUnavailableError and keep ordinary retry semantics.
     """
+    from extractor.llm import llm_transport
+
     # The URL must outlive the complete single-attempt extraction cascade, not
     # just the first provider call: the flex lane's documented latency envelope
     # reaches ~15 minutes, and a cascadable flex failure hands the SAME signed
@@ -531,6 +533,14 @@ def _extract_pinned_generation(meta, gcs_helpers, llm_stages, bucket_name: str, 
         return llm_stages.extract_anchors_from_gcs_uri(
             gcs_uri=meta["gcs_uri"], mime_type=meta["mime_type"], doc_slug=meta["doc_slug"], access_uri=access_uri
         )
+    except llm_transport.AbnormalFinishError:
+        # The rejection is the delivery's terminal truth regardless of object
+        # existence: the provider billed the partial generation, and the
+        # spend-recording handler upstream must see the rejection vocabulary —
+        # laundering it into the object-gone conversion would strand the
+        # billed usage in the wrong terminal classification (CodeRabbit
+        # round-3 on #577).
+        raise
     except Exception as extract_exc:
         # A generation-pinned object deleted between event emission and
         # extraction (lifecycle expiry, overwrite, manual delete) can never be

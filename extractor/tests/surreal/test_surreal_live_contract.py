@@ -2014,18 +2014,36 @@ class SurrealLiveContractTests(SimpleTestCase):
     def test_delete_document_post_commit_repurge_erases_interleaved_write(self) -> None:
         """Round-2 on #577 (T4 second layer): a content-cache write that
         committed BEFORE the delete transaction but AFTER the pre-purge must
-        be erased by the post-commit re-purge."""
+        be erased by the post-commit re-purge. The seed must land between the
+        two purges — seeding before the delete starts would be erased by the
+        pre-purge itself and the pin could not discriminate the post-purge
+        (CodeRabbit round-3 on #577)."""
+        from unittest.mock import patch
+
         doc_uuid = str(uuid.uuid4())
         self._create_doc(doc_uuid, expires_at=None)
         # The key inputs mirror the deletion cascade: owner scope and hash.
         content_key = f"ocr:{self.owner_a}:hash-{doc_uuid}"
 
-        # Simulate the race outcome directly: content present at delete time.
-        sdb.kv_cache_set(content_key, {"raw_markdown": "resurrect-me-not"}, ttl_seconds=3600)
-        self.assertIsNotNone(sdb.kv_cache_get(content_key))
+        real_transaction = sdb.execute_write_transaction
+        interleaved = {"done": False}
 
-        sdb.delete_document(doc_uuid)
+        def insert_after_prepurge(sql, params):
+            # Seed strictly at the deletion transaction: the pre-purge has run
+            # by then, so the write reproduces the exact interleaving the
+            # post-purge exists to close. Discriminating on the DELETE shape
+            # matters because cost-flush bookkeeping can share the primitive
+            # earlier in the flow — seeding there would be erased by the
+            # pre-purge itself and the pin would be vacuous again.
+            if "DELETE FROM documents" in sql and not interleaved["done"]:
+                sdb.kv_cache_set(content_key, {"raw_markdown": "resurrect-me-not"}, ttl_seconds=3600)
+                interleaved["done"] = True
+            return real_transaction(sql, params)
 
+        with patch.object(sdb, "execute_write_transaction", side_effect=insert_after_prepurge):
+            sdb.delete_document(doc_uuid)
+
+        self.assertTrue(interleaved["done"], "interleaving seed never landed — pin is vacuous")
         self.assertIsNone(
             sdb.kv_cache_get(content_key),
             "content key survived deletion — resurrection window open",
