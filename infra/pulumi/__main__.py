@@ -411,9 +411,6 @@ common_env = [
     gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="SURREAL_NS", value="korda"),
     gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="SURREAL_DB", value="extractor"),
     gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="SURREALDB_OFFLINE", value="False"),
-    gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="GEMINI_MODEL_BATCH", value="gemini-3.5-flash-lite"),
-    gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="GEMINI_MODEL_LITE", value="gemini-3.5-flash-lite"),
-    gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="GEMINI_MODEL_PRO", value="gemini-3.8-flash"),
     gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(
         name="CLOUD_TASKS_SERVICE_ACCOUNT", value=task_invoker_account.email
     ),
@@ -422,6 +419,18 @@ common_env = [
         value=service_account.email,
     ),
     gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="CLOUD_TASKS_QUEUE", value=queue_name),
+]
+
+# LLM model pins belong only to the services that invoke Gemini. The backup
+# job deliberately excludes them: backups never call the LLM, and the train
+# advances the job image (not its env) on every deploy — pins baked here
+# fossilize at the last Pulumi reconcile (observed live: gemini-2.5 pins
+# surviving the fleet's 3.x migration), while an unpinned job inherits the
+# correct defaults from the train-advanced image forever.
+llm_model_env = [
+    gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="GEMINI_MODEL_BATCH", value="gemini-3.5-flash-lite"),
+    gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="GEMINI_MODEL_LITE", value="gemini-3.5-flash-lite"),
+    gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="GEMINI_MODEL_PRO", value="gemini-3.8-flash"),
 ]
 
 if extra_allowed_hosts:
@@ -443,7 +452,6 @@ secret_keys = [
     "ADMIN_EMAIL",
     "SUPABASE_URL",
     "SUPABASE_PUBLIC_KEY",
-    "SUPABASE_SERVICE_ROLE_KEY",
     "CF_TURNSTILE_SITE_KEY",
     "SENTRY_DSN",
 ]
@@ -485,6 +493,7 @@ worker_component = ScaleToZeroWorker(
     image=container_image,
     service_account_email=service_account.email,
     envs=common_env
+    + llm_model_env
     + secret_envs
     + [
         gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(name="GUNICORN_WORKERS", value="1"),
@@ -576,7 +585,7 @@ web_component = ScaleToZeroWorker(
     project=project,
     image=container_image,
     service_account_email=service_account.email,
-    envs=common_env + secret_envs + web_env,
+    envs=common_env + llm_model_env + secret_envs + web_env,
     sizing=WorkerSizing(
         cpu="1000m",
         memory="1Gi",

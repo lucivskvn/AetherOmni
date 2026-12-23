@@ -45,6 +45,42 @@ class ExportViewsTestCase(TestCase):
         self.assertEqual(response["Content-Type"], "application/zip")
         self.assertEqual(response.content, b"fake-zip-data")
 
+    @patch("extractor.views.view_exports.generate_curated_zip_bundle")
+    def test_partial_export_reports_skipped_rows(self, mock_zip):
+        # R9-12: generation silently drops non-completed/unresolvable ids, so
+        # selecting N and receiving M<N must be disclosed — the download
+        # itself looks successful either way. The warning surfaces on the
+        # next render since a file response cannot render page feedback.
+        from django.core.cache import cache
+
+        cache.clear()
+        mock_zip.return_value = b"fake-zip-data"
+        incomplete = SourceDocument.objects.create(
+            original_filename="still_processing.pdf",
+            file_hash="mock-hash-incomplete",
+            title="Still Processing",
+            status="EXTRACTING",
+        )
+        response = self.client.post(reverse("export_zip"), {"selected_documents": [self.doc.pk, incomplete.pk]})
+        self.assertEqual(response.status_code, 200)
+        msgs = [str(m) for m in response.wsgi_request._messages]
+        self.assertTrue(
+            any("1 of 2" in m and "skipped" in m for m in msgs),
+            f"no skip-disclosure message in {msgs}",
+        )
+
+    @patch("extractor.views.view_exports.generate_curated_zip_bundle")
+    def test_full_export_has_no_skip_warning(self, mock_zip):
+        # The inverse: a complete export must not cry partial.
+        from django.core.cache import cache
+
+        cache.clear()
+        mock_zip.return_value = b"fake-zip-data"
+        response = self.client.post(reverse("export_zip"), {"selected_documents": [self.doc.pk]})
+        self.assertEqual(response.status_code, 200)
+        msgs = [str(m) for m in response.wsgi_request._messages]
+        self.assertFalse(any("skipped" in m for m in msgs), f"unexpected skip message in {msgs}")
+
     @override_settings(DATA_UPLOAD_MAX_NUMBER_FIELDS=2000)
     @patch("extractor.views.view_exports.generate_curated_zip_bundle")
     def test_export_selection_over_1000_rejected_not_truncated(self, mock_zip):

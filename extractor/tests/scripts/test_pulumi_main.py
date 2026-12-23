@@ -98,8 +98,13 @@ class MainEntrypointWiringTests(TestCase):
         )
         # Per-secret accessor bindings replace the project-wide grant.
         secret_members = _find_all(self.registry, "gcp:secretmanager/SecretIamMember")
-        self.assertEqual(len(secret_members), 12)
+        self.assertEqual(len(secret_members), 11)
         self.assertTrue(all(m["role"] == "roles/secretmanager.secretAccessor" for m in secret_members))
+        # SUPABASE_SERVICE_ROLE_KEY must never be mounted or IAM-bound: zero
+        # runtime consumers exist, so the privileged key was pure attack
+        # surface (round-9 infra audit). A regression re-adding it to
+        # secret_keys re-creates both the binding and the mount.
+        self.assertNotIn("SUPABASE_SERVICE_ROLE_KEY", repr(secret_members))
 
     def test_worker_is_private_and_web_is_public(self):
         worker = _find(self.registry, "gcp:cloudrunv2/Service", "korda-worker-service")
@@ -149,10 +154,23 @@ class MainEntrypointWiringTests(TestCase):
         env_names = {getattr(e, "name", None) for e in container.envs}
         self.assertIn("SURREAL_URL", env_names)
         self.assertNotIn("GEMINI_API_KEY", env_names)
+        # Backups never invoke the LLM, and the train advances the job image —
+        # not its env — so model pins baked into the job fossilize at the last
+        # reconcile (observed live: gemini-2.5 pins surviving the 3.x fleet
+        # migration). The unpinned job inherits correct defaults from the
+        # train-advanced image.
+        for model_pin in ("GEMINI_MODEL", "GEMINI_MODEL_BATCH", "GEMINI_MODEL_LITE", "GEMINI_MODEL_PRO"):
+            self.assertNotIn(model_pin, env_names)
 
         schedule = _find(self.registry, "gcp:cloudscheduler/Job", "korda-backup-schedule")
         self.assertEqual(schedule["schedule"], "0 3 * * *")
         self.assertIn("jobs/korda-backup-job:run", schedule["http_target"].uri)
+        # Bounded retries must stay declared: a transient 403/503 without them
+        # silently costs an entire day of backups. The live scheduler drifted
+        # to no-retryConfig because reconciliation is manual — this pin keeps
+        # the code side honest.
+        self.assertIsNotNone(schedule["retry_config"])
+        self.assertGreaterEqual(schedule["retry_config"].retry_count, 1)
 
     def test_maintenance_schedulers_target_worker_tasks(self):
         jobs = {

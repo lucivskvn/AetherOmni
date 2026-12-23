@@ -15,7 +15,7 @@ The production system consists of:
 5. **Vertex AI & Gemini Multi-Modal Gateway**: Direct Application Default Credentials (ADC) access (`roles/aiplatform.user`) for stable Vertex v1 Gemini inference across the configured model fleet (`GEMINI_MODEL_*` settings) and Vertex AI Vision.
 6. **Cloud Storage (GCS)**: Stores raw, uploaded PDF assets securely in GCP bucket (`GS_BUCKET_NAME`).
 7. **Supabase Auth (GoTrue REST API)**: Handles user credentials, login, and registration securely (configured via `SUPABASE_URL`).
-8. **GCP Secret Manager (Source of Truth for Credentials)**: Sourced and mounted at container runtime into environment variables (`DJANGO_SECRET_KEY`, `SURREAL_URL`, `SURREAL_USER`, `SURREAL_PASS`, `GEMINI_API_KEY`, `SUPABASE_URL`, `SUPABASE_PUBLIC_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_DATABASE_URL`, `CF_TURNSTILE_SITE_KEY`, `SENTRY_DSN`, `ADMIN_EMAIL`).
+8. **GCP Secret Manager (Source of Truth for Credentials)**: Sourced and mounted at container runtime into environment variables (`DJANGO_SECRET_KEY`, `SURREAL_URL`, `SURREAL_USER`, `SURREAL_PASS`, `GEMINI_API_KEY`, `SUPABASE_URL`, `SUPABASE_PUBLIC_KEY`, `SUPABASE_DATABASE_URL`, `CF_TURNSTILE_SITE_KEY`, `SENTRY_DSN`, `ADMIN_EMAIL`).
 
 `SURREAL_EXECUTOR_WORKERS` is a non-secret positive integer configuration value. Set it with Cloud Run runtime configuration to bound synchronous SurrealDB RPC dispatch for the available instance CPU and concurrency.
 
@@ -269,9 +269,6 @@ echo -n "https://<YOUR_PROJECT_ID>.supabase.co" | gcloud secrets versions add SU
 gcloud secrets create SUPABASE_PUBLIC_KEY --replication-policy="automatic"
 echo -n "YOUR_SUPABASE_PUBLIC_KEY" | gcloud secrets versions add SUPABASE_PUBLIC_KEY --data-file=-
 
-gcloud secrets create SUPABASE_SERVICE_ROLE_KEY --replication-policy="automatic"
-echo -n "YOUR_SUPABASE_SERVICE_ROLE_KEY" | gcloud secrets versions add SUPABASE_SERVICE_ROLE_KEY --data-file=-
-
 # Supabase PostgreSQL connection URI, mounted into Cloud Run as DATABASE_URL.
 # Use the Supavisor transaction-pooler URI (Dashboard → Connect → Transaction
 # pooler, port 6543); it must be a postgres:// or postgresql:// URI with a host,
@@ -296,7 +293,7 @@ echo -n "YOUR_SENTRY_DSN" | gcloud secrets versions add SENTRY_DSN --data-file=-
 ### B. Grant Secret Access to the Service Account
 
 ```bash
-for secret in DJANGO_SECRET_KEY GEMINI_API_KEY SURREAL_URL SURREAL_USER SURREAL_PASS ADMIN_EMAIL SUPABASE_URL SUPABASE_PUBLIC_KEY SUPABASE_SERVICE_ROLE_KEY SUPABASE_DATABASE_URL CF_TURNSTILE_SITE_KEY SENTRY_DSN; do
+for secret in DJANGO_SECRET_KEY GEMINI_API_KEY SURREAL_URL SURREAL_USER SURREAL_PASS ADMIN_EMAIL SUPABASE_URL SUPABASE_PUBLIC_KEY SUPABASE_DATABASE_URL CF_TURNSTILE_SITE_KEY SENTRY_DSN; do
   gcloud secrets add-iam-policy-binding ${secret} \
     --member="serviceAccount:${SERVICE_ACCOUNT}" \
     --role="roles/secretmanager.secretAccessor" 2>/dev/null || true
@@ -320,7 +317,7 @@ while IFS='=' read -r key value || [ -n "$key" ]; do
   
   # Filter only required production secrets
   case "$key" in
-    DJANGO_SECRET_KEY|GEMINI_API_KEY|SURREAL_URL|SURREAL_USER|SURREAL_PASS|ADMIN_EMAIL|SUPABASE_URL|SUPABASE_PUBLIC_KEY|SUPABASE_SERVICE_ROLE_KEY|SUPABASE_DATABASE_URL|CF_TURNSTILE_SITE_KEY|SENTRY_DSN)
+    DJANGO_SECRET_KEY|GEMINI_API_KEY|SURREAL_URL|SURREAL_USER|SURREAL_PASS|ADMIN_EMAIL|SUPABASE_URL|SUPABASE_PUBLIC_KEY|SUPABASE_DATABASE_URL|CF_TURNSTILE_SITE_KEY|SENTRY_DSN)
       echo "🔒 Syncing secret: $key"
       # Create secret if it does not exist
       gcloud secrets describe "$key" --project="${PROJECT_ID}" >/dev/null 2>&1 || \
@@ -333,7 +330,7 @@ while IFS='=' read -r key value || [ -n "$key" ]; do
 done < .env
 
 # Grant runtime IAM access to all synced secrets
-for secret in DJANGO_SECRET_KEY GEMINI_API_KEY SURREAL_URL SURREAL_USER SURREAL_PASS ADMIN_EMAIL SUPABASE_URL SUPABASE_PUBLIC_KEY SUPABASE_SERVICE_ROLE_KEY SUPABASE_DATABASE_URL CF_TURNSTILE_SITE_KEY SENTRY_DSN; do
+for secret in DJANGO_SECRET_KEY GEMINI_API_KEY SURREAL_URL SURREAL_USER SURREAL_PASS ADMIN_EMAIL SUPABASE_URL SUPABASE_PUBLIC_KEY SUPABASE_DATABASE_URL CF_TURNSTILE_SITE_KEY SENTRY_DSN; do
   gcloud secrets add-iam-policy-binding "$secret" \
     --project="${PROJECT_ID}" \
     --member="serviceAccount:${SERVICE_ACCOUNT}" \
