@@ -388,6 +388,58 @@ function restoreEditorDraftIfNeeded(editor, editorForm) {
     return true;
 }
 
+function _readPriorDraftSnapshot(draftKey) {
+    // Merge-preserve source: while the document is still processing the
+    // template omits the metadata inputs entirely, and rebuilding the
+    // snapshot from live fields alone would drop the draft's only copy of
+    // those edits exactly when recovery matters (CodeRabbit
+    // PRRT_kwDOTRHqtc7H1GdQ).
+    try {
+        const rawPrior = sessionStorage.getItem(draftKey);
+        const prior = rawPrior ? JSON.parse(rawPrior) : null;
+        if (prior && typeof prior === 'object' && !Array.isArray(prior)) {
+            const out = {};
+            for (const key of Object.keys(prior)) {
+                if (typeof prior[key] === 'string') out[key] = prior[key];
+            }
+            return out;
+        }
+    } catch {
+        // Corrupt or unavailable storage: no preservation baseline.
+    }
+    return {};
+}
+
+function buildEditorDraftSnapshot(editor, draftKey, initialFieldValues) {
+    // Assemble the field-map snapshot: merge-preserved absent-input values
+    // underlay, live field values overlay. Reports whether any live field
+    // diverges from its server-rendered initial and whether merge-preserved
+    // evidence exists (a value with no live field that real edits produced).
+    const snapshot = _readPriorDraftSnapshot(draftKey);
+    let anyDivergence = false;
+    for (const field of collectEditorDraftFields(editor)) {
+        snapshot[field.name] = field.value;
+        if (field.value !== initialFieldValues.get(field.name)) {
+            anyDivergence = true;
+        }
+    }
+    const preservedEvidence = Object.keys(snapshot).some(
+        (key) => typeof snapshot[key] === 'string'
+            && snapshot[key] !== ''
+            && !initialFieldValues.has(key)
+    );
+    return { snapshot, anyDivergence, preservedEvidence };
+}
+
+function clearEditorDraftKeys(draftKey, legacyKey) {
+    try {
+        sessionStorage.removeItem(draftKey);
+        sessionStorage.removeItem(legacyKey);
+    } catch {
+        // Storage unavailable; nothing to clear.
+    }
+}
+
 function initializeEditorDirtyGuard(editor) {
     if (!editor) return null;
     const editorForm = document.getElementById('editor-form');
@@ -464,55 +516,32 @@ function initializeEditorDirtyGuard(editor) {
             // the database, so a markdown-only draft would silently discard
             // title/language/author edits exactly in the scenario the draft
             // exists for.
-            const snapshot = {};
-            // Merge-preserve: while the document is still processing the
-            // template omits the metadata inputs entirely, and rebuilding
-            // the snapshot from live fields alone would drop the draft's
-            // only copy of those edits exactly when recovery matters
-            // (CodeRabbit PRRT_kwDOTRHqtc7H1GdQ). Values for live fields
-            // always overwrite; only absent-input values carry forward.
-            let prior = null;
-            try {
-                const rawPrior = sessionStorage.getItem(draftKey);
-                prior = rawPrior ? JSON.parse(rawPrior) : null;
-            } catch {
-                prior = null;
-            }
-            if (prior && typeof prior === 'object' && !Array.isArray(prior)) {
-                for (const key of Object.keys(prior)) {
-                    if (typeof prior[key] === 'string') snapshot[key] = prior[key];
-                }
-            }
-            let anyDivergence = false;
-            for (const field of collectEditorDraftFields(editor)) {
-                snapshot[field.name] = field.value;
-                if (field.value !== initialFieldValues.get(field.name)) {
-                    anyDivergence = true;
-                }
-            }
+            const { snapshot, anyDivergence, preservedEvidence } = buildEditorDraftSnapshot(editor, draftKey, initialFieldValues);
             // A clean snapshot — every live field matching its server-rendered
             // initial — is not unsaved work. Persisting it anyway made an
             // untouched page fabricate a draft that later re-opened over newer
             // cross-tab content with a false recovery notice (CodeRabbit
-            // PRRT_kwDOTRHqtc7H1GdU). Compare against initials rather than
-            // isDirty(): submission deliberately suppresses that latch.
-            // Merge-preserved absent-input values still count as evidence:
-            // they exist only because a real edit was once dirty.
-            const preservedEvidence = Object.keys(snapshot).some(
-                (key) => typeof snapshot[key] === 'string'
-                    && snapshot[key] !== ''
-                    && !initialFieldValues.has(key)
-            );
+            // PRRT_kwDOTRHqtc7H1GdU). Merge-preserved absent-input values
+            // count as evidence: they exist only because a real edit was once
+            // dirty. The legacy key rides along in the clear: content the user
+            // reverted to server values is discarded work, and leaving it
+            // behind re-restores the discard on the next load (CodeRabbit
+            // PRRT_kwDOTRHqtc7H57ER).
             if (!anyDivergence && !preservedEvidence) {
-                try {
-                    sessionStorage.removeItem(draftKey);
-                } catch {
-                    // Storage unavailable; nothing to clear.
-                }
+                clearEditorDraftKeys(draftKey, editorLegacyDraftKey(editorForm));
                 return;
             }
             try {
                 sessionStorage.setItem(draftKey, JSON.stringify(snapshot));
+                // The v2 snapshot now carries every value the legacy raw
+                // draft did (restore migrates it into the editor on load);
+                // retiring the legacy key here prevents a stale leftover
+                // from reappearing after the v2 draft lands and clears.
+                try {
+                    sessionStorage.removeItem(editorLegacyDraftKey(editorForm));
+                } catch {
+                    // Storage unavailable; the legacy entry is inert while v2 lives.
+                }
             } catch {
                 // Quota exhaustion: an older draft surviving a failed newer
                 // write would restore over newer saved content and invite a

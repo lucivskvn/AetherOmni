@@ -210,6 +210,38 @@ def _restart_single_document(doc: DocumentRecord, request: HttpRequest, cloud_ta
     return True
 
 
+def _canon_document_identity(text: str) -> str:
+    """Canonicalize one document identity the way split_document_ids does.
+
+    UUID-parseable values (including undashed 32-hex spellings) normalize to
+    dashed lowercase form, integer-lookalikes drop leading zeros, everything
+    else keeps its cleaned spelling. Without this a selection of "05" or
+    undashed hex counts as unresolved against the very row it resolved to
+    (CodeRabbit PRRT_kwDOTRHqtc7H57EH)."""
+    uuid_strs, int_ids, unparsed = view_common.split_document_ids([text])
+    if uuid_strs:
+        return uuid_strs[0]
+    if int_ids:
+        return str(int_ids[0])
+    return unparsed[0] if unparsed else text
+
+
+def _resolved_document_keys(docs: Collection) -> set[str]:
+    """Build the canonical identity-key set a fetched document collection answers to."""
+    resolved_keys: set[str] = set()
+    for doc in docs:
+        uuid_text = view_common.extract_clean_doc_uuid(doc)
+        if uuid_text:
+            resolved_keys.add(_canon_document_identity(uuid_text))
+        raw_id = doc.get("id") if isinstance(doc, dict) else getattr(doc, "id", None)
+        if raw_id is not None:
+            # Normalize through the same cleaner so a ``documents:``-prefixed
+            # surreal record id and an offline integer pk both land in the
+            # same key shape the selection side produces.
+            resolved_keys.add(_canon_document_identity(view_common.extract_clean_doc_uuid(str(raw_id))))
+    return resolved_keys
+
+
 def _count_unresolved_selections(document_ids: list[str], docs: Collection) -> int:
     """Count distinct selected document identities that resolved to nothing.
 
@@ -218,23 +250,13 @@ def _count_unresolved_selections(document_ids: list[str], docs: Collection) -> i
     plus the same row's uuid do too — so naive ``len(ids) - len(docs)``
     subtraction reports a failure on selections that fully succeeded
     (CodeRabbit PRRT_kwDOTRHqtc7H1GdI)."""
-    resolved_keys: set[str] = set()
-    for doc in docs:
-        uuid_text = view_common.extract_clean_doc_uuid(doc)
-        if uuid_text:
-            resolved_keys.add(uuid_text)
-        raw_id = doc.get("id") if isinstance(doc, dict) else getattr(doc, "id", None)
-        if raw_id is not None:
-            # Normalize through the same cleaner so a ``documents:``-prefixed
-            # surreal record id and an offline integer pk both land in the
-            # same key shape the selection side produces.
-            resolved_keys.add(view_common.extract_clean_doc_uuid(str(raw_id)))
+    resolved_keys = _resolved_document_keys(docs)
     seen: set[str] = set()
     unresolved = 0
     for raw in document_ids:
         if not raw:
             continue
-        key = view_common.extract_clean_doc_uuid(raw) or str(raw).strip()
+        key = _canon_document_identity(view_common.extract_clean_doc_uuid(raw) or str(raw).strip())
         if key in seen:
             continue
         seen.add(key)

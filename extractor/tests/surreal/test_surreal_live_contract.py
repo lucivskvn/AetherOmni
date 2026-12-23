@@ -53,6 +53,32 @@ def _wait_for_health(http_url: str, proc: subprocess.Popen, timeout: float = 20.
     raise RuntimeError("Timed out waiting for ephemeral SurrealDB to become healthy")
 
 
+def _run_conflict_tolerant(sql: str, params: dict | None = None, attempts: int = 6):
+    """sdb.run + check with retry on the transient write-conflict vocabulary.
+
+    Parallel gate batches share the host's ephemeral-port space, and the
+    memory backend's commit-time conflicts ("write conflict, retry the
+    transaction") are the engine's explicit retryability signal — production
+    callers absorb them through execute_write_transaction, and pins must use
+    the same vocabulary or they flake on load, not on semantics. Permanent
+    failures (coercion, guards) are NOT the transient shape and still raise
+    on the first attempt."""
+    import time as _time
+
+    last_exc: Exception | None = None
+    for attempt in range(attempts):
+        try:
+            res = sdb.run(sql, params)
+            sdb.check_surreal_error(res)
+            return res
+        except RuntimeError as exc:
+            if not sdb.is_transient_write_conflict(exc):
+                raise
+            last_exc = exc
+            _time.sleep(0.05 * (attempt + 1))
+    raise last_exc  # type: ignore[misc]
+
+
 @unittest.skipUnless(LIVE_TEST_ENABLED, "Set SURREAL_LIVE_TEST=1 with the surreal CLI on PATH")
 class SurrealLiveContractTests(SimpleTestCase):
     """Contract tests against a real SurrealDB engine (memory backend)."""
@@ -1488,18 +1514,18 @@ class SurrealLiveContractTests(SimpleTestCase):
             # The exact production failing write shape: cross-model adoption —
             # clears the vector and marks pending without stamping the model.
             # One closure shared by the must-fail and must-succeed halves so
-            # the shapes can never drift apart.
-            sdb.check_surreal_error(
-                sdb.run(
-                    "UPDATE anchor SET embedding = NONE, embedding_pending = true"
-                    " WHERE status = 'active' AND embedding != NONE"
-                    " AND embedding_model != $current_model AND anchor_id = $a;",
-                    {"current_model": "gemini-embedding-001", "a": legacy_id},
-                )
+            # the shapes can never drift apart. Conflict-tolerant because the
+            # pin discriminates coercion, not concurrency — the coercion
+            # failure is permanent and surfaces through the retries.
+            _run_conflict_tolerant(
+                "UPDATE anchor SET embedding = NONE, embedding_pending = true"
+                " WHERE status = 'active' AND embedding != NONE"
+                " AND embedding_model != $current_model AND anchor_id = $a;",
+                {"current_model": "gemini-embedding-001", "a": legacy_id},
             )
 
         try:
-            sdb.check_surreal_error(sdb.run("REMOVE FIELD embedding_model ON anchor;"))
+            _run_conflict_tolerant("REMOVE FIELD embedding_model ON anchor;")
             sdb.check_surreal_error(
                 sdb.run(
                     "CREATE anchor CONTENT $c;",
@@ -1526,7 +1552,7 @@ class SurrealLiveContractTests(SimpleTestCase):
             # would no-op there and the post-heal write below would keep
             # failing, so the pin discriminates the OVERWRITE axis as well as
             # the option-type axis.
-            sdb.check_surreal_error(sdb.run('DEFINE FIELD OVERWRITE embedding_model ON anchor TYPE string DEFAULT "";'))
+            _run_conflict_tolerant('DEFINE FIELD OVERWRITE embedding_model ON anchor TYPE string DEFAULT "";')
             with self.assertRaises(RuntimeError):
                 adoption_write()
         finally:
@@ -2501,35 +2527,125 @@ class SurrealLiveContractTests(SimpleTestCase):
         self.assertTrue(_flush_incremental_cost(doc_uuid, D("0.25"), rerun_nonce, 1))
         self.assertAlmostEqual(cost(), 0.60)
 
-    def test_cost_flush_watermark_recovers_ambiguous_commit_live(self) -> None:
-        """The recovery read adjudicates exhausted-retry flushes: attempts at
-        or below the stored watermark committed exactly once; anything past it
-        did not — the boundary remainder must add back only the uncommitted."""
+    def test_flush_distinguishes_replay_from_deleted_document_live(self) -> None:
+        """Round-9 C-F2 engine proof at the flush layer: a zero-row UPDATE is
+        ambiguous between watermark replay (committed — True) and deletion
+        vacuum (nothing committed — False). Both directions must be answered
+        correctly or mid-pipeline deletion silently evaporates provider spend."""
         from decimal import Decimal as D
 
-        from extractor.tasks.tasks_pipeline import _flush_incremental_cost, _recovered_committed_flush
+        from extractor.tasks.tasks_pipeline import _flush_incremental_cost
 
         doc_uuid = uuid.uuid4().hex
         sdb.create_document(
             {
                 "doc_uuid": doc_uuid,
                 "uploaded_by_id": self.owner_a,
-                "original_filename": "flush2.pdf",
+                "original_filename": "flushdel.pdf",
                 "file_hash": f"fh-{uuid.uuid4().hex[:8]}",
                 "status": "REFINING",
-                "file": "gs://bucket/flush2.pdf",
+                "file": "gs://bucket/flushdel.pdf",
             }
         )
         run_nonce = uuid.uuid4().hex
-        attempts = {1: D("0.25"), 2: D("0.10"), 3: D("0.40")}
-        # Seq 1+2 commit; seq 3 never lands (simulating the exhausted-retry shape).
-        self.assertTrue(_flush_incremental_cost(doc_uuid, D("0.25"), run_nonce, 1))
+        self.assertTrue(_flush_incremental_cost(doc_uuid, D("0.10"), run_nonce, 1))
+        # Replay of the SAME (run, seq): the row exists, the watermark matched —
+        # already committed, so True without double-applying.
+        self.assertTrue(_flush_incremental_cost(doc_uuid, D("0.10"), run_nonce, 1))
+        rows = sdb.first_result(sdb.run("SELECT cost_usd FROM documents WHERE doc_uuid = $u;", {"u": doc_uuid}))
+        self.assertAlmostEqual(float(rows[0]["cost_usd"]), 0.10, places=8)
+        # Deleted document: nothing can commit anywhere — the flush must answer
+        # False so the pipeline records the spend as uncommitted rather than
+        # evaporating it as a phantom success.
+        self.assertFalse(_flush_incremental_cost(uuid.uuid4().hex, D("0.10"), run_nonce, 2))
+
+    def test_counter_recovery_seeds_slug_wide_ceiling_live(self) -> None:
+        """CodeRabbit PRRT_kwDOTRHqtc7H57D8 engine proof: sources A/v1 and B/v2
+        share a slug with the counter row absent. Seeding from the batch's own
+        version would strand the latest source — the recovery must derive the
+        slug-wide evidence ceiling so stale evidence rejects and current accepts."""
+        slug = f"slug-{uuid.uuid4().hex[:8]}"
+        src_a = f"srcA-{uuid.uuid4().hex[:8]}"
+        src_b = f"srcB-{uuid.uuid4().hex[:8]}"
+        for src, ver in ((src_a, 1), (src_b, 2)):
+            sdb.upsert_source(
+                sdb.SourceUpsert(
+                    source_id=src,
+                    doc_slug=slug,
+                    owner_id=self.owner_a,
+                    title="Doc",
+                    mime_type="application/pdf",
+                    gcs_uri=f"gs://bucket/{src}.pdf",
+                    sha256=f"sha-{src}",
+                    version=ver,
+                )
+            )
+        # Simulate the legacy/restored shape: counter row absent entirely.
+        sdb.run(
+            "DELETE source_version WHERE owner_id = $owner_id AND doc_slug = $doc_slug;",
+            {"owner_id": self.owner_a, "doc_slug": slug},
+        )
+        # Stale evidence: A/v1's batch must NOT seed the counter to 1 — that
+        # would permanently strand B/v2 behind it.
+        written_a = sdb.create_anchors_with_provenance(
+            sdb.AnchorBatchWrite(
+                source_id=src_a,
+                doc_slug=slug,
+                owner_id=self.owner_a,
+                version=1,
+                anchors=[{"quote": "stale evidence"}],
+            )
+        )
+        self.assertEqual(written_a, 0)
+        # The latest source's batch converges: the seeded ceiling admits it.
+        written_b = sdb.create_anchors_with_provenance(
+            sdb.AnchorBatchWrite(
+                source_id=src_b,
+                doc_slug=slug,
+                owner_id=self.owner_a,
+                version=2,
+                anchors=[{"quote": "current evidence"}],
+            )
+        )
+        self.assertEqual(written_b, 1)
+
+    def test_flush_recovery_diff_counts_exact_committed_totals_live(self) -> None:
+        """CodeRabbit PRRT_kwDOTRHqtc7H57EA engine proof, hole scenario: seq 1
+        lost pre-commit, seq 2 committed. Ordinal reasoning would claim both;
+        the baseline diff must count exactly what committed — no more, no less."""
+        from decimal import Decimal as D
+
+        from extractor.tasks.tasks_pipeline import _apply_flush_recovery, _flush_incremental_cost, _read_committed_cost
+
+        doc_uuid = uuid.uuid4().hex
+        sdb.create_document(
+            {
+                "doc_uuid": doc_uuid,
+                "uploaded_by_id": self.owner_a,
+                "original_filename": "flush3.pdf",
+                "file_hash": f"fh-{uuid.uuid4().hex[:8]}",
+                "status": "REFINING",
+                "file": "gs://bucket/flush3.pdf",
+            }
+        )
+        run_nonce = uuid.uuid4().hex
+        baseline = _read_committed_cost(doc_uuid)
+        self.assertEqual(baseline, D("0"))
+        # The hole: attempt seq 1 (0.25) "fails pre-commit" — never written —
+        # while seq 2 (0.10) commits. Attempts bookkeeping records both.
+        attempts = {1: D("0.25"), 2: D("0.10")}
         self.assertTrue(_flush_incremental_cost(doc_uuid, D("0.10"), run_nonce, 2))
-        recovered = _recovered_committed_flush(doc_uuid, run_nonce, attempts)
+        # Helper-confirmed tally is 0.10; the diff must agree exactly — ordinal
+        # watermark reasoning would have overcounted 0.35 and erased 0.25 of spend.
+        recovered = _apply_flush_recovery(doc_uuid, baseline, attempts, D("0.10"))
+        self.assertEqual(recovered, D("0.10"))
+        # Ambiguous-commit shape: helper reported False for a flush that DID
+        # commit — the diff recovers it where the helper tally alone would
+        # double-count it at the boundary.
+        self.assertTrue(_flush_incremental_cost(doc_uuid, D("0.25"), run_nonce, 3))
+        attempts[3] = D("0.25")
+        recovered = _apply_flush_recovery(doc_uuid, baseline, attempts, D("0.10"))
         self.assertEqual(recovered, D("0.35"))
-        # Wrong run nonce recovers nothing — a different execution's watermark
-        # must never adjudicate this run's attempts.
-        self.assertEqual(_recovered_committed_flush(doc_uuid, uuid.uuid4().hex, attempts), D("0.0"))
 
 
 if __name__ == "__main__":

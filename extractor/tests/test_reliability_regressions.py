@@ -1176,7 +1176,10 @@ class DurableDeliveryTests(SimpleTestCase):
             self.assertTrue(_reap_single_stale_doc(doc))
         # Exactly one write: the claim CAS. No identity-reverting rollback followed.
         self.assertEqual(mock_update.call_count, 1)
-        mock_probe.assert_called_once()
+        # The probe must interrogate the MINTED identity the claim CAS wrote —
+        # probing the pre-CAS identity would adjudicate the wrong task and
+        # could restore the old identity over an accepted dispatch.
+        mock_probe.assert_called_once_with(mock_update.call_args_list[0][0][1]["cloud_task_name"])
 
     @patch("extractor.tasks.cloud_tasks.document_task_still_queued")
     @patch("extractor.tasks.cloud_tasks.enqueue_document_task")
@@ -1200,6 +1203,7 @@ class DurableDeliveryTests(SimpleTestCase):
             self.assertFalse(_reap_single_stale_doc(doc))
         # Claim CAS + pinned identity-restoring rollback.
         self.assertEqual(mock_update.call_count, 2)
+        mock_probe.assert_called_once_with(mock_update.call_args_list[0][0][1]["cloud_task_name"])
         rollback = mock_update.call_args_list[1]
         self.assertEqual(rollback[0][1]["status"], "EXTRACTING")
 

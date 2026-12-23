@@ -297,20 +297,33 @@ def create_anchors_with_provenance(batch: AnchorBatchWrite) -> int:
         UPDATE $s SET version = $version;
     };
     LET $counter_row = (SELECT * FROM source_version WHERE owner_id = $owner_id AND doc_slug = $doc_slug LIMIT 1)[0];
+    // Slug-wide evidence ceiling for counter recovery: multiple source ids
+    // share a doc_slug by design, so seeding from the batch's own version
+    // alone would accept older evidence as the counter and then strand the
+    // slug's LATEST source — a B/v2 batch rejected behind a counter seeded
+    // to A/v1 (CodeRabbit PRRT_kwDOTRHqtc7H57D8). Tombstoned rows count too:
+    // the counter must never regress below evidence a tombstone deliberately
+    // holds. Anchor versions are evidence of the same slug history.
+    LET $slug_source_max_row = (SELECT math::max(version) AS mv FROM source WHERE owner_id = $owner_id AND doc_slug = $doc_slug GROUP ALL)[0];
+    LET $slug_source_max = $slug_source_max_row.mv ?? 0;
+    LET $anchor_max_row = (SELECT math::max(version) AS mv FROM anchor WHERE owner_id = $owner_id AND doc_slug = $doc_slug GROUP ALL)[0];
+    LET $slug_evidence_max = math::max([$slug_source_max, $anchor_max_row.mv ?? 0]);
     // Legacy/restored sources can lack their counter row (it is only created
     // inside upsert_source's transaction). Rejecting then strands every batch
     // for the slug forever — the webhook reads write-contention and loops a
     // poison delivery. When the source is otherwise current the correct
-    // counter value IS the source's active version, so seed it and treat it
-    // as the effective counter (audit round 8); the seed is keyed on the same
-    // deterministic record id upsert_source uses, so concurrent allocations
-    // still conflict at commit instead of double-seeding.
-    LET $counter_version = IF $counter_row != NONE AND $counter_row.version != NONE THEN $counter_row.version ELSE (IF $source_current THEN $version ELSE 0 END) END;
+    // counter value is the slug-wide evidence ceiling, so seed it and treat
+    // it as the effective counter (audit round 8); the seed is keyed on the
+    // same deterministic record id upsert_source uses, so concurrent
+    // allocations still conflict at commit instead of double-seeding. An
+    // existing counter stays authoritative — it is the allocation log.
+    LET $seed_version = math::max([$slug_evidence_max, $version]);
+    LET $counter_version = IF $counter_row != NONE AND $counter_row.version != NONE THEN $counter_row.version ELSE (IF $source_current THEN $seed_version ELSE 0 END) END;
     IF $counter_row = NONE AND $source_current {
         UPSERT type::record("source_version", $version_key) MERGE {
             owner_id: $owner_id,
             doc_slug: $doc_slug,
-            version: $version,
+            version: $seed_version,
             updated_at: time::now()
         };
     };
@@ -319,8 +332,7 @@ def create_anchors_with_provenance(batch: AnchorBatchWrite) -> int:
     // snapshot-isolated write skew across source_ids that share a doc_slug.
     LET $lock_rows = UPDATE source_version SET updated_at = time::now()
     WHERE owner_id = $owner_id AND doc_slug = $doc_slug;
-    LET $max_row = (SELECT math::max(version) AS max_ver FROM anchor WHERE owner_id = $owner_id AND doc_slug = $doc_slug GROUP ALL)[0];
-    LET $max_ver = $max_row.max_ver ?? 0;
+    LET $max_ver = $anchor_max_row.mv ?? 0;
     LET $accepted = $source_current AND array::len($lock_rows) > 0 AND $version = $counter_version AND $version >= $max_ver;
     IF $accepted {
         // Supersede prior-version anchors for this owner+slug so hybrid search

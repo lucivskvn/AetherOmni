@@ -206,7 +206,30 @@ def _flush_incremental_cost(doc_uuid: str, delta: Decimal, flush_run: str = "", 
             {"delta": float(delta), "doc_uuid": doc_uuid, "flush_run": flush_run, "flush_seq": flush_seq},
         )
         surreal_db.check_surreal_error(res)
-        return True
+        if surreal_db.first_result(res):
+            return True
+        # Zero rows updated is ambiguous between the two cases the guard
+        # deliberately conflates: a transport retry replaying an ALREADY-
+        # COMMITTED increment (success — the watermark matched) versus the
+        # document having been deleted mid-pipeline (vacuous — nothing
+        # committed anywhere, and treating it as success evaporates the
+        # spend; audit round 9 C-F2). Only the zero-row path pays for the
+        # disambiguating probe; the common committed path costs one round
+        # trip as before.
+        exists = surreal_db.first_result(
+            surreal_db.run(
+                "SELECT doc_uuid FROM documents WHERE doc_uuid = $doc_uuid LIMIT 1;",
+                {"doc_uuid": doc_uuid},
+            )
+        )
+        if exists:
+            return True  # watermark replay — the first attempt committed it
+        logger.error(
+            "[Worker] Incremental cost flush matched no document for %s (+%s) — document deleted mid-pipeline, spend uncommitted",
+            doc_uuid,
+            delta,
+        )
+        return False
     except Exception as exc:
         logger.warning("[Worker] Incremental cost flush failed for %s (+%s): %s", doc_uuid, delta, exc)
         return False
@@ -223,34 +246,34 @@ def _flushed_chunk_cost(doc_uuid: str, chunk_cost: Decimal, flush_run: str, flus
     return chunk_cost if _flush_incremental_cost(doc_uuid, chunk_cost, flush_run, flush_seq) else Decimal("0.0")
 
 
-def _recovered_committed_flush(doc_uuid: str, flush_run: str, flush_attempts: dict[int, Decimal]) -> Decimal | None:
-    """Re-read the flush watermark to recover ambiguous-commit outcomes.
+def _read_committed_cost(doc_uuid: str) -> Decimal | None:
+    """Read the document's committed cost_usd, or None when unreadable.
 
-    A flush whose transport retries all exhausted returns False to the loop,
-    yet its final attempt may have committed. Counting only helper-confirmed
-    flushes would then re-add the committed delta at the stage boundary.
-    The watermark is the recorded result: every attempted flush with
-    ``seq <= stored seq`` for this run committed exactly once. Returns None
-    when the watermark itself is unreadable — the caller degrades to the
-    helper-confirmed tally (no worse than the pre-recovery behavior)."""
-    if is_offline() or not flush_run:
-        return None
+    Shared by the flush baseline snapshot and the end-of-stage recovery diff."""
     try:
+        if is_offline():
+            from extractor.models import SourceDocument
+            from extractor.surreal.surreal_documents import offline_document_lookup_kwargs
+
+            row = (
+                SourceDocument.objects.filter(**offline_document_lookup_kwargs(doc_uuid))
+                .values_list("cost_usd", flat=True)
+                .first()
+            )
+            if row is None:
+                return None
+            return Decimal(str(row))
         rows = surreal_db.first_result(
             surreal_db.run(
-                "SELECT cost_flush_run, cost_flush_seq FROM documents WHERE doc_uuid = $doc_uuid;",
+                "SELECT cost_usd FROM documents WHERE doc_uuid = $doc_uuid;",
                 {"doc_uuid": doc_uuid},
             )
         )
         if not rows:
             return None
-        row = rows[0]
-        if row.get("cost_flush_run") != flush_run:
-            return Decimal("0.0")
-        watermark = int(row.get("cost_flush_seq") or 0)
-        return sum((cost for seq, cost in flush_attempts.items() if seq <= watermark), Decimal("0.0"))
+        return Decimal(str(rows[0].get("cost_usd") or 0))
     except Exception as exc:
-        logger.warning("[Worker] Flush watermark recovery read failed for %s: %s", doc_uuid, exc)
+        logger.warning("[Worker] Committed-cost read failed for %s: %s", doc_uuid, exc)
         return None
 
 
@@ -317,28 +340,36 @@ def _refine_one_chunk(
 
 
 def _apply_flush_recovery(
-    doc_uuid: str, flush_run: str, flush_attempts: dict[int, Decimal], flushed_cost: Decimal
+    doc_uuid: str, baseline_cost: Decimal | None, flush_attempts: dict[int, Decimal], flushed_cost: Decimal
 ) -> Decimal:
-    """Correct the committed tally for ambiguous-commit flushes via the watermark.
+    """Correct the committed tally by diffing the document's committed cost.
 
     A flush whose transport retries all exhausted reported False, yet its
     final attempt may have committed — counting only helper-confirmed flushes
-    would re-add that delta in the boundary remainder. The watermark is the
-    authoritative record: every attempted flush at or below it committed
-    exactly once (CodeRabbit PRRT_kwDOTRHqtc7H1Gcr)."""
+    would re-add that delta in the boundary remainder. Watermark-order
+    reasoning cannot represent holes (seq 1 lost pre-commit, seq 2 committed:
+    the watermark covers both ordinals but only one delta exists), while the
+    flush lane is the ONLY writer of cost_usd mid-stage under the single-
+    writer pipeline invariant — so ``current - baseline`` is exactly the
+    committed total, holes included (CodeRabbit PRRT_kwDOTRHqtc7H57EA). The
+    result is clamped to the attempted total: a larger diff means a second
+    writer violated the invariant, and over-subtracting would erase spend."""
     attempted_total = sum(flush_attempts.values(), Decimal("0.0"))
-    if flushed_cost >= attempted_total:
+    if flushed_cost >= attempted_total or baseline_cost is None:
         return flushed_cost
-    recovered = _recovered_committed_flush(doc_uuid, flush_run, flush_attempts)
-    if recovered is not None and recovered > flushed_cost:
+    current = _read_committed_cost(doc_uuid)
+    if current is None:
+        return flushed_cost
+    diff_committed = max(Decimal("0.0"), min(current - baseline_cost, attempted_total))
+    if diff_committed > flushed_cost:
         logger.info(
-            "[Worker] Flush watermark recovery for %s: committed %s of %s attempted (helper confirmed %s)",
+            "[Worker] Flush recovery diff for %s: committed %s of %s attempted (helper confirmed %s)",
             doc_uuid,
-            recovered,
+            diff_committed,
             attempted_total,
             flushed_cost,
         )
-        return recovered
+        return diff_committed
     return flushed_cost
 
 
@@ -386,6 +417,11 @@ def _execute_stage2_chunks_refinement(
     # never swallowed by the previous attempt's watermark.
     flush_run = uuid.uuid4().hex
     flush_attempts: dict[int, Decimal] = {}
+    # Baseline for the recovery diff: the flush lane is the only writer of
+    # cost_usd mid-stage, so end-of-stage minus this snapshot is exactly the
+    # committed flush total regardless of which individual flushes reported
+    # success. None degrades recovery to the helper-confirmed tally.
+    flush_baseline = _read_committed_cost(doc_uuid)
     for idx, chunk in enumerate(chunks, 1):
         halt_reason = _stage2_chunk_halt_reason(doc_uuid)
         if halt_reason is not None:
@@ -433,7 +469,7 @@ def _execute_stage2_chunks_refinement(
             },
         )
 
-    flushed_cost = _apply_flush_recovery(doc_uuid, flush_run, flush_attempts, flushed_cost)
+    flushed_cost = _apply_flush_recovery(doc_uuid, flush_baseline, flush_attempts, flushed_cost)
 
     return Stage2Result(
         refined_markdown=refined_markdown,

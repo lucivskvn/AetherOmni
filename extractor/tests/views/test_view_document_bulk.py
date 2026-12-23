@@ -415,6 +415,18 @@ class UnresolvedSelectionCountTests(TestCase):
         # The missing id in both forms is ONE unresolved document, not two.
         self.assertEqual(_count_unresolved_selections([uid, missing, f"documents:{missing}"], docs), 1)
 
+    def test_undashed_hex_and_leading_zero_spellings_canonicalize(self):
+        """CodeRabbit PRRT_kwDOTRHqtc7H57EH: alternate spellings of the same
+        identity must not phantom-fail — UUID() accepts undashed hex and the
+        lookup canonicalizes both sides identically."""
+        from extractor.views.view_document_bulk import _count_unresolved_selections
+
+        dashed = "11111111-1111-4111-8111-111111111111"
+        undashed = dashed.replace("-", "").upper()
+        docs = [{"doc_uuid": dashed, "id": 5}]
+        self.assertEqual(_count_unresolved_selections([undashed], docs), 0)
+        self.assertEqual(_count_unresolved_selections(["05"], docs), 0)
+
     def test_offline_int_id_and_uuid_of_same_row_resolve_together(self):
         from extractor.views.view_document_bulk import _count_unresolved_selections
 

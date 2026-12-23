@@ -61,8 +61,11 @@ DEFINE FIELD IF NOT EXISTS cost_usd          ON documents TYPE float  DEFAULT 0.
 -- execution so redeliveries count their own spend) and ``cost_flush_seq``
 -- the monotonic flush sequence within it; the guarded increment applies
 -- only when the pair advances past the stored watermark.
-DEFINE FIELD IF NOT EXISTS cost_flush_run    ON documents TYPE string DEFAULT "";
-DEFINE FIELD IF NOT EXISTS cost_flush_seq    ON documents TYPE int    DEFAULT 0;
+-- option<> + OVERWRITE, mirroring the chunks.embedding_model failure mode
+-- documented below: rows predating these fields carry no value, and a
+-- non-option TYPE would reject every subsequent write to those rows.
+DEFINE FIELD OVERWRITE cost_flush_run        ON documents TYPE option<string> DEFAULT "";
+DEFINE FIELD OVERWRITE cost_flush_seq        ON documents TYPE option<int>    DEFAULT 0;
 DEFINE FIELD IF NOT EXISTS semantic_signature ON documents TYPE string DEFAULT "";
 DEFINE FIELD IF NOT EXISTS retry_count       ON documents TYPE int    DEFAULT 0;
 -- pending_operation marks a PENDING doc awaiting a specific task type
