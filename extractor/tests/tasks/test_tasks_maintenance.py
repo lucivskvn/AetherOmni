@@ -154,13 +154,13 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         doc_stale_retry = SourceDocument.objects.create(
             original_filename="stuck_booklet.pdf", file_hash="stale-hash", status="EXTRACTING", retry_count=0
         )
-        SourceDocument.objects.filter(id=doc_stale_retry.id).update(updated_at=base_time - timedelta(minutes=6))
+        SourceDocument.objects.filter(id=doc_stale_retry.id).update(updated_at=base_time - timedelta(minutes=10))
 
         # 2. Stuck task with retry_count=3 -> should mark FAILED
         doc_stale_failed = SourceDocument.objects.create(
             original_filename="exhausted_booklet.pdf", file_hash="exhausted-hash", status="PENDING", retry_count=3
         )
-        SourceDocument.objects.filter(id=doc_stale_failed.id).update(updated_at=base_time - timedelta(minutes=6))
+        SourceDocument.objects.filter(id=doc_stale_failed.id).update(updated_at=base_time - timedelta(minutes=10))
 
         # 3. Healthy active task (< 5 minutes ago)
         doc_healthy = SourceDocument.objects.create(
@@ -526,7 +526,7 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         doc = SourceDocument.objects.create(
             original_filename="churn.pdf", file_hash="churn-hash", status="EXTRACTING", retry_count=2
         )
-        SourceDocument.objects.filter(id=doc.id).update(updated_at=base_time - timedelta(minutes=6))
+        SourceDocument.objects.filter(id=doc.id).update(updated_at=base_time - timedelta(minutes=10))
 
         reap_stale_tasks()
 
@@ -553,13 +553,13 @@ class CleanupExpiredDocumentsTestCase(TestCase):
             retry_count=0,
             pending_operation="reembed",
         )
-        SourceDocument.objects.filter(id=doc.id).update(updated_at=base_time - timedelta(minutes=6))
+        SourceDocument.objects.filter(id=doc.id).update(updated_at=base_time - timedelta(minutes=10))
 
         # A stale COMPLETED doc without the marker owes no work and must not be reaped.
         clean = SourceDocument.objects.create(
             original_filename="clean.pdf", file_hash="clean-hash", status="COMPLETED", retry_count=0
         )
-        SourceDocument.objects.filter(id=clean.id).update(updated_at=base_time - timedelta(minutes=6))
+        SourceDocument.objects.filter(id=clean.id).update(updated_at=base_time - timedelta(minutes=10))
 
         reaped = reap_stale_tasks()
         doc.refresh_from_db()
@@ -741,7 +741,7 @@ class ReaperFailedReembedRecoveryTests(TestCase):
             pending_operation=pending_operation,
             **extra,
         )
-        SourceDocument.objects.filter(id=doc.id).update(updated_at=base_time - timedelta(minutes=6))
+        SourceDocument.objects.filter(id=doc.id).update(updated_at=base_time - timedelta(minutes=10))
         return doc
 
     @patch("extractor.tasks.cloud_tasks.enqueue")
@@ -920,7 +920,7 @@ class ReaperRollbackIdentityPinTests(TestCase):
             retry_count=1,
             cloud_task_name="tasks/pre-cas-identity",
         )
-        SourceDocument.objects.filter(id=doc.id).update(updated_at=base_time - timedelta(minutes=6))
+        SourceDocument.objects.filter(id=doc.id).update(updated_at=base_time - timedelta(minutes=10))
 
         reap_stale_tasks()
         doc.refresh_from_db()

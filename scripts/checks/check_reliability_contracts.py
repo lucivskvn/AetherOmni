@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import ast
+import math
 import re
 import sys
 from pathlib import Path
@@ -830,6 +831,80 @@ def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> 
     _check_settings_write_contracts(errors, sources)
 
 
+def _check_deadline_margin_contract(errors: list[str]) -> None:
+    """The reaper/heartbeat/dispatch-deadline margin invariant (audit round 9 R9-6).
+
+    The reaper duplicates any execution whose heartbeat stopped more than
+    ``staleness`` seconds ago. Legitimate executions heart-beat until
+    heartbeat_max and die at the dispatch deadline (1740s). Unless
+    staleness > deadline - heartbeat_max + beat_interval, a single jittered
+    beat lets the reaper double-drive provider spend on live work. Parse the
+    actual constants and verify the arithmetic rather than pinning numbers
+    that can drift together."""
+    pipeline_src = _read("extractor/tasks/tasks_pipeline.py")
+    maintenance_src = _read("extractor/tasks/tasks_maintenance.py")
+
+    def numeric_constant(src: str, pattern: str, label: str) -> float | None:
+        """Evaluate the COMPLETE assigned expression as a numeric constant.
+
+        Regex prefix capture accepts ``1650.0e-3`` as ``1650.0`` — a wrong-value
+        pass exactly when the margin collapses (CodeRabbit round-1 on #577).
+        Parse the full expression with ast and fail closed on anything that is
+        not a plain numeric literal so the contract stays machine-checkable.
+        """
+        match = re.search(pattern, src)
+        if not match:
+            errors.append(f"Deadline-margin constants must remain parseable: {label} assignment missing.")
+            return None
+        try:
+            node = ast.parse(match.group(1), mode="eval").body
+        except SyntaxError:
+            errors.append(f"Deadline-margin constants must remain parseable: {label} expression is not valid Python.")
+            return None
+        sign = 1.0
+        while isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+            if isinstance(node.op, ast.USub):
+                sign = -sign
+            node = node.operand
+        if not (isinstance(node, ast.Constant) and isinstance(node.value, (int, float))):
+            errors.append(
+                f"Deadline-margin constants must stay plain numeric literals: {label} is a compound expression "
+                "the checker refuses to evaluate (use the literal, not arithmetic)."
+            )
+            return None
+        value = sign * float(node.value)
+        if not math.isfinite(value):
+            # 1e309 parses as a plain literal yet overflows to infinity: the
+            # margin arithmetic then trivially passes while timedelta(minutes=...)
+            # raises OverflowError at runtime — a wrong-value pass exactly when
+            # the constant is most broken (CodeRabbit round-2 on #577).
+            errors.append(
+                f"Deadline-margin constants must stay finite: {label} evaluates to {value}, "
+                "which overflows the timedelta arithmetic it feeds."
+            )
+            return None
+        return value
+
+    interval = numeric_constant(pipeline_src, r"_HEARTBEAT_INTERVAL_SECONDS\s*=\s*([^\n#]+)", "heartbeat interval")
+    heartbeat_max = numeric_constant(pipeline_src, r"_HEARTBEAT_MAX_SECONDS\s*=\s*([^\n#]+)", "heartbeat max")
+    staleness_minutes = numeric_constant(
+        maintenance_src,
+        r"stale_threshold\s*=\s*timezone\.now\(\)\s*-\s*timedelta\(minutes=([^)\n]+)\)",
+        "reaper staleness",
+    )
+    if interval is None or heartbeat_max is None or staleness_minutes is None:
+        return
+    staleness = staleness_minutes * 60.0
+    dispatch_deadline = 1740.0
+    margin = staleness - (dispatch_deadline - heartbeat_max + interval)
+    if margin < 120.0:
+        errors.append(
+            f"Reaper/heartbeat margin is {margin:.0f}s (<120s floor): staleness({staleness:.0f}) must exceed "
+            f"dispatch_deadline({dispatch_deadline:.0f}) - heartbeat_max({heartbeat_max:.0f}) + beat_interval({interval:.0f}) "
+            "plus real safety, or jittered heartbeats duplicate live executions."
+        )
+
+
 def _check_migration_contract(errors: list[str], surreal_schema: str) -> None:
     migrator = _read("scripts/ops/migrate_surreal_namespace.py")
     schema_tables = set(re.findall(r"DEFINE TABLE IF NOT EXISTS (\w+)", surreal_schema))
@@ -856,6 +931,7 @@ def main() -> int:
 
     errors: list[str] = []
     _check_application_contracts(errors, sources)
+    _check_deadline_margin_contract(errors)
     _check_migration_contract(errors, sources["surreal_schema"])
     _check_infra_contracts(
         errors,

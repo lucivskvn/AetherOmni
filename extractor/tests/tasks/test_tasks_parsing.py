@@ -270,7 +270,7 @@ class ExtractCachedOcrTests(SimpleTestCase):
         }
         result = tp.extract_cached_ocr("h", "/tmp/x", "x.pdf", doc={"uploaded_by_id": 1})
         self.assertIsNotNone(result)
-        text, doc_type, page_cnt, cost, _it, _ot = result
+        text, doc_type, page_cnt, cost, _it, _ot, _flushed = result
         self.assertEqual(text, "# cached")
         self.assertEqual(doc_type, "PDF")
         self.assertEqual(page_cnt, 3)
@@ -284,3 +284,38 @@ class ExtractCachedOcrTests(SimpleTestCase):
         self.assertEqual(result[1], "PDF")  # fallback_doc_type from .pdf
         self.assertEqual(result[2], 9)
         mock_pages.assert_called_once()
+
+
+class OcrCacheHitCostTests(SimpleTestCase):
+    """Round-9 review on #577: cache hits attach zero cost — CORRECTLY, not as
+    evasion — because production spend now commits strictly before the cache
+    write that makes any hit reachable. The reattachment design this replaces
+    double-counted whenever the producer's commit partially landed."""
+
+    @patch("extractor.surreal_db.kv_cache_get")
+    def test_hit_attaches_zero_cost_even_when_entry_carries_cost_fields(self, mock_get):
+        # Entries written during the brief reattachment window carry
+        # informational cost fields — they must never be consumed, or a
+        # successful producer's fully-committed spend would double-count
+        # into every consumer.
+        mock_get.return_value = {
+            "raw_markdown": "# cached",
+            "document_type": "PDF",
+            "page_count": 3,
+            "cost_usd": "0.025",
+            "input_tokens": 100,
+            "output_tokens": 50,
+        }
+        result = tp.extract_cached_ocr("h", "/tmp/x", "x.pdf", doc={"uploaded_by_id": 1})
+        self.assertIsNotNone(result)
+        self.assertEqual(result.cost_usd, Decimal("0.0"))
+        self.assertEqual(result.input_tokens, 0)
+        self.assertEqual(result.output_tokens, 0)
+
+    @patch("extractor.surreal_db.kv_cache_get")
+    def test_legacy_entry_without_cost_reads_zero_not_error(self, mock_get):
+        mock_get.return_value = {"raw_markdown": "# legacy", "document_type": "PDF", "page_count": 1}
+        result = tp.extract_cached_ocr("h", "/tmp/x", "x.pdf", doc={"uploaded_by_id": 1})
+        self.assertIsNotNone(result)
+        self.assertEqual(result.cost_usd, Decimal("0.0"))
+        self.assertEqual(result.input_tokens, 0)

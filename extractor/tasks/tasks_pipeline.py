@@ -48,7 +48,8 @@ from django.utils import timezone
 from extractor import surreal_db
 from extractor.document_record import ChunkRecord, DocumentRecord, DocumentWritePayload
 from extractor.documents.document_chunking import build_chunk_payload, chunk_document_semantically
-from extractor.llm.llm_gateway import BudgetExceededException, enforce_monthly_budget
+from extractor.llm.llm_gateway import AbnormalFinishError, BudgetExceededException, enforce_monthly_budget
+from extractor.llm.llm_pricing import calculate_gemini_cost
 from extractor.llm.llm_results import RefinementResult
 from extractor.llm.llm_stages import run_stage2_editorial_refinement
 from extractor.models import DocumentStatus
@@ -362,19 +363,53 @@ def _refine_one_chunk(
     total_chunks: int,
     doc_uuid: str,
     flush_run: str,
-) -> tuple[RefinementResult | None, bool, Decimal]:
-    """Refine one chunk and flush its cost, returning (results, flex_first, flushed).
+) -> tuple[RefinementResult | None, bool, Decimal, Decimal, int, int]:
+    """Refine one chunk and flush its cost, returning (results, flex_first, flushed, attempted).
 
     A failed chunk returns no results and zero flush — the caller fills the
-    raw text back so a partial pass never masquerades as complete."""
+    raw text back so a partial pass never masquerades as complete. An
+    abnormal-finish rejection still billed its tokens: the rejection spend is
+    flushed at the chunk's own sequence (one attempt per chunk per execution,
+    so success and rejection never share the pair) and reported as attempted
+    so the recovery clamp accounts it (CodeRabbit round-1 on #577)."""
+    flex_first_out = flex_first
     try:
-        chunk_results, flex_first = _refine_chunk_adaptive(chunk, selected_model, flex_first, idx, total_chunks)
+        chunk_results, flex_first_out = _refine_chunk_adaptive(chunk, selected_model, flex_first, idx, total_chunks)
+    except AbnormalFinishError as rejection:
+        rejection_cost = calculate_gemini_cost(
+            rejection.billed_model or selected_model,
+            rejection.input_tokens,
+            rejection.output_tokens,
+            served_flex=rejection.served_flex,
+        )
+        # Rejection flushes are additive-only (no boundary leg ever re-adds
+        # them) and a redelivery re-bills genuinely — so each uses a fresh
+        # nonce rather than the execution's sequence: the watermark still
+        # dedupes transport retries of THIS flush, while a redelivered
+        # execution's new spend is never swallowed by it.
+        # When incremental flushing is disabled (baseline unreadable), the
+        # rejection must NOT flush either: an ambiguous commit could not be
+        # detected by the baseline-less recovery diff, and the boundary write
+        # would re-add it (CodeRabbit round-2 on #577). Returning the cost as
+        # unflushed lets the boundary record it exactly once — the same
+        # bounded degradation as the success lane.
+        flushed = Decimal("0.0")
+        if flush_run and _flush_incremental_cost(doc_uuid, rejection_cost, uuid.uuid4().hex, 1):
+            flushed = rejection_cost
+        logger.warning(
+            "[Worker] Stage 2 chunk %d/%d rejected abnormally (%s) — flushed billed spend %s",
+            idx,
+            total_chunks,
+            rejection.finish_reason or "unknown",
+            rejection_cost,
+        )
+        return None, flex_first_out, flushed, rejection_cost, rejection.input_tokens, rejection.output_tokens
     except Exception as chunk_err:
         logger.exception("[Worker] Stage 2 chunk %d/%d failed: %s", idx, total_chunks, chunk_err)
-        return None, flex_first, Decimal("0.0")
+        return None, flex_first_out, Decimal("0.0"), Decimal("0.0"), 0, 0
     chunk_cost = Decimal(str(chunk_results["cost_usd"]))
     flushed = _flushed_chunk_cost(doc_uuid, chunk_cost, flush_run, idx)
-    return chunk_results, flex_first, flushed
+    return chunk_results, flex_first_out, flushed, chunk_cost, 0, 0
 
 
 def _apply_flush_recovery(
@@ -423,6 +458,85 @@ def _collect_chunk_metadata(chunk_results: RefinementResult, yaml_metadata_block
         if len(qa_dataset) < 20:
             qa_dataset.append(qa)
     return yaml_metadata_block
+
+
+def _flush_stage2_remainder(
+    doc_uuid: str,
+    flush_run: str,
+    flush_baseline: Decimal | None,
+    flush_attempts: dict[int, Decimal],
+    flushed_cost: Decimal,
+    stage2_cost: Decimal,
+    total_chunks: int,
+) -> tuple[Decimal, Decimal, bool]:
+    """Reconcile the committed tally, flush the unflushed remainder, and report cache eligibility.
+
+    Verdict-independent accounting: the remainder flush is the last spend
+    write before the boundary, so no later read would reconcile a
+    committed-but-misreported increment — the boundary would re-add it and
+    double-count. Recording the attempt and re-running the recovery diff
+    afterwards makes the final tally read-derived truth regardless of what
+    the flush verdict reported."""
+    flushed_cost = _apply_flush_recovery(doc_uuid, flush_baseline, flush_attempts, flushed_cost)
+    remainder = max(Decimal("0.0"), stage2_cost - flushed_cost)
+    cache_spend_committed = remainder <= 0
+    if remainder > 0 and flush_run:
+        flush_attempts[total_chunks + 1] = remainder
+        if _flush_incremental_cost(doc_uuid, remainder, flush_run, total_chunks + 1):
+            # A helper-confirmed commit is credited BEFORE the recovery re-run:
+            # when the confirmation read afterwards fails, the diff cannot
+            # correct anything and an uncredited confirmed commit would be
+            # re-added at the boundary (CodeRabbit round-2 on #577). The
+            # recovery diff is replacement-max semantics, never additive, so
+            # pre-crediting cannot double-count against a successful read —
+            # the read-derived tally already includes this commit.
+            flushed_cost += remainder
+        flushed_cost = _apply_flush_recovery(doc_uuid, flush_baseline, flush_attempts, flushed_cost)
+        cache_spend_committed = flushed_cost >= stage2_cost
+    return flushed_cost, remainder, cache_spend_committed
+
+
+def _cache_completed_refinement(
+    refine_cache_key: str,
+    refined_markdown: str,
+    all_refined: bool,
+    cache_spend_committed: bool,
+    yaml_metadata_block: str,
+    qa_dataset: list[Any],
+    doc_uuid: str,
+    remainder: Decimal,
+) -> None:
+    """Write the refinement cache only for complete results with committed spend.
+
+    A partial result (failed or budget/liveness-truncated chunks filled with
+    raw text) cached without a TTL would permanently suppress re-refinement
+    of this file and propagate the degraded output to same-owner re-uploads
+    of the same bytes. Bounded TTL: refinement content is user document
+    text — permanent retention defeated deletion/GDPR erasure (audit round 9
+    R9-2). 24h covers every redelivery/dedupe convergence window while leaked
+    keys expire instead of accumulating forever."""
+    if not (refine_cache_key and refined_markdown and all_refined):
+        return
+    if cache_spend_committed:
+        # Existence-fenced write (same resurrection closure as the OCR
+        # cache — CodeRabbit round-2 on #577).
+        surreal_db.kv_cache_set_if_document_exists(
+            refine_cache_key,
+            {
+                "refined_markdown": refined_markdown,
+                "yaml_metadata": yaml_metadata_block,
+                "qa_dataset": qa_dataset,
+            },
+            doc_uuid,
+            ttl_seconds=86400,
+        )
+    else:
+        logger.warning(
+            "[Worker] Refinement cache write skipped for %s — %s uncommitted spend remains; "
+            "boundary accounting proceeds normally",
+            doc_uuid,
+            remainder,
+        )
 
 
 def _execute_stage2_chunks_refinement(
@@ -483,10 +597,20 @@ def _execute_stage2_chunks_refinement(
             all_refined = False
             refined_parts.extend(chunks[idx - 1 :])
             break
-        chunk_results, flex_first, flushed = _refine_one_chunk(
+        chunk_results, flex_first, flushed, attempted, rejection_in, rejection_out = _refine_one_chunk(
             chunk, selected_model, flex_first, idx, total_chunks, doc_uuid, flush_run
         )
+        if attempted > 0:
+            flush_attempts[idx] = attempted
+        flushed_cost += flushed
         if chunk_results is None:
+            # A rejection's cost/tokens join the stage totals: they are spend
+            # this stage genuinely incurred, and both legs must stay
+            # apples-to-apples or the remainder arithmetic subtracts rejection
+            # flushes from success costs (CodeRabbit round-1 on #577).
+            stage2_cost += attempted
+            stage2_input_tokens += rejection_in
+            stage2_output_tokens += rejection_out
             all_refined = False
             refined_parts.append(chunk)
             continue
@@ -498,27 +622,37 @@ def _execute_stage2_chunks_refinement(
         stage2_cost += chunk_cost
         stage2_input_tokens += chunk_results["input_tokens"]
         stage2_output_tokens += chunk_results["output_tokens"]
-        if chunk_cost > 0:
-            flush_attempts[idx] = chunk_cost
-        flushed_cost += flushed
 
     refined_markdown = "\n\n---\n\n".join(p for p in refined_parts if p.strip())
 
-    # Cache only complete refinements: a partial result (failed or
-    # budget/liveness-truncated chunks filled with raw text) cached without a
-    # TTL would permanently suppress re-refinement of this file and propagate
-    # the degraded output to same-owner re-uploads of the same bytes.
-    if refine_cache_key and refined_markdown and all_refined:
-        surreal_db.kv_cache_set(
-            refine_cache_key,
-            {
-                "refined_markdown": refined_markdown,
-                "yaml_metadata": yaml_metadata_block,
-                "qa_dataset": qa_dataset,
-            },
-        )
-
-    flushed_cost = _apply_flush_recovery(doc_uuid, flush_baseline, flush_attempts, flushed_cost)
+    # Production-time cost commitment (audit round 9 review on #577, replacing
+    # the reattachment design): reconcile the true committed tally FIRST (the
+    # read is exact under the single-writer invariant — ambiguous per-chunk
+    # verdicts cannot mislead it), then flush the unflushed remainder, and
+    # only then make the result reusable through the cache. A cache entry can
+    # therefore only exist when its production spend already landed, so hits
+    # correctly attach zero cost — the R9-1 evasion (producer dying before
+    # its boundary commit) is impossible for anything cacheable. Since the
+    # round-3 redesign the boundary write is absolute (baseline + full stage
+    # cost), so this remainder flush no longer carries correctness weight at
+    # all: it exists for budget-gate observability (mid-stage spend visible
+    # within one chunk of latency) and for exactness of the committed tally
+    # should the stage abort before its boundary — the read-derived
+    # computation keeps that observability honest even under ambiguous
+    # per-chunk verdicts.
+    flushed_cost, remainder, cache_spend_committed = _flush_stage2_remainder(
+        doc_uuid, flush_run, flush_baseline, flush_attempts, flushed_cost, stage2_cost, total_chunks
+    )
+    _cache_completed_refinement(
+        refine_cache_key,
+        refined_markdown,
+        all_refined,
+        cache_spend_committed,
+        yaml_metadata_block,
+        qa_dataset,
+        doc_uuid,
+        remainder,
+    )
 
     return Stage2Result(
         refined_markdown=refined_markdown,
@@ -529,6 +663,25 @@ def _execute_stage2_chunks_refinement(
         output_tokens=stage2_output_tokens,
         all_refined=all_refined,
         flushed_cost_usd=flushed_cost,
+        baseline_cost_usd=flush_baseline,
+    )
+
+
+def _refine_cache_hit_result(cached_refine: dict[str, Any]) -> Stage2Result:
+    """Build the Stage2Result for a refinement cache hit.
+
+    Zero-cost — correct, not evasion: production spend commits strictly
+    before the cache write that makes any hit reachable (audit round 9
+    review on #577; the reattachment design double-counted whenever the
+    producer's commit partially landed). Informational cost fields written
+    during the brief reattachment window are never consumed."""
+    return Stage2Result(
+        refined_markdown=cached_refine["refined_markdown"],
+        yaml_metadata=cached_refine.get("yaml_metadata", ""),
+        qa_dataset=cached_refine.get("qa_dataset", []),
+        cost_usd=Decimal("0.0"),
+        input_tokens=0,
+        output_tokens=0,
     )
 
 
@@ -571,14 +724,7 @@ def run_refinement_stage(raw_markdown: str, doc_uuid: str) -> DocumentRecord:
 
     if isinstance(cached_refine, dict) and cached_refine.get("refined_markdown"):
         logger.info("[Worker/Stage 2] Found cached Refinement result for file_hash %s", file_hash)
-        stage2_result = Stage2Result(
-            refined_markdown=cached_refine["refined_markdown"],
-            yaml_metadata=cached_refine.get("yaml_metadata", ""),
-            qa_dataset=cached_refine.get("qa_dataset", []),
-            cost_usd=Decimal("0.0"),
-            input_tokens=0,
-            output_tokens=0,
-        )
+        stage2_result = _refine_cache_hit_result(cached_refine)
     else:
         stage2_result = _execute_stage2_chunks_refinement(raw_markdown, selected_model, refine_key, doc_uuid)
 
@@ -602,6 +748,23 @@ def _persist_stage2_results(
     """Save stage 2 refined content, token usage, and metadata to SurrealDB."""
     doc_ref = surreal_db.get_document(doc_uuid)
     if not doc_ref or not check_pipeline_active(doc_uuid):
+        # Orphaned-spend visibility (audit round 9 R9-7): the uncommitted
+        # remainder evaporates from accounting here — the committed flush leg
+        # is captured by the deletion-time cost flush, but this in-flight
+        # remainder exists nowhere durable. Proper attribution needs an
+        # additive reconciliation path: document_spend_reconciliations is
+        # delete+create whole-document keyed, so two writers would clobber
+        # each other. Until that schema lands, log the evaporating amount
+        # loudly rather than losing it silently.
+        orphaned = stage2_result.cost_usd - stage2_result.flushed_cost_usd
+        if orphaned > 0:
+            logger.error(
+                "[Stage 2] SPEND-ORPHAN doc=%s uncommitted_cost=%s (total stage cost %s, flushed %s) — incurred but never recorded",
+                doc_uuid,
+                orphaned,
+                stage2_result.cost_usd,
+                stage2_result.flushed_cost_usd,
+            )
         logger.warning("[Stage 2] Pipeline no longer active for %s; aborting stage 2 update.", doc_uuid)
         return doc
 
@@ -615,12 +778,26 @@ def _persist_stage2_results(
     # tasks_entry.py uses the same hardened idiom.
     input_tokens = (doc_ref.get("input_tokens") or 0) + stage2_result.input_tokens
     output_tokens = (doc_ref.get("output_tokens") or 0) + stage2_result.output_tokens
-    # Flushed chunks are already inside doc_ref.cost_usd (the persist reads
-    # the row after the loop), so only the unflushed remainder is added here —
-    # adding the full stage cost would double-count every flushed chunk.
-    cost_usd = float(
-        Decimal(str(doc_ref.get("cost_usd") or 0.0)) + (stage2_result.cost_usd - stage2_result.flushed_cost_usd)
-    )
+    if stage2_result.baseline_cost_usd is not None:
+        # Absolute boundary write (round-3 redesign, the pattern stage 1
+        # already uses): baseline read before any flush could commit, plus
+        # the FULL stage cost. Under the single-writer invariant the only
+        # interim writers of cost_usd are this execution's own flushes — all
+        # of which are part of the stage total — so writing the total over
+        # the baseline makes every flush verdict irrelevant to correctness:
+        # an ambiguous chunk commit can no longer double-count through the
+        # remainder or the boundary however the recovery reads turn out
+        # (CodeRabbit round-3 on #577). The flush lane's role degrades to
+        # what it was always meant to be — budget-gate observability.
+        cost_usd = float(stage2_result.baseline_cost_usd + stage2_result.cost_usd)
+    else:
+        # Baseline unreadable → incremental flushing was disabled for the
+        # whole execution (flush_run blanked), so nothing committed mid-stage
+        # and the unflushed remainder IS the full stage cost. The fresh-read
+        # increment is exactly correct in that case.
+        cost_usd = float(
+            Decimal(str(doc_ref.get("cost_usd") or 0.0)) + (stage2_result.cost_usd - stage2_result.flushed_cost_usd)
+        )
 
     updated_data: DocumentWritePayload = {
         "refined_markdown": stage2_result.refined_markdown,
@@ -799,9 +976,14 @@ def check_pipeline_active(doc_uuid: str) -> bool:
 
 
 _HEARTBEAT_INTERVAL_SECONDS = 60.0
-# Cloud Tasks HTTP dispatch deadlines top out near 30 minutes; a pipeline that
-# has run longer than this is treated as dead and allowed to go stale again.
-_HEARTBEAT_MAX_SECONDS = 1500.0
+# Heartbeat coverage must reach near the end of the dispatch lifetime: the
+# reaper fires at last-beat + staleness, so the invariant is
+# staleness > dispatch_deadline(1740) - heartbeat_max + interval + safety.
+# A max of 1500 with 300s staleness left zero safety margin — one GIL-starved
+# beat and the reaper duplicated a legitimately running execution (audit
+# round 9 R9-6 / lens B3 PROBE-HEARTBEAT-SCHEDULE). 1650 covers work until
+# near-death while still bounding a genuinely hung pipeline's zombie beats.
+_HEARTBEAT_MAX_SECONDS = 1650.0
 
 
 def start_pipeline_heartbeat(doc_uuid: str) -> threading.Event:

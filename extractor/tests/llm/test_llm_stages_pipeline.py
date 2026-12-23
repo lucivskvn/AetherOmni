@@ -238,6 +238,27 @@ class RunOcrWithUploadTests(SimpleTestCase):
             pipeline._run_ocr_with_upload(client, self.tmp_path, "model-x", "prompt")
         self.assertIn("quota exceeded", str(ctx.exception))
 
+    @patch("extractor.llm.llm_stages_pipeline.run_ocr_vertex")
+    @patch("extractor.llm.llm_gateway.get_vertex_client")
+    def test_vertex_fallback_rejection_propagates_over_upload_error(self, mock_vertex, mock_vertex_ocr):
+        """Round-2 on #577 (T2): when the upload fails and the direct-Vertex
+        fallback then rejects with an abnormal finish, the REJECTION must
+        propagate — re-raising the original upload error strips the
+        billed-usage carriage and misclassifies a deterministic rejection as
+        a transient failure."""
+        from extractor.llm.llm_transport import AbnormalFinishError
+
+        client = MagicMock()
+        client.files.upload.side_effect = RuntimeError("upload transport died")
+        mock_vertex.return_value = MagicMock()
+        mock_vertex_ocr.side_effect = AbnormalFinishError(
+            "truncated", input_tokens=10, output_tokens=800, finish_reason="MAX_TOKENS", billed_model="model-x"
+        )
+        with self.assertRaises(AbnormalFinishError) as ctx:
+            pipeline._run_ocr_with_upload(client, self.tmp_path, "model-x", "prompt")
+        self.assertEqual(ctx.exception.input_tokens, 10)
+        self.assertEqual(ctx.exception.billed_model, "model-x")
+
 
 class RunStage1MultimodalOcrTests(SimpleTestCase):
     def setUp(self):

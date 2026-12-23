@@ -176,6 +176,12 @@ def extract_cached_ocr(
         logger.info("[Worker/Stage 1] Found cached OCR result in KV Cache for file_hash %s", file_hash)
         doc_type = cached_ocr.get("document_type") or fallback_doc_type(lower_name)
         page_cnt = cached_ocr.get("page_count") or determine_actual_page_count(working_path, doc_type)
+        # Zero-cost hit — correct, not evasion: spend now commits at
+        # production time strictly BEFORE the cache write that makes any hit
+        # reachable (audit round 9 review on #577 — the reattachment design
+        # double-counted whenever the producer's commit partially landed).
+        # Entries may carry informational cost fields written during the
+        # brief reattachment window; they are never consumed.
         return Stage1Result(
             raw_markdown=cached_ocr["raw_markdown"],
             doc_type=doc_type,

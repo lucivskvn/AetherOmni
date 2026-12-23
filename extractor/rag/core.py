@@ -44,10 +44,12 @@ from django.conf import settings
 from extractor.document_record import ChunkSearchRecord, DocumentMetadataRecord
 from extractor.documents.document_projection import split_document_ids
 from extractor.llm.llm_gateway import (
+    AbnormalFinishError,
     generate_llm_content_unified,
     generate_llm_stream_unified,
     record_unified_response_spend,
 )
+from extractor.llm.llm_pricing import record_llm_spend
 from extractor.rag import rag_chunks, rag_embeddings
 from extractor.rag.rag_record import RagAnswerRecord, RagSourceRecord
 from extractor.request_utils import is_staff_or_admin
@@ -656,9 +658,22 @@ def _build_rag_prompt(query_cleaned: str, context_str: str, user_memories_block:
 
 def _generate_rag_answer(query_cleaned: str, context_str: str, user_memories_block: str, selected_model: str) -> Any:
     system_instruction, rag_prompt = _build_rag_prompt(query_cleaned, context_str, user_memories_block)
-    response = generate_llm_content_unified(
-        prompt=rag_prompt, system_instruction=system_instruction, model_name=selected_model
-    )
+    try:
+        response = generate_llm_content_unified(
+            prompt=rag_prompt, system_instruction=system_instruction, model_name=selected_model
+        )
+    except AbnormalFinishError as rejection:
+        # A rejected generation never returns for the normal spend-recording
+        # path, but the provider billed the partial output — record it through
+        # the ledger leg before propagating (CodeRabbit round-1 on #577).
+        record_llm_spend(
+            rejection.billed_model or selected_model,
+            rejection.input_tokens,
+            rejection.output_tokens,
+            log_tag="[RAG Spend/Rejection]",
+            served_flex=rejection.served_flex,
+        )
+        raise
     record_unified_response_spend(response)
     return response
 

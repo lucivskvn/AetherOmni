@@ -421,7 +421,7 @@ class Stage2SpendLivenessTests(SimpleTestCase):
             patch.object(tp, "enforce_monthly_budget"),
             patch.object(tp, "check_pipeline_active", return_value=True),
             patch.object(tp, "run_stage2_editorial_refinement", side_effect=fake_refine),
-            patch.object(tp.surreal_db, "kv_cache_set") as mock_cache,
+            patch.object(tp.surreal_db, "kv_cache_set_if_document_exists") as mock_cache,
         ):
             result = tp._execute_stage2_chunks_refinement("# md", "auto", "refine:owner:hash", "doc-1")
 
@@ -446,7 +446,226 @@ class Stage2SpendLivenessTests(SimpleTestCase):
             patch.object(tp, "enforce_monthly_budget"),
             patch.object(tp, "check_pipeline_active", return_value=True),
             patch.object(tp, "run_stage2_editorial_refinement", side_effect=fake_refine),
-            patch.object(tp.surreal_db, "kv_cache_set") as mock_cache,
+            # Spend-commitment layer reports fully-committed so the caching
+            # gate itself is the behavior under test (the invariant ordering
+            # is pinned separately below).
+            patch.object(tp, "_read_committed_cost", return_value=Decimal("0.0")),
+            patch.object(tp, "_flush_incremental_cost", return_value=True),
+            patch.object(tp.surreal_db, "kv_cache_set_if_document_exists") as mock_cache,
+        ):
+            tp._execute_stage2_chunks_refinement("# md", "auto", "refine:owner:hash", "doc-1")
+
+        mock_cache.assert_called_once()
+        # Cost fields no longer ride the cache payload — production-time
+        # commitment makes them unnecessary and consuming them double-counts.
+        payload = mock_cache.call_args[0][1]
+        self.assertNotIn("cost_usd", payload)
+        self.assertNotIn("input_tokens", payload)
+
+    def test_cache_skipped_when_spend_uncommitted(self):
+        """The ordering invariant: a cache entry may only exist when its
+        production spend already committed — a flush failure must skip the
+        write or every future hit re-opens the evasion window (#577 review)."""
+
+        def fake_refine(chunk, model_name=None, *, flex_first=True):
+            return {
+                "refined_markdown": f"refined-{chunk}",
+                "yaml_metadata": "",
+                "qa_dataset": [],
+                "cost_usd": 0.01,
+                "input_tokens": 1,
+                "output_tokens": 1,
+            }
+
+        with (
+            patch.object(tp, "split_markdown_into_chunks", return_value=["c1"]),
+            patch.object(tp, "enforce_monthly_budget"),
+            patch.object(tp, "check_pipeline_active", return_value=True),
+            patch.object(tp, "run_stage2_editorial_refinement", side_effect=fake_refine),
+            patch.object(tp, "_read_committed_cost", return_value=Decimal("0.0")),
+            patch.object(tp, "_flush_incremental_cost", return_value=False),
+            patch.object(tp.surreal_db, "kv_cache_set_if_document_exists") as mock_cache,
+        ):
+            result = tp._execute_stage2_chunks_refinement("# md", "auto", "refine:owner:hash", "doc-1")
+
+        # The refinement itself still completes and returns — only the cache
+        # write is suppressed; boundary accounting commits the spend instead.
+        self.assertIn("refined-c1", result.refined_markdown)
+        mock_cache.assert_not_called()
+
+    def test_rejection_flushes_billed_spend_and_joins_stage_totals(self):
+        """Fw (round-1 on #577): an abnormally-terminated chunk still billed
+        its tokens — the rejection spend flushes at production time and joins
+        the stage cost/token totals, or rejection-shaped inputs evade budget."""
+        from extractor.llm.llm_transport import AbnormalFinishError
+
+        def fake_refine(chunk, model_name=None, *, flex_first=True):
+            if chunk == "c2":
+                raise AbnormalFinishError("truncated", input_tokens=50, output_tokens=900, finish_reason="MAX_TOKENS")
+            return {
+                "refined_markdown": f"refined-{chunk}",
+                "yaml_metadata": "",
+                "qa_dataset": [],
+                "cost_usd": 0.01,
+                "input_tokens": 1,
+                "output_tokens": 1,
+            }
+
+        flushes = []
+
+        def fake_flush(doc_uuid, delta, run, seq):
+            flushes.append((str(doc_uuid), delta, seq))
+            return True
+
+        with (
+            patch.object(tp, "split_markdown_into_chunks", return_value=["c1", "c2"]),
+            patch.object(tp, "enforce_monthly_budget"),
+            patch.object(tp, "check_pipeline_active", return_value=True),
+            patch.object(tp, "run_stage2_editorial_refinement", side_effect=fake_refine),
+            patch.object(tp, "_read_committed_cost", return_value=Decimal("0.0")),
+            patch.object(tp, "_flush_incremental_cost", side_effect=fake_flush),
+            patch.object(tp, "calculate_gemini_cost", return_value=Decimal("0.02")),
+            patch.object(tp.surreal_db, "kv_cache_set_if_document_exists"),
+        ):
+            result = tp._execute_stage2_chunks_refinement("# md", "auto", "refine:owner:hash", "doc-rj")
+
+        # The rejection cost (0.02) was flushed in addition to the success
+        # chunk, and the stage totals include the rejection's spend+tokens.
+        rejection_flushes = [f for f in flushes if f[1] == Decimal("0.02")]
+        self.assertEqual(len(rejection_flushes), 1, f"rejection spend never flushed: {flushes}")
+        self.assertEqual(result.cost_usd, Decimal("0.03"))  # 0.01 success + 0.02 rejection
+        self.assertEqual(result.input_tokens, 51)  # 1 success + 50 rejection
+        self.assertEqual(result.output_tokens, 901)
+
+    def test_rejection_flush_skipped_when_baseline_unreadable(self):
+        """Round-2 on #577 (T5): when the committed-cost baseline is unreadable,
+        incremental flushing is disabled for the whole execution — the rejection
+        lane must not flush either, because an ambiguous commit has no recovery
+        path and the boundary would re-add it. The cost still joins stage totals
+        so the boundary records it exactly once."""
+        from extractor.llm.llm_transport import AbnormalFinishError
+
+        def fake_refine(chunk, model_name=None, *, flex_first=True):
+            raise AbnormalFinishError("truncated", input_tokens=50, output_tokens=900, finish_reason="MAX_TOKENS")
+
+        flushes = []
+
+        def fake_flush(doc_uuid, delta, run, seq):
+            flushes.append((str(doc_uuid), delta, seq))
+            return True
+
+        with (
+            patch.object(tp, "split_markdown_into_chunks", return_value=["c1"]),
+            patch.object(tp, "enforce_monthly_budget"),
+            patch.object(tp, "check_pipeline_active", return_value=True),
+            patch.object(tp, "run_stage2_editorial_refinement", side_effect=fake_refine),
+            patch.object(tp, "_read_committed_cost", return_value=None),
+            patch.object(tp, "_flush_incremental_cost", side_effect=fake_flush),
+            patch.object(tp, "calculate_gemini_cost", return_value=Decimal("0.02")),
+            patch.object(tp.surreal_db, "kv_cache_set_if_document_exists"),
+        ):
+            result = tp._execute_stage2_chunks_refinement("# md", "auto", "refine:owner:hash", "doc-dis")
+
+        self.assertEqual(flushes, [], f"flushing disabled yet rejection flushed: {flushes}")
+        # The rejection cost still joins the stage totals so the boundary
+        # commits it once — nothing is evaded, nothing is double-counted.
+        self.assertEqual(result.cost_usd, Decimal("0.02"))
+        self.assertEqual(result.flushed_cost_usd, Decimal("0.0"))
+
+    def test_confirmed_remainder_flush_credited_when_recovery_read_fails(self):
+        """Round-2 on #577 (T6): a remainder flush the helper confirms must be
+        credited even when the post-flush recovery read fails — otherwise the
+        boundary re-adds the committed remainder and double-counts it."""
+
+        def fake_refine(chunk, model_name=None, *, flex_first=True):
+            return {
+                "refined_markdown": f"refined-{chunk}",
+                "yaml_metadata": "",
+                "qa_dataset": [],
+                "cost_usd": 0.01,
+                "input_tokens": 1,
+                "output_tokens": 1,
+            }
+
+        # First read is the baseline; every recovery read afterwards fails.
+        read_results = iter([Decimal("0.0"), None, None, None])
+
+        def fake_flush(doc_uuid, delta, run, seq):
+            # Chunk flushes report failure (carrying the remainder into the
+            # final flush); the remainder flush commits confirmed.
+            return seq == 2
+
+        with (
+            patch.object(tp, "split_markdown_into_chunks", return_value=["c1"]),
+            patch.object(tp, "enforce_monthly_budget"),
+            patch.object(tp, "check_pipeline_active", return_value=True),
+            patch.object(tp, "run_stage2_editorial_refinement", side_effect=fake_refine),
+            patch.object(tp, "_read_committed_cost", side_effect=lambda *a: next(read_results)),
+            patch.object(tp, "_flush_incremental_cost", side_effect=fake_flush),
+            patch.object(tp.surreal_db, "kv_cache_set_if_document_exists"),
+        ):
+            result = tp._execute_stage2_chunks_refinement("# md", "auto", "refine:owner:hash", "doc-rem")
+
+        # The confirmed remainder commit survives the failed recovery reads:
+        # the tally must not fall below the genuinely committed spend.
+        self.assertEqual(result.flushed_cost_usd, Decimal("0.01"))
+
+    def test_rejection_pricing_prefers_billed_model(self):
+        """Round-2 on #577 (T3): a rejection raised inside the model fallback
+        carries the model that actually billed it — pricing must use that
+        identity, not the requested model."""
+        from extractor.llm.llm_transport import AbnormalFinishError
+
+        def fake_refine(chunk, model_name=None, *, flex_first=True):
+            raise AbnormalFinishError(
+                "truncated",
+                input_tokens=50,
+                output_tokens=900,
+                finish_reason="MAX_TOKENS",
+                billed_model="gemini-2.5-flash",
+            )
+
+        cost_calls = []
+
+        def fake_cost(model, input_tokens, output_tokens, *, served_flex=False):
+            cost_calls.append(model)
+            return Decimal("0.02")
+
+        with (
+            patch.object(tp, "split_markdown_into_chunks", return_value=["c1"]),
+            patch.object(tp, "enforce_monthly_budget"),
+            patch.object(tp, "check_pipeline_active", return_value=True),
+            patch.object(tp, "run_stage2_editorial_refinement", side_effect=fake_refine),
+            patch.object(tp, "_read_committed_cost", return_value=Decimal("0.0")),
+            patch.object(tp, "_flush_incremental_cost", return_value=True),
+            patch.object(tp, "calculate_gemini_cost", side_effect=fake_cost),
+            patch.object(tp.surreal_db, "kv_cache_set_if_document_exists"),
+        ):
+            tp._execute_stage2_chunks_refinement("# md", "auto", "refine:owner:hash", "doc-bm")
+
+        self.assertIn("gemini-2.5-flash", cost_calls, f"billed model not used for pricing: {cost_calls}")
+
+    def test_cache_written_when_refinement_zero_cost(self):
+        """Zero-cost refinements carry no spend to commit — the invariant is
+        vacuously satisfied and the cache write proceeds."""
+
+        def fake_refine(chunk, model_name=None, *, flex_first=True):
+            return {
+                "refined_markdown": f"refined-{chunk}",
+                "yaml_metadata": "",
+                "qa_dataset": [],
+                "cost_usd": 0.0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+            }
+
+        with (
+            patch.object(tp, "split_markdown_into_chunks", return_value=["c1"]),
+            patch.object(tp, "enforce_monthly_budget"),
+            patch.object(tp, "check_pipeline_active", return_value=True),
+            patch.object(tp, "run_stage2_editorial_refinement", side_effect=fake_refine),
+            patch.object(tp, "_read_committed_cost", return_value=Decimal("0.0")),
+            patch.object(tp.surreal_db, "kv_cache_set_if_document_exists") as mock_cache,
         ):
             tp._execute_stage2_chunks_refinement("# md", "auto", "refine:owner:hash", "doc-1")
 
@@ -534,7 +753,7 @@ class Stage2AdaptiveFlexTests(SimpleTestCase):
             patch.object(tp, "_stage2_chunk_halt_reason", return_value=None),
             patch("time.monotonic", side_effect=lambda: next(clock)),
             patch.object(tp, "split_markdown_into_chunks", return_value=["c1", "c2", "c3", "c4"]),
-            patch.object(tp.surreal_db, "kv_cache_set"),
+            patch.object(tp.surreal_db, "kv_cache_set_if_document_exists"),
         ):
             tp._execute_stage2_chunks_refinement("raw", "m", "", "doc-1")
         return calls
@@ -672,9 +891,137 @@ class IncrementalCostFlushTests(TestCase):
         self.assertEqual(result.cost_usd, Decimal("0.20"))
         self.assertEqual(result.flushed_cost_usd, Decimal("0.0"))
 
+    def test_ambiguous_chunk_commit_cannot_double_count_with_blind_recovery(self):
+        """Round-3 on #577: a chunk flush that commits but reports failure, with
+        EVERY recovery read failing, must still be recorded exactly once — the
+        absolute boundary write (baseline + full stage total) recomputes the
+        correct total independent of flush verdicts, so neither the remainder
+        flush nor the boundary can re-add the ambiguous commit."""
+        from extractor.tasks.stage_results import Stage2Result  # noqa: F401
+
+        committed = {"total": Decimal("1.0")}
+
+        def fake_refine(chunk, model_name=None, *, flex_first=True):
+            return {
+                "refined_markdown": f"refined-{chunk}",
+                "yaml_metadata": "",
+                "qa_dataset": [],
+                "cost_usd": 0.01,
+                "input_tokens": 1,
+                "output_tokens": 1,
+            }
+
+        def fake_flush(doc_uuid, delta, run, seq):
+            # Every flush commits its increment against the row truth but
+            # reports failure — the maximally adversarial ambiguity: chunk,
+            # remainder, all misreported.
+            committed["total"] += delta
+            return False
+
+        # Baseline read succeeds (1.0); every later recovery read fails.
+        read_results = iter([Decimal("1.0"), None, None, None, None, None])
+
+        with (
+            patch.object(tp, "split_markdown_into_chunks", return_value=["c1"]),
+            patch.object(tp, "enforce_monthly_budget"),
+            patch.object(tp, "check_pipeline_active", return_value=True),
+            patch.object(tp, "run_stage2_editorial_refinement", side_effect=fake_refine),
+            patch.object(tp, "_read_committed_cost", side_effect=lambda *a: next(read_results)),
+            patch.object(tp, "_flush_incremental_cost", side_effect=fake_flush),
+            patch.object(tp.surreal_db, "kv_cache_set_if_document_exists"),
+        ):
+            result = tp._execute_stage2_chunks_refinement("# md", "auto", "refine:owner:hash", "doc-amb")
+
+        self.assertEqual(result.cost_usd, Decimal("0.01"))
+        self.assertEqual(
+            result.baseline_cost_usd,
+            Decimal("1.0"),
+            "baseline must ride the result so persistence can write absolutely",
+        )
+
+        # Persist with the row carrying the ambiguously-committed spend —
+        # offline get/update_document hit the ORM row truthfully, so no
+        # patching is needed at the persistence layer.
+        self.doc.cost_usd = float(committed["total"])
+        self.doc.save(update_fields=["cost_usd"])
+        parsed = {"title": "D", "author": None, "language": "en", "document_type": "PDF"}
+        tp._persist_stage2_results(
+            {"doc_uuid": str(self.doc.uuid)},
+            str(self.doc.uuid),
+            parsed,
+            result,
+        )
+        self.doc.refresh_from_db()
+        # baseline(1.0) + total(0.01) — exactly once. The committed-but-
+        # misreported flushes inside the row are overwritten, not re-added.
+        self.assertAlmostEqual(float(self.doc.cost_usd), 1.01)
+
+    def test_persist_absolute_write_discards_flush_verdict_dependence(self):
+        """Round-3 on #577: with a known baseline the boundary write is
+        baseline + full stage cost — even when flushed_cost_usd undercounts
+        committed spend, the total cannot exceed exactly-once."""
+        from extractor.tasks.stage_results import Stage2Result
+
+        stage2_result = Stage2Result(
+            refined_markdown="refined body",
+            yaml_metadata="",
+            qa_dataset=[],
+            cost_usd=Decimal("0.30"),
+            input_tokens=10,
+            output_tokens=10,
+            all_refined=True,
+            flushed_cost_usd=Decimal("0.0"),
+            baseline_cost_usd=Decimal("1.0"),
+        )
+        # The row carries 0.25 of ambiguously-committed flushes on top of the
+        # 1.0 baseline; a verdict-derived write would add 0.30 on top of 1.25.
+        self.doc.cost_usd = 1.25
+        self.doc.save(update_fields=["cost_usd"])
+        parsed = {"title": "D", "author": None, "language": "en", "document_type": "PDF"}
+        tp._persist_stage2_results(
+            {"doc_uuid": str(self.doc.uuid)},
+            str(self.doc.uuid),
+            parsed,
+            stage2_result,
+        )
+        self.doc.refresh_from_db()
+        self.assertAlmostEqual(float(self.doc.cost_usd), 1.30)
+
+    def test_persist_legacy_increment_when_baseline_unknown(self):
+        """Round-3 on #577: without a baseline, flushing was disabled for the
+        whole execution — nothing committed mid-stage, so the fresh-read
+        increment of the full stage cost remains exactly correct."""
+        from extractor.tasks.stage_results import Stage2Result
+
+        stage2_result = Stage2Result(
+            refined_markdown="refined body",
+            yaml_metadata="",
+            qa_dataset=[],
+            cost_usd=Decimal("0.30"),
+            input_tokens=10,
+            output_tokens=10,
+            all_refined=True,
+            flushed_cost_usd=Decimal("0.0"),
+            baseline_cost_usd=None,
+        )
+        self.doc.cost_usd = 1.0
+        self.doc.save(update_fields=["cost_usd"])
+        parsed = {"title": "D", "author": None, "language": "en", "document_type": "PDF"}
+        tp._persist_stage2_results(
+            {"doc_uuid": str(self.doc.uuid)},
+            str(self.doc.uuid),
+            parsed,
+            stage2_result,
+        )
+        self.doc.refresh_from_db()
+        self.assertAlmostEqual(float(self.doc.cost_usd), 1.30)
+
     def test_persist_adds_only_unflushed_remainder(self):
-        """Boundary math: flushed chunks are already inside the row's cost —
-        adding full stage cost would double-count them."""
+        """Legacy fallback boundary math (baseline unreadable): flushed chunks
+        are already inside the row's cost — adding full stage cost would
+        double-count them. Round-3 note: with a known baseline the write is
+        absolute instead; this pin covers the baseline-less execution where
+        incremental flushing was disabled wholesale."""
         from extractor.tasks.stage_results import Stage2Result
 
         stage2_result = Stage2Result(
@@ -700,3 +1047,50 @@ class IncrementalCostFlushTests(TestCase):
         # 1.0 + (0.30 - 0.20) = 1.10 — the flushed 0.20 must not re-add.
         self.assertAlmostEqual(float(self.doc.cost_usd), 1.10)
         self.assertEqual(updated.get("status"), "EMBEDDING")
+
+
+class RefineCacheCostReattachmentTests(TestCase):
+    """Round-9 R9-1: refinement cache hits re-attach the producing execution's
+    spend — identical contract to the OCR lane."""
+
+    def test_hit_reattaches_cost_and_tokens(self):
+        doc_record = {
+            "doc_uuid": "doc-r1",
+            "refined_markdown": "",
+            "yaml_metadata": "",
+            "file_hash": "fh1",
+            "title": "T",
+            "author": "",
+            "language": "",
+            "document_type": "pdf",
+            "uploaded_by_id": "owner-1",
+        }
+        cached = {
+            "refined_markdown": "# refined",
+            "yaml_metadata": "title: T",
+            "qa_dataset": [],
+            "cost_usd": "0.045",
+            "input_tokens": 200,
+            "output_tokens": 100,
+        }
+        captured = {}
+
+        def fake_persist(doc, doc_uuid, parsed_meta, stage2_result):
+            captured["cost"] = stage2_result.cost_usd
+            captured["it"] = stage2_result.input_tokens
+            captured["ot"] = stage2_result.output_tokens
+            return doc
+
+        with (
+            patch.object(tp.surreal_db, "get_document", return_value=doc_record),
+            patch.object(tp.surreal_db, "kv_cache_get", return_value=cached),
+            patch.object(
+                tp.surreal_db, "get_or_create_system_settings_record", return_value={"selected_model": "auto"}
+            ),
+            patch.object(tp, "_persist_stage2_results", side_effect=fake_persist),
+        ):
+            tp.run_refinement_stage("# raw", "doc-r1")
+
+        self.assertEqual(captured["cost"], Decimal("0.0"))
+        self.assertEqual(captured["it"], 0)
+        self.assertEqual(captured["ot"], 0)

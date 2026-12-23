@@ -39,6 +39,7 @@ from google.genai.errors import APIError  # noqa: F401
 
 from extractor.llm import llm_gateway as _llm
 from extractor.llm.llm_results import GenerateContentOutcome
+from extractor.llm.llm_transport import AbnormalFinishError
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +106,7 @@ def _attempt_vertex_model(
         contents=vertex_contents,
         config=config,
     )
+    _llm.raise_if_truncated(response, f"Vertex {region} {attempt_model}", billed_model=attempt_model)
     logger.info("[Gateway/Vertex] Success: model '%s' in region '%s'", attempt_model, region)
     return response
 
@@ -198,7 +200,6 @@ def _attempt_generate_content(
         response = _llm.execute_with_backoff(
             client.models.generate_content, model=attempt_model, contents=contents, config=config
         )
-        return GenerateContentOutcome(response, attempt_model)
     except Exception as e:
         if _llm.is_rate_limit_error(e):
             logger.warning("[Gateway] AI Studio model '%s' rate-limited or exhausted: %s.", attempt_model, e)
@@ -210,6 +211,11 @@ def _attempt_generate_content(
             )
             raise CascadableModelError(e) from e
         raise
+    # Truncation is input-deterministic — validating here, outside the cascade
+    # failure handling, so a MAX_TOKENS-terminated partial never masquerades as
+    # a complete generation or feeds permanent caches (audit round 9 R9-5).
+    _llm.raise_if_truncated(response, f"generate_content {attempt_model}", billed_model=attempt_model)
+    return GenerateContentOutcome(response, attempt_model)
 
 
 def _attempt_flex_first(
@@ -243,7 +249,14 @@ def _attempt_flex_first(
         flex_contents = _prepare_vertex_contents(contents, file_path_for_vertex)
         flex_response = flex_client.models.generate_content(model=model_name, contents=flex_contents, config=config)
         logger.info("[Gateway] Generation served on flex tier for model %s", model_name)
+        _llm.raise_if_truncated(flex_response, f"flex {model_name}", billed_model=model_name)
         return GenerateContentOutcome(flex_response, model_name)
+    except AbnormalFinishError:
+        # Input-shaped rejections (truncation, safety) reproduce at the same
+        # model and generation config regardless of service tier — falling
+        # through converts one rejection into a second billed failure at full
+        # price (CodeRabbit round-1 on #577). Propagate terminally.
+        raise
     except Exception as flex_exc:
         logger.info("[Gateway] Flex attempt failed (%s); continuing at standard tier", flex_exc)
         return None

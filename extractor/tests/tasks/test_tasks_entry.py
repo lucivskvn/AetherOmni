@@ -541,3 +541,160 @@ class ReembedSentryEnrichmentPin(TestCase):
         with patch("core.sentry_scope.enrich_sentry_user_scope") as mock_enrich:
             reembed_edited_document_task({"document_id": doc.id})
         mock_enrich.assert_called_once_with(str(owner.id))
+
+
+class Stage1ProductionFlushTests(TestCase):
+    """Round-9 review on #577: production-time cost commitment. The OCR cache
+    write is ordered strictly after the spend commit — a hit may only ever be
+    reachable when the production cost already landed, so zero-cost hits are
+    correct and the original R9-1 evasion is structurally impossible."""
+
+    def _doc(self):
+        return {
+            "doc_uuid": "doc-flush-1",
+            "file_hash": "fh-prod",
+            "uploaded_by_id": "owner-1",
+        }
+
+    def _ocr_result(self):
+        return {
+            "raw_markdown": "# ocr output long enough to matter",
+            "cost_usd": 0.05,
+            "input_tokens": 120,
+            "output_tokens": 60,
+        }
+
+    def _run_acquire(self):
+        from extractor.tasks.tasks_entry import _acquire_stage1_raw_markdown
+
+        return _acquire_stage1_raw_markdown(
+            "/tmp/nonexistent-scan.pdf", "scan.pdf", self._doc(), "fh-prod", "doc-display"
+        )
+
+    def test_cache_written_after_successful_flush_without_cost_fields(self):
+        with (
+            patch("extractor.tasks.tasks_entry._get_existing_or_cached_markdown", return_value=None),
+            patch("extractor.tasks.tasks_entry.run_stage1_multimodal_ocr", return_value=self._ocr_result()),
+            patch("extractor.tasks.tasks_entry.determine_actual_page_count", return_value=2),
+            patch("extractor.tasks.tasks_entry._flush_incremental_cost", return_value=True) as mock_flush,
+            patch("extractor.tasks.tasks_entry.surreal_db.kv_cache_set_if_document_exists") as mock_cache,
+        ):
+            result = self._run_acquire()
+
+        mock_flush.assert_called_once()
+        self.assertEqual(mock_flush.call_args[0][0], "doc-flush-1")
+        self.assertEqual(mock_flush.call_args[0][1], Decimal("0.05"))
+        mock_cache.assert_called_once()
+        payload = mock_cache.call_args[0][1]
+        self.assertNotIn("cost_usd", payload)
+        self.assertNotIn("input_tokens", payload)
+        self.assertEqual(result.flushed_cost_usd, Decimal("0.05"))
+        self.assertEqual(result.cost_usd, Decimal("0.05"))
+
+    def test_cache_skipped_when_flush_fails_but_stage_completes(self):
+        with (
+            patch("extractor.tasks.tasks_entry._get_existing_or_cached_markdown", return_value=None),
+            patch("extractor.tasks.tasks_entry.run_stage1_multimodal_ocr", return_value=self._ocr_result()),
+            patch("extractor.tasks.tasks_entry.determine_actual_page_count", return_value=2),
+            patch("extractor.tasks.tasks_entry._flush_incremental_cost", return_value=False),
+            patch("extractor.tasks.tasks_entry.surreal_db.kv_cache_set_if_document_exists") as mock_cache,
+        ):
+            result = self._run_acquire()
+
+        # The document pipeline proceeds and boundary accounting commits the
+        # spend — only the redelivery optimization is lost.
+        mock_cache.assert_not_called()
+        self.assertEqual(result.cost_usd, Decimal("0.05"))
+        self.assertEqual(result.flushed_cost_usd, Decimal("0.0"))
+
+    def test_rejection_flushes_billed_spend_and_propagates(self):
+        from extractor.llm.llm_transport import AbnormalFinishError
+
+        rejection = AbnormalFinishError(
+            "truncated", input_tokens=100, output_tokens=4000, finish_reason="MAX_TOKENS", served_flex=True
+        )
+        with (
+            patch("extractor.tasks.tasks_entry._get_existing_or_cached_markdown", return_value=None),
+            patch("extractor.tasks.tasks_entry.run_stage1_multimodal_ocr", side_effect=rejection),
+            patch("extractor.tasks.tasks_entry._flush_incremental_cost", return_value=True) as mock_flush,
+            patch("extractor.tasks.tasks_entry.calculate_gemini_cost", return_value=Decimal("0.012")) as mock_cost,
+            patch("extractor.tasks.tasks_entry.surreal_db.kv_cache_set_if_document_exists") as mock_cache,
+            self.assertRaises(AbnormalFinishError),
+        ):
+            self._run_acquire()
+
+        # The rejection's tokens are priced with the SERVED tier and flushed —
+        # rejection-shaped inputs must not become a budget-evasion channel.
+        mock_cost.assert_called_once()
+        self.assertEqual(mock_cost.call_args[1].get("served_flex") or mock_cost.call_args[0][3], True)
+        mock_flush.assert_called_once()
+        self.assertEqual(mock_flush.call_args[0][1], Decimal("0.012"))
+        mock_cache.assert_not_called()
+
+    def test_rejection_flush_failure_annotates_retry_context(self):
+        """Round-3 on #577 (T2-class): when the first rejection flush fails,
+        the exception must carry the retry context — cost and the SAME nonce —
+        so the failure boundary can re-flush with watermark dedupe safety."""
+        from extractor.llm.llm_transport import AbnormalFinishError
+
+        rejection = AbnormalFinishError("truncated", input_tokens=100, output_tokens=4000, finish_reason="MAX_TOKENS")
+        with (
+            patch("extractor.tasks.tasks_entry._get_existing_or_cached_markdown", return_value=None),
+            patch("extractor.tasks.tasks_entry.run_stage1_multimodal_ocr", side_effect=rejection),
+            patch("extractor.tasks.tasks_entry._flush_incremental_cost", return_value=False),
+            patch("extractor.tasks.tasks_entry.calculate_gemini_cost", return_value=Decimal("0.012")),
+            self.assertRaises(AbnormalFinishError) as caught,
+        ):
+            self._run_acquire()
+
+        exc = caught.exception
+        self.assertTrue(hasattr(exc, "unflushed_spend"), "failed flush must annotate retry context")
+        cost, nonce = exc.unflushed_spend
+        self.assertEqual(cost, Decimal("0.012"))
+        self.assertTrue(nonce, "nonce must be minted for watermark dedupe")
+
+    def test_failure_boundary_reflushes_with_same_watermark(self):
+        """Round-3 on #577: the failure handler replays the rejection flush
+        with the SAME (nonce, seq) identity — a first attempt that committed
+        but misreported is deduped by the watermark, so retrying can never
+        double-charge."""
+        from decimal import Decimal as D
+
+        import extractor.tasks.tasks_entry as te
+
+        class FakeRejection(Exception):
+            pass
+
+        rejection = FakeRejection("boom")
+        rejection.unflushed_spend = (D("0.012"), "nonce-abc")
+
+        flush_calls = []
+
+        def fake_flush(doc_uuid, delta, run, seq):
+            flush_calls.append((str(doc_uuid), delta, run, seq))
+            return True
+
+        with (
+            patch.object(te, "_flush_incremental_cost", side_effect=fake_flush),
+            patch.object(te, "_fail_document") as mock_fail,
+        ):
+            te._handle_stage_failure("doc-1", "Stage 1", rejection)
+
+        self.assertEqual(len(flush_calls), 1)
+        _, delta, run, seq = flush_calls[0]
+        self.assertEqual(delta, D("0.012"))
+        self.assertEqual(run, "nonce-abc")
+        self.assertEqual(seq, 1, "same watermark identity — dedupe depends on it")
+        mock_fail.assert_called_once()
+
+    def test_failure_boundary_without_annotation_skips_reflush(self):
+        """No annotation → no reflush — ordinary failures must not trigger
+        spend writes."""
+        import extractor.tasks.tasks_entry as te
+
+        with (
+            patch.object(te, "_flush_incremental_cost") as mock_flush,
+            patch.object(te, "_fail_document"),
+        ):
+            te._handle_stage_failure("doc-1", "Stage 2", RuntimeError("ordinary"))
+        mock_flush.assert_not_called()

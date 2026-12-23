@@ -1989,6 +1989,66 @@ class SurrealLiveContractTests(SimpleTestCase):
         self.assertEqual(sdb.kv_cache_get(permanent_key), {"v": 1})
         self.assertIsNone(sdb.kv_cache_get(expired_key))
 
+    def test_fenced_cache_write_suppressed_after_document_deletion(self) -> None:
+        """Round-2 on #577 (T4): the content-cache write must be existence-
+        fenced atomically — a pipeline completing after its document's
+        deletion commits must not resurrect the erased full text under the
+        content key for the TTL window."""
+        suffix = uuid.uuid4().hex[:8]
+        live_doc = str(uuid.uuid4())
+        gone_doc = str(uuid.uuid4())
+        self._create_doc(live_doc, expires_at=None)
+        # gone_doc deliberately never created: the fence must suppress the
+        # write exactly as it does for a row deletion already committed.
+        live_key = f"ocr:owner-fence-{suffix}:h1"
+        gone_key = f"ocr:owner-fence-{suffix}:h2"
+
+        wrote_live = sdb.kv_cache_set_if_document_exists(live_key, {"raw_markdown": "text"}, live_doc, ttl_seconds=60)
+        wrote_gone = sdb.kv_cache_set_if_document_exists(gone_key, {"raw_markdown": "text"}, gone_doc, ttl_seconds=60)
+
+        self.assertTrue(wrote_live)
+        self.assertFalse(wrote_gone)
+        self.assertEqual(sdb.kv_cache_get(live_key), {"raw_markdown": "text"})
+        self.assertIsNone(sdb.kv_cache_get(gone_key))
+
+    def test_delete_document_post_commit_repurge_erases_interleaved_write(self) -> None:
+        """Round-2 on #577 (T4 second layer): a content-cache write that
+        committed BEFORE the delete transaction but AFTER the pre-purge must
+        be erased by the post-commit re-purge. The seed must land between the
+        two purges — seeding before the delete starts would be erased by the
+        pre-purge itself and the pin could not discriminate the post-purge
+        (CodeRabbit round-3 on #577)."""
+        from unittest.mock import patch
+
+        doc_uuid = str(uuid.uuid4())
+        self._create_doc(doc_uuid, expires_at=None)
+        # The key inputs mirror the deletion cascade: owner scope and hash.
+        content_key = f"ocr:{self.owner_a}:hash-{doc_uuid}"
+
+        real_transaction = sdb.execute_write_transaction
+        interleaved = {"done": False}
+
+        def insert_after_prepurge(sql, params):
+            # Seed strictly at the deletion transaction: the pre-purge has run
+            # by then, so the write reproduces the exact interleaving the
+            # post-purge exists to close. Discriminating on the DELETE shape
+            # matters because cost-flush bookkeeping can share the primitive
+            # earlier in the flow — seeding there would be erased by the
+            # pre-purge itself and the pin would be vacuous again.
+            if "DELETE FROM documents" in sql and not interleaved["done"]:
+                sdb.kv_cache_set(content_key, {"raw_markdown": "resurrect-me-not"}, ttl_seconds=3600)
+                interleaved["done"] = True
+            return real_transaction(sql, params)
+
+        with patch.object(sdb, "execute_write_transaction", side_effect=insert_after_prepurge):
+            sdb.delete_document(doc_uuid)
+
+        self.assertTrue(interleaved["done"], "interleaving seed never landed — pin is vacuous")
+        self.assertIsNone(
+            sdb.kv_cache_get(content_key),
+            "content key survived deletion — resurrection window open",
+        )
+
     def test_monthly_ledger_retry_reapplication_never_double_counts(self) -> None:
         # Ambiguous-commit transport retries re-send identical params: the
         # per-event deterministic record id must make the retry UPSERT-collide
@@ -2562,6 +2622,115 @@ class SurrealLiveContractTests(SimpleTestCase):
         # False so the pipeline records the spend as uncommitted rather than
         # evaporating it as a phantom success.
         self.assertFalse(_flush_incremental_cost(uuid.uuid4().hex, D("0.10"), run_nonce, 2))
+
+    def test_document_deletion_erases_content_cache_live(self) -> None:
+        """Round-9 R9-2 / lens C-F1 engine proof: deleting a document must erase
+        its ocr:/refine: kv entries — they carry the document's full text, and
+        retention past deletion defeats erasure and resurrects content into
+        same-bytes re-uploads."""
+        from extractor import surreal_db as sdb_mod
+        from extractor.surreal.surreal_documents import delete_document_with_mirror
+
+        doc_uuid = uuid.uuid4().hex
+        file_hash = f"fh-{uuid.uuid4().hex[:10]}"
+        sdb.create_document(
+            {
+                "doc_uuid": doc_uuid,
+                "uploaded_by_id": self.owner_a,
+                "original_filename": "erase.pdf",
+                "file_hash": file_hash,
+                "status": "COMPLETED",
+                "file": "gs://bucket/erase.pdf",
+            }
+        )
+        for prefix in ("ocr", "refine"):
+            sdb_mod.kv_cache_set(
+                f"{prefix}:{self.owner_a}:{file_hash}", {"raw_markdown": "full document text"}, ttl_seconds=86400
+            )
+        doc = sdb.get_document(doc_uuid)
+        delete_document_with_mirror(doc_uuid, doc)
+        for prefix in ("ocr", "refine"):
+            self.assertIsNone(
+                sdb_mod.kv_cache_get(f"{prefix}:{self.owner_a}:{file_hash}"),
+                f"{prefix} content cache survived deletion",
+            )
+
+    def test_deletion_aborts_retryably_when_content_erasure_fails(self) -> None:
+        """Round-1 on #577 (Fy) engine proof: a content-erasure failure must
+        abort the deletion BEFORE any destructive write — the document row
+        survives with its key inputs, so the user retry can recompute the
+        erasure keys. The pre-fix ordering erased after the commit and
+        swallowed failures, leaving unerased text behind a successful delete."""
+        from unittest.mock import patch
+
+        from extractor import surreal_db as sdb_mod
+        from extractor.surreal.surreal_documents import delete_document_with_mirror
+
+        doc_uuid = uuid.uuid4().hex
+        file_hash = f"fh-{uuid.uuid4().hex[:10]}"
+        sdb.create_document(
+            {
+                "doc_uuid": doc_uuid,
+                "uploaded_by_id": self.owner_a,
+                "original_filename": "abort.pdf",
+                "file_hash": file_hash,
+                "status": "COMPLETED",
+                "file": "gs://bucket/abort.pdf",
+            }
+        )
+        doc = sdb.get_document(doc_uuid)
+        with (
+            patch.object(sdb_mod, "kv_cache_delete", side_effect=RuntimeError("backend sick")),
+            self.assertRaises(RuntimeError),
+        ):
+            delete_document_with_mirror(doc_uuid, doc)
+        # The destructive transaction never ran: the row survives for retry.
+        self.assertIsNotNone(sdb.get_document(doc_uuid))
+
+    def test_legacy_noexpiry_content_rows_reclaimed_live(self) -> None:
+        """Round-1 on #577 (Fy) engine proof: ocr:/refine: rows predating the
+        TTL era carry expires_at=NONE — the periodic sweep must reclaim them
+        (document text cannot be retained forever) while operational no-expiry
+        rows (rate-limit counters, reference pricing) survive."""
+        from extractor import surreal_db as sdb_mod
+        from extractor.surreal.surreal_kv import purge_expired_kv_cache
+
+        suffix = uuid.uuid4().hex[:8]
+        legacy_ocr = f"ocr:owner-x:legacy-{suffix}"
+        legacy_refine = f"refine:owner-x:legacy-{suffix}"
+        operational = f"ratelimit:bucket-{suffix}"
+        for key in (legacy_ocr, legacy_refine, operational):
+            sdb_mod.kv_cache_set(key, {"v": 1})  # no ttl — the pre-TTL shape
+        purge_expired_kv_cache()
+        self.assertIsNone(sdb_mod.kv_cache_get(legacy_ocr), "legacy ocr row survived the sweep")
+        self.assertIsNone(sdb_mod.kv_cache_get(legacy_refine), "legacy refine row survived the sweep")
+        self.assertEqual(sdb_mod.kv_cache_get(operational), {"v": 1}, "operational no-expiry row was reclaimed")
+
+    def test_purge_all_erases_content_prefixes_preserves_operational_live(self) -> None:
+        """Round-9 R9-2 engine proof: Reset Memory must erase ocr:/refine:
+        content rows while operational kv rows (rate limits, reference data)
+        survive — the preserve-justification covers only those."""
+        from extractor import surreal_db as sdb_mod
+        from extractor.surreal.surreal_purge import purge_all
+
+        sdb.create_document(
+            {
+                "doc_uuid": uuid.uuid4().hex,
+                "uploaded_by_id": self.owner_a,
+                "original_filename": "purge.pdf",
+                "file_hash": f"fh-{uuid.uuid4().hex[:8]}",
+                "status": "COMPLETED",
+                "file": "gs://bucket/purge.pdf",
+            }
+        )
+        fhash = f"fh-{uuid.uuid4().hex[:8]}"
+        sdb_mod.kv_cache_set(f"ocr:{self.owner_a}:{fhash}", {"raw_markdown": "secret text"}, ttl_seconds=86400)
+        sdb_mod.kv_cache_set(f"refine:{self.owner_a}:{fhash}", {"refined_markdown": "secret text"}, ttl_seconds=86400)
+        sdb_mod.kv_cache_set("usd_exchange_rates", {"EUR": 0.9}, ttl_seconds=86400)
+        purge_all()
+        self.assertIsNone(sdb_mod.kv_cache_get(f"ocr:{self.owner_a}:{fhash}"))
+        self.assertIsNone(sdb_mod.kv_cache_get(f"refine:{self.owner_a}:{fhash}"))
+        self.assertIsNotNone(sdb_mod.kv_cache_get("usd_exchange_rates"), "operational reference data must survive")
 
     def test_flush_fenced_out_for_superseded_execution_live(self) -> None:
         """CodeRabbit PRRT_kwDOTRHqtc7H7OjZ engine proof: a cancelled

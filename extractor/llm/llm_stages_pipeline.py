@@ -40,6 +40,7 @@ from extractor.llm import llm_gateway as _llm
 from extractor.llm.llm_pricing import calculate_gemini_cost, usage_token_counts
 from extractor.llm.llm_response_parsing import parse_refinement_output
 from extractor.llm.llm_results import GenerateContentOutcome, OcrResult, RefinementResult
+from extractor.llm.llm_transport import AbnormalFinishError
 
 logger = logging.getLogger(__name__)
 
@@ -202,6 +203,12 @@ def _run_ocr_with_upload(client: Any, file_path: str, model_name: str, ocr_promp
         return llm_stages.execute_generate_content_with_fallback(
             client, model_name, contents=[file_ref, ocr_prompt], file_path_for_vertex=file_path
         )
+    except AbnormalFinishError:
+        # Input-shaped rejections reproduce at the same model/config on every
+        # backend — the Vertex hop would rebill the same doomed generation
+        # (CodeRabbit round-1 on #577). The finally leg still reclaims the
+        # uploaded file reference.
+        raise
     except Exception as e:
         logger.warning(
             "[OCR Stage 1] AI Studio file upload or generation failed: %s. Attempting Vertex AI direct fallback...",
@@ -211,6 +218,13 @@ def _run_ocr_with_upload(client: Any, file_path: str, model_name: str, ocr_promp
             vertex_client = _llm.get_vertex_client()
             if vertex_client:
                 return run_ocr_vertex(vertex_client, file_path, model_name, ocr_prompt)
+        except AbnormalFinishError:
+            # The fallback's own rejection is the terminal signal, not the
+            # upload failure that opened the fallback: re-raising the original
+            # error here would strip the billed-usage carriage and misclassify
+            # an input-deterministic rejection as a transient upload failure
+            # (CodeRabbit round-2 on #577).
+            raise
         except Exception as v_err:
             logger.warning("[OCR Stage 1] Vertex AI direct fallback also encountered: %s", v_err)
         raise

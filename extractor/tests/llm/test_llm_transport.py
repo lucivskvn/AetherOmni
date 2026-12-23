@@ -553,3 +553,90 @@ class FlexFirstGenerationTests(SimpleTestCase):
                 mock_primary.return_value = GenerateContentOutcome(primary_resp, "gemini-3.5-flash-lite")
                 llm_stages.execute_generate_content_with_fallback(primary, "gemini-3.5-flash-lite", contents=["x"])
         mock_llm.get_vertex_flex_client.assert_not_called()
+
+    def test_abnormal_finish_propagates_instead_of_standard_fallthrough(self):
+        """Fq (round-1 on #577): an input-shaped rejection must not convert
+        into a second billed generation at standard tier — same model and
+        config deterministically reproduce the termination."""
+        from extractor.llm.llm_transport import AbnormalFinishError
+
+        calls, flex_client, primary, llm_stages = self._run_lane(flex_first=True)
+
+        class _RejectingModels:
+            def generate_content(self, model=None, contents=None, config=None):
+                calls.append(("flex", model))
+                raise AbnormalFinishError(
+                    "flex truncated", input_tokens=10, output_tokens=5, finish_reason="MAX_TOKENS"
+                )
+
+        flex_client.models = _RejectingModels()
+        with patch.object(llm_stages, "_llm") as mock_llm:
+            mock_llm.get_vertex_flex_client.return_value = flex_client
+            mock_llm.resolve_model_name.side_effect = lambda m: m
+            mock_llm.MODEL_GEMINI_FLASH = "gemini-3.8-flash"
+            mock_llm.MODEL_GEMINI_FLASH_LITE = "gemini-3.5-flash-lite"
+            with (
+                patch.object(llm_stages, "_attempt_generate_content") as mock_primary,
+                self.assertRaises(AbnormalFinishError),
+            ):
+                llm_stages.execute_generate_content_with_fallback(
+                    primary, "gemini-3.5-flash-lite", contents=["x"], flex_first=True
+                )
+        mock_primary.assert_not_called()
+
+
+class FinishReasonValidationTests(TestCase):
+    """Round-9 R9-5 / lens B2: truncated generations must never be consumed as
+    complete — response.text concatenates partial output, and permanent OCR /
+    refinement caches would otherwise freeze the truncation forever."""
+
+    @staticmethod
+    def _response_with_reason(reason_name):
+        from unittest.mock import MagicMock
+
+        response = MagicMock()
+        candidate = MagicMock()
+        if reason_name is None:
+            candidate.finish_reason = None
+        else:
+            import types as _t
+
+            candidate.finish_reason = _t.SimpleNamespace(name=reason_name)
+        response.candidates = [candidate]
+        return response
+
+    def test_stop_and_absent_reasons_pass(self):
+        from extractor.llm.llm_transport import raise_if_truncated
+
+        raise_if_truncated(self._response_with_reason("STOP"), "lane")
+        raise_if_truncated(self._response_with_reason(None), "lane")
+
+    def test_max_tokens_raises(self):
+        from extractor.llm.llm_transport import GeminiProcessingError, raise_if_truncated
+
+        with self.assertRaises(GeminiProcessingError) as ctx:
+            raise_if_truncated(self._response_with_reason("MAX_TOKENS"), "lane")
+        self.assertIn("MAX_TOKENS", str(ctx.exception))
+
+    def test_safety_and_malformed_raise(self):
+        from extractor.llm.llm_transport import GeminiProcessingError, raise_if_truncated
+
+        for reason in ("SAFETY", "RECITATION", "MALFORMED_FUNCTION_CALL"):
+            with self.assertRaises(GeminiProcessingError, msg=reason):
+                raise_if_truncated(self._response_with_reason(reason), "lane")
+
+    def test_extraction_tolerates_broken_shapes(self):
+        from extractor.llm.llm_transport import extract_finish_reason
+
+        self.assertEqual(extract_finish_reason(None), "")
+        self.assertEqual(extract_finish_reason(object()), "")
+
+    def test_real_enum_shape_extracts(self):
+        from google.genai import types
+
+        from extractor.llm.llm_transport import extract_finish_reason
+
+        self.assertEqual(extract_finish_reason(self._response_with_reason("MAX_TOKENS")), "MAX_TOKENS")
+        # The SDK enum exposes .name — confirm the attribute contract the
+        # extraction relies on actually exists on the real type.
+        self.assertEqual(types.FinishReason.MAX_TOKENS.name, "MAX_TOKENS")

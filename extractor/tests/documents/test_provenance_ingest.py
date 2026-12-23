@@ -1689,3 +1689,110 @@ class EventarcSentryEnrichmentTests(TestCase):
         ):
             eventarc_gcs._digitalize_gcs_object(payload, "test-bucket", "raw/latest/u42/spec/doc.pdf")
         mock_enrich.assert_called_once_with("u42")
+
+
+class AbnormalFinishBoundaryTests(TestCase):
+    """Round-2 on #577 (T1): an input-deterministic abnormal finish must
+    classify terminally at both Eventarc boundaries with its billed spend
+    recorded — the pre-fix shape retried the poison delivery for the full
+    retention window, rebilling the same doomed generation with every NACK."""
+
+    def _rejection(self):
+        from extractor.llm.llm_transport import AbnormalFinishError
+
+        return AbnormalFinishError(
+            "truncated",
+            input_tokens=100,
+            output_tokens=1500,
+            finish_reason="MAX_TOKENS",
+            served_flex=True,
+            billed_model="gemini-2.5-flash-lite",
+        )
+
+    def test_webhook_ack_drops_abnormal_finish_and_records_spend(self):
+        recorded = []
+
+        def fake_record(model, input_tokens, output_tokens, served_flex=False):
+            recorded.append((model, input_tokens, output_tokens, served_flex))
+
+        with (
+            patch.object(eventarc_gcs, "_extract_pinned_generation", side_effect=self._rejection()),
+            patch.object(eventarc_gcs, "_record_eventarc_spend", side_effect=fake_record),
+            patch("extractor.surreal_db.get_source_version_state", return_value=None),
+            patch.object(eventarc_gcs, "_purge_tombstone_terminal_result", return_value=None),
+            patch.object(eventarc_gcs, "_equal_generation_replay_result", return_value=None),
+            patch("extractor.llm.llm_gateway.enforce_monthly_budget"),
+            patch.object(eventarc_gcs, "_parse_gcs_event_fields") as mock_meta,
+        ):
+            mock_meta.return_value = {
+                "owner_id": "owner-1",
+                "source_id": "owner-1:doc",
+                "doc_slug": "doc",
+                "gcs_generation": 7,
+                "title": "t",
+                "mime_type": "application/pdf",
+                "gcs_uri": "gs://b/raw/x.pdf",
+                "sha256": "abc",
+            }
+            result, error_response = eventarc_gcs._digitalize_or_error_response({}, "b", "raw/x.pdf")
+
+        self.assertIsNone(result)
+        self.assertIsNotNone(error_response)
+        self.assertEqual(error_response.status_code, 200)
+        payload = json.loads(error_response.content)
+        self.assertEqual(payload.get("status"), "dropped")
+        self.assertEqual(payload.get("reason"), "abnormal-generation-finish")
+        self.assertEqual(len(recorded), 1, f"rejection spend never recorded: {recorded}")
+        self.assertEqual(recorded[0][0], "gemini-2.5-flash-lite")
+        self.assertEqual(recorded[0][1:3], (100, 1500))
+        self.assertTrue(recorded[0][3])
+
+    def test_rejection_escapes_missing_object_conversion(self):
+        """Round-3 on #577: an AbnormalFinishError raised inside extraction must
+        propagate as the rejection vocabulary even when the pinned object has
+        simultaneously disappeared — laundering it into ObjectGonePermanentlyError
+        would bypass the spend-recording handler and strand billed usage in the
+        wrong terminal class."""
+        from extractor.llm.llm_transport import AbnormalFinishError
+
+        rejection = self._rejection()
+        meta = {
+            "owner_id": "owner-1",
+            "source_id": "owner-1:doc",
+            "doc_slug": "doc",
+            "gcs_generation": 7,
+            "title": "t",
+            "mime_type": "application/pdf",
+            "gcs_uri": "gs://b/raw/x.pdf",
+            "sha256": "abc",
+        }
+        from extractor.gcp import gcs as gcs_helpers
+        from extractor.llm import llm_stages
+
+        with (
+            patch.object(gcs_helpers, "generate_v4_signed_url", return_value="https://signed"),
+            patch.object(llm_stages, "extract_anchors_from_gcs_uri", side_effect=rejection),
+            patch.object(eventarc_gcs, "_pinned_generation_missing", return_value=True),
+            self.assertRaises(AbnormalFinishError) as caught,
+        ):
+            eventarc_gcs._extract_pinned_generation(meta, gcs_helpers, llm_stages, "b", "raw/x.pdf")
+
+        self.assertIs(caught.exception, rejection, "rejection was laundered into another exception type")
+        self.assertFalse(
+            isinstance(caught.exception, eventarc_gcs.ObjectGonePermanentlyError),
+            "rejection must never convert to the object-gone class",
+        )
+
+    def test_deferred_task_swallows_abnormal_finish_terminally(self):
+        with (
+            patch.object(eventarc_gcs, "_deferred_object_still_exists", return_value=True),
+            patch.object(
+                eventarc_gcs,
+                "_digitalize_gcs_object",
+                side_effect=self._rejection(),
+            ),
+            patch.object(eventarc_gcs, "_enqueue_digitalization_retry") as mock_retry,
+        ):
+            # Must not raise — a re-raise retries the immutable poison delivery.
+            eventarc_gcs.digitalize_gcs_object_task({"event": {"x": 1}, "bucket": "b", "name": "raw/x.pdf"})
+        mock_retry.assert_not_called()

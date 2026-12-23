@@ -96,8 +96,134 @@ class UnifiedResponse:
     model_used: str
 
 
+def extract_finish_reason(response: Any) -> str:
+    """Best-effort finish-reason extraction from a google-genai response.
+
+    Returns the enum's name string (``"MAX_TOKENS"``, ``"STOP"``, ...) or ""
+    when the shape carries no candidates — absence must never crash the lane
+    that merely inspects completeness."""
+    try:
+        candidates = getattr(response, "candidates", None) or []
+        if not candidates:
+            return ""
+        reason = getattr(candidates[0], "finish_reason", None)
+        return getattr(reason, "name", None) or (str(reason) if reason is not None else "")
+    except Exception:
+        return ""
+
+
+# Finish reasons that never carry complete document text: truncation,
+# safety/policy termination, and malformed-output termination. Unknown or
+# unparseable shapes pass — the validator must never fail closed on a
+# vocabulary it does not recognize (older SDK shapes, partial envelopes).
+_ABNORMAL_FINISH_REASONS = frozenset(
+    {
+        "MAX_TOKENS",
+        "SAFETY",
+        "RECITATION",
+        "BLOCKLIST",
+        "PROHIBITED_CONTENT",
+        "MALFORMED_FUNCTION_CALL",
+        "LANGUAGE",
+        "OTHER",
+    }
+)
+
+
 class GeminiProcessingError(Exception):
     """Raised when the Gemini API processing or upload fails."""
+
+
+class AbnormalFinishError(GeminiProcessingError):
+    """A generation terminated for an input-deterministic reason (truncation,
+    safety, malformed output). Distinct from recoverable provider errors in
+    two ways that both carry spend-correctness consequences:
+
+    - Fallback must not retry it across tiers/regions: the same input and
+      generation config deterministically reproduces the same termination,
+      so a cascade converts one rejection into several billed failures
+      (CodeRabbit round-1 on #577).
+    - The provider still billed the partial generation's tokens. The
+      exception carries them so the owning accounting path can persist the
+      spend before propagating the failure (CodeRabbit round-1 on #577).
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        finish_reason: str = "",
+        served_flex: bool = False,
+        billed_model: str = "",
+    ):
+        super().__init__(message)
+        self.input_tokens = input_tokens
+        self.output_tokens = output_tokens
+        self.finish_reason = finish_reason
+        self.served_flex = served_flex
+        # The model that actually produced (and billed) the rejection. This is
+        # NOT necessarily the requested model: a lite request that 404s into the
+        # Flash fallback bills Flash, and pricing the requested model would
+        # misrecord the spend (CodeRabbit round-2 on #577). Empty only for
+        # legacy construction sites; handlers must prefer it when present.
+        self.billed_model = billed_model
+        # Retry context for a failed rejection-spend flush: (cost, nonce). The
+        # nonce is the watermark identity minted at the first flush attempt —
+        # the failure boundary replays the SAME pair so a first attempt that
+        # committed but misreported is deduped rather than double-charged
+        # (CodeRabbit round-3 on #577). None when the first flush confirmed or
+        # no flush has been attempted yet.
+        self.unflushed_spend: tuple[Decimal, str] | None = None
+
+
+def extract_usage_tokens(response: Any) -> tuple[int, int]:
+    """Best-effort (input, output) token extraction from a response envelope.
+
+    Absence reads as zero — the validator path must never crash on shape
+    drift, and zero merely degrades the rejection accounting to the
+    pre-carriage behavior rather than corrupting it."""
+    try:
+        usage = getattr(response, "usage_metadata", None)
+        if usage is None:
+            return 0, 0
+        return (
+            int(getattr(usage, "prompt_token_count", 0) or 0),
+            int(getattr(usage, "candidates_token_count", 0) or 0),
+        )
+    except Exception:
+        return 0, 0
+
+
+def raise_if_truncated(response: Any, lane: str, *, billed_model: str = "") -> None:
+    """Reject truncated generations before their partial text is consumed.
+
+    ``response.text`` concatenates whatever partial output the provider
+    produced — a MAX_TOKENS-terminated OCR or refinement is silently
+    incomplete yet structurally valid, and downstream it poisons permanent
+    caches (audit round 9 R9-5 / lens B2). Only enumerated abnormal
+    terminations raise: the validator must not fail closed on vocabulary it
+    does not recognize, or an SDK enum extension would silently kill every
+    extraction lane. The raise carries provider-reported token usage so the
+    rejection's spend can still be accounted (the tokens were billed whether
+    or not the output is usable)."""
+    reason = extract_finish_reason(response)
+    if reason in _ABNORMAL_FINISH_REASONS:
+        input_tokens, output_tokens = extract_usage_tokens(response)
+        served_flex = False
+        try:
+            served_flex = usage_traffic_type(response) == TRAFFIC_TYPE_FLEX
+        except Exception:
+            served_flex = False
+        raise AbnormalFinishError(
+            f"{lane} generation terminated abnormally ({reason}); refusing partial output",
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            finish_reason=reason,
+            served_flex=served_flex,
+            billed_model=billed_model,
+        )
 
 
 def get_openrouter_api_key() -> str:
@@ -333,9 +459,6 @@ def _try_vertex_fallback_chain(model_name, contents, config) -> UnifiedResponse 
                 response = execute_with_backoff(
                     vertex_client.models.generate_content, model=model_name, contents=contents, config=config
                 )
-                input_tokens, output_tokens = usage_token_counts(getattr(response, "usage_metadata", None))
-                cost = calculate_gemini_cost(model_name, input_tokens, output_tokens)
-                return UnifiedResponse(response.text, input_tokens, output_tokens, cost, model_name)
             except Exception as e:
                 if is_quota_cap_error(e):
                     # All fallback-chain regions share the same project quota;
@@ -348,6 +471,15 @@ def _try_vertex_fallback_chain(model_name, contents, config) -> UnifiedResponse 
                     # but still allow the independent AI Studio quota pool.
                     return None
                 logger.warning("[Gateway] Vertex AI generation in region %s failed: %s.", region, e)
+            else:
+                # Truncation/abnormal termination is input-deterministic —
+                # cascading it region-to-region would burn quota for the same
+                # partial output, so it must raise OUTSIDE the cascade's
+                # failure handling rather than feed it (audit round 9 R9-5).
+                input_tokens, output_tokens = usage_token_counts(getattr(response, "usage_metadata", None))
+                cost = calculate_gemini_cost(model_name, input_tokens, output_tokens)
+                raise_if_truncated(response, f"Vertex {model_name}", billed_model=model_name)
+                return UnifiedResponse(response.text, input_tokens, output_tokens, cost, model_name)
     return None
 
 
@@ -357,17 +489,19 @@ def _try_ai_studio_fallback(model_name, contents, config) -> UnifiedResponse | N
         api_key = None
 
     if api_key:
+        client = genai.Client(api_key=api_key)
         try:
             logger.info("[Gateway] Attempting generation on AI Studio fallback using model %s...", model_name)
-            client = genai.Client(api_key=api_key)
             response = execute_with_backoff(
                 client.models.generate_content, model=model_name, contents=contents, config=config
             )
-            input_tokens, output_tokens = usage_token_counts(getattr(response, "usage_metadata", None))
-            cost = calculate_gemini_cost(model_name, input_tokens, output_tokens)
-            return UnifiedResponse(response.text or "", input_tokens, output_tokens, cost, model_name)
         except Exception as e:
             logger.warning("[Gateway] AI Studio generation failed: %s.", e)
+        else:
+            input_tokens, output_tokens = usage_token_counts(getattr(response, "usage_metadata", None))
+            cost = calculate_gemini_cost(model_name, input_tokens, output_tokens)
+            raise_if_truncated(response, f"AI Studio {model_name}", billed_model=model_name)
+            return UnifiedResponse(response.text or "", input_tokens, output_tokens, cost, model_name)
     return None
 
 

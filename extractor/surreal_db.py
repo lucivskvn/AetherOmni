@@ -814,6 +814,7 @@ from extractor.surreal.surreal_kv import (  # noqa: F401
     kv_cache_delete_pattern,
     kv_cache_get,
     kv_cache_set,
+    kv_cache_set_if_document_exists,
     purge_expired_kv_cache,
 )
 from extractor.surreal.surreal_memory import (  # noqa: F401

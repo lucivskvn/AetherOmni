@@ -46,6 +46,7 @@ import os
 import tempfile
 import traceback
 import urllib.parse
+import uuid
 from collections.abc import Callable
 from dataclasses import asdict
 from decimal import Decimal
@@ -60,6 +61,7 @@ from extractor.documents.document_chunking import build_chunk_payload, chunk_doc
 from extractor.documents.document_projection import (
     DocumentLike,
     DocumentView,
+    doc_field,
     extract_clean_doc_uuid,
     resolve_user_by_id,
 )
@@ -70,7 +72,13 @@ from extractor.documents.file_ingest import (
     convert_txt_local_to_markdown,
     extract_pdf_local,
 )
-from extractor.llm.llm_gateway import MODEL_GEMINI_FLASH_LITE, BudgetExceededException, enforce_monthly_budget
+from extractor.llm.llm_gateway import (
+    MODEL_GEMINI_FLASH_LITE,
+    AbnormalFinishError,
+    BudgetExceededException,
+    enforce_monthly_budget,
+)
+from extractor.llm.llm_pricing import calculate_gemini_cost
 from extractor.llm.llm_stages import run_stage1_multimodal_ocr
 from extractor.log_security import logsafe
 from extractor.models import AuditAction, DocumentStatus, SourceDocument
@@ -92,6 +100,7 @@ from extractor.tasks.tasks_parsing import (
     ocr_cache_key,
 )
 from extractor.tasks.tasks_pipeline import (
+    _flush_incremental_cost,
     check_pipeline_active,
     run_chunking_stage,
     run_refinement_stage,
@@ -176,6 +185,17 @@ def _handle_stage_failure(doc_uuid: str, stage_name: str, exception: Exception) 
         doc_uuid,
         err_msg,
     )
+    pending_spend = getattr(exception, "unflushed_spend", None)
+    if pending_spend:
+        rejection_cost, nonce = pending_spend
+        # Same watermark identity as the original attempt: replay is idempotent
+        # whether or not the first commit landed (round-3 thread on #577).
+        if not _flush_incremental_cost(doc_uuid, rejection_cost, nonce, 1):
+            logger.error(
+                "[Worker] SPEND-UNRECORDED doc=%s cost=%s — rejection spend flush failed at both the extraction boundary and the failure boundary; the billed partial generation exists nowhere in accounting",
+                doc_uuid,
+                rejection_cost,
+            )
     _fail_document(
         doc_uuid,
         error_message=_user_facing_stage_error(stage_name, exception),
@@ -431,6 +451,125 @@ def _local_stage1_result(working_path: str, doc_type: str, raw_md: str) -> Stage
     )
 
 
+def _flush_rejection_spend(doc_uuid: str, ocr_model: str, rejection: AbnormalFinishError) -> None:
+    """Persist a rejected generation's billed tokens before it propagates.
+
+    Best-effort accounting: the provider charged for the partial output
+    whether or not it is usable, so rejection-shaped inputs would otherwise
+    burn unrecorded spend (CodeRabbit round-1 on #577)."""
+    rejection_cost = calculate_gemini_cost(
+        rejection.billed_model or ocr_model,
+        rejection.input_tokens,
+        rejection.output_tokens,
+        served_flex=rejection.served_flex,
+    )
+    if rejection_cost <= 0 or not doc_uuid:
+        return
+    nonce = uuid.uuid4().hex
+    if not _flush_incremental_cost(doc_uuid, rejection_cost, nonce, 1):
+        # The rejection aborts the stage, so unlike flushed chunks there is no
+        # stage-boundary fallback behind this spend. Carry the retry context
+        # on the exception: the failure-boundary handler re-flushes with the
+        # SAME (nonce, seq) watermark identity, which makes the retry safe by
+        # construction — a first attempt that committed but misreported is
+        # deduped by the watermark, while a genuinely uncommitted attempt
+        # lands here (CodeRabbit round-3 on #577).
+        rejection.unflushed_spend = (rejection_cost, nonce)
+
+
+def _commit_ocr_production_cost(doc_uuid: str, production_cost: Decimal) -> Decimal:
+    """Flush the OCR production cost, returning the committed amount.
+
+    Production-time cost commitment (audit round 9 review on #577, replacing
+    the reattachment design): the spend commits BEFORE the cache write that
+    makes the result reusable. Once committed, every downstream path is freed
+    of attribution responsibility — hits correctly attach zero cost, restarts
+    never double-count, and the original R9-1 evasion (producer dying before
+    its boundary commit) is impossible for anything cacheable: a cache entry
+    can only exist when its production spend already landed. The live
+    boundary write (preread + stage total, absolute) commutes with the
+    interim flush, so it needs no adjustment; the offline incrementing
+    boundary subtracts the flushed amount instead."""
+    if production_cost > 0 and doc_uuid and _flush_incremental_cost(doc_uuid, production_cost, uuid.uuid4().hex, 1):
+        return production_cost
+    return Decimal("0.0")
+
+
+def _write_ocr_cache_when_committed(
+    file_hash: str,
+    raw_md: str,
+    doc_type: str,
+    page_cnt: int,
+    doc: DocumentRecord,
+    production_cost: Decimal,
+    flushed: Decimal,
+    doc_id_display: str,
+) -> None:
+    """Write the OCR cache only when the production spend has fully committed.
+
+    Bounded TTL: OCR output is the document's full text — permanent retention
+    defeated deletion/GDPR erasure (audit round 9 R9-2). 24h covers every
+    redelivery/dedupe convergence window. The ordering invariant: an
+    uncommitted-spend entry would re-open the evasion window for every future
+    hit, so flush failure skips the cache — the document still completes and
+    the boundary commits the cost; only the redelivery optimization is lost."""
+    if not (file_hash and raw_md):
+        return
+    if production_cost <= 0 or flushed >= production_cost:
+        # Existence-fenced write: a pipeline completing after the document's
+        # deletion commits must not resurrect the erased full text under the
+        # content key for the TTL window (CodeRabbit round-2 on #577). A
+        # suppressed write costs only the redelivery optimization — boundary
+        # accounting already committed.
+        doc_uuid = str(doc_field(doc, "doc_uuid") or doc_field(doc, "uuid") or doc_field(doc, "id") or "")
+        surreal_db.kv_cache_set_if_document_exists(
+            ocr_cache_key(file_hash, doc),
+            {
+                "raw_markdown": raw_md,
+                "document_type": doc_type,
+                "page_count": page_cnt,
+            },
+            doc_uuid,
+            ttl_seconds=86400,
+        )
+    else:
+        logger.warning(
+            "[Worker/Stage 1] OCR cache write skipped for %s — production cost flush did not commit; "
+            "boundary accounting proceeds normally",
+            doc_id_display,
+        )
+
+
+def _run_multimodal_ocr_stage1(
+    working_path: str, doc_type: str, doc: DocumentRecord, file_hash: str, doc_id_display: str
+) -> Stage1Result:
+    """Multimodal OCR lane with production-time cost commitment."""
+    ocr_model = getattr(settings, "GEMINI_MODEL_BATCH", MODEL_GEMINI_FLASH_LITE)
+    doc_uuid = str(doc.get("doc_uuid") or doc.get("id") or "")
+    try:
+        ocr_res = run_stage1_multimodal_ocr(working_path, model_name=ocr_model)
+    except AbnormalFinishError as rejection:
+        _flush_rejection_spend(doc_uuid, ocr_model, rejection)
+        raise
+    raw_md = ocr_res["raw_markdown"]
+    page_cnt = determine_actual_page_count(working_path, doc_type)
+    production_cost = Decimal(str(ocr_res["cost_usd"]))
+    flushed = _commit_ocr_production_cost(doc_uuid, production_cost)
+    _write_ocr_cache_when_committed(
+        file_hash, raw_md, doc_type, page_cnt, doc, production_cost, flushed, doc_id_display
+    )
+
+    return Stage1Result(
+        raw_markdown=raw_md,
+        doc_type=doc_type,
+        page_count=page_cnt,
+        cost_usd=production_cost,
+        input_tokens=ocr_res["input_tokens"],
+        output_tokens=ocr_res["output_tokens"],
+        flushed_cost_usd=flushed,
+    )
+
+
 def _acquire_stage1_raw_markdown(
     working_path: str, lower_name: str, doc: DocumentRecord, file_hash: str, doc_id_display: str
 ) -> Stage1Result:
@@ -469,26 +608,7 @@ def _acquire_stage1_raw_markdown(
             "[Worker/Stage 1] Video ingestion for %s — token cost scales with duration; budget gate applies.",
             doc_id_display,
         )
-    ocr_res = run_stage1_multimodal_ocr(
-        working_path, model_name=getattr(settings, "GEMINI_MODEL_BATCH", MODEL_GEMINI_FLASH_LITE)
-    )
-    raw_md = ocr_res["raw_markdown"]
-    page_cnt = determine_actual_page_count(working_path, doc_type)
-
-    if file_hash and raw_md:
-        surreal_db.kv_cache_set(
-            ocr_cache_key(file_hash, doc),
-            {"raw_markdown": raw_md, "document_type": doc_type, "page_count": page_cnt},
-        )
-
-    return Stage1Result(
-        raw_markdown=raw_md,
-        doc_type=doc_type,
-        page_count=page_cnt,
-        cost_usd=Decimal(str(ocr_res["cost_usd"])),
-        input_tokens=ocr_res["input_tokens"],
-        output_tokens=ocr_res["output_tokens"],
-    )
+    return _run_multimodal_ocr_stage1(working_path, doc_type, doc, file_hash, doc_id_display)
 
 
 def _save_stage1_offline(doc_key, fallback_doc, stage1_result):
@@ -498,7 +618,10 @@ def _save_stage1_offline(doc_key, fallback_doc, stage1_result):
     raw_markdown = stage1_result.raw_markdown
     doc_type_detected = stage1_result.doc_type
     page_count_detected = stage1_result.page_count
-    stage1_cost = stage1_result.cost_usd
+    # The offline boundary INCREMENTS cost (unlike the live absolute write),
+    # so it must add only the unflushed remainder — the production-time flush
+    # already committed its portion mid-stage (audit round 9 review on #577).
+    stage1_cost = stage1_result.cost_usd - stage1_result.flushed_cost_usd
     input_tokens = stage1_result.input_tokens
     output_tokens = stage1_result.output_tokens
     try:

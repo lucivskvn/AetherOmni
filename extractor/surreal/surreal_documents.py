@@ -1500,11 +1500,75 @@ def delete_document(doc_uuid: str) -> None:
         "DELETE FROM context_cache WHERE doc_uuid = $doc_uuid;"
         "COMMIT TRANSACTION;"
     )
+    # Content-cache erasure runs BEFORE the delete transaction and its
+    # failures propagate (CodeRabbit round-1 on #577): erasing after the
+    # commit meant a failed erasure left full document text behind while the
+    # deletion reported success — and the retry could no longer recompute the
+    # keys because the row was already gone. Erasure-first keeps deletion
+    # retryable end-to-end: a failed purge aborts before any destructive
+    # write with the document (and hence the key inputs) intact; a purge
+    # success followed by a delete-transaction failure costs only future
+    # re-extraction spend, never content leakage. Both kv deletes target the
+    # same backend as the transaction itself, so the ordering adds no
+    # availability coupling the delete did not already carry.
+    _purge_document_content_cache(doc_uuid, file_hash, owner_id, doc)
     params = {"doc_uuid": doc_uuid, "file_hash": file_hash, "owner_id": lineage_owner}
-    res = surreal_db.run(sql, params)
     # Surface statement-level ERR entries: an unchecked failure would report a
-    # completed delete while leaving ghost document/chunk rows behind.
-    surreal_db.check_surreal_error(res)
+    # completed delete while leaving ghost document/chunk rows behind. The
+    # conflict-retrying primitive covers the transient snapshot-conflict
+    # class: every statement is keyed on this document's uuid, so replays
+    # after an ambiguous commit are trivially safe, and a raw run would
+    # report transient contention as a hard deletion failure.
+    surreal_db.execute_write_transaction(sql, params)
+    # Post-commit re-purge (CodeRabbit round-2 on #577): the content-cache
+    # writers are existence-fenced, but a fenced write that committed BEFORE
+    # this delete transaction still post-dates the pre-purge — only a
+    # post-commit sweep covers that interleaving. Together the two layers
+    # close the resurrection race completely: a write committing after the
+    # delete is suppressed by the fence, and one committing before it is
+    # erased here. Failure is bounded-residual rather than fatal (the row is
+    # already gone, so a retry cannot recompute the keys) — but the fence
+    # makes this sweep redundant in the common path, and anything it does
+    # catch expires with the 24h TTL.
+    try:
+        _purge_document_content_cache(doc_uuid, file_hash, owner_id, doc)
+    except Exception as post_purge_exc:
+        logger.error(
+            "[Delete] Post-commit content-cache re-purge failed for doc_uuid=%s: %s — "
+            "residual entries (if any) expire with their TTL",
+            doc_uuid,
+            post_purge_exc,
+        )
+
+
+def _purge_document_content_cache(doc_uuid: str, file_hash: str, owner_id: str, doc: DocumentLike) -> None:
+    """Erase the document's ocr:/refine: kv entries; failures propagate.
+
+    Content-cache erasure (audit round 9 R9-2): the OCR/refine kv entries
+    hold the document's full extracted text keyed by owner-scope+hash, and
+    the deletion transaction cannot reach them because their keys derive in
+    Python. Deletion must erase them or "delete my document" leaves the
+    content behind indefinitely — and a same-bytes re-upload would then
+    resurrect the text through the cache. The caller invokes this BEFORE the
+    destructive transaction precisely so a failure aborts the deletion while
+    the row — and therefore the key inputs — still exists for the retry;
+    swallowing here would convert a transient backend failure into permanent
+    unerased content behind a successful-looking delete (CodeRabbit round-1
+    on #577). The owner scope recomputation mirrors ocr_cache_owner exactly —
+    duplicated inline because tasks_parsing imports this module and the
+    reverse edge would cycle."""
+    if file_hash == "\x00-no-lineage":
+        return
+    from extractor import surreal_db as _sdb
+
+    if owner_id:
+        scope = owner_id
+    elif doc.get("is_public") if isinstance(doc, dict) else getattr(doc, "is_public", False):
+        scope = "public"
+    else:
+        scope = f"unowned:{doc_uuid}"
+    for prefix in ("ocr", "refine"):
+        _sdb.kv_cache_delete(f"{prefix}:{scope}:{file_hash}")
 
 
 def delete_document_with_mirror(doc_uuid: str, doc: DocumentLike) -> None:
