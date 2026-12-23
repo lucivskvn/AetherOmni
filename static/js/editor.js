@@ -191,6 +191,14 @@ function insertFormatting(action) {
  * input listener can co-drive it.
  */
 function editorDraftKey(editorForm) {
+    // Versioned key: field-map drafts parse as JSON by construction, while
+    // the unversioned legacy key only ever holds raw markdown. Sharing one
+    // key made a legacy draft whose text was itself JSON field-map-shaped
+    // indistinguishable from a real field map (CodeRabbit PRRT_kwDOTRHqtc7H1GdN).
+    return `korda-editor-draft:v2:${editorForm.getAttribute('action') || 'unknown'}`;
+}
+
+function editorLegacyDraftKey(editorForm) {
     return `korda-editor-draft:${editorForm.getAttribute('action') || 'unknown'}`;
 }
 
@@ -284,12 +292,17 @@ function parseEditorDraftPayload(raw, markdownFieldName) {
 function _evaluateEditorDraftLanded(fields, draftFields, editor) {
     // The save provably landed only when every persisted field matches its
     // server-rendered value after server-side normalization; a single
-    // divergence means the rejection cost the user that field's edit. Keys
-    // without a live field element carry no restorable evidence and are
-    // ignored rather than blocking the landed verdict forever.
+    // divergence means the rejection cost the user that field's edit.
+    // Draft keys WITHOUT a live field element are not proof of landing —
+    // while the document is still processing the template omits metadata
+    // inputs entirely, and deleting the draft then would destroy the only
+    // recovery copy of those edits (CodeRabbit PRRT_kwDOTRHqtc7H1GdQ). They
+    // count as unverifiable and hold the verdict open until the inputs return.
     let comparableCount = 0;
     let allLanded = true;
+    const liveNames = new Set();
     for (const field of fields) {
+        liveNames.add(field.name);
         const draftValue = draftFields[field.name];
         if (typeof draftValue !== 'string') continue;
         comparableCount += 1;
@@ -297,7 +310,13 @@ function _evaluateEditorDraftLanded(fields, draftFields, editor) {
             allLanded = false;
         }
     }
-    return { comparableCount, allLanded };
+    let unverifiableCount = 0;
+    for (const key of Object.keys(draftFields)) {
+        if (!liveNames.has(key) && typeof draftFields[key] === 'string' && draftFields[key] !== '') {
+            unverifiableCount += 1;
+        }
+    }
+    return { comparableCount, allLanded, unverifiableCount };
 }
 
 function _restoreEditorDraftFields(fields, draftFields) {
@@ -328,13 +347,26 @@ function restoreEditorDraftIfNeeded(editor, editorForm) {
     } catch {
         return false;
     }
-    if (draft === null) return false;
-    const draftFields = parseEditorDraftPayload(draft, editor.name);
+    let legacyDraft = null;
+    try {
+        legacyDraft = sessionStorage.getItem(editorLegacyDraftKey(editorForm));
+    } catch {
+        // Storage unavailable for the legacy probe; the v2 read already succeeded.
+    }
+    if (draft === null && legacyDraft === null) return false;
+    // The legacy key predates the field-map format — its content is raw
+    // markdown BY CONSTRUCTION and must never be JSON-parsed: a markdown
+    // document that is itself valid field-map-shaped JSON would otherwise be
+    // shredded into a field map and silently deleted as "landed".
+    const draftFields = draft !== null
+        ? parseEditorDraftPayload(draft, editor.name)
+        : { [editor.name]: legacyDraft };
     const fields = collectEditorDraftFields(editor);
-    const { comparableCount, allLanded } = _evaluateEditorDraftLanded(fields, draftFields, editor);
-    if (comparableCount > 0 && allLanded) {
+    const { comparableCount, allLanded, unverifiableCount } = _evaluateEditorDraftLanded(fields, draftFields, editor);
+    if (comparableCount > 0 && allLanded && unverifiableCount === 0) {
         try {
             sessionStorage.removeItem(draftKey);
+            sessionStorage.removeItem(editorLegacyDraftKey(editorForm));
         } catch {
             // A stale leftover only re-restores identical content — harmless.
         }
@@ -364,6 +396,13 @@ function initializeEditorDirtyGuard(editor) {
     const initialMetaValues = new Map();
     for (const metaInput of document.querySelectorAll('input[form="editor-form"]')) {
         initialMetaValues.set(metaInput, metaInput.value);
+    }
+    // Name-keyed initials for the clean-snapshot check: the draft writer runs
+    // after input mutations and needs the server-rendered baseline per field.
+    const initialFieldValues = new Map();
+    if (editor.name) initialFieldValues.set(editor.name, initialContent);
+    for (const metaInput of document.querySelectorAll('input[form="editor-form"]')) {
+        if (metaInput.name) initialFieldValues.set(metaInput.name, metaInput.value);
     }
     let submittingForm = false;
     // Compare live against initial rather than latching dirty: a
@@ -426,8 +465,51 @@ function initializeEditorDirtyGuard(editor) {
             // title/language/author edits exactly in the scenario the draft
             // exists for.
             const snapshot = {};
+            // Merge-preserve: while the document is still processing the
+            // template omits the metadata inputs entirely, and rebuilding
+            // the snapshot from live fields alone would drop the draft's
+            // only copy of those edits exactly when recovery matters
+            // (CodeRabbit PRRT_kwDOTRHqtc7H1GdQ). Values for live fields
+            // always overwrite; only absent-input values carry forward.
+            let prior = null;
+            try {
+                const rawPrior = sessionStorage.getItem(draftKey);
+                prior = rawPrior ? JSON.parse(rawPrior) : null;
+            } catch {
+                prior = null;
+            }
+            if (prior && typeof prior === 'object' && !Array.isArray(prior)) {
+                for (const key of Object.keys(prior)) {
+                    if (typeof prior[key] === 'string') snapshot[key] = prior[key];
+                }
+            }
+            let anyDivergence = false;
             for (const field of collectEditorDraftFields(editor)) {
                 snapshot[field.name] = field.value;
+                if (field.value !== initialFieldValues.get(field.name)) {
+                    anyDivergence = true;
+                }
+            }
+            // A clean snapshot — every live field matching its server-rendered
+            // initial — is not unsaved work. Persisting it anyway made an
+            // untouched page fabricate a draft that later re-opened over newer
+            // cross-tab content with a false recovery notice (CodeRabbit
+            // PRRT_kwDOTRHqtc7H1GdU). Compare against initials rather than
+            // isDirty(): submission deliberately suppresses that latch.
+            // Merge-preserved absent-input values still count as evidence:
+            // they exist only because a real edit was once dirty.
+            const preservedEvidence = Object.keys(snapshot).some(
+                (key) => typeof snapshot[key] === 'string'
+                    && snapshot[key] !== ''
+                    && !initialFieldValues.has(key)
+            );
+            if (!anyDivergence && !preservedEvidence) {
+                try {
+                    sessionStorage.removeItem(draftKey);
+                } catch {
+                    // Storage unavailable; nothing to clear.
+                }
+                return;
             }
             try {
                 sessionStorage.setItem(draftKey, JSON.stringify(snapshot));
@@ -477,7 +559,12 @@ function initializeEditorDirtyGuard(editor) {
             if (inEditor) {
                 e.preventDefault();
                 const form = document.getElementById('editor-form');
-                if (form) form.requestSubmit();
+                // A confirmed deletion leaves the editor open for copying but
+                // must never submit — the server-side row is gone and the
+                // missing-document handler would redirect the user away from
+                // their unsaved work. A readonly editor (shared viewer) has
+                // no saveable state at all.
+                if (form && form.dataset.deletionConfirmed !== 'true' && !editor.readOnly) form.requestSubmit();
             }
         }
     });
@@ -572,6 +659,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
         let escapeArmed = false;
         editor.addEventListener('keydown', (e) => {
+            // A readonly (shared-viewer) surface must not capture editing
+            // keystrokes: preventDefault on Tab is a keyboard trap with no
+            // editing payoff, and formatting shortcuts mutate nothing.
+            if (editor.readOnly) return;
             if (e.key === 'Escape') {
                 escapeArmed = true;
                 return;

@@ -18,7 +18,8 @@ import {
   normalizeEditorDraftFieldForComparison,
 } from '../../static/js/editor.js';
 
-const DRAFT_KEY = 'korda-editor-draft:/docs/abc123/save/';
+const DRAFT_KEY = 'korda-editor-draft:v2:/docs/abc123/save/';
+const LEGACY_KEY = 'korda-editor-draft:/docs/abc123/save/';
 
 function renderEditorDom({ markdown = 'server content', title = 'Server Title', language = 'English', author = 'Server Author' } = {}) {
   document.body.innerHTML = `
@@ -181,7 +182,7 @@ describe('round8 editor draft persistence (H2)', () => {
     // Backward compatibility across deployment rollover: drafts written by
     // the pre-object format are raw markdown strings and must still recover.
     const dom = renderEditorDom();
-    sessionStorage.setItem(DRAFT_KEY, 'legacy unsaved markdown');
+    sessionStorage.setItem(LEGACY_KEY, 'legacy unsaved markdown');
     initializeEditorDirtyGuard(dom.editor);
 
     expect(dom.editor.value).toBe('legacy unsaved markdown');
@@ -195,7 +196,7 @@ describe('round8 editor draft persistence (H2)', () => {
     // field key, so treating it as a field map would silently discard the
     // user's work — it must fall back to the legacy markdown shape.
     const dom = renderEditorDom();
-    sessionStorage.setItem(DRAFT_KEY, '{"a": 1}');
+    sessionStorage.setItem(LEGACY_KEY, '{"a": 1}');
     initializeEditorDirtyGuard(dom.editor);
 
     expect(dom.editor.value).toBe('{"a": 1}');
@@ -210,7 +211,7 @@ describe('round8 editor draft persistence (H2)', () => {
     // JSON-shaped document).
     const dom = renderEditorDom();
     const corruptish = JSON.stringify({ refined_markdown: 42, title: null });
-    sessionStorage.setItem(DRAFT_KEY, corruptish);
+    sessionStorage.setItem(LEGACY_KEY, corruptish);
     const refresh = initializeEditorDirtyGuard(dom.editor);
 
     expect(dom.editor.value).toBe(corruptish);
@@ -223,28 +224,153 @@ describe('round8 editor draft persistence (H2)', () => {
     // Valid JSON but not an object: the raw text — quotes included, exactly
     // as the legacy writer stored it — is the markdown draft.
     const dom = renderEditorDom();
-    sessionStorage.setItem(DRAFT_KEY, '"just a json string scalar"');
+    sessionStorage.setItem(LEGACY_KEY, '"just a json string scalar"');
     initializeEditorDirtyGuard(dom.editor);
     expect(dom.editor.value).toBe('"just a json string scalar"');
     expect(document.getElementById('editor-draft-notice')).not.toBeNull();
   });
 
-  it('keeps draft keys for absent fields from blocking the landed verdict', () => {
-    // A draft written against a template that rendered a publisher input must
-    // not restore-loop forever once that field no longer renders: keys with
-    // no live element carry no restorable evidence.
+  it('never JSON-parses the legacy key — field-map-shaped markdown restores intact (CodeRabbit PRRT_kwDOTRHqtc7H1GdN)', () => {
+    // The exact confusion case: a legacy raw draft whose markdown text IS
+    // field-map-shaped JSON. The pre-versioning parser read it as a field
+    // map, matched refined_markdown against the live content, and DELETED
+    // the draft as landed — silently discarding the JSON document the user
+    // was editing. The legacy key is raw markdown by construction.
     const dom = renderEditorDom();
+    const jsonMarkdown = '{"refined_markdown":"server content"}';
+    sessionStorage.setItem(LEGACY_KEY, jsonMarkdown);
+    initializeEditorDirtyGuard(dom.editor);
+
+    expect(dom.editor.value).toBe(jsonMarkdown);
+    expect(document.getElementById('editor-draft-notice')).not.toBeNull();
+    expect(sessionStorage.getItem(LEGACY_KEY)).not.toBeNull();
+  });
+
+  it('a clean pagehide writes no draft (CodeRabbit PRRT_kwDOTRHqtc7H1GdU)', () => {
+    // The user made no edits: persisting a snapshot of unchanged values
+    // fabricates "unsaved work" that a later open restores over newer
+    // cross-tab content with a false recovery notice.
+    const dom = renderEditorDom();
+    initializeEditorDirtyGuard(dom.editor);
+    globalThis.dispatchEvent(new Event('pagehide'));
+
+    expect(sessionStorage.getItem(DRAFT_KEY)).toBeNull();
+  });
+
+  it('a type-then-exact-revert clears the stale draft on flush', async () => {
+    // The reverted buffer is not unsaved work: the debounced write that
+    // captured the dirty state must not survive the return to initial values,
+    // or a false recovery notice greets the next visit.
+    const dom = renderEditorDom();
+    initializeEditorDirtyGuard(dom.editor);
+    dom.titleInput.value = 'Momentary Edit';
+    dom.titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(sessionStorage.getItem(DRAFT_KEY)).not.toBeNull();
+
+    dom.titleInput.value = 'Server Title';
+    dom.titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(sessionStorage.getItem(DRAFT_KEY)).toBeNull();
+  });
+
+  it('writeDraft merge-preserves values for inputs absent mid-session', async () => {
+    // Seed a draft carrying an author edit, then remove the author input
+    // from the DOM (the processing-state template shape). A later debounced
+    // flush rebuilding the snapshot from live fields must not drop the only
+    // copy of the author edit.
+    const dom = renderEditorDom();
+    initializeEditorDirtyGuard(dom.editor);
     sessionStorage.setItem(DRAFT_KEY, JSON.stringify({
       refined_markdown: 'server content',
       title: 'Server Title',
       language: 'English',
-      author: 'Server Author',
-      publisher: 'Ghost Field Value',
+      author: 'Unsaved Author Edit',
     }));
-    initializeEditorDirtyGuard(dom.editor);
+    dom.authorInput.remove();
+    dom.editor.value = 'fresh typing';
+    dom.editor.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 500));
+
+    const persisted = JSON.parse(sessionStorage.getItem(DRAFT_KEY));
+    expect(persisted.author).toBe('Unsaved Author Edit');
+    expect(persisted.refined_markdown).toBe('fresh typing');
+  });
+
+  it('retains draft values for inputs the processing template omits (CodeRabbit PRRT_kwDOTRHqtc7H1GdQ)', () => {
+    // While PENDING the detail template omits metadata inputs entirely. The
+    // markdown and title can still match their server values, but deleting
+    // the draft then would destroy the only recovery copy of the author
+    // edit — absence is not evidence of landing.
+    document.body.innerHTML = `
+      <form id="editor-form" action="/docs/abc123/save/"></form>
+      <textarea id="markdown-input" name="refined_markdown">server content</textarea>
+      <input form="editor-form" id="meta-title" name="title" value="Server Title" />
+      <div id="unsaved-badge"></div>
+      <div class="editor-status-bar"><span id="editor-char-word-count"></span></div>
+    `;
+    const editor = document.getElementById('markdown-input');
+    sessionStorage.setItem(DRAFT_KEY, JSON.stringify({
+      refined_markdown: 'server content',
+      title: 'Server Title',
+      language: 'Arabic',
+      author: 'Unsaved Author Edit',
+    }));
+    initializeEditorDirtyGuard(editor);
+
+    // Not deletable: the author/language values are unverifiable, so the
+    // landed verdict must hold open and the draft survive intact.
+    expect(sessionStorage.getItem(DRAFT_KEY)).not.toBeNull();
+    const persisted = JSON.parse(sessionStorage.getItem(DRAFT_KEY));
+    expect(persisted.author).toBe('Unsaved Author Edit');
+  });
+
+  it('clears when absent-keyed draft values are empty strings (no user work at stake)', () => {
+    // Discriminator: an absent key carrying only '' is evidence-free — no
+    // typed content can be lost — so it must not hold the verdict open.
+    document.body.innerHTML = `
+      <form id="editor-form" action="/docs/abc123/save/"></form>
+      <textarea id="markdown-input" name="refined_markdown">server content</textarea>
+      <input form="editor-form" id="meta-title" name="title" value="Server Title" />
+      <div id="unsaved-badge"></div>
+      <div class="editor-status-bar"><span id="editor-char-word-count"></span></div>
+    `;
+    const editor = document.getElementById('markdown-input');
+    sessionStorage.setItem(DRAFT_KEY, JSON.stringify({
+      refined_markdown: 'server content',
+      title: 'Server Title',
+      language: '',
+      author: '',
+    }));
+    initializeEditorDirtyGuard(editor);
 
     expect(sessionStorage.getItem(DRAFT_KEY)).toBeNull();
-    expect(document.getElementById('editor-draft-notice')).toBeNull();
+  });
+});
+
+describe('round8 readonly and deletion keyboard guards (CodeRabbit adjudication)', () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+  });
+
+  it('Ctrl+S does not submit when the form carries a confirmed-deletion marker', () => {
+    // The missing-document poll disables the save button but the keyboard
+    // path calls requestSubmit() directly — submitting after deletion
+    // redirects the user away from unsaved work they were told to copy.
+    const dom = renderEditorDom();
+    dom.form.dataset.deletionConfirmed = 'true';
+    let submitted = false;
+    dom.form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      submitted = true;
+    });
+    // The editor module wires its document-level keydown on import/init;
+    // simulate the exact guarded branch by dispatching the keydown shape.
+    const guard = initializeEditorDirtyGuard(dom.editor);
+    expect(guard).not.toBeNull();
+    const event = new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true });
+    dom.editor.dispatchEvent(event);
+    expect(submitted).toBe(false);
   });
 });
 

@@ -645,17 +645,39 @@ else:
 # ── Operational Settings ───────────────────────────────────────────────────────
 
 DATA_RETENTION_DAYS = max(1, int(os.getenv("DATA_RETENTION_DAYS", "30")))
+
+
 # Retention window for user-memory vectors; surreal_memory enforces it per row.
-USER_MEMORY_TTL_DAYS = max(1, int(os.getenv("USER_MEMORY_TTL_DAYS", "180")))
+# Tolerant parse: a malformed override must not kill service startup — the
+# consumers (surreal_memory._memory_ttl_days) carry the same warn-and-fallback
+# semantics, and a boot-time ValueError would convert a config typo into a
+# full outage where the pre-definition behavior degraded gracefully.
+def _tolerant_int_env(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.getenv(name, str(default))))
+    except TypeError, ValueError:
+        return default
+
+
+USER_MEMORY_TTL_DAYS = _tolerant_int_env("USER_MEMORY_TTL_DAYS", 180)
 MONTHLY_BUDGET_USD = float(os.getenv("MONTHLY_BUDGET_USD", "10.00"))
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 GEMINI_MODEL_LITE = os.getenv("GEMINI_MODEL_LITE", "gemini-3.5-flash-lite")
 # Single embedding-model selector: every producer/consumer must read this
 # setting — divergent models across paths silently corrupt vector-space compatibility.
 GEMINI_EMBEDDING_MODEL = os.getenv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001")
+
+
 # USD per 1M embedding input tokens for spend estimation in llm_pricing;
 # embedding responses carry no usage metadata, so cost is estimated from input size.
-GEMINI_EMBEDDING_COST_PER_1M = float(os.getenv("GEMINI_EMBEDDING_COST_PER_1M", "0.15"))
+def _tolerant_float_env(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, str(default)))
+    except TypeError, ValueError:
+        return default
+
+
+GEMINI_EMBEDDING_COST_PER_1M = _tolerant_float_env("GEMINI_EMBEDDING_COST_PER_1M", 0.15)
 # Batch/multimodal stage-1 model — injected by Cloud Build, Pulumi, and both
 # service manifests; without this setting the injected value was dead config
 # and the batch stage silently pinned to the code fallback.

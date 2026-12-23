@@ -20,20 +20,42 @@ class InjectedSettingsDefinitionTests(TestCase):
 
     def test_eventarc_service_account_is_defined(self):
         self.assertTrue(hasattr(settings, "EVENTARC_SERVICE_ACCOUNT"))
-        self.assertEqual(settings.EVENTARC_SERVICE_ACCOUNT, "")
 
     def test_backup_bucket_name_is_defined(self):
         self.assertTrue(hasattr(settings, "BACKUP_BUCKET_NAME"))
-        self.assertEqual(settings.BACKUP_BUCKET_NAME, "")
+
+    def test_backup_bucket_definition_mirrors_env_injection(self):
+        # The definition contract is that the settings surface reflects the
+        # injected environment — asserting a literal "" would break whenever
+        # the ambient shell exports the var (CodeRabbit PRRT_kwDOTRHqtc7H1Gc7).
+        self.assertEqual(settings.BACKUP_BUCKET_NAME, os.getenv("BACKUP_BUCKET_NAME", ""))
 
     def test_surreal_rpc_timeout_seconds_is_defined(self):
-        self.assertEqual(settings.SURREAL_RPC_TIMEOUT_SECONDS, 60)
+        self.assertEqual(settings.SURREAL_RPC_TIMEOUT_SECONDS, int(os.getenv("SURREAL_RPC_TIMEOUT_SECONDS", "60")))
 
     def test_user_memory_ttl_days_is_defined(self):
-        self.assertEqual(settings.USER_MEMORY_TTL_DAYS, 180)
+        self.assertTrue(hasattr(settings, "USER_MEMORY_TTL_DAYS"))
 
     def test_gemini_embedding_cost_per_1m_is_defined(self):
-        self.assertEqual(settings.GEMINI_EMBEDDING_COST_PER_1M, 0.15)
+        self.assertTrue(hasattr(settings, "GEMINI_EMBEDDING_COST_PER_1M"))
+
+    def test_tolerant_int_env_falls_back_on_garbage(self):
+        # Import-time strict int() would convert a config typo into a startup
+        # crash — the tolerant helper must degrade to the default instead.
+        from core.settings import _tolerant_int_env
+
+        with patch.dict(os.environ, {"USER_MEMORY_TTL_DAYS": "not-a-number"}):
+            self.assertEqual(_tolerant_int_env("USER_MEMORY_TTL_DAYS", 180), 180)
+        with patch.dict(os.environ, {"USER_MEMORY_TTL_DAYS": "45"}):
+            self.assertEqual(_tolerant_int_env("USER_MEMORY_TTL_DAYS", 180), 45)
+
+    def test_tolerant_float_env_falls_back_on_garbage(self):
+        from core.settings import _tolerant_float_env
+
+        with patch.dict(os.environ, {"GEMINI_EMBEDDING_COST_PER_1M": "bogus"}):
+            self.assertEqual(_tolerant_float_env("GEMINI_EMBEDDING_COST_PER_1M", 0.15), 0.15)
+        with patch.dict(os.environ, {"GEMINI_EMBEDDING_COST_PER_1M": "0.30"}):
+            self.assertEqual(_tolerant_float_env("GEMINI_EMBEDDING_COST_PER_1M", 0.15), 0.30)
 
 
 class DeploymentServiceNameUnificationTests(TestCase):
@@ -108,12 +130,12 @@ class BackupRestoreBucketSettingsTests(TestCase):
             call_command("backup_surreal")
         mock_client.return_value.bucket.assert_called_once_with("settings-bucket")
 
+    @override_settings(BACKUP_BUCKET_NAME="")
     @patch("extractor.management.commands.backup_surreal.Command._stream_export", return_value=(100, "a" * 64))
     @patch("extractor.management.commands.backup_surreal.storage.Client")
     def test_backup_env_fallback_preserved_when_setting_empty(self, mock_client, _stream):
-        # The test harness loads settings with BACKUP_BUCKET_NAME unset, so the
-        # settings attribute is empty and the env value must win.
-        self.assertEqual(settings.BACKUP_BUCKET_NAME, "")
+        # override_settings forces the empty posture hermetically — the ambient
+        # shell exporting BACKUP_BUCKET_NAME must not flip which branch is under test.
         with patch.dict(os.environ, {**self._ENV, "BACKUP_BUCKET_NAME": "env-bucket"}):
             call_command("backup_surreal")
         mock_client.return_value.bucket.assert_called_once_with("env-bucket")
@@ -138,6 +160,7 @@ class BackupRestoreBucketSettingsTests(TestCase):
             self._run_restore_to_bucket_resolution(mock_storage)
         mock_storage.Client.return_value.bucket.assert_called_once_with("settings-bucket")
 
+    @override_settings(BACKUP_BUCKET_NAME="")
     def test_restore_env_fallback_preserved_when_setting_empty(self):
         mock_storage = MagicMock()
         with (

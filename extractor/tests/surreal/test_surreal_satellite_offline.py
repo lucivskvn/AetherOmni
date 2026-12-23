@@ -790,6 +790,50 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
         self.assertFalse(stored.get("embedding_pending"))
 
     @override_settings(SURREALDB_OFFLINE=True)
+    def test_changed_quote_drops_prior_vector_and_goes_pending(self):
+        """CodeRabbit PRRT_kwDOTRHqtc7H1GcZ: positional anchor ids can map to
+        different quotes across overlapping equal-generation deliveries. The
+        earlier quote's vector must NOT survive under the later quote's text —
+        that manufactures a misaligned embedding the backfill never repairs
+        (it selects only embedding = NONE rows). The row must drop the vector
+        and go pending so the sweep re-embeds the quote actually stored."""
+        surreal_db.upsert_source(
+            surreal_db.SourceUpsert(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://b/raw/latest/u1/doc/a.pdf",
+                sha256="sha-v1",
+                version=1,
+            )
+        )
+        surreal_db.create_anchors_with_provenance(
+            surreal_db.AnchorBatchWrite(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                version=1,
+                anchors=[{"quote": "original quote", "embedding": [0.1, 0.2]}],
+            )
+        )
+        # Same positional id, DIFFERENT quote, no new embedding — the toxic shape.
+        surreal_db.create_anchors_with_provenance(
+            surreal_db.AnchorBatchWrite(
+                source_id="u1:doc",
+                doc_slug="doc",
+                owner_id="u1",
+                version=1,
+                anchors=[{"quote": "revised quote"}],
+            )
+        )
+        replayed = surreal_offline_store.offline_korda_anchors["u1:doc:v1:0"]
+        self.assertEqual(replayed.get("quote"), "revised quote")
+        self.assertIsNone(replayed.get("embedding"))
+        self.assertTrue(replayed.get("embedding_pending"))
+
+    @override_settings(SURREALDB_OFFLINE=True)
     def test_record_attempt_offline_dedup_and_rating_update(self):
         surreal_db.save_exam_items(
             "u1",

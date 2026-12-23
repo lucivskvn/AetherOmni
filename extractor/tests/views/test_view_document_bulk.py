@@ -393,6 +393,36 @@ class BulkDocumentActionTestCase(TestCase):
         mock_storage_delete.assert_not_called()
 
 
+class UnresolvedSelectionCountTests(TestCase):
+    """CodeRabbit PRRT_kwDOTRHqtc7H1GdI: equivalent forms of the same row —
+    ``UUID`` and ``documents:UUID``, or offline int id plus uuid — must not
+    count as an unresolved failure when the selection fully resolves."""
+
+    def test_duplicate_identity_forms_count_zero_unresolved(self):
+        from extractor.views.view_document_bulk import _count_unresolved_selections
+
+        uid = "11111111-1111-4111-8111-111111111111"
+        docs = [{"doc_uuid": uid, "id": f"documents:{uid}"}]
+        # Both raw forms resolve to the same document — nothing is unresolved.
+        self.assertEqual(_count_unresolved_selections([uid, f"documents:{uid}"], docs), 0)
+
+    def test_genuinely_missing_selection_counts_once_per_distinct_identity(self):
+        from extractor.views.view_document_bulk import _count_unresolved_selections
+
+        uid = "11111111-1111-4111-8111-111111111111"
+        missing = "22222222-2222-4222-8222-222222222222"
+        docs = [{"doc_uuid": uid}]
+        # The missing id in both forms is ONE unresolved document, not two.
+        self.assertEqual(_count_unresolved_selections([uid, missing, f"documents:{missing}"], docs), 1)
+
+    def test_offline_int_id_and_uuid_of_same_row_resolve_together(self):
+        from extractor.views.view_document_bulk import _count_unresolved_selections
+
+        uid = "11111111-1111-4111-8111-111111111111"
+        docs = [{"doc_uuid": uid, "id": 5}]
+        self.assertEqual(_count_unresolved_selections(["5", uid], docs), 0)
+
+
 class BulkActionRegressionTests(TestCase):
     def setUp(self):
         from django.core.cache import cache

@@ -37,6 +37,7 @@ import os
 import re
 import threading
 import time
+import uuid
 from datetime import timedelta
 from decimal import Decimal
 from typing import Any, cast
@@ -160,7 +161,7 @@ def _update_doc_metadata(doc_ref: DocumentRecord, parsed_meta: dict[str, str | N
 _STAGE2_FLEX_BUDGET_SECONDS = 240
 
 
-def _flush_incremental_cost(doc_uuid: str, delta: Decimal) -> bool:
+def _flush_incremental_cost(doc_uuid: str, delta: Decimal, flush_run: str = "", flush_seq: int = 0) -> bool:
     """Best-effort atomic increment of the document's committed cost mid-stage.
 
     The monthly budget snapshot reads only committed spend (ledger plus
@@ -180,12 +181,29 @@ def _flush_incremental_cost(doc_uuid: str, delta: Decimal) -> bool:
             from django.db.models import F
 
             from extractor.models import SourceDocument
+            from extractor.surreal.surreal_documents import offline_document_lookup_kwargs
 
-            updated = SourceDocument.objects.filter(uuid=doc_uuid).update(cost_usd=F("cost_usd") + float(delta))
+            # Offline task payloads key documents by Django pk, not the UUID
+            # column — filtering uuid= with a digit string raises and the
+            # flush silently never landed offline. The shared lookup helper
+            # resolves either shape exactly like get_document does.
+            updated = SourceDocument.objects.filter(**offline_document_lookup_kwargs(doc_uuid)).update(
+                cost_usd=F("cost_usd") + float(delta)
+            )
             return bool(updated == 1)
+        # Watermark-guarded increment: surreal_db.run retries transport
+        # failures, and a retry of a committed increment would double-apply —
+        # the response loss is indistinguishable from a pre-commit failure.
+        # The (flush_run, flush_seq) watermark makes the increment idempotent:
+        # a transport retry replays the SAME pair and the guard row-matches
+        # zero rows, while a genuinely new flush (higher seq, or a fresh
+        # per-execution nonce) always advances past it (CodeRabbit
+        # PRRT_kwDOTRHqtc7H1Gcr).
         res = surreal_db.run(
-            "UPDATE documents SET cost_usd = (cost_usd ?? 0) + $delta WHERE doc_uuid = $doc_uuid;",
-            {"delta": float(delta), "doc_uuid": doc_uuid},
+            "UPDATE documents SET cost_usd = (cost_usd ?? 0) + $delta, cost_flush_run = $flush_run, "
+            "cost_flush_seq = $flush_seq WHERE doc_uuid = $doc_uuid "
+            "AND NOT (cost_flush_run = $flush_run AND cost_flush_seq >= $flush_seq);",
+            {"delta": float(delta), "doc_uuid": doc_uuid, "flush_run": flush_run, "flush_seq": flush_seq},
         )
         surreal_db.check_surreal_error(res)
         return True
@@ -194,7 +212,7 @@ def _flush_incremental_cost(doc_uuid: str, delta: Decimal) -> bool:
         return False
 
 
-def _flushed_chunk_cost(doc_uuid: str, chunk_cost: Decimal) -> Decimal:
+def _flushed_chunk_cost(doc_uuid: str, chunk_cost: Decimal, flush_run: str, flush_seq: int) -> Decimal:
     """Flush one chunk's cost to the document row, returning the committed amount.
 
     Zero-cost chunks skip the write entirely; flush failures contribute nothing
@@ -202,7 +220,38 @@ def _flushed_chunk_cost(doc_uuid: str, chunk_cost: Decimal) -> Decimal:
     """
     if chunk_cost <= 0:
         return Decimal("0.0")
-    return chunk_cost if _flush_incremental_cost(doc_uuid, chunk_cost) else Decimal("0.0")
+    return chunk_cost if _flush_incremental_cost(doc_uuid, chunk_cost, flush_run, flush_seq) else Decimal("0.0")
+
+
+def _recovered_committed_flush(doc_uuid: str, flush_run: str, flush_attempts: dict[int, Decimal]) -> Decimal | None:
+    """Re-read the flush watermark to recover ambiguous-commit outcomes.
+
+    A flush whose transport retries all exhausted returns False to the loop,
+    yet its final attempt may have committed. Counting only helper-confirmed
+    flushes would then re-add the committed delta at the stage boundary.
+    The watermark is the recorded result: every attempted flush with
+    ``seq <= stored seq`` for this run committed exactly once. Returns None
+    when the watermark itself is unreadable — the caller degrades to the
+    helper-confirmed tally (no worse than the pre-recovery behavior)."""
+    if is_offline() or not flush_run:
+        return None
+    try:
+        rows = surreal_db.first_result(
+            surreal_db.run(
+                "SELECT cost_flush_run, cost_flush_seq FROM documents WHERE doc_uuid = $doc_uuid;",
+                {"doc_uuid": doc_uuid},
+            )
+        )
+        if not rows:
+            return None
+        row = rows[0]
+        if row.get("cost_flush_run") != flush_run:
+            return Decimal("0.0")
+        watermark = int(row.get("cost_flush_seq") or 0)
+        return sum((cost for seq, cost in flush_attempts.items() if seq <= watermark), Decimal("0.0"))
+    except Exception as exc:
+        logger.warning("[Worker] Flush watermark recovery read failed for %s: %s", doc_uuid, exc)
+        return None
 
 
 def _stage2_chunk_halt_reason(doc_uuid: str) -> str | None:
@@ -244,6 +293,69 @@ def _refine_chunk_adaptive(
     return chunk_results, flex_first
 
 
+def _refine_one_chunk(
+    chunk: str,
+    selected_model: str,
+    flex_first: bool,
+    idx: int,
+    total_chunks: int,
+    doc_uuid: str,
+    flush_run: str,
+) -> tuple[RefinementResult | None, bool, Decimal]:
+    """Refine one chunk and flush its cost, returning (results, flex_first, flushed).
+
+    A failed chunk returns no results and zero flush — the caller fills the
+    raw text back so a partial pass never masquerades as complete."""
+    try:
+        chunk_results, flex_first = _refine_chunk_adaptive(chunk, selected_model, flex_first, idx, total_chunks)
+    except Exception as chunk_err:
+        logger.exception("[Worker] Stage 2 chunk %d/%d failed: %s", idx, total_chunks, chunk_err)
+        return None, flex_first, Decimal("0.0")
+    chunk_cost = Decimal(str(chunk_results["cost_usd"]))
+    flushed = _flushed_chunk_cost(doc_uuid, chunk_cost, flush_run, idx)
+    return chunk_results, flex_first, flushed
+
+
+def _apply_flush_recovery(
+    doc_uuid: str, flush_run: str, flush_attempts: dict[int, Decimal], flushed_cost: Decimal
+) -> Decimal:
+    """Correct the committed tally for ambiguous-commit flushes via the watermark.
+
+    A flush whose transport retries all exhausted reported False, yet its
+    final attempt may have committed — counting only helper-confirmed flushes
+    would re-add that delta in the boundary remainder. The watermark is the
+    authoritative record: every attempted flush at or below it committed
+    exactly once (CodeRabbit PRRT_kwDOTRHqtc7H1Gcr)."""
+    attempted_total = sum(flush_attempts.values(), Decimal("0.0"))
+    if flushed_cost >= attempted_total:
+        return flushed_cost
+    recovered = _recovered_committed_flush(doc_uuid, flush_run, flush_attempts)
+    if recovered is not None and recovered > flushed_cost:
+        logger.info(
+            "[Worker] Flush watermark recovery for %s: committed %s of %s attempted (helper confirmed %s)",
+            doc_uuid,
+            recovered,
+            attempted_total,
+            flushed_cost,
+        )
+        return recovered
+    return flushed_cost
+
+
+def _collect_chunk_metadata(chunk_results: RefinementResult, yaml_metadata_block: str, qa_dataset: list[Any]) -> str:
+    """Fold one chunk's yaml/qa metadata into the pass-level accumulators.
+
+    Returns the yaml block to keep: the first non-empty one wins because
+    chunk 1 carries the title page but a failed refinement there must not
+    discard metadata produced by later chunks."""
+    if not yaml_metadata_block:
+        yaml_metadata_block = chunk_results["yaml_metadata"]
+    for qa in chunk_results.get("qa_dataset", []):
+        if len(qa_dataset) < 20:
+            qa_dataset.append(qa)
+    return yaml_metadata_block
+
+
 def _execute_stage2_chunks_refinement(
     raw_markdown: str, selected_model: str, refine_cache_key: str, doc_uuid: str
 ) -> Stage2Result:
@@ -268,6 +380,12 @@ def _execute_stage2_chunks_refinement(
     # minutes-scale probe and serve standard: the savings of the tier are not
     # worth systematic deadline blowout with duplicated provider spend.
     flex_first = True
+    # Per-execution flush nonce: transport retries of one logical flush replay
+    # the same (run, seq) pair and dedupe at the watermark, while a redelivered
+    # pipeline execution generates a fresh nonce so its genuinely-new spend is
+    # never swallowed by the previous attempt's watermark.
+    flush_run = uuid.uuid4().hex
+    flush_attempts: dict[int, Decimal] = {}
     for idx, chunk in enumerate(chunks, 1):
         halt_reason = _stage2_chunk_halt_reason(doc_uuid)
         if halt_reason is not None:
@@ -280,30 +398,24 @@ def _execute_stage2_chunks_refinement(
             all_refined = False
             refined_parts.extend(chunks[idx - 1 :])
             break
-        try:
-            chunk_results, flex_first = _refine_chunk_adaptive(chunk, selected_model, flex_first, idx, total_chunks)
-        except Exception as chunk_err:
-            logger.exception("[Worker] Stage 2 chunk %d/%d failed: %s", idx, total_chunks, chunk_err)
+        chunk_results, flex_first, flushed = _refine_one_chunk(
+            chunk, selected_model, flex_first, idx, total_chunks, doc_uuid, flush_run
+        )
+        if chunk_results is None:
             all_refined = False
             refined_parts.append(chunk)
             continue
 
         refined_parts.append(chunk_results["refined_markdown"])
-        # Take the first non-empty YAML block: chunk 1 carries the title page
-        # but a failed refinement there must not discard metadata produced by
-        # later chunks.
-        if not yaml_metadata_block:
-            yaml_metadata_block = chunk_results["yaml_metadata"]
-
-        for qa in chunk_results.get("qa_dataset", []):
-            if len(qa_dataset) < 20:
-                qa_dataset.append(qa)
+        yaml_metadata_block = _collect_chunk_metadata(chunk_results, yaml_metadata_block, qa_dataset)
 
         chunk_cost = Decimal(str(chunk_results["cost_usd"]))
         stage2_cost += chunk_cost
         stage2_input_tokens += chunk_results["input_tokens"]
         stage2_output_tokens += chunk_results["output_tokens"]
-        flushed_cost += _flushed_chunk_cost(doc_uuid, chunk_cost)
+        if chunk_cost > 0:
+            flush_attempts[idx] = chunk_cost
+        flushed_cost += flushed
 
     refined_markdown = "\n\n---\n\n".join(p for p in refined_parts if p.strip())
 
@@ -320,6 +432,8 @@ def _execute_stage2_chunks_refinement(
                 "qa_dataset": qa_dataset,
             },
         )
+
+    flushed_cost = _apply_flush_recovery(doc_uuid, flush_run, flush_attempts, flushed_cost)
 
     return Stage2Result(
         refined_markdown=refined_markdown,

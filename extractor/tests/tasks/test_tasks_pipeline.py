@@ -587,6 +587,17 @@ class IncrementalCostFlushTests(TestCase):
     def test_flush_missing_row_returns_false_for_remainder_accounting(self):
         self.assertFalse(tp._flush_incremental_cost("no-such-doc", Decimal("0.25")))
 
+    def test_flush_resolves_integer_pk_payload_shape_offline(self):
+        """CodeRabbit PRRT_kwDOTRHqtc7H1Gck: offline task payloads key documents
+        by Django pk — process_document_task str()s it straight through, so the
+        flush receives a digit string. Filtering uuid= with digits raises and
+        the broad except silently returned False for every chunk: offline
+        flushes never landed. The shared lookup helper resolves either shape."""
+        updated = tp._flush_incremental_cost(str(self.doc.id), Decimal("0.25"))
+        self.assertTrue(updated)
+        self.doc.refresh_from_db()
+        self.assertAlmostEqual(float(self.doc.cost_usd), 1.25)
+
     def test_flush_zero_delta_is_noop_true(self):
         self.assertTrue(tp._flush_incremental_cost("11111111-1111-4111-8111-111111111111", Decimal("0")))
         self.doc.refresh_from_db()

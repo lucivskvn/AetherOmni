@@ -2335,6 +2335,13 @@ function _disableDetailMutationControls() {
         btn.disabled = true;
         btn.setAttribute('aria-disabled', 'true');
     });
+    // Disabling the button does not close the keyboard path — Ctrl+S calls
+    // editor-form.requestSubmit() without consulting button state, and the
+    // missing-document handler then redirects away despite the deletion
+    // notice. Mark the form so the editor script can refuse the submission
+    // while keeping the textarea available for copying unsaved work.
+    const editorForm = document.getElementById('editor-form');
+    if (editorForm) editorForm.dataset.deletionConfirmed = 'true';
 }
 
 /**

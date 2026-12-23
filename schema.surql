@@ -55,6 +55,14 @@ DEFINE FIELD IF NOT EXISTS qa_dataset        ON documents TYPE any  DEFAULT [];
 DEFINE FIELD IF NOT EXISTS input_tokens      ON documents TYPE int    DEFAULT 0;
 DEFINE FIELD IF NOT EXISTS output_tokens     ON documents TYPE int    DEFAULT 0;
 DEFINE FIELD IF NOT EXISTS cost_usd          ON documents TYPE float  DEFAULT 0.0;
+-- Flush-dedupe watermark for the per-chunk incremental cost flush: the
+-- transport-retried increment would otherwise double-apply on an ambiguous
+-- commit. ``cost_flush_run`` is a per-pipeline-execution nonce (fresh each
+-- execution so redeliveries count their own spend) and ``cost_flush_seq``
+-- the monotonic flush sequence within it; the guarded increment applies
+-- only when the pair advances past the stored watermark.
+DEFINE FIELD IF NOT EXISTS cost_flush_run    ON documents TYPE string DEFAULT "";
+DEFINE FIELD IF NOT EXISTS cost_flush_seq    ON documents TYPE int    DEFAULT 0;
 DEFINE FIELD IF NOT EXISTS semantic_signature ON documents TYPE string DEFAULT "";
 DEFINE FIELD IF NOT EXISTS retry_count       ON documents TYPE int    DEFAULT 0;
 -- pending_operation marks a PENDING doc awaiting a specific task type

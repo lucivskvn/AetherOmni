@@ -168,12 +168,23 @@ def _apply_offline_vector_state(item: dict[str, Any], prior: dict[str, Any], mer
 
     Parity with the live MERGE: a flagless replay converges onto the stored
     vector state instead of wiping it, and a vectorless anchor is never left
-    unmarked — the sweep can only heal pending=true rows.
+    unmarked — the sweep can only heal pending=true rows. Preservation is
+    quote-conditional: positional anchor ids can map to different quotes
+    across overlapping equal-generation deliveries, and keeping the earlier
+    quote's vector under the later quote's text manufactures a misaligned
+    embedding invisible to the backfill (which selects embedding = NONE).
     """
-    if item.get("embedding") is None and prior.get("embedding") is not None:
+    quote_matches_prior = bool(prior) and prior.get("quote") == item.get("quote")
+    if item.get("embedding") is None and quote_matches_prior and prior.get("embedding") is not None:
         merged["embedding"] = prior["embedding"]
         if prior.get(EMBEDDING_MODEL_FIELD):
             merged[EMBEDDING_MODEL_FIELD] = prior[EMBEDDING_MODEL_FIELD]
+    elif item.get("embedding") is None:
+        # Mismatched or absent prior quote: the stored vector (if the **item
+        # spread carried one forward) does not describe this quote — drop it
+        # so the row is visible to the backfill sweep.
+        merged["embedding"] = None
+        merged[EMBEDDING_MODEL_FIELD] = ""
     if item.get("embedding") is not None:
         merged[ANCHOR_EMBEDDING_PENDING_KEY] = False
     elif item.get(ANCHOR_EMBEDDING_PENDING_KEY) is True:
@@ -345,7 +356,7 @@ def create_anchors_with_provenance(batch: AnchorBatchWrite) -> int:
             // overwrite — forcing embedding NONE with pending false would
             // manufacture exactly the unmarked, vector-invisible anchor the
             // healing sweep can never find (audit round 8).
-            LET $prior_anchor = (SELECT embedding, embedding_model, embedding_pending FROM $a)[0];
+            LET $prior_anchor = (SELECT embedding, embedding_model, embedding_pending, quote FROM $a)[0];
             // UPSERT + edge cleanup keeps re-ingest idempotent: a retried Eventarc
             // delivery converges instead of colliding on idx_anchor_id or
             // duplicating anchored_in edges (AUD-263).
@@ -363,9 +374,17 @@ def create_anchors_with_provenance(batch: AnchorBatchWrite) -> int:
                 start_sec: IF $anc.start_sec != NONE AND $anc.start_sec != NULL THEN $anc.start_sec ELSE NONE END,
                 end_sec: IF $anc.end_sec != NONE AND $anc.end_sec != NULL THEN $anc.end_sec ELSE NONE END,
                 figure_id: IF $anc.figure_id != NONE AND $anc.figure_id != NULL THEN $anc.figure_id ELSE NONE END,
-                embedding: IF $anc.embedding != NONE AND $anc.embedding != NULL THEN $anc.embedding ELSE $prior_anchor.embedding END,
-                embedding_model: IF $anc.embedding_model != NONE AND $anc.embedding_model != NULL THEN $anc.embedding_model ELSE (IF $anc.embedding != NONE AND $anc.embedding != NULL THEN "" ELSE (IF $prior_anchor.embedding_model != NONE AND $prior_anchor.embedding_model != NULL THEN $prior_anchor.embedding_model ELSE "" END) END) END,
-                embedding_pending: IF $anc.embedding != NONE AND $anc.embedding != NULL THEN false ELSE (IF $anc.embedding_pending = true THEN true ELSE (IF $prior_anchor.embedding != NONE AND $prior_anchor.embedding != NULL THEN false ELSE true END) END) END
+                // Vector preservation is quote-conditional: positional anchor ids
+                // can map to DIFFERENT quotes across overlapping equal-generation
+                // deliveries, and retaining the earlier quote's vector under the
+                // later quote's text manufactures a misaligned embedding the
+                // backfill never repairs (it selects only embedding = NONE rows
+                // and this row would carry a vector). Mismatched-quote rows drop
+                // the vector and go pending so the healing sweep re-embeds the
+                // quote actually stored (CodeRabbit PRRT_kwDOTRHqtc7H1GcZ).
+                embedding: IF $anc.embedding != NONE AND $anc.embedding != NULL THEN $anc.embedding ELSE (IF $prior_anchor.quote = $anc.quote THEN $prior_anchor.embedding ELSE NONE END) END,
+                embedding_model: IF $anc.embedding_model != NONE AND $anc.embedding_model != NULL THEN $anc.embedding_model ELSE (IF $anc.embedding != NONE AND $anc.embedding != NULL THEN "" ELSE (IF $prior_anchor.quote = $anc.quote THEN (IF $prior_anchor.embedding_model != NONE AND $prior_anchor.embedding_model != NULL THEN $prior_anchor.embedding_model ELSE "" END) ELSE "" END) END) END,
+                embedding_pending: IF $anc.embedding != NONE AND $anc.embedding != NULL THEN false ELSE (IF $anc.embedding_pending = true THEN true ELSE (IF $prior_anchor.quote = $anc.quote AND $prior_anchor.embedding != NONE AND $prior_anchor.embedding != NULL THEN false ELSE true END) END) END
             };
             RELATE $a->anchored_in->$s;
         };

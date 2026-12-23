@@ -1151,6 +1151,58 @@ class DurableDeliveryTests(SimpleTestCase):
             self.assertTrue(_reap_single_stale_doc(plain))
         self.assertEqual(mock_update.call_args[1]["allowed_pending_operations"], [""])
 
+    @patch("extractor.tasks.cloud_tasks.document_task_still_queued")
+    @patch("extractor.tasks.cloud_tasks.enqueue_document_task")
+    @patch("extractor.surreal_db.update_document_cas")
+    def test_reaper_preserves_identity_when_ambiguous_dispatch_committed(self, mock_update, mock_enqueue, mock_probe):
+        """CodeRabbit PRRT_kwDOTRHqtc7H1Gcb: an enqueue that raises after Cloud
+        Tasks accepted the task must NOT roll back the minted identity — the
+        accepted delivery's claim would find the reverted pre-CAS identity, be
+        acked as superseded, and the retained retry-count increment would burn
+        the document to FAILED with no live task left. The reaper probes the
+        minted task and preserves the identity when it exists."""
+        from extractor.tasks.tasks_maintenance import _reap_single_stale_doc
+
+        mock_update.return_value = {"doc_uuid": "doc-ambig-1", "status": "PENDING"}
+        mock_enqueue.side_effect = RuntimeError("transport: response lost")
+        mock_probe.return_value = True  # task exists — dispatch actually committed
+        doc = {
+            "doc_uuid": "doc-ambig-1",
+            "status": "EXTRACTING",
+            "retry_count": 1,
+            "original_filename": "ambig.pdf",
+        }
+        with patch("extractor.utils.broadcast_status_change"):
+            self.assertTrue(_reap_single_stale_doc(doc))
+        # Exactly one write: the claim CAS. No identity-reverting rollback followed.
+        self.assertEqual(mock_update.call_count, 1)
+        mock_probe.assert_called_once()
+
+    @patch("extractor.tasks.cloud_tasks.document_task_still_queued")
+    @patch("extractor.tasks.cloud_tasks.enqueue_document_task")
+    @patch("extractor.surreal_db.update_document_cas")
+    def test_reaper_rolls_back_only_on_definitive_dispatch_failure(self, mock_update, mock_enqueue, mock_probe):
+        """The rollback remains for genuinely-rejected dispatches (probe says
+        NotFound): the minted identity has no delivery behind it, so the row
+        must return to its pre-claim shape for the next sweep."""
+        from extractor.tasks.tasks_maintenance import _reap_single_stale_doc
+
+        mock_update.return_value = {"doc_uuid": "doc-rej-1", "status": "PENDING"}
+        mock_enqueue.side_effect = RuntimeError("queue not found")
+        mock_probe.return_value = False  # definitive NotFound — never accepted
+        doc = {
+            "doc_uuid": "doc-rej-1",
+            "status": "EXTRACTING",
+            "retry_count": 1,
+            "original_filename": "rejected.pdf",
+        }
+        with patch("extractor.utils.broadcast_status_change"):
+            self.assertFalse(_reap_single_stale_doc(doc))
+        # Claim CAS + pinned identity-restoring rollback.
+        self.assertEqual(mock_update.call_count, 2)
+        rollback = mock_update.call_args_list[1]
+        self.assertEqual(rollback[0][1]["status"], "EXTRACTING")
+
     @patch("extractor.llm.llm_stages.init_refinement_client")
     @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
     @patch("extractor.rag.rag_embeddings.generate_surreal_embeddings")

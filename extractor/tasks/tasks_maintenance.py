@@ -622,6 +622,24 @@ def _reap_auto_retry(
         return True
     except Exception as enq_err:
         logger.warning("[Reaper] Auto-retry enqueue failed for %s: %s", doc_uuid, enq_err)
+        # Ambiguous-commit adjudication before any rollback: Cloud Tasks may
+        # have accepted the task and lost the response. Rolling back the
+        # identity in that case strands the accepted delivery — its claim
+        # finds the reverted pre-CAS identity, is acked as superseded, and
+        # the retained retry-count increment burns the document to FAILED
+        # with no live task left (CodeRabbit PRRT_kwDOTRHqtc7H1Gcb). Probe
+        # the minted task first: exists OR unverifiable both resolve to
+        # identity preservation, because the failure modes are asymmetric —
+        # a wrongly-preserved identity self-heals on the next sweep (stale
+        # PENDING re-drive re-mints and re-enqueues), while a wrongly-reverted
+        # identity is terminal. Only a definitive NotFound rolls back.
+        if cloud_tasks.document_task_still_queued(task_identity):
+            logger.info(
+                "[Reaper] Enqueue for %s raised but the minted task exists or is unverifiable; "
+                "preserving identity for the in-flight delivery.",
+                doc_uuid,
+            )
+            return True
         # Only roll back while the document is still the PENDING row we just wrote;
         # an unconditional write could clobber a concurrent worker transition.
         # The retry_count increment is NOT rolled back: a failed dispatch is a

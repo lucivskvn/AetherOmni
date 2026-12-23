@@ -2411,6 +2411,126 @@ class SurrealLiveContractTests(SimpleTestCase):
         self.assertIn(rows[0].get("embedding"), (None, []))
         self.assertTrue(rows[0]["embedding_pending"])
 
+    def test_changed_quote_drops_preserved_vector_live(self) -> None:
+        """CodeRabbit PRRT_kwDOTRHqtc7H1GcZ engine proof: a same-positional-id
+        replay carrying a DIFFERENT quote must not inherit the earlier quote's
+        vector — that manufactures a misaligned embedding invisible to the
+        backfill sweep. The row drops the vector and goes pending."""
+        source_id = f"src-{uuid.uuid4().hex[:8]}"
+        doc_slug = f"doc-{uuid.uuid4().hex[:8]}"
+        sdb.upsert_source(
+            sdb.SourceUpsert(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                title="Doc",
+                mime_type="application/pdf",
+                gcs_uri="gs://bucket/doc.pdf",
+                sha256="abc123",
+                version=1,
+            )
+        )
+        vector = [0.1] * 768
+        sdb.create_anchors_with_provenance(
+            sdb.AnchorBatchWrite(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                version=1,
+                anchors=[{"quote": "original live quote", "embedding": vector}],
+            )
+        )
+        sdb.create_anchors_with_provenance(
+            sdb.AnchorBatchWrite(
+                source_id=source_id,
+                doc_slug=doc_slug,
+                owner_id=self.owner_a,
+                version=1,
+                anchors=[{"quote": "revised live quote"}],
+            )
+        )
+        rows = sdb.first_result(
+            sdb.run(
+                "SELECT quote, embedding, embedding_pending FROM anchor WHERE owner_id = $owner_id AND doc_slug = $doc_slug;",
+                {"owner_id": self.owner_a, "doc_slug": doc_slug},
+            )
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["quote"], "revised live quote")
+        self.assertIn(rows[0].get("embedding"), (None, []))
+        self.assertTrue(rows[0]["embedding_pending"])
+
+    def test_cost_flush_watermark_dedupes_transport_replay_live(self) -> None:
+        """CodeRabbit PRRT_kwDOTRHqtc7H1Gcr engine proof: the flush increment
+        is retried by surreal_db.run on transport failure, and a committed-
+        then-replayed increment must not double-apply. Same (run, seq) no-ops;
+        a newer seq or fresh run applies exactly once."""
+        from decimal import Decimal as D
+
+        from extractor.tasks.tasks_pipeline import _flush_incremental_cost
+
+        doc_uuid = uuid.uuid4().hex
+        sdb.create_document(
+            {
+                "doc_uuid": doc_uuid,
+                "uploaded_by_id": self.owner_a,
+                "original_filename": "flush.pdf",
+                "file_hash": f"fh-{uuid.uuid4().hex[:8]}",
+                "status": "REFINING",
+                "file": "gs://bucket/flush.pdf",
+            }
+        )
+
+        def cost() -> float:
+            rows = sdb.first_result(sdb.run("SELECT cost_usd FROM documents WHERE doc_uuid = $u;", {"u": doc_uuid}))
+            return float(rows[0]["cost_usd"] or 0.0)
+
+        run_nonce = uuid.uuid4().hex
+        self.assertTrue(_flush_incremental_cost(doc_uuid, D("0.25"), run_nonce, 1))
+        self.assertAlmostEqual(cost(), 0.25)
+        # Transport-replay shape: identical parameters must not double-apply.
+        self.assertTrue(_flush_incremental_cost(doc_uuid, D("0.25"), run_nonce, 1))
+        self.assertAlmostEqual(cost(), 0.25)
+        # Next chunk in the same execution applies.
+        self.assertTrue(_flush_incremental_cost(doc_uuid, D("0.10"), run_nonce, 2))
+        self.assertAlmostEqual(cost(), 0.35)
+        # A redelivered execution carries a fresh nonce — its spend counts even
+        # at the same ordinal position, or the previous attempt's watermark
+        # would silently swallow genuinely-new provider cost.
+        rerun_nonce = uuid.uuid4().hex
+        self.assertTrue(_flush_incremental_cost(doc_uuid, D("0.25"), rerun_nonce, 1))
+        self.assertAlmostEqual(cost(), 0.60)
+
+    def test_cost_flush_watermark_recovers_ambiguous_commit_live(self) -> None:
+        """The recovery read adjudicates exhausted-retry flushes: attempts at
+        or below the stored watermark committed exactly once; anything past it
+        did not — the boundary remainder must add back only the uncommitted."""
+        from decimal import Decimal as D
+
+        from extractor.tasks.tasks_pipeline import _flush_incremental_cost, _recovered_committed_flush
+
+        doc_uuid = uuid.uuid4().hex
+        sdb.create_document(
+            {
+                "doc_uuid": doc_uuid,
+                "uploaded_by_id": self.owner_a,
+                "original_filename": "flush2.pdf",
+                "file_hash": f"fh-{uuid.uuid4().hex[:8]}",
+                "status": "REFINING",
+                "file": "gs://bucket/flush2.pdf",
+            }
+        )
+        run_nonce = uuid.uuid4().hex
+        attempts = {1: D("0.25"), 2: D("0.10"), 3: D("0.40")}
+        # Seq 1+2 commit; seq 3 never lands (simulating the exhausted-retry shape).
+        self.assertTrue(_flush_incremental_cost(doc_uuid, D("0.25"), run_nonce, 1))
+        self.assertTrue(_flush_incremental_cost(doc_uuid, D("0.10"), run_nonce, 2))
+        recovered = _recovered_committed_flush(doc_uuid, run_nonce, attempts)
+        self.assertEqual(recovered, D("0.35"))
+        # Wrong run nonce recovers nothing — a different execution's watermark
+        # must never adjudicate this run's attempts.
+        self.assertEqual(_recovered_committed_flush(doc_uuid, uuid.uuid4().hex, attempts), D("0.0"))
+
 
 if __name__ == "__main__":
     unittest.main()

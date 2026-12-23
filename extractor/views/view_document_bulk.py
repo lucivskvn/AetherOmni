@@ -210,6 +210,39 @@ def _restart_single_document(doc: DocumentRecord, request: HttpRequest, cloud_ta
     return True
 
 
+def _count_unresolved_selections(document_ids: list[str], docs: Collection) -> int:
+    """Count distinct selected document identities that resolved to nothing.
+
+    Raw-string dedupe misses equivalent forms of the same row — ``UUID`` and
+    ``documents:UUID`` survive as separate entries, and offline an integer id
+    plus the same row's uuid do too — so naive ``len(ids) - len(docs)``
+    subtraction reports a failure on selections that fully succeeded
+    (CodeRabbit PRRT_kwDOTRHqtc7H1GdI)."""
+    resolved_keys: set[str] = set()
+    for doc in docs:
+        uuid_text = view_common.extract_clean_doc_uuid(doc)
+        if uuid_text:
+            resolved_keys.add(uuid_text)
+        raw_id = doc.get("id") if isinstance(doc, dict) else getattr(doc, "id", None)
+        if raw_id is not None:
+            # Normalize through the same cleaner so a ``documents:``-prefixed
+            # surreal record id and an offline integer pk both land in the
+            # same key shape the selection side produces.
+            resolved_keys.add(view_common.extract_clean_doc_uuid(str(raw_id)))
+    seen: set[str] = set()
+    unresolved = 0
+    for raw in document_ids:
+        if not raw:
+            continue
+        key = view_common.extract_clean_doc_uuid(raw) or str(raw).strip()
+        if key in seen:
+            continue
+        seen.add(key)
+        if key not in resolved_keys:
+            unresolved += 1
+    return unresolved
+
+
 def _handle_bulk_restart(request: HttpRequest, document_ids: list[str]) -> None:
 
     import extractor.tasks.cloud_tasks as cloud_tasks
@@ -228,7 +261,7 @@ def _handle_bulk_restart(request: HttpRequest, document_ids: list[str]) -> None:
     # or excluded by the owner-or-staff scope filter — are silent no-ops
     # unless they surface in the failure tally: the user selected them and
     # the feedback must reflect the partial/no-op outcome (AUD-H3).
-    failed_count += len(document_ids) - len(docs)
+    failed_count += _count_unresolved_selections(document_ids, docs)
     for doc in docs:
         try:
             if _restart_single_document(doc, request, cloud_tasks):
@@ -391,7 +424,7 @@ def _handle_bulk_delete(request: HttpRequest, document_ids: list[str]) -> None:
     # nonexistent) selections never reach the loop below. Counting them as
     # failures keeps bulk delete consistent with bulk restart — a partial
     # selection must read as a partial outcome, not a full success (AUD-H3).
-    failed_count = len(document_ids) - len(docs)
+    failed_count = _count_unresolved_selections(document_ids, docs)
     skipped_paths: set[str] = set()
     for doc in docs:
         try:
