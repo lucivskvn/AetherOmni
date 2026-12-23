@@ -17,8 +17,7 @@ class SentryPrivacyOptionsTests(SimpleTestCase):
         self.assertEqual(collection["http_bodies"], [])
         self.assertEqual(collection["gen_ai"], {"inputs": False, "outputs": False})
         self.assertEqual(collection["database_query_data"], False)
-        self.assertEqual(collection["stack_frame_variables"]["mode"], "denylist")
-        self.assertIn("api_key", collection["stack_frame_variables"]["terms"])
+        self.assertEqual(collection["stack_frame_variables"], {"mode": "off"})
 
     def test_sentry_v3_query_strings_disabled_not_denylisted(self):
         # T13-P1: content-shaped params (`q` carries user query text) match no
@@ -28,6 +27,15 @@ class SentryPrivacyOptionsTests(SimpleTestCase):
         collection = _sentry_privacy_options(False, supports_data_collection=True)["data_collection"]
 
         self.assertEqual(collection["url_query_params"], {"mode": "off"})
+
+    def test_sentry_v3_frame_variables_disabled_not_denylisted(self):
+        # Pipeline frames carry full document text in content-shaped locals
+        # (content/markdown/raw_markdown) that match no credential denylist
+        # term — same content-surface reasoning as query params. A regression
+        # to denylist mode re-opens document-content capture on every crash.
+        collection = _sentry_privacy_options(False, supports_data_collection=True)["data_collection"]
+
+        self.assertEqual(collection["stack_frame_variables"], {"mode": "off"})
 
     def test_sentry_v3_explicit_pii_opt_in_uses_sdk_defaults(self):
         self.assertEqual(_sentry_privacy_options(True, supports_data_collection=True), {})

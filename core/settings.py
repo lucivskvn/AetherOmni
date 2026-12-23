@@ -768,7 +768,12 @@ def _sentry_privacy_options(send_pii: bool, supports_data_collection: bool) -> d
             "mcp": {"inputs": False, "outputs": False},
             "database_query_data": False,
             "queues": False,
-            "stack_frame_variables": {"mode": "denylist", "terms": sensitive_terms},
+            # Frame variables are disabled outright rather than denylist-filtered
+            # for exactly the query-param reason below: pipeline frames carry full
+            # document text in locals named content/markdown/raw_markdown and RAG
+            # frames carry user queries — content-shaped variable names match no
+            # credential denylist term, so absence is the only complete posture.
+            "stack_frame_variables": {"mode": "off"},
             "http_headers": {"request": {"mode": "denylist", "terms": sensitive_terms}},
             "cookies": {"mode": "denylist", "terms": sensitive_terms},
             # Query strings are disabled outright rather than denylist-filtered:
