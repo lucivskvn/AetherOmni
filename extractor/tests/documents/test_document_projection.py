@@ -102,6 +102,25 @@ class BuildSyntheticSurrealDocTests(SimpleTestCase):
         base.update(overrides)
         return document_projection.build_synthetic_surreal_doc(base)
 
+    def test_cloud_task_name_projects_for_save_cas(self):
+        """DocumentView must carry cloud_task_name — the editor template renders it
+        as base_task_name for the save CAS precondition. Without it every save of a
+        dispatched document falsely reports a concurrent-edit conflict (DOCLIFE-F1)."""
+        doc = self._doc(cloud_task_name="tasks/abc-123")
+        self.assertEqual(doc.cloud_task_name, "tasks/abc-123")
+
+    def test_cloud_task_name_missing_defaults_none(self):
+        self.assertIsNone(self._doc().cloud_task_name)
+
+    def test_wrap_surreal_doc_online_carries_task_identity(self):
+        """The production dispatch path (online wrap) must project the identity —
+        this is the exact harness/production divergence that hid DOCLIFE-F1."""
+        from unittest import mock
+
+        with mock.patch.object(document_projection, "is_offline", return_value=False):
+            wrapped = document_projection.wrap_surreal_doc({"doc_uuid": "d-7", "cloud_task_name": "tasks/xyz"})
+        self.assertEqual(wrapped.cloud_task_name, "tasks/xyz")
+
     def test_uuid_fields_all_set(self):
         doc = self._doc()
         self.assertEqual(doc.doc_uuid, "d-1")

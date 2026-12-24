@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
 from django.core.exceptions import ValidationError
 
+from extractor import task_state
 from extractor.document_record import DocumentRecord
 from extractor.request_utils import is_staff_or_admin
 from extractor.surreal.surreal_offline_store import is_offline
@@ -160,6 +161,12 @@ class DocumentView:
     doi: str = ""
     error_message: str | None = None
     retry_count: int = 0
+    # Task identity fencing fields: the editor template renders cloud_task_name
+    # as the save-CAS precondition base; missing it fails every production save
+    # with a false concurrent-edit conflict (DOCLIFE-F1).
+    cloud_task_name: str | None = None
+    pending_operation: str | None = None
+    cancel_requested: bool = False
     expires_at: datetime | None = None
     created_at: datetime = datetime(1970, 1, 1, tzinfo=UTC)
     updated_at: datetime = datetime(1970, 1, 1, tzinfo=UTC)
@@ -273,6 +280,9 @@ def build_synthetic_surreal_doc(raw_doc: DocumentRecord, users_map: dict[str, An
         doi=raw_doc.get("doi") or "",
         error_message=raw_doc.get("error_message"),
         retry_count=_coerce_retry_count(raw_doc.get("retry_count")),
+        cloud_task_name=raw_doc.get(task_state.CLOUD_TASK_NAME),
+        pending_operation=raw_doc.get(task_state.PENDING_OPERATION),
+        cancel_requested=bool(raw_doc.get(task_state.CANCEL_REQUESTED)),
         is_public=bool(raw_doc.get("is_public")),
         created_at=parse_datetime(raw_doc.get("created_at")) or epoch,
         updated_at=parse_datetime(raw_doc.get("updated_at")) or epoch,
