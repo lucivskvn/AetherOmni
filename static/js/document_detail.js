@@ -13,8 +13,8 @@ const MODAL_LOADING_HTML = '<div class="js-empty-state">Loading dataset pairs...
 const MODAL_EMPTY_HTML = '<div class="js-empty-state">No dataset pairs generated yet for this document.</div>';
 
 function extractPairText(p) {
-    const rawQ = p.prompt || (p.messages && p.messages[1] ? p.messages[1].content : 'Question');
-    const rawA = p.completion || (p.messages && p.messages[2] ? p.messages[2].content : 'Answer');
+    const rawQ = p.prompt || (p.messages?.[1] ? p.messages[1].content : 'Question');
+    const rawA = p.completion || (p.messages?.[2] ? p.messages[2].content : 'Answer');
     return { rawQ, rawA };
 }
 

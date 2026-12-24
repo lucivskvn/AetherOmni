@@ -26,6 +26,27 @@ import {
   bindGithubLogin,
 } from '../../static/js/login.js';
 
+function stubLoginLocation(url) {
+  const originalLocation = globalThis.location;
+  const loc = new URL(url);
+  const state = { navigated: null };
+  delete globalThis.location;
+  globalThis.location = {
+    search: loc.search,
+    hash: '',
+    origin: 'http://localhost',
+    set href(v) { state.navigated = v; },
+    get href() { return state.navigated || loc.href; },
+  };
+  return {
+    state,
+    restore() {
+      delete globalThis.location;
+      globalThis.location = originalLocation;
+    },
+  };
+}
+
 describe('deployment_controller', () => {
   beforeEach(() => {
     document.body.innerHTML = '';
@@ -178,26 +199,6 @@ describe('login page OAuth', () => {
     vi.unstubAllGlobals();
   });
 
-  function stubLoginLocation(url) {
-    const originalLocation = globalThis.location;
-    const loc = new URL(url);
-    const state = { navigated: null };
-    delete globalThis.location;
-    globalThis.location = {
-      search: loc.search,
-      hash: '',
-      origin: 'http://localhost',
-      set href(v) { state.navigated = v; },
-      get href() { return state.navigated || loc.href; },
-    };
-    return {
-      state,
-      restore() {
-        delete globalThis.location;
-        globalThis.location = originalLocation;
-      },
-    };
-  }
 
   it('exchangeSupabaseToken honors a local next path over the dashboard default', async () => {
     // C5 regression pin: a user bounced to /login/?next=/document/<uuid>/ who

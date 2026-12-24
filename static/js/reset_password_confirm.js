@@ -87,7 +87,7 @@ function updatePasswordWithToken(supabaseUrl, supabaseKey, token, newPassword) {
         }
         return res.json();
     }).catch(err => {
-        if (err && err.name === 'AbortError') {
+        if (err?.name === 'AbortError') {
             throw new Error('The password update timed out. Check your connection and try again.');
         }
         throw err;

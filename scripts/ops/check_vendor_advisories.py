@@ -44,7 +44,7 @@ NPM_PACKAGE_BY_PROJECT = {
 # version column is captured loosely and validated separately, so a malformed
 # or non-semver version fails loudly downstream instead of the row silently
 # never reaching the scan (the exact blind spot this tool exists to close).
-_ROW_RE = re.compile(r"^\|\s*`(?P<file>[^`]+)`\s*\|\s*(?P<project>[^|]+?)\s*\|\s*(?P<version>[^|]+?)\s*\|")
+_ROW_RE = re.compile(r"^\|\s*`(?P<file>[^`]+)`\s*\|\s*(?P<project>[^|]+)\|\s*(?P<version>[^|]+)\|")
 _VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 
 
@@ -57,8 +57,8 @@ def parse_vendor_inventory(readme_text: str) -> list[dict[str, str]]:
             rows.append(
                 {
                     "file": match.group("file"),
-                    "project": match.group("project"),
-                    "version": match.group("version"),
+                    "project": match.group("project").strip(),
+                    "version": match.group("version").strip(),
                 }
             )
     return rows

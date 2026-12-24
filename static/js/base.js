@@ -2,7 +2,7 @@
  * base.js — Turnstile CAPTCHA callbacks and theme toggle shared across all
  * pages. The onTurnstile* functions MUST remain classic-script top-level
  * declarations: the Cloudflare widget invokes them by name through the
- * data-callback attributes, which only resolves window globals.
+ * data-callback attributes, which only resolves globals by name.
  *
  * The pre-paint theme bootstrap deliberately stays inline in base.html:
  * it must execute before first paint to prevent a theme flash, which is
@@ -64,19 +64,19 @@ function clearTurnstileValidationError(tokenField) {
     tokenField.closest('form')?.querySelector('[data-turnstile-error]')?.remove();
 }
 
-// The widget resolves callbacks by name against window — bind explicitly so
-// the contract is deliberate rather than incidental to classic-script scoping.
-if (typeof window !== 'undefined') {
-    window.onTurnstileSuccess = onTurnstileSuccess;
-    window.onTurnstileExpired = onTurnstileExpired;
-    window.onTurnstileError = onTurnstileError;
-    window.onTurnstileSuccessRegister = onTurnstileSuccessRegister;
-    window.onTurnstileExpiredRegister = onTurnstileExpiredRegister;
-    window.onTurnstileErrorRegister = onTurnstileErrorRegister;
-    window.onTurnstileSuccessForgot = onTurnstileSuccessForgot;
-    window.onTurnstileExpiredForgot = onTurnstileExpiredForgot;
-    window.onTurnstileErrorForgot = onTurnstileErrorForgot;
-}
+// The widget resolves callbacks by name against the global object — bind
+// explicitly so the contract is deliberate rather than incidental to
+// classic-script scoping. globalThis is universal in every engine this file
+// can parse in, so no environment guard is needed or meaningful.
+globalThis.onTurnstileSuccess = onTurnstileSuccess;
+globalThis.onTurnstileExpired = onTurnstileExpired;
+globalThis.onTurnstileError = onTurnstileError;
+globalThis.onTurnstileSuccessRegister = onTurnstileSuccessRegister;
+globalThis.onTurnstileExpiredRegister = onTurnstileExpiredRegister;
+globalThis.onTurnstileErrorRegister = onTurnstileErrorRegister;
+globalThis.onTurnstileSuccessForgot = onTurnstileSuccessForgot;
+globalThis.onTurnstileExpiredForgot = onTurnstileExpiredForgot;
+globalThis.onTurnstileErrorForgot = onTurnstileErrorForgot;
 
 // ---- Explicit Turnstile rendering bound to the site theme ----
 // The widget lives in a cross-origin iframe CSS cannot reach. Implicit
@@ -93,12 +93,12 @@ function currentSiteTheme() {
 
 function resolveTurnstileCallback(container, attr) {
     const name = container.getAttribute(attr);
-    return name && typeof window[name] === 'function' ? window[name] : undefined;
+    return name && typeof globalThis[name] === 'function' ? globalThis[name] : undefined;
 }
 
 function renderTurnstileWidget(container) {
-    if (!window.turnstile || typeof window.turnstile.render !== 'function') return;
-    const sitekey = container.getAttribute('data-sitekey');
+    if (!globalThis.turnstile || typeof globalThis.turnstile.render !== 'function') return;
+    const sitekey = container.dataset.sitekey;
     if (!sitekey) return;
     // Idempotent per container: rendering twice into the same container
     // duplicates the widget (a toggle landing inside the api-load gap could
@@ -116,7 +116,7 @@ function renderTurnstileWidget(container) {
     if (expired) options['expired-callback'] = expired;
     if (errorCb) options['error-callback'] = errorCb;
     try {
-        const widgetId = window.turnstile.render(container, options);
+        const widgetId = globalThis.turnstile.render(container, options);
         if (widgetId !== undefined) {
             container.dataset.turnstileWidgetId = widgetId;
             return true;
@@ -132,12 +132,12 @@ function renderAllTurnstileWidgets() {
 }
 
 function rerenderTurnstileWidgetsForTheme() {
-    if (!window.turnstile) return;
+    if (!globalThis.turnstile) return;
     document.querySelectorAll('.cf-turnstile[data-sitekey]').forEach((container) => {
         const existing = container.dataset.turnstileWidgetId;
         if (existing !== undefined) {
             try {
-                window.turnstile.remove(existing);
+                globalThis.turnstile.remove(existing);
             } catch (err) {
                 // Keep the tracked widget rather than rendering a duplicate:
                 // the old instance survives a failed removal, so discarding
@@ -166,13 +166,13 @@ function rerenderTurnstileWidgetsForTheme() {
 
 function hasRenderableTurnstileWidget() {
     return [...document.querySelectorAll('.cf-turnstile[data-sitekey]')].some(
-        (el) => el.getAttribute('data-sitekey').trim() !== ''
+        (el) => (el.dataset.sitekey || '').trim() !== ''
     );
 }
 
 function loadTurnstileApiAndRender() {
     if (!hasRenderableTurnstileWidget()) return;
-    if (window.turnstile && typeof window.turnstile.render === 'function') {
+    if (globalThis.turnstile && typeof globalThis.turnstile.render === 'function') {
         renderAllTurnstileWidgets();
         return;
     }
@@ -216,7 +216,7 @@ function initTurnstileFormWiring() {
             if (e.defaultPrevented) return;
             const tf = document.getElementById(cfg.tokenField);
             const widget = form.querySelector('.cf-turnstile-widget');
-            if (!widget || (tf && tf.value.trim())) return;
+            if (!widget || tf?.value.trim()) return;
 
             e.preventDefault();
             showTurnstileValidationError(form, widget);
