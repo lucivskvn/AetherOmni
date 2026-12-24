@@ -43,6 +43,15 @@ import httpx
 from extractor.json_security import loads_json_within_budget
 
 _DEFAULT_TIMEOUT_SECONDS = 5.0
+# Decoded-body cap for the bounded-decompression posture: every consumer of
+# this helper parses small JSON API payloads, so 16 MiB is far above any
+# legitimate response and far below container memory. CVE-2026-142228 /
+# CVE-2026-142229 (unbounded response decompression and unlimited
+# content-encoding chains in every httpx release through at least 0.29.0 —
+# no fixed release exists) make a compromised upstream able to memory-kill
+# the worker through the auto-decode path; the decoded stream is therefore
+# measured and cut (round-12 D1).
+_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 _MISSING = object()
 
 
@@ -61,10 +70,35 @@ def request(
     expressible. Raises ``httpx.HTTPStatusError`` on non-2xx responses and
     ``httpx.RequestError`` on transport failures.
     """
-    kwargs: dict[str, Any] = {"headers": headers, "timeout": timeout, "follow_redirects": True}
+    request_headers = dict(headers or {})
+    # Ask compliant servers for an uncompressed body; hostile servers may
+    # ignore this, which is why the decoded read below is also capped —
+    # the header is the cheap first line, the cap is the enforcement.
+    request_headers.setdefault("Accept-Encoding", "identity")
+    kwargs: dict[str, Any] = {"headers": request_headers, "timeout": timeout, "follow_redirects": True}
     if json_body is not _MISSING:
         kwargs["json"] = json_body
-    response = httpx.request(method, url, **kwargs)
+    with httpx.stream(method, url, **kwargs) as stream_response:
+        # iter_bytes yields DECODED chunks, so the accumulation measures the
+        # decompressed size — the resource that actually exhausts memory.
+        # Exceeding the cap aborts before allocation rather than after.
+        chunks: list[bytes] = []
+        total = 0
+        for chunk in stream_response.iter_bytes(chunk_size=65536):
+            total += len(chunk)
+            if total > _MAX_RESPONSE_BYTES:
+                raise httpx.DecodingError(
+                    f"Response from {url} exceeded the {_MAX_RESPONSE_BYTES}-byte decoded cap; "
+                    "aborting as a decompression-bomb guard",
+                    request=stream_response.request,
+                )
+            chunks.append(chunk)
+        response = httpx.Response(
+            status_code=stream_response.status_code,
+            headers=stream_response.headers,
+            content=b"".join(chunks),
+            request=stream_response.request,
+        )
     response.raise_for_status()
     return response
 

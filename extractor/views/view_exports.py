@@ -280,6 +280,39 @@ class _ExportSpec:
     log_tag: str
 
 
+def _acquire_export_locks_or_reject(
+    request: HttpRequest,
+) -> tuple[str | None, str | None, str | None, HttpResponse | None]:
+    """Acquire the global slot then the per-actor lock in consistent order.
+
+    Returns ``(global_slot_key, global_token, lock_token, None)`` when both
+    are held; otherwise ``(None, None, None, rejection_response)`` with every
+    partial acquisition already released — a busy rejection must neither
+    leak capacity nor burn the user's 1/min export quota (AUD-364), and a
+    fault inside per-actor acquisition must not orphan the global slot until
+    its 900s TTL, which would halve export capacity per incident (round-12 A3).
+    """
+    global_state, global_slot_key, global_token = _acquire_global_export_slot()
+    if global_state == _EXPORT_LOCK_BUSY:
+        messages.error(request, EXPORT_GLOBAL_BUSY_MSG)
+        return None, None, None, redirect("dashboard")
+
+    def release_global() -> None:
+        if global_state == _EXPORT_LOCK_ACQUIRED:
+            _kv_lock_release(global_slot_key, global_token)
+
+    try:
+        lock_state, lock_token = _acquire_export_lock(request)
+    except Exception:
+        release_global()
+        raise
+    if lock_state == _EXPORT_LOCK_BUSY:
+        release_global()
+        messages.error(request, EXPORT_BUSY_MSG)
+        return None, None, None, redirect("dashboard")
+    return global_slot_key, global_token, lock_token, None
+
+
 def _run_document_export_post(request: HttpRequest, spec: _ExportSpec) -> HttpResponse:
     """Shared export pipeline: select → single-flight lock → rate limit → generate → audit → download."""
     raw_ids = [d.strip() for d in request.POST.getlist("selected_documents") if d.strip()]
@@ -294,19 +327,9 @@ def _run_document_export_post(request: HttpRequest, spec: _ExportSpec) -> HttpRe
         messages.error(request, spec.empty_message)
         return redirect("dashboard")
 
-    # Acquire the cross-account slot before the per-actor lock (consistent
-    # ordering), and both before consuming a rate-limit slot: a busy
-    # rejection must not burn the user's 1/min export quota (AUD-364).
-    global_state, global_slot_key, global_token = _acquire_global_export_slot()
-    if global_state == _EXPORT_LOCK_BUSY:
-        messages.error(request, EXPORT_GLOBAL_BUSY_MSG)
-        return redirect("dashboard")
-    lock_state, lock_token = _acquire_export_lock(request)
-    if lock_state == _EXPORT_LOCK_BUSY:
-        if global_state == _EXPORT_LOCK_ACQUIRED:
-            _kv_lock_release(global_slot_key, global_token)
-        messages.error(request, EXPORT_BUSY_MSG)
-        return redirect("dashboard")
+    global_slot_key, global_token, lock_token, rejection = _acquire_export_locks_or_reject(request)
+    if rejection is not None:
+        return rejection
 
     try:
         if not _consume_export_rate_limit(request):
@@ -362,10 +385,11 @@ def _run_document_export_post(request: HttpRequest, spec: _ExportSpec) -> HttpRe
         messages.error(request, EXPORT_FAILURE_MSG)
         return redirect("dashboard")
     finally:
-        if lock_state == _EXPORT_LOCK_ACQUIRED:
-            _release_export_lock(request, lock_token)
-        if global_state == _EXPORT_LOCK_ACQUIRED:
-            _kv_lock_release(global_slot_key, global_token)
+        # Reaching this block means both acquisitions succeeded — the helper
+        # returns success only with both locks held and releases partial
+        # acquisitions itself, so the releases here are unconditional.
+        _release_export_lock(request, lock_token)
+        _kv_lock_release(global_slot_key, global_token)
 
 
 # Each spec's ``generate`` is a late-binding lambda so ``mock.patch`` on the

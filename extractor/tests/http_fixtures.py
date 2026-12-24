@@ -30,6 +30,47 @@ import httpx
 _DEFAULT_URL = "https://example.test/"
 
 
+class _StreamCM:
+    """Context-manager adapter mimicking ``httpx.stream`` for a prepared response.
+
+    The production helper reads responses through the streaming API so the
+    decoded-size cap can abort mid-body; tests therefore patch ``httpx.stream``
+    rather than ``httpx.request``. Chunks are yielded small so the cap logic
+    is exercised across chunk boundaries, matching real decode streaming.
+    """
+
+    def __init__(self, response: httpx.Response):
+        self._response = response
+
+    def __enter__(self) -> _StreamCM:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        return None
+
+    @property
+    def status_code(self) -> int:
+        return self._response.status_code
+
+    @property
+    def headers(self) -> httpx.Headers:
+        return self._response.headers
+
+    @property
+    def request(self) -> httpx.Request:
+        return self._response.request
+
+    def iter_bytes(self, chunk_size: int = 65536):
+        content = self._response.content
+        for offset in range(0, len(content), 1024):
+            yield content[offset : offset + 1024]
+
+
+def stream_cm(response: httpx.Response) -> _StreamCM:
+    """Wrap a fixture response as an ``httpx.stream`` context-manager stand-in."""
+    return _StreamCM(response)
+
+
 def ok_response(
     *,
     status_code: int = 200,

@@ -881,8 +881,16 @@ class GradeAttemptPersistenceTests(SimpleTestCase):
 
     def test_deduped_attempt_still_counts_as_recorded(self):
         # Dedupe means the attempt exists — the grade remains fully valid.
-        _correct, row = self._grade(recorded=False, surviving=[{"item_id": "i1"}])
+        _correct, row = self._grade(recorded=False, surviving=[{"item_id": "i1"}], persisted={"is_correct": True})
         self.assertTrue(row["attempt_recorded"])
+
+    def test_unpersisted_non_dedupe_refusal_does_not_claim_recorded(self):
+        # The store refused, the item survives, yet no attempt row exists: a
+        # transient inconsistency where the attempt genuinely never landed.
+        # Affirming recorded=True would let later review references 404 —
+        # ambiguity must not resolve affirmative (round-12 B4).
+        _correct, row = self._grade(recorded=False, surviving=[{"item_id": "i1"}], persisted=None)
+        self.assertFalse(row["attempt_recorded"])
 
     def test_deduped_resubmission_reports_persisted_grade_not_recomputed(self):
         # Editing an answer and resubmitting recomputes is_correct, but the
