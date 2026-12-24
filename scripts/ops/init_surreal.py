@@ -117,21 +117,33 @@ def apply_schema(client: httpx.Client, config: SurrealInitConfig) -> None:
     logger.info("Reading schema from %s...", schema_path)
     schema_sql = schema_path.read_text(encoding="utf-8")
 
-    # Pre-define namespace and database for SurrealDB 3.x compatibility
+    # Pre-define namespace and database for SurrealDB 3.x compatibility.
+    # Round-14 OPS-F5: these legs must pass the same contract the main schema
+    # leg follows — /sql answers HTTP 200 even when the statement itself fails
+    # at the engine (auth scope, drift), the per-statement envelope carrying
+    # status "ERR". Warning-and-continue here meant a scoped-down credential
+    # surfaced as dozens of misleading per-statement schema errors instead of
+    # one clear scope failure. Raising feeds the bounded retry rounds, which
+    # is correct for transport flakiness and loud for persistent mis-scope.
     logger.info("Ensuring namespace '%s' and database '%s' exist...", config.namespace, config.database)
-    try:
-        client.post(
-            "/sql",
-            content=f"DEFINE NAMESPACE `{config.namespace}`;".encode(),
-            headers={"Accept": APPLICATION_JSON},
-        )
-        client.post(
-            "/sql",
-            content=f"DEFINE DATABASE `{config.database}`;".encode(),
-            headers={"surreal-ns": config.namespace, "Accept": APPLICATION_JSON},
-        )
-    except Exception as exc:
-        logger.warning("Namespace/database pre-definition warning: %s", exc)
+
+    def _define_or_raise(content: bytes, headers: dict, label: str) -> None:
+        resp = client.post("/sql", content=content, headers=headers)
+        resp.raise_for_status()
+        for stmt in resp.json():
+            if isinstance(stmt, dict) and stmt.get("status") == "ERR":
+                raise RuntimeError(f"{label} rejected by engine: {stmt.get('detail')} - {stmt.get('result')}")
+
+    _define_or_raise(
+        f"DEFINE NAMESPACE `{config.namespace}`;".encode(),
+        {"Accept": APPLICATION_JSON},
+        "DEFINE NAMESPACE",
+    )
+    _define_or_raise(
+        f"DEFINE DATABASE `{config.database}`;".encode(),
+        {"surreal-ns": config.namespace, "Accept": APPLICATION_JSON},
+        "DEFINE DATABASE",
+    )
 
     headers = {
         "NS": config.namespace,

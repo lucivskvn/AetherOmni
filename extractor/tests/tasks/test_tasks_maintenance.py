@@ -48,12 +48,15 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         self.assertFalse(retained)
         _del_doc.assert_not_called()
 
+    @patch("extractor.tasks.cloud_tasks.enqueue", return_value=None)
     @patch("extractor.surreal_db.delete_chunks")
     @patch("extractor.surreal_db.purge_expired_rag_cache")
     @patch("django.core.files.storage.default_storage.delete")
     @patch("django.core.files.storage.default_storage.exists")
     @patch("django.core.files.storage.default_storage.save")
-    def test_cleanup_expired_documents(self, mock_save, mock_exists, mock_delete, mock_purge_cache, mock_delete_chunks):
+    def test_cleanup_expired_documents(
+        self, mock_save, mock_exists, mock_delete, mock_purge_cache, mock_delete_chunks, _enqueue
+    ):
         from django.utils import timezone
 
         from extractor.tasks.tasks_maintenance import cleanup_expired_documents_task
@@ -1388,11 +1391,20 @@ class BackfillChainingTestCase(TestCase):
     @patch("extractor.surreal_db.purge_expired_kv_cache", return_value=0)
     @patch("extractor.surreal_db.purge_expired_rate_limits", return_value=0)
     @patch("extractor.surreal_db.purge_expired_user_memories", return_value=0)
-    def test_backfill_dispatch_failure_never_fails_cleanup(self, _um, _rl, _kv, _rag, _docs, _bf, _reconcile):
+    def test_lane_dispatch_failure_propagates_for_retry(self, _um, _rl, _kv, _rag, _docs, _bf, _reconcile):
         from extractor.tasks.tasks_maintenance import cleanup_expired_documents_task
 
-        # Must not propagate: the cleanup outcome is already durable.
-        cleanup_expired_documents_task()
+        # Round-14 OPS-F4 contract inversion: the failure MUST propagate so
+        # the delivery stays retryable — swallowing it acked the pass while
+        # the whole sweep chain silently died, and a persistent dispatch
+        # outage disabled every maintenance lane with zero signal. The
+        # redelivery converges safely: already-dispatched lanes collide on
+        # their deterministic preassigned names, which enqueue treats as
+        # success, so a retry re-attempts exactly the failed lanes. The
+        # cleanup's own purge work is already durable and idempotent, so the
+        # redelivery cost is one bounded re-scan.
+        with self.assertRaises(RuntimeError):
+            cleanup_expired_documents_task()
 
     def test_registry_exposes_backfill_task(self):
         from extractor.task_state import (
@@ -1495,13 +1507,14 @@ class AssertRlsPostureTestCase(TestCase):
         sql = cursor.execute.call_args.args[0]
         assert "IN ('r', 'p')" in sql
 
+    @patch("extractor.tasks.cloud_tasks.enqueue", return_value=None)
     @patch("extractor.tasks.tasks_maintenance._reconcile_source_assets")
     @patch("extractor.surreal_db.purge_expired_user_memories")
     @patch("extractor.surreal_db.purge_expired_rate_limits")
     @patch("extractor.surreal_db.purge_expired_kv_cache")
     @patch("extractor.surreal_db.purge_expired_rag_cache")
     @patch("extractor.surreal_db.list_expired_documents", side_effect=RuntimeError("surreal down"))
-    def test_probe_runs_despite_surreal_outage(self, _list, _rag, _kv, _rl, _um, _reconcile):
+    def test_probe_runs_despite_surreal_outage(self, _list, _rag, _kv, _rl, _um, _reconcile, _enqueue):
         from extractor.tasks.tasks_maintenance import cleanup_expired_documents_task
 
         cursor = MagicMock()
