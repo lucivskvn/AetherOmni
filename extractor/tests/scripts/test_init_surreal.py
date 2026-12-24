@@ -119,14 +119,58 @@ class InitSurrealTestCase(TestCase):
         mock_read_text.return_value = "DEFINE TABLE test; DEFINR TABLE error;"
 
         mock_client = MagicMock(spec=httpx.Client)
-        mock_resp = MagicMock(spec=httpx.Response)
-        mock_resp.status_code = 200
-        mock_resp.json.return_value = [{"status": "OK"}, {"status": "ERR", "detail": "Syntax error"}]
-        mock_client.post.return_value = mock_resp
+
+        def _post_side_effect(url, content=None, headers=None, timeout=None):
+            # The DEFINE pre-legs answer healthy envelopes; only the schema
+            # leg carries the ERR statement this test exercises (round-14
+            # OPS-F5 made the pre-legs envelope-strict, so an undifferentiated
+            # mock would now die in the wrong leg).
+            resp = MagicMock(spec=httpx.Response)
+            resp.status_code = 200
+            if content == b"DEFINE TABLE test; DEFINR TABLE error;":
+                resp.json.return_value = [{"status": "OK"}, {"status": "ERR", "detail": "Syntax error"}]
+            else:
+                resp.json.return_value = [{"status": "OK"}]
+            return resp
+
+        mock_client.post.side_effect = _post_side_effect
 
         with self.assertRaisesRegex(RuntimeError, "schema application failed"):
             init_surreal.apply_schema(mock_client, _TEST_CONFIG)
         self.assertEqual(mock_client.post.call_count, 3)
+
+    @patch("pathlib.Path.read_text")
+    @patch("pathlib.Path.exists", return_value=True)
+    def test_define_preleg_err_envelope_rejected(self, mock_exists, mock_read_text):
+        """OPS-F5 pin: an ERR inside a DEFINE pre-leg's HTTP-200 envelope must
+        abort the bootstrap — HTTP status alone is never evidence of success."""
+        mock_read_text.return_value = "DEFINE TABLE test;"
+
+        mock_client = MagicMock(spec=httpx.Client)
+        mock_resp = MagicMock(spec=httpx.Response)
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = [{"status": "ERR", "detail": "permission denied", "result": None}]
+        mock_client.post.return_value = mock_resp
+
+        with self.assertRaisesRegex(RuntimeError, "DEFINE NAMESPACE rejected"):
+            init_surreal.apply_schema(mock_client, _TEST_CONFIG)
+
+    @patch("pathlib.Path.read_text")
+    @patch("pathlib.Path.exists", return_value=True)
+    def test_define_preleg_http_error_rejected(self, mock_exists, mock_read_text):
+        """A non-2xx on the DEFINE pre-leg must raise through raise_for_status."""
+        mock_read_text.return_value = "DEFINE TABLE test;"
+
+        mock_client = MagicMock(spec=httpx.Client)
+        mock_resp = MagicMock(spec=httpx.Response)
+        mock_resp.status_code = 403
+        mock_resp.raise_for_status.side_effect = httpx.HTTPStatusError(
+            "forbidden", request=MagicMock(), response=mock_resp
+        )
+        mock_client.post.return_value = mock_resp
+
+        with self.assertRaises(httpx.HTTPStatusError):
+            init_surreal.apply_schema(mock_client, _TEST_CONFIG)
 
     @patch.dict(os.environ, {"SURREALDB_OFFLINE": "True"})
     @patch("scripts.ops.init_surreal.httpx.Client")

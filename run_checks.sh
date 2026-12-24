@@ -80,11 +80,29 @@ export DJANGO_SECRET_KEY="${DJANGO_SECRET_KEY:-local-verification-only-dummy-key
 # Session-scoped temp directory — cleaned up on exit regardless of success/failure.
 # Used by the test-output capture step to avoid /tmp/ path collisions.
 TMPDIR_AET=$(mktemp -d)
+# Failure attribution (audit round 14 GATE-F2): under set -e a bare phase
+# failure aborts the suite with no marker identifying the phase — round-13's
+# lane-D mypy failures died silently twice. The ERR trap fires before exit and
+# names the line; EXIT still owns TMPDIR cleanup. Deliberately no errtrace:
+# tolerated-failure contexts (|| guards, conditionals) would print spurious
+# banners while the suite continues.
+trap 'echo -e "${RED}✗ run_checks.sh FAILED at line ${LINENO} (exit $?) — the phase above is the failure point${NC}" >&2' ERR
 trap 'rm -rf "$TMPDIR_AET"' EXIT
 
 # Ensure SurrealDB CLI is in PATH (installed via https://install.surrealdb.com)
 if [[ -d "${HOME}/.surrealdb" ]]; then
     export PATH="${HOME}/.surrealdb:${PATH}"
+fi
+
+# Hooks wiring visibility (audit round 14 GATE-F6): .githooks/ only executes when
+# core.hooksPath is configured, and nothing else in the repo verifies it — a
+# fresh clone otherwise runs zero local gates with no signal. Warning only:
+# run_checks.sh is itself the verification logic, so it must stay runnable
+# regardless (CI never has the hooks path set).
+HOOKS_PATH=$(git config core.hooksPath 2>/dev/null || true)
+if [[ "$HOOKS_PATH" != ".githooks" ]]; then
+    echo -e "${YELLOW}⚠ git core.hooksPath is not '.githooks' — pre-commit/pre-push hooks will not run in this clone.${NC}" >&2
+    echo -e "${YELLOW}  Wire them with: git config core.hooksPath .githooks${NC}" >&2
 fi
 
 verify_semgrep_ci_parity() {
@@ -245,8 +263,19 @@ if [[ "$DOCS_ONLY" = true ]]; then
         # shellcheck disable=SC2086  # intentional word-splitting: CHANGED_SAST holds space-separated filenames
         semgrep scan --config=auto --quiet --error $CHANGED_SAST
         # shellcheck disable=SC2086  # intentional word-splitting: CHANGED_SAST holds space-separated filenames
-        AST_OUTPUT=$(ast-grep scan --color never $CHANGED_SAST 2>&1)
+        AST_STATUS=0
+        # shellcheck disable=SC2086  # intentional word-splitting: CHANGED_SAST holds space-separated filenames
+        AST_OUTPUT=$(ast-grep scan --color never $CHANGED_SAST 2>&1) || AST_STATUS=$?
         AST_ERRORS=$(echo "$AST_OUTPUT" | grep -c '^error' || true)
+        # ast-grep exits 0 even with findings but non-zero on execution failure
+        # (broken config exit 8) — inspect the status explicitly: under set -e
+        # an unguarded failure would die silently, and a zero-error output
+        # parse alone would masquerade a crashed scan as a clean one (GATE-F3).
+        if [[ "$AST_STATUS" -ne 0 ]]; then
+            echo "$AST_OUTPUT" >&2
+            echo -e "${RED}✗ AST-Grep scan failed to execute (exit $AST_STATUS) — refusing to treat a non-scan as a clean scan.${NC}" >&2
+            exit 1
+        fi
         if [[ "$AST_ERRORS" -gt 0 ]]; then
             echo "$AST_OUTPUT" >&2
             echo -e "${RED}✗ AST-Grep found $AST_ERRORS security or policy error(s).${NC}" >&2
@@ -481,9 +510,15 @@ fi
 
 echo -e "\n${YELLOW}[AST Security] Executing AST-Grep Code Pattern Auditor...${NC}"
 if command -v ast-grep &> /dev/null; then
-    AST_OUTPUT=$(ast-grep scan --color never 2>&1)
+    AST_STATUS=0
+    AST_OUTPUT=$(ast-grep scan --color never 2>&1) || AST_STATUS=$?
     AST_ERRORS=$(echo "$AST_OUTPUT" | grep -c '^error' || true)
     AST_WARNS=$(echo "$AST_OUTPUT" | grep -c '^warning' || true)
+    if [[ "$AST_STATUS" -ne 0 ]]; then
+        echo "$AST_OUTPUT" >&2
+        echo -e "${RED}✗ AST pattern scan failed to execute (exit $AST_STATUS) — refusing to treat a non-scan as a clean scan.${NC}" >&2
+        exit 1
+    fi
     if [[ "$AST_ERRORS" -gt 0 ]]; then
         echo "$AST_OUTPUT" >&2
         echo -e "${RED}✗ AST pattern scan found $AST_ERRORS error(s). Fix before committing.${NC}" >&2
@@ -591,14 +626,14 @@ SURREALDB_OFFLINE=True DATABASE_URL=sqlite:///db.sqlite3 \
 echo -e "${GREEN}✓ Django system integrity verification completed cleanly.${NC}"
 
 echo -e "\n${YELLOW}[Schema Drift] Checking for missing Django database migrations...${NC}"
-SURREALDB_OFFLINE=True DATABASE_URL=sqlite:///db.sqlite3 \
+SURREALDB_OFFLINE=True DATABASE_URL="sqlite:///$TMPDIR_AET/db.sqlite3" \
     "$PYTHON_BIN" manage.py makemigrations --check --dry-run
 echo -e "${GREEN}✓ Database schema is synchronized with Django models (0 unapplied model changes).${NC}"
 
 echo -e "\n${YELLOW}[Automated Testing] Executing Django Unit Test Suite & Coverage Analysis...${NC}"
 echo -e "${YELLOW}Running dynamic discovered tests in memory-bounded offline verification mode...${NC}"
 
-rm -f .coverage .coverage.* coverage.xml "$TMPDIR_AET"/test_output*.txt 2>/dev/null || true
+rm -f .coverage .coverage.* coverage.xml .test_count "$TMPDIR_AET"/test_output*.txt 2>/dev/null || true
 # Coverage data files live in this run's private TMPDIR: parallel-mode files of a
 # concurrent run_checks.sh invocation in the same worktree must never be swept into
 # this run's combine step (the phantom coverage-collapse class that cost full-suite
@@ -631,7 +666,11 @@ while IFS= read -r BATCH_MODULES; do
     # shellcheck disable=SC2086
     # verify_surreal_ci_parity already requires the pinned surreal CLI earlier
     # in this path; export the live-contract gate to match CI coverage.
-    SURREALDB_OFFLINE=True DATABASE_URL=sqlite:///db.sqlite3 MALLOC_ARENA_MAX=2 SURREAL_LIVE_TEST=1 \
+    # DATABASE_URL lives in this run's TMPDIR (GATE-F9): the repo-root db.sqlite3
+# was shared across concurrent same-worktree runs, and --keepdb preserved the
+# interleaved result. Within one run the batches still share the file, which
+# is exactly what makes --keepdb worthwhile.
+SURREALDB_OFFLINE=True DATABASE_URL="sqlite:///$TMPDIR_AET/db.sqlite3" MALLOC_ARENA_MAX=2 SURREAL_LIVE_TEST=1 \
         "$PYTHON_BIN" -m coverage run -p \
         manage.py test $BATCH_MODULES --buffer --keepdb \
         >"$TMPDIR_AET/test_output_batch_${BATCH_NUM}.txt" 2>&1
@@ -656,7 +695,11 @@ fi
 # coverage report exits non-zero below the threshold.
 "$PYTHON_BIN" -m coverage report --format=total
 "$PYTHON_BIN" -m coverage xml -o coverage.xml 2>/dev/null
-TEST_COUNT=$(grep -oP '(?<=Ran )\d+' "$TMPDIR_AET/test_output.txt" 2>/dev/null | awk '{s+=$1} END {print s}')
+# Portable extraction (GATE-F8): grep -oP is GNU-only; on BSD-grep macOS the
+# count silently vanished and .test_count kept the PREVIOUS run's number —
+# update_docs.py then published stale test counts with no signal. sed -n with
+# a basic regex is POSIX. The deletion above guarantees absence over staleness.
+TEST_COUNT=$(sed -n 's/.*Ran \([0-9][0-9]*\) tests.*/\1/p' "$TMPDIR_AET/test_output.txt" 2>/dev/null | awk '{s+=$1} END {if (s) print s}')
 if [[ -n "$TEST_COUNT" ]]; then echo "$TEST_COUNT" > .test_count; fi
 echo -e "${GREEN}✓ Automated Django unit test suite executed successfully with coverage.xml generated (${TEST_COUNT:-0} tests passed).${NC}"
 

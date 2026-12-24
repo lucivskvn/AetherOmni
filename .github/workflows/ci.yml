@@ -67,8 +67,17 @@ jobs:
           if ! command -v ast-grep &>/dev/null; then
             npm install -g --ignore-scripts @ast-grep/cli@0.45.1 --silent
           fi
-          AST_OUTPUT=$(ast-grep scan --color never 2>&1)
+          AST_STATUS=0
+          AST_OUTPUT=$(ast-grep scan --color never 2>&1) || AST_STATUS=$?
           AST_ERRORS=$(echo "$AST_OUTPUT" | grep -c '^error' || true)
+          # ast-grep exits 0 even with findings but non-zero on execution
+          # failure — inspect the status explicitly so a crashed scan can
+          # never masquerade as a clean one (audit round 14, GATE-F3).
+          if [[ "$AST_STATUS" -ne 0 ]]; then
+            echo "$AST_OUTPUT"
+            echo "::error title=AST-Grep::scan failed to execute (exit $AST_STATUS) — a non-scan is not a clean scan."
+            exit 1
+          fi
           if [[ "$AST_ERRORS" -gt 0 ]]; then
             echo "$AST_OUTPUT"
             echo "::error title=AST-Grep::$AST_ERRORS pattern error(s) found. Fix before merging."
@@ -129,6 +138,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Full history: the suppression gate diffs merge-base-vs-HEAD.
+          fetch-depth: 0
 
       - name: Cache Dependencies
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -209,8 +220,31 @@ jobs:
       - name: Security Boundary Gate
         run: python scripts/checks/check_security_boundaries.py
 
+      - name: Runtime Grammar Gate
+        run: python scripts/checks/check_infra_runtime_grammar.py
+
+      - name: JSON Parse Hygiene Gate
+        run: python scripts/checks/check_json_parse_hygiene.py
+
+      - name: Index Hygiene Gate
+        run: python scripts/checks/check_index_hygiene.py
+
+      - name: Suppression Governance Gate
+        # Diff-scoped gate: merge-base-vs-HEAD in the pull-request shape —
+        # audit round 14 GATE-F1 closed the hole where these four gates
+        # existed only locally and a hook-less push bypassed them entirely.
+        env:
+          # github context is untrusted input — never interpolate it into run:
+          # directly (semgrep run-shell-injection); the env indirection quotes it.
+          BASE_REF: ${{ github.base_ref || 'main' }}
+        run: |
+          git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}" --depth=1
+          python scripts/checks/check_suppressions.py --base "origin/${BASE_REF}"
+
       - name: Bandit Python Security Audit
-        run: python -m bandit -c bandit.yaml -r extractor/ core/ scripts/ -ll
+        # No -ll: the local gate runs full-severity bandit and passes, so the
+        # CI-only medium+ floor was strictly weaker parity drift (GATE-F1).
+        run: python -m bandit -c bandit.yaml -r extractor/ core/ scripts/
 
       - name: Mypy Static Type Check
         run: python -m mypy --ignore-missing-imports core/ extractor/
