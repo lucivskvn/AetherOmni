@@ -108,10 +108,12 @@ def resolve_commit_sha() -> str:
 
 def system_settings(request: HttpRequest) -> dict[str, Any]:
     """
-    Injects the single global SystemSettings instance dynamically into the template context.
-    Provides easy access to dynamic configuration parameters like budget caps and source library URLs.
+    Inject the shared template context: the SystemSettings row (display-only —
+    it degrades to None during a backend outage so error pages still render,
+    while enforcement callers read SystemSettings directly and fail closed),
+    the public Supabase client config, release identity, the Turnstile site
+    key, and the opaque realtime owner topic derived from the session.
     """
-    _ = request  # Intentional no-op to satisfy Django context processor signature and resolve SonarQube S1172
     try:
         settings_obj = SystemSettings.get_or_create_settings()
     except Exception as exc:
