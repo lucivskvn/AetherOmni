@@ -30,6 +30,7 @@ never imports ``extractor.tasks`` and no facade cycle exists.
 from __future__ import annotations
 
 import logging
+import time
 from datetime import timedelta
 from typing import Any
 
@@ -858,7 +859,7 @@ def store_user_memory_task(payload: TaskPayload) -> None:
         raise RuntimeError("Memory embedding unavailable; delivery remains retryable.")
 
     try:
-        surreal_db.add_user_memory(effective_user_id, distilled, vector)
+        surreal_db.add_user_memory(effective_user_id, distilled, vector, dedupe_seed=raw_text)
     except Exception as s_err:
         logger.warning("[Memory Task] Failed to index memory in SurrealDB: %s", s_err)
         raise
@@ -1001,6 +1002,19 @@ def _is_permanently_unembeddable(text: str) -> bool:
     return False
 
 
+# Wall-clock bound for the embedding backfill lanes. Every maintenance task
+# dispatches with a 1740s deadline; a lane loop burning through provider
+# backoff storms can otherwise overrun it, inviting an overlapped redelivery
+# that double-spends paid embed calls on the same pending rows — the write
+# CAS prevents double-writes, never double-spend (round-11 T3). 1400s leaves
+# margin for one worst-case final-row backoff (~246s) inside the deadline.
+_EMBED_BACKFILL_WALL_CLOCK_SECONDS = 1400.0
+
+
+def _backfill_deadline_exceeded(started_monotonic: float) -> bool:
+    return (time.monotonic() - started_monotonic) > _EMBED_BACKFILL_WALL_CLOCK_SECONDS
+
+
 def backfill_pending_anchor_embeddings(_payload: TaskPayload | None = None) -> int:
     """Re-embed anchors the ingestion pass skipped (cap or budget), in small
     budget-fenced batches. Returns the number of anchors embedded this pass.
@@ -1012,7 +1026,6 @@ def backfill_pending_anchor_embeddings(_payload: TaskPayload | None = None) -> i
     """
     from extractor import surreal_db
     from extractor.llm import llm_stages
-    from extractor.llm.llm_gateway import enforce_monthly_budget
 
     if is_offline():
         return _backfill_pending_anchor_embeddings_offline(llm_stages)
@@ -1046,8 +1059,26 @@ def backfill_pending_anchor_embeddings(_payload: TaskPayload | None = None) -> i
     if not rows:
         return 0
 
+    return _run_anchor_backfill_lane(rows)
+
+
+def _run_anchor_backfill_lane(rows) -> int:
+    """Embed one selected batch of pending anchors under wall-clock and
+    provider-budget bounds. Split from the public task body so the lane's
+    branch weight (deadline, budget, poison-row, CAS) stays out of the
+    selection logic (cognitive-complexity gate)."""
+    from extractor import surreal_db
+    from extractor.llm import llm_stages
+    from extractor.llm.llm_gateway import enforce_monthly_budget
+
     embedded = 0
+    lane_started = time.monotonic()
     for row in rows:
+        if _backfill_deadline_exceeded(lane_started):
+            logger.info(
+                "[EmbedBackfill] Wall-clock budget exhausted after %d anchors; remainder stay pending.", embedded
+            )
+            break
         quote = str(row.get("quote") or "").strip()
         anchor_id = str(row.get("anchor_id") or "")
         if not anchor_id:
@@ -1209,7 +1240,13 @@ def backfill_pending_memory_embeddings(_payload: TaskPayload | None = None) -> i
         return 0
 
     embedded = 0
+    lane_started = time.monotonic()
     for row in rows:
+        if _backfill_deadline_exceeded(lane_started):
+            logger.info(
+                "[MemoryEmbedBackfill] Wall-clock budget exhausted after %d memories; remainder stay pending.", embedded
+            )
+            break
         outcome = _backfill_one_memory(row)
         if outcome == "budget":
             logger.info("[MemoryEmbedBackfill] Budget exhausted after %d memories; remainder stay pending.", embedded)
@@ -1264,8 +1301,14 @@ def backfill_null_chunk_embeddings(_payload: TaskPayload | None = None) -> int:
         return 0
 
     embedded = 0
+    lane_started = time.monotonic()
     doc_state_cache: dict[str, bool] = {}
     for row in rows:
+        if _backfill_deadline_exceeded(lane_started):
+            logger.info(
+                "[ChunkEmbedBackfill] Wall-clock budget exhausted after %d chunks; remainder stay pending.", embedded
+            )
+            break
         if not _chunk_backfill_row_viable(row, doc_state_cache):
             continue
         if _backfill_budget_stop(enforce_monthly_budget, "chunk", embedded):

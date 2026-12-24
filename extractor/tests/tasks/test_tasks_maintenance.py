@@ -431,6 +431,21 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         return embedded, write_sql_statements, mock_embed
 
     @override_settings(SURREALDB_OFFLINE=False)
+    def test_memory_backfill_breaks_on_wall_clock_budget(self):
+        """R11-T3: the lane must stop dispatching paid embeds once the pass
+        exceeds its wall-clock budget — an overrun invites overlapped
+        redelivery that double-spends on the same pending rows."""
+        rows = [
+            {"id": "user_memories:m1", "memory_text": "first"},
+            {"id": "user_memories:m2", "memory_text": "second"},
+        ]
+        clock = iter([1000.0, 1000.0 + 2000.0])  # lane start, then past the 1400s budget
+        with patch("extractor.tasks.tasks_maintenance.time.monotonic", side_effect=lambda: next(clock, 4000.0)):
+            embedded, _writes, mock_embed = self._run_memory_backfill_capture_writes(rows)
+        self.assertEqual(embedded, 0)
+        mock_embed.assert_not_called()
+
+    @override_settings(SURREALDB_OFFLINE=False)
     def test_memory_backfill_embeds_pending_rows_with_marker_cas(self):
         """The re-embed write must CAS on the pending marker and absent vector:
         a concurrent fresh memory write already carries a current-model vector
