@@ -137,7 +137,7 @@ def __getattr__(name: str) -> Any:
 
 
 def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(__all__) | _SUBMODULES)
+    return sorted(set(globals()) | set(__all__) | _SUBMODULES)  # NOSONAR python:S7516 -- union requires set operands
 
 
-__all__ = sorted(_EXPORTS)
+__all__ = sorted(_EXPORTS)  # NOSONAR python:S7508 -- keys unsorted in source; sort is the contract

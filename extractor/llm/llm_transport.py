@@ -989,7 +989,7 @@ def execute_embed_content_with_fallback(
 _T = TypeVar("_T")
 
 
-def execute_with_backoff(  # noqa: UP047  # semgrep cannot parse PEP 695 generics alongside PEP 758 dotted excepts
+def execute_with_backoff(  # noqa: UP047  # NOSONAR python:S6796 -- semgrep cannot parse PEP 695 generics alongside PEP 758 dotted excepts
     func: Callable[..., _T], *args: Any, max_retries: int = 5, initial_delay: int = 5, **kwargs: Any
 ) -> _T:
     """
