@@ -569,6 +569,46 @@ describe('upload re-entry latch (C1)', () => {
     expect(form.dataset.uploadInFlight).toBeUndefined();
     expect(trigger.disabled).toBe(false);
   });
+
+  it('warns that the original upload may still be processing when the watchdog re-arms (round-12 A2)', () => {
+    vi.useFakeTimers();
+    try {
+      const form = setupUploadDom();
+      const fileInput = document.getElementById('file-input');
+      initializeDragAndDrop();
+
+      // Drive the genuine submission path: a valid file selection engages the
+      // latch, mocks the navigation (jsdom never commits it), and schedules
+      // the 60s aborted-navigation watchdog. Nothing is filtered out, so the
+      // DataTransfer-absent branch still submits (established C8 behavior).
+      const file = new globalThis.File(['x'.repeat(128)], 'notes.txt', { type: 'text/plain' });
+      Object.defineProperty(fileInput, 'files', {
+        value: [file],
+        writable: true,
+        configurable: true
+      });
+      fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+      expect(form.dataset.uploadInFlight).toBe('true');
+      expect(document.querySelectorAll('.alert-card.alert-warning').length).toBe(0);
+
+      // The watchdog firing in a still-alive page means the navigation never
+      // completed — the re-arm must tell the user the original may still be
+      // processing rather than silently resetting (a silent reset invites a
+      // double submission the user thinks is the first).
+      vi.advanceTimersByTime(60000);
+      const warnings = document.querySelectorAll('.alert-card.alert-warning');
+      expect(warnings.length).toBe(1);
+      expect(warnings[0].textContent).toMatch(/still be processing/);
+      expect(form.dataset.uploadInFlight).toBeUndefined();
+      // Persistent per CodeRabbit on #595: the warning exists for the user
+      // who returns to the tab LATER — auto-dismissing after the standard
+      // 5s would retract exactly the transparency it provides.
+      vi.advanceTimersByTime(30000);
+      expect(document.querySelectorAll('.alert-card.alert-warning').length).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -489,6 +489,14 @@ function initializeEditorDirtyGuard(editor) {
             // must not intercept the submission's own navigation.
             submittingForm = true;
         });
+        // Constraint validation fires 'invalid' on the offending control
+        // before any navigation and cancels the submit — the latch would
+        // otherwise stay set and silently disarm the unload guard until the
+        // user happened to type again (round-12 B3). The event does not
+        // bubble, so capture at the form.
+        editorForm.addEventListener('invalid', () => {
+            submittingForm = false;
+        }, true);
     }
     const rearmGuard = () => {
         // A navigation the user aborts (stop button, Esc mid-load) leaves
@@ -746,9 +754,21 @@ document.addEventListener('DOMContentLoaded', () => {
         // Live recompile as user types: debounced compile+render, immediate
         // cheap feedback. See createDebouncedRenderer for the rationale.
         const renderer = createDebouncedRenderer(editor, preview);
+        // Counting splits the whole document per keystroke otherwise — the
+        // same O(document) jank the compile debounce exists to avoid, so the
+        // counter rides a trailing debounce; a quarter-second lag on a pure
+        // feedback readout is imperceptible (round-12 B2).
+        let countTimer = null;
+        const scheduleCounts = () => {
+            if (countTimer !== null) clearTimeout(countTimer);
+            countTimer = setTimeout(() => {
+                countTimer = null;
+                updateCounts();
+            }, 250);
+        };
         editor.addEventListener('input', () => {
             renderer.schedule();
-            updateCounts();
+            scheduleCounts();
             refreshUnsavedBadge();
         });
         editor.addEventListener('blur', () => {
@@ -942,10 +962,17 @@ function initDeepLinkScroll(container) {
         if (target) {
             _consumedDeepLinkHash = rawHash;
             setTimeout(() => {
-                target.scrollIntoView({ behavior: globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' });
-                target.classList.remove('deep-link-pulse');
-                target.getBoundingClientRect();
-                target.classList.add('deep-link-pulse');
+                // Re-resolve rather than trust the captured node: a debounced
+                // re-render replaces the preview wholesale and can detach the
+                // original element before this callback fires — scrolling a
+                // detached node no-ops silently while the hash stays latched
+                // (round-12 B8).
+                const liveTarget = (container || document).querySelector(`#${escaped}`);
+                if (!liveTarget) return;
+                liveTarget.scrollIntoView({ behavior: globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' });
+                liveTarget.classList.remove('deep-link-pulse');
+                liveTarget.getBoundingClientRect();
+                liveTarget.classList.add('deep-link-pulse');
             }, 120);
         }
     } catch {

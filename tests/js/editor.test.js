@@ -428,6 +428,40 @@ describe('initDeepLinkScroll & Anchor Deep Linking', () => {
     });
   });
 
+  it('re-resolves the target inside the timeout — a re-render detaches the captured node (round-12 B8)', () => {
+    const container = document.createElement('div');
+    const staleTarget = document.createElement('div');
+    staleTarget.id = 'detach-target';
+    container.appendChild(staleTarget);
+    let staleScrolls = 0;
+    staleTarget.scrollIntoView = () => {
+      staleScrolls += 1;
+    };
+
+    globalThis.location.hash = '#detach-target';
+    initDeepLinkScroll(container);
+
+    // Simulate the debounced re-render replacing the preview wholesale before
+    // the 120ms scroll callback fires: the originally captured node is detached
+    // and an identical-id replacement takes its place.
+    const liveTarget = document.createElement('div');
+    liveTarget.id = 'detach-target';
+    let liveScrolls = 0;
+    liveTarget.scrollIntoView = () => {
+      liveScrolls += 1;
+    };
+    container.replaceChild(liveTarget, staleTarget);
+
+    return new Promise(resolve => {
+      setTimeout(() => {
+        expect(staleScrolls).toBe(0);
+        expect(liveScrolls).toBe(1);
+        globalThis.location.hash = '';
+        resolve();
+      }, 200);
+    });
+  });
+
   it('re-arms after the hash is cleared', () => {
     const container = document.createElement('div');
     const target = document.createElement('div');
@@ -728,6 +762,27 @@ describe('initializeEditorDirtyGuard', () => {
     // Continued interaction proves the navigation never completed — re-arm
     editor.value = 'another edit';
     fireInput(editor);
+    refresh();
+    expect(badge.style.display).toBe('inline');
+  });
+
+  it('constraint-validation invalid disarms the submit latch without further input (round-12 B3)', () => {
+    const refresh = initializeEditorDirtyGuard(editor);
+    editor.value = 'diverging content';
+    fireInput(editor);
+    refresh();
+    expect(badge.style.display).toBe('inline');
+    // User attempts to save: the latch engages in anticipation of navigation.
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    refresh();
+    expect(badge.style.display).toBe('none');
+    // ...but a required-field violation cancels the submission — the browser
+    // fires 'invalid' on the offending control (does not bubble; captured at
+    // the form). The page provably never navigated, so the guard must be
+    // active again WITHOUT waiting for the user to type another keystroke.
+    const offender = document.createElement('input');
+    form.appendChild(offender);
+    offender.dispatchEvent(new Event('invalid', { bubbles: false, cancelable: true }));
     refresh();
     expect(badge.style.display).toBe('inline');
   });

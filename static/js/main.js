@@ -452,12 +452,16 @@ function initializePasswordMatchFeedback() {
  * pauses while the card holds hover OR keyboard focus, so keyboard and screen
  * -reader users get the same reading time as mouse users.
  */
-function wireAlertDismissal(card) {
+function wireAlertDismissal(card, { persistent = false } = {}) {
     const AUTO_DISMISS_DELAY = 5000;
     const isError = card.classList.contains('alert-error');
     let dismissTimeout = null;
     const arm = () => {
-        if (isError) return;
+        // Persistent cards carry information the user must act on even when
+        // they return to the tab long after it surfaced — auto-dismissing
+        // them would silently retract exactly the transparency they exist
+        // to provide (CodeRabbit on #595).
+        if (isError || persistent) return;
         dismissTimeout = setTimeout(() => {
             dismissCard(card);
         }, AUTO_DISMISS_DELAY);
@@ -809,7 +813,7 @@ function getOrCreateAlertContainer() {
 /**
  * Create and render an accessible, animated client-side alert card.
  */
-function showClientSideAlert(message, type = 'error') {
+function showClientSideAlert(message, type = 'error', options = {}) {
     const container = getOrCreateAlertContainer();
     // Date.now() alone collides for alerts raised inside the same millisecond
     // tick (the per-file rejection loop in filterUploadFiles does exactly
@@ -841,7 +845,7 @@ function showClientSideAlert(message, type = 'error') {
         lucide.createIcons();
     }
 
-    wireAlertDismissal(card);
+    wireAlertDismissal(card, { persistent: Boolean(options.persistent) });
 }
 globalThis.showClientSideAlert = showClientSideAlert;
 
@@ -1066,6 +1070,17 @@ function initializeDragAndDrop() {
             if (uploadForm.dataset.uploadInFlight !== 'true') return;
             delete uploadForm.dataset.uploadInFlight;
             setUploadTriggersDisabled(false);
+            // The still-alive page proves the navigation never committed, but
+            // NOT that the request died: a slow server-side upload is very
+            // possibly still processing. Identical bytes are serialized by
+            // the dedupe index, yet the user should re-submit knowing the
+            // original may still land — a conscious choice, not a silent
+            // reset (round-12 A2).
+            showClientSideAlert(
+                'The upload is taking unusually long. The original may still be processing — retrying now could duplicate the work.',
+                'warning',
+                { persistent: true }
+            );
             dropZone.innerHTML = originalDropZoneHtml;
             dropZone.removeAttribute('aria-disabled');
             dropZone.style.pointerEvents = '';
