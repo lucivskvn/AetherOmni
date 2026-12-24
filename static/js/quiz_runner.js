@@ -573,17 +573,30 @@
         // only in sessionStorage. Migrate a valid unexpired legacy draft
         // once; the legacy entry is removed only after persistence
         // succeeds, so a storage failure loses nothing.
+        let legacy = null;
         try {
-            const legacy = JSON.parse(sessionStorage.getItem(draftKey(examForm)) || 'null');
-            if (legacy && typeof legacy === 'object' && legacy.answers
-                && typeof legacy.endTime === 'number' && legacy.endTime > Date.now()) {
-                legacy.savedAt = Date.now();
-                localStorage.setItem(draftKey(examForm), JSON.stringify(legacy));
+            legacy = JSON.parse(sessionStorage.getItem(draftKey(examForm)) || 'null');
+        } catch {
+            return null;
+        }
+        if (!legacy || typeof legacy !== 'object' || !legacy.answers
+            || typeof legacy.endTime !== 'number' || legacy.endTime <= Date.now()) {
+            return null;
+        }
+        // The validated snapshot is the user's work — a persistence or
+        // cleanup failure must not sacrifice it (CodeRabbit on #609).
+        // Persistence stays best-effort: the draft survives in the return
+        // value either way, and the next successful saveDraft normalizes
+        // storage. The legacy entry is removed only after persistence
+        // succeeds, so a quota failure loses nothing.
+        legacy.savedAt = Date.now();
+        try {
+            localStorage.setItem(draftKey(examForm), JSON.stringify(legacy));
+            try {
                 sessionStorage.removeItem(draftKey(examForm));
-                return legacy;
-            }
-        } catch { /* best-effort */ }
-        return null;
+            } catch { /* best-effort cleanup */ }
+        } catch { /* best-effort persistence */ }
+        return legacy;
     }
 
     function restoreDraft(examForm) {
@@ -676,6 +689,11 @@
         // Refresh survival: restore draft answers and the original endTime so a
         // reload mid-exam loses neither work nor wall-clock time. The endTime
         // override must follow startTimer, which recomputes a fresh deadline.
+        // Sweep before restore/save (CodeRabbit on #609): expired drafts
+        // share the localStorage quota, and a full quota silently fails the
+        // first save — evicting the dead weight first gives the live draft
+        // its best chance of persisting.
+        sweepExpiredDrafts();
         const savedEndTime = restoreDraft(examForm);
         // The deadline may have passed while the tab was closed: wall-clock
         // time is already spent, so the draft must meet the same auto-submit
@@ -694,7 +712,6 @@
         // heap — time spent reading before the first answer would silently
         // reset on refresh. Best-effort like every other draft write.
         saveDraft(examForm);
-        sweepExpiredDrafts();
         const persistDraft = () => { if (!isCompleted) saveDraft(examForm); };
         const trackEdit = (e) => {
             const card = e.target && e.target.closest ? e.target.closest('.quiz-question-card') : null;

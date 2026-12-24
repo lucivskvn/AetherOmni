@@ -231,7 +231,10 @@ def _meets_choice_floor(item: Mapping[str, Any]) -> bool:
     """
     if item.get("item_format") not in ("MCQ", "Multi-Select"):
         return True
-    choices = [str(c).strip() for c in (item.get("choices") or []) if str(c or "").strip()]
+    # Distinct normalized count (CodeRabbit on #609): ["Paris", "Paris"] is
+    # one real choice wearing two labels — a degenerate single-choice item
+    # that the raw count would wave through.
+    choices = {str(c).strip().lower() for c in (item.get("choices") or []) if str(c or "").strip()}
     return len(choices) >= 2
 
 
@@ -390,9 +393,11 @@ def _record_quiz_generation_spend(model_name: str, response: Any, prompt_chars: 
     A provider response that bills tokens but omits usage metadata records
     nothing — and unlike the streaming lane, which estimates from emitted
     volume, this lane knows the exact prompt it sent, so the chars/4 floor
-    covers the dominant input side (round-14 QUIZ-F3). Output stays
-    unestimable here: a response with no usage metadata typically carried no
-    usable text either, and overestimating output would overcount.
+    covers the dominant input side (round-14 QUIZ-F3). Output is estimated
+    the same way when the response carried text (CodeRabbit on #609): a
+    metadata-less response with a full quiz body would otherwise bill zero
+    output against the streaming-equivalent accounting contract. An empty
+    body legitimately records zero — there is nothing to estimate.
     ``served_flex`` reads the served tier from usage metadata, never the
     requested one — a downgraded request bills standard.
     """
@@ -400,6 +405,9 @@ def _record_quiz_generation_spend(model_name: str, response: Any, prompt_chars: 
     input_tokens, output_tokens = llm_gateway.usage_token_counts(usage)
     if input_tokens <= 0 and prompt_chars > 0:
         input_tokens = max(1, prompt_chars // 4)
+    returned_text = getattr(response, "text", "") or ""
+    if output_tokens <= 0 and returned_text:
+        output_tokens = max(1, len(returned_text) // 4)
     served_flex = llm_gateway.usage_traffic_type(response) == llm_gateway.TRAFFIC_TYPE_FLEX
     llm_gateway.record_llm_spend(
         model_name, input_tokens, output_tokens, log_tag="[QuizStudio]", served_flex=served_flex

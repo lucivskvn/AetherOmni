@@ -974,6 +974,32 @@ class QuizQualityFloorTests(SimpleTestCase):
         items = self._run_generation(payload, count=2)
         self.assertEqual(len(items), 1)
 
+    def test_duplicate_choices_count_as_one(self):
+        # CodeRabbit on #609: ["Paris", "Paris"] is one real choice wearing
+        # two labels — a degenerate single-choice item the raw count would
+        # wave through the floor.
+        payload = {
+            "items": [
+                self._item(choices=["Alpha mode", "Alpha mode"], correct_answer="Alpha mode"),
+                self._item(choices=["alpha mode", "Alpha Mode "], correct_answer="alpha mode"),
+                self._item(),
+            ]
+        }
+        items = self._run_generation(payload, count=2)
+        self.assertEqual(len(items), 1)
+
+    def test_substantively_distinct_choices_pass_the_floor(self):
+        # Inverse pin: normalization is whitespace+case only — choices that
+        # differ in substance must still pass, or the floor over-drops.
+        payload = {
+            "items": [
+                self._item(choices=["Alpha mode", "Beta mode"], correct_answer="Alpha mode"),
+                self._item(),
+            ]
+        }
+        items = self._run_generation(payload, count=2)
+        self.assertEqual(len(items), 2)
+
     def test_free_text_format_carries_no_choice_floor(self):
         payload = {
             "items": [
@@ -1020,6 +1046,7 @@ class QuizSpendHonestyTests(SimpleTestCase):
     def test_missing_usage_metadata_floors_input_tokens(self):
         response = MagicMock()
         response.usage_metadata = None
+        response.text = ""
         with patch("extractor.llm.llm_gateway.record_llm_spend") as mock_record:
             quiz_studio._record_quiz_generation_spend("gemini-3.8-flash", response, prompt_chars=4000)
         mock_record.assert_called_once()
@@ -1027,12 +1054,27 @@ class QuizSpendHonestyTests(SimpleTestCase):
         args = mock_record.call_args[0]
         # chars/4 input floor: 4000 chars -> 1000 input tokens.
         self.assertEqual(args[1], 1000)
+        # Empty body: nothing to estimate — zero is the honest output count.
         self.assertEqual(args[2], 0)
         self.assertFalse(kwargs.get("served_flex", False))
+
+    def test_missing_usage_metadata_estimates_output_from_returned_text(self):
+        # CodeRabbit on #609: a metadata-less response carrying a full quiz
+        # body bills real output — the streaming-equivalent contract says
+        # usage preferred, chars/4 estimate when absent.
+        response = MagicMock()
+        response.usage_metadata = None
+        response.text = "x" * 800
+        with patch("extractor.llm.llm_gateway.record_llm_spend") as mock_record:
+            quiz_studio._record_quiz_generation_spend("gemini-3.8-flash", response, prompt_chars=4000)
+        args = mock_record.call_args[0]
+        self.assertEqual(args[1], 1000)
+        self.assertEqual(args[2], 200)  # 800 chars -> 200 estimated output tokens
 
     def test_zero_prompt_chars_no_floor(self):
         response = MagicMock()
         response.usage_metadata = None
+        response.text = ""
         with patch("extractor.llm.llm_gateway.record_llm_spend") as mock_record:
             quiz_studio._record_quiz_generation_spend("gemini-3.8-flash", response, prompt_chars=0)
         args = mock_record.call_args[0]
@@ -1045,6 +1087,7 @@ class QuizSpendHonestyTests(SimpleTestCase):
         usage.traffic_type = "ON_DEMAND_FLEX"
         response = MagicMock()
         response.usage_metadata = usage
+        response.text = ""
         with patch("extractor.llm.llm_gateway.record_llm_spend") as mock_record:
             quiz_studio._record_quiz_generation_spend("gemini-3.8-flash", response, prompt_chars=400)
         kwargs = mock_record.call_args[1]

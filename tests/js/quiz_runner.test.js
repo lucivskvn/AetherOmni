@@ -232,6 +232,30 @@ describe('draft persistence', () => {
     expect(form.querySelector('input[type="radio"]').checked).toBe(true);
   });
 
+  it('migrateLegacyDraft returns the validated snapshot even when persistence throws', () => {
+    // CodeRabbit on #609: the draft is the user's work — a quota or storage
+    // failure on the migration write must not sacrifice it.
+    document.body.innerHTML = examFormHtml;
+    const form = document.getElementById('exam-form');
+    const key = draftKey(form);
+    const legacy = { answers: { 'item-1': 'A' }, endTime: Date.now() + 60000, savedAt: Date.now() - 1000 };
+    sessionStorage.setItem(key, JSON.stringify(legacy));
+    const originalSet = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k, v) {
+      if (k === key && this === localStorage) throw new Error('quota');
+      return originalSet.call(this, k, v);
+    };
+    try {
+      // restoreDraft returns the draft's deadline when a draft was applied —
+      // null is the no-draft sentinel, so a numeric return proves the
+      // validated snapshot survived the persistence failure.
+      const restored = restoreDraft(form);
+      expect(restored).toBe(legacy.endTime);
+    } finally {
+      Storage.prototype.setItem = originalSet;
+    }
+  });
+
   it('restoreDraft returns a stored numeric endTime', () => {
     // CodeRabbit on #609: the round-trip harness persists a null endTime, so
     // a regression dropping numeric deadlines would pass it — seed directly.
