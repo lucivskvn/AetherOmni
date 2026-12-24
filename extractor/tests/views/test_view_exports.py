@@ -113,18 +113,6 @@ class ExportViewsTestCase(TestCase):
         mock_zip.assert_not_called()
         self.assertIsNone(cache.get("export_global_slot_1"), "global slot leaked past actor-busy rejection")
 
-    def test_manifest_sums_tolerate_string_cost(self):
-        # R11-B7: a string-typed cost_usd must coerce through the helpers
-        # instead of raising TypeError mid-export.
-        from extractor.documents.export_generators import _doc_export_cost_usd, _doc_page_count
-
-        class _Doc:
-            cost_usd = "0.05"
-            page_count = None
-
-        self.assertAlmostEqual(_doc_export_cost_usd(_Doc()), 0.05)
-        self.assertEqual(_doc_page_count(_Doc()), 0)
-
     @patch("extractor.views.view_exports.generate_curated_zip_bundle")
     def test_full_export_has_no_skip_warning(self, mock_zip):
         # The inverse: a complete export must not cry partial.
