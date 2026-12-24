@@ -391,8 +391,8 @@ def generate_curated_zip_bundle(
     manifest: dict[str, Any] = {
         "exported_at": datetime.now(UTC).isoformat(),
         "document_count": len(docs_list),
-        "total_cost_usd": float(sum(d.cost_usd for d in docs_list)),
-        "total_pages": sum(d.page_count for d in docs_list),
+        "total_cost_usd": float(sum(_doc_export_cost_usd(d) for d in docs_list)),
+        "total_pages": sum(_doc_page_count(d) for d in docs_list),
         "documents": [],
     }
 
