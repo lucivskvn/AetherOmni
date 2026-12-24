@@ -153,9 +153,9 @@ describe('Dashboard refresh recovery', () => {
     expect(fetch.mock.calls.length).toBeGreaterThan(afterResume);
   });
 
-  it('round-15 REALTIME-F1: bfcache restore re-subscribes the realtime channel', async () => {
-    // Channels are torn down on pagehide; without re-subscription the resume
-    // leaves polling alive but hints dead — half a freshness contract.
+  // Shared subscription-counting harness for the bfcache pins: a fresh
+  // channel object per subscription with every subscribe callback captured.
+  function setupChannelCounter() {
     const removeChannel = vi.fn();
     const subscribeCalls = [];
     const makeChannel = () => {
@@ -168,6 +168,13 @@ describe('Dashboard refresh recovery', () => {
     vi.stubGlobal('supabase', {
       createClient: () => ({ channel: vi.fn(() => makeChannel()), removeChannel }),
     });
+    return { removeChannel, subscribeCalls };
+  }
+
+  it('round-15 REALTIME-F1: bfcache restore re-subscribes the realtime channel', async () => {
+    // Channels are torn down on pagehide; without re-subscription the resume
+    // leaves polling alive but hints dead — half a freshness contract.
+    const { removeChannel, subscribeCalls } = setupChannelCounter();
     poller = initializeSupabaseRealtime();
     await vi.advanceTimersByTimeAsync(0);
     const subscriptionsAtInit = subscribeCalls.length;
@@ -186,18 +193,7 @@ describe('Dashboard refresh recovery', () => {
   it('round-15 REALTIME-F1: non-persisted pageshow does not double-subscribe', async () => {
     // Inverse pin: a fresh load's pageshow (persisted=false) must not stack
     // duplicate channels on the live ones.
-    const removeChannel = vi.fn();
-    const subscribeCalls = [];
-    const makeChannel = () => {
-      const ch = {
-        on: vi.fn((_t, _f, cb) => { broadcast = cb; return ch; }),
-        subscribe: vi.fn(cb => { subscribeCalls.push(cb); return ch; }),
-      };
-      return ch;
-    };
-    vi.stubGlobal('supabase', {
-      createClient: () => ({ channel: vi.fn(() => makeChannel()), removeChannel }),
-    });
+    const { subscribeCalls } = setupChannelCounter();
     poller = initializeSupabaseRealtime();
     await vi.advanceTimersByTimeAsync(0);
     const atInit = subscribeCalls.length;
