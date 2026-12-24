@@ -92,23 +92,17 @@ def _resolve_project_id() -> str:
     deliberately by the platform), so env-only resolution would silently
     deaden the shield on the documented deploy path; google.auth falls back
     to the metadata server, which every GCP compute runtime serves. Missing
-    resolution is permanent operator state that trigger retries cannot fix,
-    so the entrypoint acknowledges with an error log rather than looping
-    poison redeliveries.
+    resolution failure is deliberately NOT swallowed here: the entrypoint
+    treats it as retryable because a kill-switch must favor late action over
+    permanent silence — a transient metadata blip self-heals on redelivery,
+    and even a permanent misconfiguration is better retried (the operator's
+    fix takes effect inside the retry window) than acknowledged away.
     """
     explicit = os.environ.get("GCP_PROJECT", "").strip()
     if explicit:
         return explicit
-    try:
-        _, auth_project = google.auth.default()
-    except Exception as exc:
-        print(f"Hardstop cannot resolve any credentials project (acknowledging permanently): {type(exc).__name__}")
-        return ""
+    _, auth_project = google.auth.default()
     return str(auth_project or "").strip()
-
-
-PROJECT_ID = _resolve_project_id()
-PROJECT_NAME = f"projects/{PROJECT_ID}" if PROJECT_ID else ""
 
 
 def _parse_budget_message(cloud_event) -> dict | None:
@@ -177,7 +171,7 @@ _PERMANENT_BILLING_ERRORS = (
 )
 
 
-def _disable_project_billing() -> None:
+def _disable_project_billing(project_name: str) -> None:
     """Execute the billing-disable mutation and confirm the post-mutation state.
 
     Transient failures deliberately re-raise: the trigger retry policy must
@@ -186,14 +180,14 @@ def _disable_project_billing() -> None:
     for an outcome that can never change.
     """
     client = billing_v1.CloudBillingClient()
-    project_billing_info = client.get_project_billing_info(name=PROJECT_NAME)
+    project_billing_info = client.get_project_billing_info(name=project_name)
     if not project_billing_info.billing_enabled:
         print("Billing is already disabled.")
         return
 
     project_billing_info.billing_account_name = ""
     updated_info = client.update_project_billing_info(
-        name=PROJECT_NAME,
+        name=project_name,
         project_billing_info=project_billing_info,
     )
     # Branch on the post-mutation state but log only constants: interpolating
@@ -222,17 +216,21 @@ def stop_billing(cloud_event):
     if not _threshold_decision(cost_amount, budget_amount):
         return
 
-    if not PROJECT_ID:
-        # Permanent operator-config state — no retry can fix a missing env
-        # var, and the pre-fallback design would have mutated or hammered a
-        # hardcoded stranger project here. Acknowledge with the error visible
-        # rather than looping redeliveries until the retention window ends.
-        print("ERROR: GCP_PROJECT is not configured; hardstop cannot act. Redeploy with the variable set.")
-        return
+    # Resolution is deliberately per-invocation, never cached at import: a
+    # transient metadata-server failure at cold start would otherwise deaden
+    # the warm instance permanently — every threshold alert acknowledged, no
+    # billing ever disabled (CodeRabbit round-1 on #584). Failure here
+    # re-raises into the trigger retry policy because the kill-switch's
+    # asymmetry favors action over silence: a transient blip self-heals on
+    # redelivery, and even permanent misconfiguration is better retried (the
+    # operator's fix takes effect mid-window) than silently swallowed.
+    project_id = _resolve_project_id()
+    if not project_id:
+        raise RuntimeError("Hardstop cannot resolve the target project — refusing to acknowledge a threshold alert.")
 
-    print(f"Cost ({cost_amount}) reached budget ({budget_amount}). DISABLING BILLING on project {PROJECT_ID}...")
+    print(f"Cost ({cost_amount}) reached budget ({budget_amount}). DISABLING BILLING on project {project_id}...")
     try:
-        _disable_project_billing()
+        _disable_project_billing(f"projects/{project_id}")
     except _PERMANENT_BILLING_ERRORS as permanent_err:
         # Acknowledged, not retried: redelivering a permanently failing
         # mutation loops the poison notification for the full retry window

@@ -413,7 +413,14 @@
                         try {
                             const errBody = await resp.clone().json();
                             if (errBody && typeof errBody.error === 'string') reason = errBody.error;
-                        } catch { /* non-JSON error envelope — generic copy governs */ }
+                        } catch (envelopeErr) {
+                            // A watchdog abort during the body read is a timeout,
+                            // not a malformed envelope — swallowing it here would
+                            // misclassify the stall as a generic rating failure
+                            // (CodeRabbit round-1 on #584).
+                            if (envelopeErr?.name === 'AbortError') throw envelopeErr;
+                            /* non-JSON error envelope — generic copy governs */
+                        }
                         throw new Error(reason || 'Rating failed');
                     }
                     ratingBtns.forEach((b) => b.setAttribute('aria-pressed', b === btn ? 'true' : 'false'));

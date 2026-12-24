@@ -398,6 +398,13 @@ class DocumentStatusApiDisplayTests(TestCase):
         # detection row); the unbounded pre-fix payload carried all 505.
         self.assertLessEqual(len(data["dashboard_document_ids"]), 501)
         self.assertGreater(len(data["dashboard_document_ids"]), 0)
+        # Count bounds alone cannot discriminate WHICH end of the snapshot the
+        # window covers — docs[-501:] satisfies them while excluding exactly
+        # the rows the render shows (CodeRabbit round-1 on #584). With no
+        # filter and the default sort, the window ids must equal the first
+        # 501 entries of the payload's own ordered document list.
+        first_window = {str(d["id"]) for d in data["documents"][:501]}
+        self.assertEqual(set(data["dashboard_document_ids"]), first_window)
 
     def test_success_rate_count_basis_is_library_wide_not_row_window(self):
         # R9-4: the success-rate numerator (unbounded COMPLETED count) over a

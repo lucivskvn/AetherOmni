@@ -449,8 +449,27 @@ def log_user_login_failed(
     # mapping's password entry must NEVER be logged — a typo'd password in
     # the username field is unfortunate but standard-practice accepted
     # (sshd logs identically), while password material is categorically
-    # different. Failure volume is bounded by the per-IP auth throttle, so
-    # the write cannot amplify a stuffing loop beyond the request rate.
+    # different.
+    # Audit-write volume must be bounded independent of the login route's own
+    # throttle: KordaLoginView rate-limits per-IP, but Django's stock admin
+    # login does not — without a receiver-side ceiling an unthrottled route
+    # would let anonymous traffic drive unrestricted audit inserts (write
+    # amplification against the audit authority itself). 10/min/IP is far
+    # above any legitimate fat-fingering yet preserves each attacking source's
+    # evidence; distributed botnets remain documented per-source. This is the
+    # standard rate-limited-logging posture — the alternative (a global cap)
+    # would self-DoS evidence exactly during the incident that matters. The
+    # primitive fails closed on backend error, which is consistent: SurrealDB
+    # is the sole production audit authority, so backend-down writes could
+    # not persist either way.
+    from extractor.views.view_guards import consume_distributed_rate_limit_slot
+
+    ip_address, _ = _resolve_audit_context(request)
+    throttle_key = f"failed_login_audit:{ip_address or 'unknown'}"
+    if not consume_distributed_rate_limit_slot(
+        surreal_key=throttle_key, cache_key=throttle_key, max_requests=10, window_seconds=60
+    ):
+        return
     username = str((credentials or {}).get("username") or "")[:64]
     _emit_auth_audit(
         AuditAction.LOGIN_FAILED, None, request, f"Failed authentication attempt for username '{username}'."

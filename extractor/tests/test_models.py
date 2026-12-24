@@ -171,6 +171,24 @@ class AuditLogSignalsTestCase(TestCase):
         self.assertIn("someuser", log.details)
         self.assertNotIn("supersecret-plaintext", log.details)
 
+    def test_failed_login_audit_writes_are_throttled_per_ip(self):
+        # The stock admin login route carries no per-IP credential throttle,
+        # so the receiver itself must bound write volume — otherwise anonymous
+        # traffic drives unrestricted audit inserts (CodeRabbit round-1 #584).
+        factory = RequestFactory()
+        request = factory.post("/admin/login/", REMOTE_ADDR="203.0.113.99")
+
+        from extractor.models import log_user_login_failed
+
+        for _ in range(10):
+            log_user_login_failed(sender=User, request=request, credentials={"username": "victim"})
+        # The eleventh attempt inside the window must not write.
+        log_user_login_failed(sender=User, request=request, credentials={"username": "victim"})
+
+        count = AuditLog.objects.filter(action="LOGIN_FAILED").count()
+        self.assertLessEqual(count, 10)
+        self.assertGreaterEqual(count, 1)
+
     def test_user_login_failed_truncates_long_usernames(self):
         factory = RequestFactory()
         request = factory.post("/login/")
