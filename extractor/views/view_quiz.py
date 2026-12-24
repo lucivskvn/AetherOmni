@@ -37,6 +37,7 @@ import extractor.views.view_common as view_common
 import extractor.views.view_guards as view_guards
 from extractor import surreal_db
 from extractor.document_record import CrystalRecord
+from extractor.llm import llm_gateway
 from extractor.provenance_state import CRYSTAL_STATUS_VERIFIED
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
@@ -248,6 +249,16 @@ class QuizGenerateAPIView(LoginRequiredMixin, View):
                     focus_prompt=str(body.get("focus_prompt") or "")[:500],
                     blueprint_weights=weights if isinstance(weights, dict) else None,
                 )
+            )
+        except llm_gateway.AbnormalFinishError as exc:
+            # Input-deterministic rejection — the same document content and
+            # config reproduce it on every retry, so the honest answer is a
+            # terminal 4xx, not a retryable 503 that re-bills each attempt
+            # (audit round 13).
+            logger.info("[QuizGenerate] Generation rejected (abnormal finish) for actor=%s: %s", actor_id, exc)
+            return JsonResponse(
+                {"error": "This document's content could not be processed into a quiz. Try different source material."},
+                status=422,
             )
         except (ValueError, RuntimeError, APIError) as exc:
             logger.warning("[QuizGenerate] Generation unavailable for actor=%s: %s", actor_id, exc)

@@ -446,7 +446,16 @@ def get_vertex_client() -> Any | None:
     return client
 
 
-def _try_vertex_fallback_chain(model_name, contents, config) -> UnifiedResponse | None:
+def _try_vertex_fallback_chain(model_name, contents, config) -> tuple[UnifiedResponse | None, Exception | None]:
+    """Attempt generation across the Vertex region chain.
+
+    Returns ``(response, decisive_error)`` — the error is the verdict that ended
+    the chain (terminal/quota-cap) or the last region's failure, so the outer
+    model cascade can classify the real provider failure rather than an
+    unclassifiable exhaustion wrapper (audit round 13: the wrapper made every
+    model cascade and the OpenRouter failover unreachable).
+    """
+    last_error: Exception | None = None
     for region in vertex_region_fallback_chain():
         vertex_client = get_vertex_client_for_location(region)
         if vertex_client:
@@ -462,14 +471,15 @@ def _try_vertex_fallback_chain(model_name, contents, config) -> UnifiedResponse 
             except Exception as e:
                 if is_quota_cap_error(e):
                     # All fallback-chain regions share the same project quota;
-                    # further regions cannot succeed. Return None so the caller
-                    # can still try the independent AI Studio quota pool.
-                    return None
+                    # further regions cannot succeed. Return the error so the
+                    # caller can still try the independent AI Studio quota pool.
+                    return None, e
                 if not is_cascadable_error(e):
                     # Auth/validation failures (400/401/403/413/422) fail
                     # identically in every region; skip the rest of the chain
                     # but still allow the independent AI Studio quota pool.
-                    return None
+                    return None, e
+                last_error = e
                 logger.warning("[Gateway] Vertex AI generation in region %s failed: %s.", region, e)
             else:
                 # Truncation/abnormal termination is input-deterministic —
@@ -479,11 +489,16 @@ def _try_vertex_fallback_chain(model_name, contents, config) -> UnifiedResponse 
                 input_tokens, output_tokens = usage_token_counts(getattr(response, "usage_metadata", None))
                 cost = calculate_gemini_cost(model_name, input_tokens, output_tokens)
                 raise_if_truncated(response, f"Vertex {model_name}", billed_model=model_name)
-                return UnifiedResponse(response.text, input_tokens, output_tokens, cost, model_name)
-    return None
+                return UnifiedResponse(response.text, input_tokens, output_tokens, cost, model_name), None
+    return None, last_error
 
 
-def _try_ai_studio_fallback(model_name, contents, config) -> UnifiedResponse | None:
+def _try_ai_studio_fallback(model_name, contents, config) -> tuple[UnifiedResponse | None, Exception | None]:
+    """Attempt generation on the AI Studio key pool.
+
+    Returns ``(response, error)``; ``(None, None)`` means the key pool is not
+    configured at all, which is indeterminate rather than a provider failure.
+    """
     api_key = getattr(settings, "GEMINI_API_KEY", "")
     if api_key and api_key.strip().lower() in ["", "none", "your-gemini-api-key", "placeholder"]:
         api_key = None
@@ -497,12 +512,12 @@ def _try_ai_studio_fallback(model_name, contents, config) -> UnifiedResponse | N
             )
         except Exception as e:
             logger.warning("[Gateway] AI Studio generation failed: %s.", e)
-        else:
-            input_tokens, output_tokens = usage_token_counts(getattr(response, "usage_metadata", None))
-            cost = calculate_gemini_cost(model_name, input_tokens, output_tokens)
-            raise_if_truncated(response, f"AI Studio {model_name}", billed_model=model_name)
-            return UnifiedResponse(response.text or "", input_tokens, output_tokens, cost, model_name)
-    return None
+            return None, e
+        input_tokens, output_tokens = usage_token_counts(getattr(response, "usage_metadata", None))
+        cost = calculate_gemini_cost(model_name, input_tokens, output_tokens)
+        raise_if_truncated(response, f"AI Studio {model_name}", billed_model=model_name)
+        return UnifiedResponse(response.text or "", input_tokens, output_tokens, cost, model_name), None
+    return None, None
 
 
 def _call_direct_gemini(
@@ -525,15 +540,28 @@ def _call_direct_gemini(
     contents.append(prompt)
 
     # 1. Try Vertex AI via ADC across regional fallback chain
-    res = _try_vertex_fallback_chain(model_name, contents, config)
+    res, vertex_error = _try_vertex_fallback_chain(model_name, contents, config)
     if res:
         return res
 
     # 2. Fallback to AI Studio key
-    res = _try_ai_studio_fallback(model_name, contents, config)
+    res, studio_error = _try_ai_studio_fallback(model_name, contents, config)
     if res:
         return res
 
+    # Both pathways failed. The outer model cascade can only classify REAL
+    # provider errors — re-raising a plain wrapper here collapses every failure
+    # shape into a non-cascadable verdict, which kills the multi-model cascade
+    # and strands the OpenRouter failover as dead code (audit round 13).
+    # Availability-first: when any pathway failed cascadably, surface a
+    # cascadable error so the next model is attempted; a terminal verdict in
+    # one pathway does not prove the next model cannot serve the request.
+    for err in (studio_error, vertex_error):
+        if err is not None and is_cascadable_error(err):
+            raise err
+    for err in (studio_error, vertex_error):
+        if err is not None:
+            raise err
     raise RuntimeError("Generation failed: both Vertex AI and AI Studio pathways are exhausted.")
 
 
@@ -589,6 +617,21 @@ def is_cascadable_error(err: Exception) -> bool:
         return False
     err_msg = str(err).lower()
     return any(term in err_msg for term in _CASCADE_MESSAGE_TERMS)
+
+
+def is_terminal_client_error(err: Exception) -> bool:
+    """Decisive terminal verdict: the error carries a status code in the
+    non-cascade set. Distinct from ``not is_cascadable_error`` — an error
+    without any status (transport-layer resets, SDK-internal shapes) is
+    *unclassified*, not terminal, and availability-first cascading must still
+    apply."""
+    status = getattr(err, "status_code", None) or getattr(err, "code", None)
+    if status is None:
+        return False
+    try:
+        return int(status) in _NON_CASCADE_STATUS_CODES
+    except TypeError, ValueError:
+        return False
 
 
 def _try_direct_gemini_models(
@@ -651,12 +694,21 @@ def call_gemini_with_fallback(
 
 
 def _capture_stream_usage(usage_sink: StreamUsageSink | None, chunk: Any) -> None:
-    """Retain the latest usage_metadata seen on a streaming chunk."""
+    """Retain the latest usage_metadata seen on a streaming chunk.
+
+    Also inspects the chunk's finish reason: a stream that ends cleanly with
+    MAX_TOKENS/SAFETY carries no exception, so without this check the partial
+    answer would be indistinguishable from a complete one — and the RAG layer
+    would cache it as final, the exact cache-poisoning class the non-streaming
+    lanes reject via ``raise_if_truncated`` (audit round 13).
+    """
     if usage_sink is None:
         return
     usage = getattr(chunk, "usage_metadata", None)
     if usage is not None:
         usage_sink["usage"] = usage
+    if extract_finish_reason(chunk) in _ABNORMAL_FINISH_REASONS:
+        usage_sink["truncated"] = True
 
 
 def _fold_failed_leg_usage(usage_sink: StreamUsageSink | None) -> None:
@@ -744,6 +796,15 @@ def _try_stream_vertex_fallback_chain(
             cause = stream_err.__cause__
             if isinstance(cause, Exception) and is_quota_cap_error(cause):
                 # All regions share the project quota; failover cannot succeed.
+                return
+            if isinstance(cause, Exception) and is_terminal_client_error(cause):
+                # Decisive terminal verdicts (400/401/403/413/422) are
+                # request-deterministic — every region rejects identically, so
+                # iterating the chain only burns the task deadline, mirroring
+                # the generation cascade's early exit. Unknown-shape transport
+                # errors carry no status and must still cascade: connection
+                # resets are exactly what regional failover exists for (audit
+                # round 13).
                 return
             continue
         except _PartialStreamYielded:
