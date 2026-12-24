@@ -105,6 +105,21 @@ def generate_llm_content_unified(
 
     final_model, use_openrouter = _routing.determine_api_routing(model_name, bool(files), openrouter_api_key)
 
+    if use_openrouter and files:
+        # The OpenRouter transport carries no file parts — an explicit
+        # openrouter/… model with files= would otherwise answer from the text
+        # prompt alone, a plausible-looking response grounded in nothing
+        # (audit round 13). Route to the file-carrying Gemini lane instead.
+        logger.warning(
+            "[Gateway] Model %s routed to OpenRouter but %d file part(s) were supplied; "
+            "OpenRouter transport cannot carry files — falling back to Gemini vision routing.",
+            final_model,
+            len(files),
+        )
+        return generate_llm_content_unified(
+            prompt, system_instruction=system_instruction, model_name=_transport.MODEL_GEMINI_FLASH, files=files
+        )
+
     if use_openrouter:
         if not openrouter_api_key:
             logger.warning(

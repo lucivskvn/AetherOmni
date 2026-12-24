@@ -1209,6 +1209,59 @@ class DurableDeliveryTests(SimpleTestCase):
         rollback = mock_update.call_args_list[1]
         self.assertEqual(rollback[0][1]["status"], "EXTRACTING")
 
+    @patch("extractor.llm.llm_gateway.record_llm_spend")
+    @patch("extractor.llm.llm_stages.init_refinement_client")
+    @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
+    @patch("extractor.rag.rag_embeddings.generate_surreal_embeddings")
+    @patch("extractor.surreal_db.add_user_memory")
+    def test_store_user_memory_abnormal_finish_is_terminal_and_records_spend(
+        self, mock_add_memory, mock_embeddings, mock_gen, mock_init_client, mock_record_llm
+    ):
+        """Round-13 F3: an AbnormalFinishError rejection is input-deterministic —
+        redelivery reproduces it exactly, so the delivery must classify
+        terminally instead of re-billing the doomed call for the full attempt
+        budget. The provider still billed the partial generation, and the
+        pre-fix path lost that spend entirely because the generic except
+        re-raised before record_memory_distill_spend ran."""
+        from extractor.llm.llm_transport import AbnormalFinishError
+        from extractor.tasks.tasks_maintenance import store_user_memory_task
+
+        mock_gen.side_effect = AbnormalFinishError(
+            "MAX_TOKENS truncation",
+            input_tokens=120,
+            output_tokens=40,
+            finish_reason="MAX_TOKENS",
+            served_flex=True,
+            billed_model="gemini-flash-lite",
+        )
+
+        # Must NOT raise — the delivery terminates.
+        store_user_memory_task({"user_id": "user-uuid-1", "text": "please be concise"})
+
+        mock_record_llm.assert_called_once_with("gemini-flash-lite", 120, 40, served_flex=True)
+        mock_embeddings.assert_not_called()
+        mock_add_memory.assert_not_called()
+
+    @patch("extractor.llm.llm_gateway.enforce_monthly_budget")
+    @patch("extractor.llm.llm_stages.init_refinement_client")
+    @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
+    @patch("extractor.surreal_db.add_user_memory")
+    def test_store_user_memory_budget_exhaustion_is_terminal(
+        self, mock_add_memory, mock_gen, mock_init_client, mock_enforce
+    ):
+        """Round-13 F3: the distill call is paid, so the monthly budget gate
+        must run before it — and exhaustion drops the best-effort enrichment
+        terminally rather than looping a delivery that cannot succeed."""
+        from extractor.llm.llm_gateway import BudgetExceededException
+        from extractor.tasks.tasks_maintenance import store_user_memory_task
+
+        mock_enforce.side_effect = BudgetExceededException("cap reached")
+
+        store_user_memory_task({"user_id": "user-uuid-1", "text": "please be concise"})
+
+        mock_gen.assert_not_called()
+        mock_add_memory.assert_not_called()
+
     @patch("extractor.llm.llm_stages.init_refinement_client")
     @patch("extractor.llm.llm_stages.execute_generate_content_with_fallback")
     @patch("extractor.rag.rag_embeddings.generate_surreal_embeddings")
