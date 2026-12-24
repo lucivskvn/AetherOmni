@@ -227,6 +227,31 @@ describe('login page OAuth', () => {
     }
   });
 
+  it('exchangeSupabaseToken surfaces the timeout copy when the body stalls mid-parse', async () => {
+    // CodeRabbit #598 pin: headers can arrive promptly while the body stalls —
+    // the watchdog then fires during res.json(). Pre-fix the parse fallback
+    // swallowed the AbortError into {}, misreporting the stall as a generic
+    // authentication failure instead of the timeout the user can act on.
+    vi.useFakeTimers();
+    document.body.innerHTML = '<input type="hidden" name="csrfmiddlewaretoken" value="c">';
+    const { stubMidBodyStallFetch } = await import('./fetch_stall_helpers.js');
+    stubMidBodyStallFetch();
+    const errorCalls = [];
+    globalThis.showClientSideAlert = (msg, kind) => errorCalls.push([msg, kind]);
+    const stub = stubLoginLocation('http://localhost/login/');
+    try {
+      exchangeSupabaseToken({ exchangeUrl: '/x/', dashboardUrl: '/d/' }, 'tok');
+      await vi.advanceTimersByTimeAsync(31000);
+      await vi.waitFor(() => expect(errorCalls.length).toBeGreaterThan(0));
+      expect(errorCalls[0][0]).toContain('timed out');
+    } finally {
+      vi.useRealTimers();
+      stub.restore();
+      vi.unstubAllGlobals();
+      delete globalThis.showClientSideAlert;
+    }
+  });
+
   it('exchangeSupabaseToken passes an abort signal to fetch', async () => {
     // Structural half of the pin: the request must carry a signal — without
     // one the watchdog has nothing to fire on.

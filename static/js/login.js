@@ -62,7 +62,13 @@ function exchangeSupabaseToken(config, accessToken) {
         body: JSON.stringify({ access_token: accessToken }),
         signal: controller.signal
     }).then(async res => {
-        const data = await res.json().catch(() => ({}));
+        const data = await res.json().catch(err => {
+            // A watchdog abort during body parsing is the stall the timeout
+            // message exists for — swallowing it into {} would misreport the
+            // timeout as a generic authentication failure (CodeRabbit on #598).
+            if (err?.name === 'AbortError') throw err;
+            return {};
+        });
         if (res.ok) {
             stripHashFromAddressBar();
             // Honor the password flow's `next` round-trip: a user bounced to

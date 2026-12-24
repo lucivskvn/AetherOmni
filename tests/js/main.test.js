@@ -2431,6 +2431,42 @@ describe('UI a11y/ergonomics regression pins', () => {
     expect(card.classList.contains('fade-out')).toBe(false);
   });
 
+  it('alert re-arm respects focus still inside the card on mouseleave', () => {
+    // CodeRabbit #598 pin: a keyboard user focused on the dismiss button who
+    // moves the pointer off the card is still reading — mouseleave must not
+    // resume the dismissal clock while focus remains inside. Pre-fix the
+    // handler armed unconditionally, so the card evaporated mid-read.
+    document.body.innerHTML = `
+      <div class="alert-card alert-warning" id="alert-w" role="alert">
+        <span>read me carefully</span>
+        <button class="alert-close-btn" data-dismiss="alert-w"></button>
+      </div>
+    `;
+    initializeAlerts();
+    const card = document.getElementById('alert-w');
+    const btn = card.querySelector('.alert-close-btn');
+    card.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    btn.focus();
+    expect(document.activeElement).toBe(btn);
+    card.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+    vi.advanceTimersByTime(30000);
+    expect(card.classList.contains('fade-out')).toBe(false);
+  });
+
+  it('persistent-class alert cards never auto-dismiss', () => {
+    // Django messages with extra_tags="persistent" render the class server-side;
+    // actionable failure guidance (retry-before-erasure) must survive until the
+    // user reads it rather than evaporate on the passive clock (CodeRabbit #598).
+    document.body.innerHTML = `
+      <div class="alert-card alert-warning persistent" id="alert-p" role="alert">
+        <span>retry before claiming full erasure</span>
+      </div>
+    `;
+    initializeAlerts();
+    vi.advanceTimersByTime(30000);
+    expect(document.getElementById('alert-p').classList.contains('fade-out')).toBe(false);
+  });
+
   it('filter does not uncheck hidden rows; collection scopes to visible', () => {
     document.body.innerHTML = `
       <div class="files-panel"><table><tbody>
