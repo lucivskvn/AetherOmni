@@ -234,6 +234,11 @@ class DocumentSaveView(LoginRequiredMixin, View):
             payload,
             allowed_statuses=[DocumentStatus.COMPLETED, DocumentStatus.FAILED],
             allowed_cloud_task_names=[base_task_name],
+            # A stop marker is terminal-editorial intent: the save must not
+            # silently clobber cancel_requested back to False and resurrect a
+            # document the user explicitly stopped (DOCLIFE-F2). The rejection
+            # surfaces as the "stopped and cannot be edited" message below.
+            require_not_cancelled=True,
         )
         if doc_ref is None:
             # raw_doc is a pre-write snapshot; a stop/restart landing between
