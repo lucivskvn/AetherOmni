@@ -597,6 +597,19 @@ if not DEBUG:
     SESSION_COOKIE_HTTPONLY = True
     SESSION_COOKIE_SAMESITE = os.getenv("SESSION_COOKIE_SAMESITE", "Lax")
     CSRF_COOKIE_SAMESITE = os.getenv("CSRF_COOKIE_SAMESITE", "Lax")
+    if os.getenv("K_SERVICE") and not TESTING:
+        # Fail closed like the DJANGO_DEBUG guard: these flags exist for local
+        # and reverse-proxy flexibility, but an operator setting them insecure
+        # in the managed runtime silently downgrades transport security for
+        # every session — the exact class of misconfiguration the runtime must
+        # refuse to boot with (audit round 13, auth lens).
+        for insecure_flag in ("SESSION_COOKIE_SECURE", "CSRF_COOKIE_SECURE", "SECURE_SSL_REDIRECT"):
+            if os.getenv(insecure_flag, "").strip().lower() in ("false", "0", "no"):
+                raise ImproperlyConfigured(
+                    f"{insecure_flag} is explicitly disabled but the managed production runtime "
+                    "requires secure transport flags. Remove the override — the secure defaults "
+                    "are correct behind the Cloud Run TLS terminator."
+                )
     SECURE_REFERRER_POLICY = os.getenv("SECURE_REFERRER_POLICY", "same-origin")
     SECURE_HSTS_SECONDS = int(os.getenv("SECURE_HSTS_SECONDS", "31536000")) if not TESTING else 0
     SECURE_HSTS_INCLUDE_SUBDOMAINS = os.getenv("SECURE_HSTS_INCLUDE_SUBDOMAINS", "True").lower() == "true"

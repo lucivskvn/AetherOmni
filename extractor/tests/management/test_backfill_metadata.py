@@ -5,11 +5,12 @@ from io import StringIO
 from unittest.mock import patch
 
 from django.core.management import call_command
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from extractor.models import SourceDocument
 
 
+@override_settings(DEBUG=True, SURREALDB_OFFLINE=True)
 class BackfillMetadataCommandTest(TestCase):
     """Covers the created-at cutoff and the missing-metadata selection branches.
 

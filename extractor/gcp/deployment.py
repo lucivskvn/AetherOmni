@@ -458,9 +458,16 @@ def update_service_scale(service_name: str, min_scale: int, max_scale: int) -> d
                 ctx.region,
                 "--project",
                 ctx.project_id,
-                "--async",
+                # No --async: the view reports success and writes the audit
+                # record synchronously, so the command must not return before
+                # the mutation is actually applied — a fire-and-forget failure
+                # would contradict both (audit round 13).
             ]
-            output = subprocess.check_output(cmd, stderr=subprocess.STDOUT, env=_get_subprocess_env(), timeout=30)  # nosec B603
+            # Synchronous completion takes longer than the async fire-and-forget
+            # did: instance-scaling updates roll a new revision, so the timeout
+            # must cover the rollout budget rather than the old submission-only
+            # round trip.
+            output = subprocess.check_output(cmd, stderr=subprocess.STDOUT, env=_get_subprocess_env(), timeout=240)  # nosec B603
             return {"status": "success", "output": output.decode("utf-8")}
         except Exception as e:
             logger.debug("Local gcloud update failed for %s: %s", ctx.service, e)
