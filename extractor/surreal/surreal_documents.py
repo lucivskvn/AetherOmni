@@ -655,6 +655,7 @@ def _cas_update_document_offline(
     allowed_statuses: Sequence[DocumentStatusValue],
     allowed_pending_operations: Sequence[PendingOperationValue] | None = None,
     allowed_cloud_task_names: Sequence[str] | None = None,
+    require_not_cancelled: bool = False,
 ) -> DocumentRecord | None:
     """Offline counterpart of ``_cas_update_document_surreal``: single-statement
     UPDATE guarded by status so the check-and-write cannot interleave."""
@@ -681,6 +682,8 @@ def _cas_update_document_offline(
     values["updated_at"] = timezone.now()
 
     qs = SourceDocument.objects.filter(**lookup, status__in=list(allowed_statuses))
+    if require_not_cancelled:
+        qs = qs.filter(cancel_requested=False)
     if allowed_pending_operations is not None:
         qs = qs.filter(pending_operation__in=list(allowed_pending_operations))
     if allowed_cloud_task_names is not None:
@@ -705,6 +708,7 @@ def _cas_update_document_surreal(
     allowed_statuses: Sequence[DocumentStatusValue],
     allowed_pending_operations: Sequence[PendingOperationValue] | None = None,
     allowed_cloud_task_names: Sequence[str] | None = None,
+    require_not_cancelled: bool = False,
 ) -> DocumentRecord | None:
     """Full-payload CAS: same field handling as ``_update_document_surreal`` but
     the WHERE clause additionally requires status IN allowed_statuses. Worker
@@ -721,6 +725,8 @@ def _cas_update_document_surreal(
         set_parts.append(_UPDATED_AT_NOW_SQL)
 
     conditions = [_DOC_UUID_CONDITION, "status IN $allowed_statuses"]
+    if require_not_cancelled:
+        conditions.append(_CANCEL_GUARD_SQL)
     if pending := _surreal_pending_ops_condition(allowed_pending_operations, params):
         conditions.append(pending)
     if task_names := _surreal_task_names_condition(allowed_cloud_task_names, params):
@@ -777,6 +783,7 @@ def update_document_cas(
     allowed_statuses: Sequence[DocumentStatusValue],
     allowed_pending_operations: Sequence[PendingOperationValue] | None = None,
     allowed_cloud_task_names: Sequence[str] | None = None,
+    require_not_cancelled: bool = False,
 ) -> DocumentRecord | None:
     """Update a document only while its status remains in ``allowed_statuses``.
 
@@ -790,10 +797,15 @@ def update_document_cas(
 
     if is_offline():
         return _cas_update_document_offline(
-            doc_uuid, data, allowed_statuses, allowed_pending_operations, allowed_cloud_task_names
+            doc_uuid,
+            data,
+            allowed_statuses,
+            allowed_pending_operations,
+            allowed_cloud_task_names,
+            require_not_cancelled,
         )
     return _cas_update_document_surreal(
-        doc_uuid, data, allowed_statuses, allowed_pending_operations, allowed_cloud_task_names
+        doc_uuid, data, allowed_statuses, allowed_pending_operations, allowed_cloud_task_names, require_not_cancelled
     )
 
 
