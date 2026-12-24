@@ -171,6 +171,28 @@ class AuditLogSignalsTestCase(TestCase):
         self.assertIn("someuser", log.details)
         self.assertNotIn("supersecret-plaintext", log.details)
 
+    def test_failed_login_row_is_actorless_even_with_authenticated_session(self):
+        # A failed authentication proves no identity — the row must stay
+        # actorless even when the request rides an existing authenticated
+        # session. Attribution would both misread who is knocking and expose
+        # the attempted username + IP to the non-operator session owner,
+        # because the audit console lets users read rows keyed to their own
+        # actor id (CodeRabbit round-2 on #584).
+        factory = RequestFactory()
+        request = factory.post("/login/")
+        request.session = {"supabase_user_id": "session-owner-uuid"}
+
+        from extractor.models import log_user_login_failed
+
+        log_user_login_failed(sender=User, request=request, credentials={"username": "victim"})
+
+        log = AuditLog.objects.filter(action="LOGIN_FAILED").first()
+        self.assertIsNotNone(log)
+        self.assertIsNone(log.user)
+        # The offline leg records actor attribution inline when present —
+        # its absence is the observable evidence of the actorless contract.
+        self.assertNotIn("actor_id", log.details)
+
     def test_failed_login_audit_writes_are_throttled_per_ip(self):
         # The stock admin login route carries no per-IP credential throttle,
         # so the receiver itself must bound write volume — otherwise anonymous

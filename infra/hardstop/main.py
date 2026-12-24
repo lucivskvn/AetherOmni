@@ -75,7 +75,6 @@ def _json_nesting_within_budget(raw: str, max_depth: int = _MAX_JSON_NESTING_DEP
 
 import functions_framework
 import google.auth
-from google.api_core import exceptions as api_exceptions
 from google.cloud import billing_v1
 
 
@@ -155,29 +154,20 @@ def _threshold_decision(cost_amount: float, budget_amount: float) -> bool:
     return True
 
 
-# Permanent API errors — the project does not exist, the caller can never
-# read it, or the request shape is invalid — cannot be fixed by redelivery:
-# re-raising them loops the poison notification for the full retry window
-# while billing stays enabled anyway. Genuinely transient classes (overload,
-# deadline, internal) keep the re-raise-and-redeliver contract because this
-# function is the shield of last resort and a missed invocation has no
-# second chance.
-_PERMANENT_BILLING_ERRORS = (
-    api_exceptions.NotFound,
-    api_exceptions.PermissionDenied,
-    api_exceptions.InvalidArgument,
-    api_exceptions.Unauthenticated,
-    api_exceptions.FailedPrecondition,
-)
-
-
 def _disable_project_billing(project_name: str) -> None:
     """Execute the billing-disable mutation and confirm the post-mutation state.
 
-    Transient failures deliberately re-raise: the trigger retry policy must
-    redeliver. Permanent failures (``_PERMANENT_BILLING_ERRORS``) are logged
-    and swallowed by the caller — retrying them burns the full retry window
-    for an outcome that can never change.
+    Every API failure deliberately re-raises into the trigger retry policy.
+    Budget notifications re-publish at regular intervals independent of
+    threshold crossings, so periodic redelivery already exists — but minutes
+    matter when spend is running away, and the operator's fix propagates
+    through redeploy while redeliveries land on the latest revision. Even a
+    plausibly-immutable failure (PermissionDenied, NotFound) can be an IAM or
+    billing-link propagation state minutes after deployment, so no error
+    class is acknowledged away: screaming logs for days ARE the alarm this
+    shield exists to sound. The noise floor stays at zero in the safe state
+    because the already-disabled early-return acks immediately — noise is
+    exactly coextensive with "billing is enabled and unkillable".
     """
     client = billing_v1.CloudBillingClient()
     project_billing_info = client.get_project_billing_info(name=project_name)
@@ -229,13 +219,4 @@ def stop_billing(cloud_event):
         raise RuntimeError("Hardstop cannot resolve the target project — refusing to acknowledge a threshold alert.")
 
     print(f"Cost ({cost_amount}) reached budget ({budget_amount}). DISABLING BILLING on project {project_id}...")
-    try:
-        _disable_project_billing(f"projects/{project_id}")
-    except _PERMANENT_BILLING_ERRORS as permanent_err:
-        # Acknowledged, not retried: redelivering a permanently failing
-        # mutation loops the poison notification for the full retry window
-        # while changing nothing — the operator needs the loud log line and
-        # the dead letter, not retry noise.
-        print(
-            f"ERROR: billing disable failed permanently ({type(permanent_err).__name__}) — manual intervention required."
-        )
+    _disable_project_billing(f"projects/{project_id}")
