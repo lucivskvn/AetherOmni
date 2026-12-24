@@ -36,9 +36,14 @@ class MainEntrypointValidationTests(TestCase):
             _load_main(registry, env={})
 
     def test_missing_release_version_fails_closed(self):
+        # The env must satisfy the earlier project/queue-region gates so the
+        # failure is attributable to the release check specifically — an
+        # unrelated validation error cannot satisfy assertRaisesRegex
+        # (CodeRabbit round-2 on #584).
         registry = _Registry()
-        with self.assertRaises(ValueError):
-            _load_main(registry, env={"GCP_PROJECT_ID": "test-proj"})
+        env = self._env(RELEASE_VERSION="")
+        with self.assertRaisesRegex(ValueError, "release_version"):
+            _load_main(registry, env=env)
 
     def test_non_semver_release_version_fails_closed(self):
         registry = _Registry()

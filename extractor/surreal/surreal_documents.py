@@ -1057,7 +1057,7 @@ def list_document_statuses(*, user_id: str | None = None, limit: int | None = No
     else:
         scope = ""
         params = {}
-    sql = f"SELECT {field_list} FROM documents {scope}ORDER BY created_at DESC"  # nosec B608 # noqa: S608 -- static field list and scope clause
+    sql = f"SELECT {field_list} FROM documents {scope}ORDER BY created_at DESC, id DESC"  # nosec B608 # noqa: S608 -- static field list and scope clause
     if limit is not None:
         sql += " LIMIT $limit;"
         params["limit"] = max(1, int(limit))

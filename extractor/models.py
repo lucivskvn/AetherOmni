@@ -471,8 +471,23 @@ def log_user_login_failed(
     ):
         return
     username = str((credentials or {}).get("username") or "")[:64]
-    _emit_auth_audit(
-        AuditAction.LOGIN_FAILED, None, request, f"Failed authentication attempt for username '{username}'."
+    # A failed authentication proves NO identity — the event is actorless.
+    # Attaching the session's actor id would be wrong twice over: semantically
+    # (the session's prior auth says nothing about who is knocking now) and
+    # for visibility (the audit console lets non-staff users read rows
+    # carrying their own actor id, so attribution would expose the attempted
+    # username and source IP to the non-operator session owner rather than
+    # staying operator-only as designed).
+    from extractor.utils import AuditEvent, log_audit_event
+
+    log_audit_event(
+        AuditEvent(
+            action=AuditAction.LOGIN_FAILED,
+            user=None,
+            actor_id="",
+            details=f"Failed authentication attempt for username '{username}'.",
+            ip_address=ip_address,
+        )
     )
 
 
