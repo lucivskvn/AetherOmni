@@ -405,14 +405,35 @@
                         signal: ratingAbort.signal,
                         body: JSON.stringify({ session_id: sessionId, item_id: itemId, rating: rt.val }),
                     });
-                    if (!resp.ok) throw new Error('Rating failed');
+                    if (!resp.ok) {
+                        // The backend supplies actionable distinctions (409
+                        // stale attempt, 404 unknown attempt, 429 throttled)
+                        // that "Could not update recall rating" erases.
+                        let reason = '';
+                        try {
+                            const errBody = await resp.clone().json();
+                            if (errBody && typeof errBody.error === 'string') reason = errBody.error;
+                        } catch (envelopeErr) {
+                            // A watchdog abort during the body read is a timeout,
+                            // not a malformed envelope — swallowing it here would
+                            // misclassify the stall as a generic rating failure
+                            // (CodeRabbit round-1 on #584).
+                            if (envelopeErr?.name === 'AbortError') throw envelopeErr;
+                            /* non-JSON error envelope — generic copy governs */
+                        }
+                        throw new Error(reason || 'Rating failed');
+                    }
                     ratingBtns.forEach((b) => b.setAttribute('aria-pressed', b === btn ? 'true' : 'false'));
                     status.textContent = 'Scheduled (' + rt.text + ')';
                 } catch (err) {
                     console.error('Failed to update recall rating:', err);
-                    status.textContent = err.name === 'AbortError'
-                        ? 'Rating update timed out — please retry.'
-                        : 'Could not update recall rating.';
+                    if (err.name === 'AbortError') {
+                        status.textContent = 'Rating update timed out — please retry.';
+                    } else if (err.message && err.message !== 'Rating failed') {
+                        status.textContent = err.message;
+                    } else {
+                        status.textContent = 'Could not update recall rating.';
+                    }
                 } finally {
                     clearTimeout(ratingTimeout);
                     ratingRequestInFlight = false;
@@ -595,7 +616,16 @@
                         answers: answers
                     })
                 });
-                const data = await resp.json().catch(() => ({}));
+                // A watchdog abort during the body read must propagate —
+                // swallowing it into `{}` here would render a false
+                // 'Exam graded.' with Score 0/0, latch isCompleted against
+                // retry, and clear the answer draft: silent data loss on a
+                // stalled connection. Malformed envelopes still degrade to
+                // the generic failure copy.
+                const data = await resp.json().catch((bodyErr) => {
+                    if (bodyErr?.name === 'AbortError') throw bodyErr;
+                    return {};
+                });
                 if (!resp.ok) {
                     if (submitStatus) submitStatus.textContent = data.error || 'Exam submission failed. Please retry.';
                     return;
@@ -703,7 +733,12 @@
             // fetch() resolves when headers arrive — the body budget must cover
             // resp.json() too or a stalled body still wedges generation forever.
             // The abort signal propagates into body reads per the fetch spec.
-            data = await resp.json().catch(() => ({}));
+            data = await resp.json().catch((bodyErr) => {
+                // Watchdog aborts are timeouts, not malformed envelopes —
+                // swallowing them would misclassify the stall downstream.
+                if (bodyErr?.name === 'AbortError') throw bodyErr;
+                return {};
+            });
         } finally {
             clearTimeout(genTimeout);
         }
@@ -734,7 +769,14 @@
                 await submitQuizGeneration(genForm, parsedWeights.weights, statusEl);
             } catch (err) {
                 console.error('Failed to generate quiz:', err);
-                if (statusEl) statusEl.textContent = 'Network error while generating quiz. Please retry.';
+                // The watchdog abort is a server-side stall, not a connectivity
+                // failure — labeling it "Network error" misleads the user into
+                // immediate retries for a failure class retries cannot fix.
+                if (statusEl) {
+                    statusEl.textContent = err?.name === 'AbortError'
+                        ? 'Quiz generation timed out — please retry.'
+                        : 'Network error while generating quiz. Please retry.';
+                }
             } finally {
                 isGenerating = false;
                 if (genBtn) {

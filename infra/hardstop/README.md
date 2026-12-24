@@ -30,6 +30,7 @@ small surface area (one file) and the audit runbook below.
 | 2 | Non-numeric/NaN cost or budget amounts crash with TypeError | Explicit finite-number coercion, acknowledged when invalid |
 | 3 | `requirements.txt` floats (`functions-framework==3.*`, `google-cloud-billing==1.*`) | Exact pins |
 | 4 | **Trigger retry policy is `RETRY_POLICY_DO_NOT_RETRY`** — a transient cold-start or billing-API failure consumes the threshold's single shot | Transient billing-API failures deliberately re-raise so retries are meaningful — but **the trigger must be flipped**, see below |
+| 5 | Hardcoded fallback project id + permanent API errors (NotFound/PermissionDenied) re-raised into infinite retry loops once `--retry` is on | Project resolves env-first then from the runtime's own identity (metadata server — correct by construction because the shield must kill the project it executes in; `GCP_PROJECT` is NOT auto-set on the gen2 contract), never a committed literal. Resolution is per-invocation (never import-cached) and resolution failure re-raises as retryable — a kill-switch favors late action over permanent silence, and a transient cold-start metadata blip must not deaden the warm instance forever. Permanently-failing API mutations (NotFound/PermissionDenied) still acknowledge instead of looping |
 
 ## Operator action items (not automated, by design)
 

@@ -65,6 +65,7 @@ class DeletedAuditDocument(NamedTuple):
 
 AUDIT_ACTION_CHOICES = (
     (AuditAction.LOGIN, "Login"),
+    (AuditAction.LOGIN_FAILED, "Login failed"),
     (AuditAction.LOGOUT, "Logout"),
     (AuditAction.UPLOAD, "Upload fresh"),
     (AuditAction.UPLOAD_CACHED, "Upload cached"),

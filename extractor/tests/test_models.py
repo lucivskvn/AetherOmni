@@ -136,6 +136,71 @@ class AuditLogSignalsTestCase(TestCase):
         log = logs.first()
         self.assertEqual(log.details, "User 'signaltestuser' logged out.")
 
+    def test_user_login_failed_signal_audits_attempt(self):
+        # Round-10: the login page claims unauthorized access is recorded —
+        # a failed authentication must leave an audit row or brute-force and
+        # credential-stuffing campaigns are invisible to operators.
+        User.objects.create_user(username="victimuser", password="correct-password")
+        with self.settings(SUPABASE_URL="", SUPABASE_PUBLIC_KEY=""):
+            self.client.login(username="victimuser", password="wrong-password")
+
+        logs = AuditLog.objects.filter(action="LOGIN_FAILED")
+        self.assertTrue(logs.exists())
+        log = logs.first()
+        self.assertIn("victimuser", log.details)
+        # The row is userless by design: the attempt never authenticated.
+        self.assertIsNone(log.user)
+
+    def test_user_login_failed_never_records_password_material(self):
+        # Credentials carry the plaintext password — the audit details must
+        # contain the attempted username only, never password material, or
+        # the audit trail itself becomes a credential store.
+        factory = RequestFactory()
+        request = factory.post("/login/")
+
+        from extractor.models import log_user_login_failed
+
+        log_user_login_failed(
+            sender=User,
+            request=request,
+            credentials={"username": "someuser", "password": "supersecret-plaintext"},
+        )
+
+        log = AuditLog.objects.filter(action="LOGIN_FAILED").first()
+        self.assertIsNotNone(log)
+        self.assertIn("someuser", log.details)
+        self.assertNotIn("supersecret-plaintext", log.details)
+
+    def test_failed_login_audit_writes_are_throttled_per_ip(self):
+        # The stock admin login route carries no per-IP credential throttle,
+        # so the receiver itself must bound write volume — otherwise anonymous
+        # traffic drives unrestricted audit inserts (CodeRabbit round-1 #584).
+        factory = RequestFactory()
+        request = factory.post("/admin/login/", REMOTE_ADDR="203.0.113.99")
+
+        from extractor.models import log_user_login_failed
+
+        for _ in range(10):
+            log_user_login_failed(sender=User, request=request, credentials={"username": "victim"})
+        # The eleventh attempt inside the window must not write.
+        log_user_login_failed(sender=User, request=request, credentials={"username": "victim"})
+
+        count = AuditLog.objects.filter(action="LOGIN_FAILED").count()
+        self.assertLessEqual(count, 10)
+        self.assertGreaterEqual(count, 1)
+
+    def test_user_login_failed_truncates_long_usernames(self):
+        factory = RequestFactory()
+        request = factory.post("/login/")
+
+        from extractor.models import log_user_login_failed
+
+        log_user_login_failed(sender=User, request=request, credentials={"username": "x" * 500})
+
+        log = AuditLog.objects.filter(action="LOGIN_FAILED").first()
+        self.assertIsNotNone(log)
+        self.assertLessEqual(len(log.details), 200)
+
     def test_user_login_signal_with_ip(self):
         user = User.objects.create_user(username="ipuser", password="password123")
         factory = RequestFactory()

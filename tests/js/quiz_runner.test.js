@@ -25,6 +25,59 @@ import {
   buildFsrsRatingBar,
 } from '../../static/js/quiz_runner.js';
 
+// Shared stalled-connection fetch shape: the promise settles only when the
+// caller's abort signal fires — the exact production stall both timeout tests
+// exercise. Extracted so the tests assert copy classes rather than re-typing
+// the harness (scanner duplication gate).
+function makeStalledFetch() {
+  return vi.fn().mockImplementation((url, init) => new Promise((resolve, reject) => {
+    init.signal.addEventListener('abort', () => {
+      const err = new Error('The operation was aborted');
+      err.name = 'AbortError';
+      reject(err);
+    });
+  }));
+}
+
+// Headers-arrive-body-stalls variant: the response resolves immediately but
+// the body read settles only on abort — the mid-envelope stall shape the
+// watchdog-rethrow pins exercise (scanner duplication gate: one harness,
+// two lanes).
+function makeHangingBodyFetch() {
+  return vi.fn().mockImplementation((url, init) => Promise.resolve({
+    ok: true,
+    json: () => new Promise((_, reject) => {
+      init.signal.addEventListener('abort', () => {
+        const abortErr = new Error('The operation was aborted.');
+        abortErr.name = 'AbortError';
+        reject(abortErr);
+      });
+    }),
+  }));
+}
+
+// Shared DOM harnesses: every exam-submit test mounts the same container,
+// and every generation test the same form — one definition each so the
+// tests assert behavior rather than re-typing markup (duplication gate).
+function mountExamSubmitHarness() {
+  document.body.innerHTML = `
+      <div id="exam-container" data-submit-url="/submit/" data-rate-url="/rate/"></div>
+      <span id="exam-timer"></span><span id="exam-timer-status"></span>
+      <button id="btn-submit-exam">Submit</button>
+      <span id="exam-submit-status"></span>`;
+}
+
+function mountGenerationHarness() {
+  document.body.innerHTML = `
+      <form id="quiz-generate-form" data-generate-url="/generate/">
+        <input type="checkbox" name="gen_format" value="MCQ" checked>
+        <input type="hidden" name="csrfmiddlewaretoken" value="tok">
+        <button id="btn-generate-quiz" type="submit">Generate</button>
+        <span id="gen-status"></span>
+      </form>
+      <div id="exam-container" data-submit-url="/submit/" data-rate-url="/rate/"></div>`;
+}
+
 describe('parseBlueprintWeights', () => {
   it('accepts empty input as no weights', () => {
     expect(parseBlueprintWeights('')).toEqual({ ok: true, weights: null });
@@ -479,20 +532,10 @@ describe('full exam submit flow', () => {
   it('stall-bounds the submission and releases the retry path on timeout', async () => {
     vi.resetModules();
     vi.useFakeTimers();
-    document.body.innerHTML = `
-      <div id="exam-container" data-submit-url="/submit/" data-rate-url="/rate/"></div>
-      <span id="exam-timer"></span><span id="exam-timer-status"></span>
-      <button id="btn-submit-exam">Submit</button>
-      <span id="exam-submit-status"></span>`;
+    mountExamSubmitHarness();
     // A connection that never emits bytes: the promise only settles when the
     // caller's abort signal fires — the exact production stall shape.
-    const stalledFetch = vi.fn().mockImplementation((url, init) => new Promise((resolve, reject) => {
-      init.signal.addEventListener('abort', () => {
-        const err = new Error('The operation was aborted');
-        err.name = 'AbortError';
-        reject(err);
-      });
-    }));
+    const stalledFetch = makeStalledFetch();
     vi.stubGlobal('fetch', stalledFetch);
     const mod = await import('../../static/js/quiz_runner.js');
     mod.renderSessionQuestions({
@@ -515,13 +558,69 @@ describe('full exam submit flow', () => {
     vi.unstubAllGlobals();
   });
 
+  it('classifies a watchdog abort during the submit body read as a timeout, never a false grading', async () => {
+    // Round-1 sibling fix: headers arrive fine but the body stalls, so the
+    // watchdog fires mid-read. Swallowing that abort would render a false
+    // 'Exam graded.' with Score 0/0, latch isCompleted against retry, and
+    // clear the answer draft — silent data loss on a stalled connection.
+    vi.resetModules();
+    vi.useFakeTimers();
+    mountExamSubmitHarness();
+    const hangingBody = makeHangingBodyFetch();
+    vi.stubGlobal('fetch', hangingBody);
+    const mod = await import('../../static/js/quiz_runner.js');
+    mod.renderSessionQuestions({
+      session_id: 'sess-bodystall',
+      questions: [{ item_id: 'q1', index: 1, item_format: 'MCQ', stem: 'Q', choices: ['alpha'] }],
+    });
+    document.getElementById('mock-exam-form').dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => expect(hangingBody).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(46000);
+    await vi.waitFor(() => expect(document.getElementById('exam-submit-status').textContent).toContain('timed out'));
+    expect(document.getElementById('exam-submit-status').textContent).not.toContain('Exam graded');
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('classifies a watchdog abort during the generation body read as a timeout', async () => {
+    // Same shape one lane up: the generation response headers arrive but the
+    // body never completes. The timeout copy — not a page reload or a
+    // malformed-envelope misread — must govern the retry decision.
+    vi.resetModules();
+    vi.useFakeTimers();
+    mountGenerationHarness();
+    const hangingBody = makeHangingBodyFetch();
+    vi.stubGlobal('fetch', hangingBody);
+    await import('../../static/js/quiz_runner.js');
+    document.getElementById('quiz-generate-form').dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => expect(hangingBody).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(61000);
+    await vi.waitFor(() => expect(document.getElementById('gen-status').textContent).toContain('timed out'));
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('labels generation watchdog timeouts as timeouts, not network errors', async () => {
+    // Round-10: a stalled provider call must not masquerade as a connectivity
+    // failure — the copy classes drive the user's retry decision.
+    vi.resetModules();
+    vi.useFakeTimers();
+    mountGenerationHarness();
+    const stalledFetch = makeStalledFetch();
+    vi.stubGlobal('fetch', stalledFetch);
+    await import('../../static/js/quiz_runner.js');
+    document.getElementById('quiz-generate-form').dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => expect(stalledFetch).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(61000);
+    await vi.waitFor(() => expect(document.getElementById('gen-status').textContent).toContain('timed out'));
+    expect(document.getElementById('gen-status').textContent).not.toContain('Network error');
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
   it('surfaces server-side grading failures in the submit status', async () => {
     vi.resetModules();
-    document.body.innerHTML = `
-      <div id="exam-container" data-submit-url="/submit/" data-rate-url="/rate/"></div>
-      <span id="exam-timer"></span><span id="exam-timer-status"></span>
-      <button id="btn-submit-exam">Submit</button>
-      <span id="exam-submit-status"></span>`;
+    mountExamSubmitHarness();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, json: async () => ({ error: 'conflict' }) }));
     const mod = await import('../../static/js/quiz_runner.js');
     mod.renderSessionQuestions({

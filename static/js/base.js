@@ -184,6 +184,19 @@ function loadTurnstileApiAndRender() {
     script.onload = renderAllTurnstileWidgets;
     script.onerror = function () {
         console.warn('Turnstile API failed to load; CAPTCHA-protected forms cannot complete.');
+        // The widget never renders, so the submit gate's "complete the security
+        // check" copy points at a challenge that does not exist — a dead-end.
+        // Surface the real failure class and its only recovery at the widget
+        // site itself (network policy and ad-blockers are the usual cause).
+        document.querySelectorAll('.cf-turnstile-widget').forEach(widget => {
+            if (widget.querySelector('[data-turnstile-load-error]')) return;
+            const error = document.createElement('div');
+            error.className = 'form-errors';
+            error.dataset.turnstileLoadError = 'true';
+            error.setAttribute('role', 'alert');
+            error.textContent = 'The security check failed to load. Check your network or content blocker, then refresh the page.';
+            widget.appendChild(error);
+        });
     };
     document.head.appendChild(script);
 }

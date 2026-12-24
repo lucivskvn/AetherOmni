@@ -336,6 +336,10 @@ class DocumentStatusAPIView(LoginRequiredMixin, View):
                 }
             )
 
+        # 501 = the DashboardView probe's displayed rows when capped (probe of
+        # 502 with the limit+1 detection row dropped). The unbounded snapshot's
+        # ordering matches the probe's, so prefix membership is exact.
+        _probe_window_id_set = {str(d.id) for d in docs[:501]}
         data = {
             "documents": docs_list,
             "documents_complete": not stats[SNAPSHOT_CAPPED],
@@ -344,12 +348,22 @@ class DocumentStatusAPIView(LoginRequiredMixin, View):
             # the poll uses them to decide whether a newly appeared document
             # belongs in the visible table, and a cap here silently excluded
             # rows 51+ from ever triggering their render reload (R9-4).
+            # Renderability is exact, not approximate: the server render can
+            # only show rows inside its 502-row probe window (501 displayed
+            # when capped), so ids beyond the probe window must not claim
+            # renderability — a beyond-window arrival otherwise triggers a
+            # reload that renders nothing new, once per session per heavy
+            # user (round-10 audit). The probe ordering is shared with the
+            # limited read, so the unbounded snapshot's first 501 rows ARE
+            # the render window; user sort/filter rearranges inside it but
+            # cannot pull outside rows into renderability.
             "dashboard_document_ids": [
                 str(d.id)
                 for d in _sort_dashboard_docs(
                     _filter_dashboard_docs(docs, request.GET.get("q", "").strip()),
                     request.GET.get("sort_by", "-date"),
                 )
+                if str(d.id) in _probe_window_id_set
             ],
             "stats": {
                 **{status: stats["stats_dict"].get(status, 0) for status in DocumentStatus.values},

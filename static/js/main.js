@@ -1685,6 +1685,11 @@ function initializeRAGSearch() {
             if (slugInput && !slugInput.value && checkedAnchors[0]?.dataset?.docSlug) {
                 slugInput.value = checkedAnchors[0].dataset.docSlug;
             }
+            // A previous submission's outcome string must not survive into the
+            // fresh dialog — "Saved crystal (…)" over an untouched form reads
+            // as if the new input were already submitted.
+            const synthStatus = document.getElementById('crystal-synth-status');
+            if (synthStatus) synthStatus.textContent = '';
             if (typeof crystalDialog.showModal === 'function') crystalDialog.showModal();
         });
         [closeCrystalBtn, cancelCrystalBtn].forEach(el => {
@@ -1879,16 +1884,20 @@ function initializeTokensChart() {
     const ctx = tokensChartEl.getContext('2d');
     if (!ctx) return;
 
-    const prompt_tokens = Number.parseInt(tokensChartEl.dataset.prompt || '1', 10);
+    const prompt_tokens = Number.parseInt(tokensChartEl.dataset.prompt || '0', 10);
     const candidates_tokens = Number.parseInt(tokensChartEl.dataset.candidates || '0', 10);
+    // Zero usage must never render as a full ring: the pre-fix seed faked a
+    // 1-token input slice, so a fresh account's chart claimed spend that never
+    // happened. The placeholder slice is honestly labeled instead.
+    const hasUsage = (prompt_tokens + candidates_tokens) > 0;
 
     tokensChartInstance = new Chart(ctx, {
             type: 'doughnut',
             data: {
-                labels: ['Input Prompt', 'Output Reason'],
+                labels: hasUsage ? ['Input Prompt', 'Output Reason'] : ['No usage yet'],
                 datasets: [{
-                    data: [prompt_tokens || 1, candidates_tokens || 0],
-                    backgroundColor: ['#6366f1', '#a855f7'],
+                    data: hasUsage ? [prompt_tokens, candidates_tokens] : [1],
+                    backgroundColor: hasUsage ? ['#6366f1', '#a855f7'] : ['#3f3f46'],
                     borderWidth: 0,
                     hoverOffset: 4
                 }]
@@ -1900,6 +1909,9 @@ function initializeTokensChart() {
                     tooltip: {
                         callbacks: {
                             label: function(context) {
+                                if (tokensChartInstance?._kordaPlaceholder) {
+                                    return ' No token usage yet';
+                                }
                                 return ` ${context.label}: ${context.raw.toLocaleString()} tokens`;
                             }
                         }
@@ -1907,6 +1919,7 @@ function initializeTokensChart() {
                 }
             }
         });
+    tokensChartInstance._kordaPlaceholder = !hasUsage;
 }
 
 /**
@@ -1967,15 +1980,6 @@ function initializeStatusPoller() {
     };
     globalThis.addEventListener('pagehide', stop);
 
-    const redirectForSnapshotCap = (data) => {
-        if (!data.snapshot_capped) return false;
-        if (new URLSearchParams(globalThis.location.search).has('snapshot_capped')) return false;
-        const url = new URL(globalThis.location.href);
-        url.searchParams.set('snapshot_capped', '1');
-        globalThis.location.assign(url);
-        return true;
-    };
-
     async function runPoller() {
         if (stopped) return;
         if (activePoll) {
@@ -1996,7 +2000,6 @@ function initializeStatusPoller() {
             const data = await res.json();
             updateDashboardStats(data.stats);
             if (stopped) return;
-            if (redirectForSnapshotCap(data)) return;
             updateDocumentsTable(data.documents, data.documents_complete === true, data.dashboard_document_ids);
             updateDocumentDetailScreen(data);
             succeeded = true;
@@ -2096,6 +2099,11 @@ function _updateTokenMetricCard(stats) {
         }
     }
     if (tokensChartInstance && stats.total_tokens > 0) {
+        if (tokensChartInstance._kordaPlaceholder) {
+            tokensChartInstance.data.labels = ['Input Prompt', 'Output Reason'];
+            tokensChartInstance.data.datasets[0].backgroundColor = ['#6366f1', '#a855f7'];
+            tokensChartInstance._kordaPlaceholder = false;
+        }
         const promptTokens = Number(stats.prompt_tokens) || 0;
         const candidatesTokens = Number(stats.candidates_tokens) || 0;
         tokensChartInstance.data.datasets[0].data = [promptTokens, candidatesTokens];
@@ -2246,6 +2254,14 @@ function updateDocumentsTable(documents, complete = false, visibleIds = []) {
                 // it only runs on the non-empty-filter path and even there it
                 // executes before the deferred removal.
                 toggleExportFooter();
+                // The poll path owes the same empty-state guarantee as the
+                // explicit-delete path: when the pruned row was the LAST one
+                // (deleted from another tab or window), the table otherwise
+                // silently blanks instead of rendering the empty library.
+                const remaining = document.querySelectorAll(
+                    '.files-panel table tbody tr[data-doc-id]'
+                );
+                if (remaining.length === 0) globalThis.location.reload();
             }, 300);
         }
     });

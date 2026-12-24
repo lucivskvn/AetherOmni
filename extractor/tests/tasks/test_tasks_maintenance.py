@@ -255,6 +255,42 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         self.assertIn("embedding", surreal_offline_store.offline_korda_anchors["anc-valid"])
         surreal_offline_store.offline_korda_anchors.clear()
 
+    def test_embed_backfill_clears_malformed_unicode_poison_rows(self):
+        """Round-10: lone surrogates reach anchor quotes through JSON
+        \\uD800-style escapes and fail UTF-8 serialization identically on
+        every provider attempt — without clearing, the deterministic batch
+        selection reselects the poison row at the head of every pass and
+        starves every valid row behind it forever."""
+        from extractor.surreal import surreal_offline_store
+        from extractor.tasks.tasks_maintenance import backfill_pending_anchor_embeddings
+
+        surreal_offline_store.offline_korda_anchors.clear()
+        surreal_offline_store.offline_korda_anchors["anc-poison"] = {
+            "anchor_id": "anc-poison",
+            "quote": "valid prefix \ud800 poisoned",
+            "status": "active",
+            "embedding_pending": True,
+        }
+        surreal_offline_store.offline_korda_anchors["anc-behind"] = {
+            "anchor_id": "anc-behind",
+            "quote": "queued fact",
+            "status": "active",
+            "embedding_pending": True,
+        }
+
+        with patch("extractor.llm.llm_stages.generate_query_embedding", return_value=[0.1] * 768) as mock_embed:
+            count = backfill_pending_anchor_embeddings()
+
+        # The poison row must be resolved WITHOUT spending an embedding call
+        # on it; the row queued behind it must embed in the same pass.
+        self.assertFalse(surreal_offline_store.offline_korda_anchors["anc-poison"]["embedding_pending"])
+        self.assertNotIn("embedding", surreal_offline_store.offline_korda_anchors["anc-poison"])
+        self.assertIn("embedding", surreal_offline_store.offline_korda_anchors["anc-behind"])
+        self.assertEqual(count, 1)
+        embedded_inputs = [c.args[0] for c in mock_embed.call_args_list]
+        self.assertNotIn("valid prefix \ud800 poisoned", embedded_inputs)
+        surreal_offline_store.offline_korda_anchors.clear()
+
     @override_settings(SURREALDB_OFFLINE=False)
     def test_embed_backfill_live_scan_filters_pending(self):
         """B1: the live sweep scans only pending active rows, budget-fenced per batch."""

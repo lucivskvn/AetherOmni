@@ -34,7 +34,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, cast
 
 from django.contrib.auth.models import User
-from django.contrib.auth.signals import user_logged_in, user_logged_out
+from django.contrib.auth.signals import user_logged_in, user_logged_out, user_login_failed
 from django.db import models
 from django.db.models import JSONField
 from django.db.models.signals import post_delete, post_save, pre_delete
@@ -221,6 +221,7 @@ class AuditAction:
     """Shared string constants for AuditLog.action to eliminate magic strings."""
 
     LOGIN: AuditActionValue = "LOGIN"
+    LOGIN_FAILED: AuditActionValue = "LOGIN_FAILED"
     LOGOUT: AuditActionValue = "LOGOUT"
     UPLOAD: AuditActionValue = "UPLOAD"
     UPLOAD_CACHED: AuditActionValue = "UPLOAD_CACHED"
@@ -423,7 +424,7 @@ def _resolve_audit_context(request: HttpRequest | None) -> tuple[str | None, str
     return get_client_ip(request), getattr(request, "session", {}).get("supabase_user_id")
 
 
-def _emit_auth_audit(action: AuditActionValue, user: User, request: HttpRequest | None, details: str) -> None:
+def _emit_auth_audit(action: AuditActionValue, user: User | None, request: HttpRequest | None, details: str) -> None:
     from extractor.utils import AuditEvent, log_audit_event
 
     ip_address, actor_id = _resolve_audit_context(request)
@@ -433,6 +434,46 @@ def _emit_auth_audit(action: AuditActionValue, user: User, request: HttpRequest 
 @receiver(user_logged_in)
 def log_user_login(sender: type[models.Model], request: HttpRequest | None, user: User, **kwargs: Any) -> None:
     _emit_auth_audit(AuditAction.LOGIN, user, request, f"User '{user.username}' authenticated successfully.")
+
+
+@receiver(user_login_failed)
+def log_user_login_failed(
+    sender: type[models.Model], credentials: dict[str, Any] | None, request: HttpRequest | None, **kwargs: Any
+) -> None:
+    # The login page tells users unauthorized access is recorded — this is
+    # what makes the claim true. Without it a brute-force or credential-
+    # stuffing campaign leaves zero trace in the audit trail while the UI
+    # advertises surveillance. The attempted username is security-essential
+    # signal (targeted brute force vs stuffing read very differently) and the
+    # audit trail is operator-only; it is truncated and the credentials
+    # mapping's password entry must NEVER be logged — a typo'd password in
+    # the username field is unfortunate but standard-practice accepted
+    # (sshd logs identically), while password material is categorically
+    # different.
+    # Audit-write volume must be bounded independent of the login route's own
+    # throttle: KordaLoginView rate-limits per-IP, but Django's stock admin
+    # login does not — without a receiver-side ceiling an unthrottled route
+    # would let anonymous traffic drive unrestricted audit inserts (write
+    # amplification against the audit authority itself). 10/min/IP is far
+    # above any legitimate fat-fingering yet preserves each attacking source's
+    # evidence; distributed botnets remain documented per-source. This is the
+    # standard rate-limited-logging posture — the alternative (a global cap)
+    # would self-DoS evidence exactly during the incident that matters. The
+    # primitive fails closed on backend error, which is consistent: SurrealDB
+    # is the sole production audit authority, so backend-down writes could
+    # not persist either way.
+    from extractor.views.view_guards import consume_distributed_rate_limit_slot
+
+    ip_address, _ = _resolve_audit_context(request)
+    throttle_key = f"failed_login_audit:{ip_address or 'unknown'}"
+    if not consume_distributed_rate_limit_slot(
+        surreal_key=throttle_key, cache_key=throttle_key, max_requests=10, window_seconds=60
+    ):
+        return
+    username = str((credentials or {}).get("username") or "")[:64]
+    _emit_auth_audit(
+        AuditAction.LOGIN_FAILED, None, request, f"Failed authentication attempt for username '{username}'."
+    )
 
 
 @receiver(user_logged_out)
