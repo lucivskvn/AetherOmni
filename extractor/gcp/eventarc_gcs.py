@@ -841,6 +841,36 @@ def digitalize_gcs_object_task(task_payload: TaskPayload) -> None:
             object_name,
             exc,
         )
+    except Exception:
+        # Non-terminal (transient or unexpected) failure: the queue's bounded
+        # attempts cover short outages, but an outage outlasting them deletes
+        # the delivery — no dead-letter queue exists — and the object strands
+        # until the raw/ lifecycle rule destroys it (round-11 T1).
+        _mint_insurance_rearm(bucket_name, object_name, event)
+        raise
+
+
+def _mint_insurance_rearm(bucket_name: str, object_name: str, event: dict) -> None:
+    """Schedule the successor defer hop as insurance before the delivery retries.
+
+    The deterministic hop-scoped name dedupes across redelivered attempts of
+    the same delivery, the AlreadyExists-as-success semantics keep repeat
+    mints harmless, and the equal-generation replay short-circuit makes the
+    eventual fire cheap when a queue retry already recovered first.
+    """
+    if settings.DEBUG:
+        return
+    try:
+        _enqueue_digitalization_retry(bucket_name, object_name, event)
+    except Exception:
+        # The original failure remains the authoritative signal: the queue
+        # retry driven by the caller's re-raise is the fast-path recovery,
+        # and a failed insurance mint must not mask it.
+        logger.exception(
+            "[EventarcGCSRaw] Insurance re-arm enqueue failed for gs://%s/%s; relying on queue retry",
+            bucket_name,
+            object_name,
+        )
 
 
 def _digitalize_or_error_response(payload, bucket_name, object_name):

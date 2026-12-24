@@ -215,6 +215,28 @@ class BulkDocumentActionTestCase(TestCase):
         self.assertIn("1 documents could not be re-enqueued.", feedback)
         self.assertNotIn("Successfully queued", feedback)
 
+    @patch("extractor.tasks.cloud_tasks.enqueue")
+    def test_bulk_restart_skips_still_queued_pending_doc(self, mock_enqueue):
+        """R11-T5: a PENDING document is live queued work — parity with the
+        single-retry gate's 409 means bulk restart must skip it rather than
+        mint a doomed duplicate delivery and zero its retry counter."""
+        self.doc1.status = "PENDING"
+        self.doc1.save()
+        self.client.force_login(self.user)
+
+        response = self.client.post(
+            reverse("bulk_action"),
+            {
+                "action": "restart",
+                "selected_documents": [str(self.doc1.uuid)],
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+
+        feedback = " ".join(str(message) for message in get_messages(response.wsgi_request))
+        self.assertIn("1 documents could not be re-enqueued.", feedback)
+        self.assertNotIn("Successfully queued", feedback)
+
     @patch("django.core.files.storage.default_storage.exists", return_value=False)
     @patch("django.core.files.storage.default_storage.delete")
     @patch("extractor.surreal_db.delete_chunks")
