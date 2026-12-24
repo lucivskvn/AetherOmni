@@ -45,6 +45,17 @@ class Command(BaseCommand):
                 "backfill_metadata resets the Django ORM mirror only; production document state lives in "
                 "SurrealDB and is untouched by this command. Run it only with SURREALDB_OFFLINE=True."
             )
+        # enqueue() routes locally only under DEBUG: SURREALDB_OFFLINE=True
+        # with DEBUG=False would dispatch REAL Cloud Tasks for rows that exist
+        # only in the local mirror — the production worker cannot resolve them
+        # and retries per queue policy (audit round 13).
+        from django.conf import settings as _dj_settings
+
+        if not _dj_settings.DEBUG:
+            raise CommandError(
+                "backfill_metadata requires DJANGO_DEBUG=True alongside SURREALDB_OFFLINE=True: "
+                "task enqueue only routes locally in debug mode."
+            )
 
         # Target documents created before the deployment date (e.g., July 16, 2026) to guarantee idempotency
         # and prevent perpetual re-queueing of genuinely missing DOI records.
@@ -62,14 +73,22 @@ class Command(BaseCommand):
 
         self.stdout.write(self.style.WARNING(f"Found {count} documents missing metadata. Re-queueing..."))
 
-        doc_list = list(docs)
-        # Optimization: Perform single batch update instead of individual doc.save() calls.
+        # Per-document enqueue-then-update: the pre-fix shape bulk-flipped every
+        # row to PENDING before a single dispatch, so an interruption mid-loop
+        # stranded all un-enqueued documents in PENDING with no task — and the
+        # command's own COMPLETED filter meant no rerun could ever find them
+        # again (audit round 13). The enqueue-first ordering keeps a crashed
+        # pass resumable: unprocessed rows stay COMPLETED, and at most the one
+        # in-flight row can duplicate — which the pipeline's dedupe absorbs.
         # updated_at must be set explicitly: QuerySet.update() bypasses auto_now,
         # and updated_at drives monthly spend attribution (AUD-303/AUD-361).
-        docs.update(status=DocumentStatus.PENDING, error_message="", updated_at=timezone.now())
-
-        for doc in doc_list:
+        enqueued = 0
+        for doc in docs.iterator():
             enqueue(PROCESS_DOCUMENT_TASK, payload={"document_uuid": str(doc.uuid)})
+            SourceDocument.objects.filter(pk=doc.pk).update(
+                status=DocumentStatus.PENDING, error_message="", updated_at=timezone.now()
+            )
+            enqueued += 1
             self.stdout.write(f"Re-queued document: {doc.uuid} ({doc.title})")
 
-        self.stdout.write(self.style.SUCCESS(f"Successfully re-queued {count} documents for metadata backfill."))
+        self.stdout.write(self.style.SUCCESS(f"Successfully re-queued {enqueued} documents for metadata backfill."))

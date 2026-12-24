@@ -159,7 +159,11 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
         # Mirror the POST guard: an invalid WORKER_SERVICE_NAME must not let
         # sanitize_gcp_token's "korda-web" default substitute the web service
         # into the worker scaling panel or its log feed.
-        worker_name_valid = bool(GCP_TOKEN_RE.match(sanitize_gcp_token(worker_service_name, "")))
+        worker_name_valid = bool(
+            worker_service_name
+            and sanitize_gcp_token(worker_service_name, "") == worker_service_name
+            and GCP_TOKEN_RE.match(worker_service_name)
+        )
 
         if worker_name_valid:
             worker_config, gcp_active = _resolve_service_config(worker_service_name, worker_config)

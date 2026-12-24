@@ -5,11 +5,12 @@ from unittest.mock import patch
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from extractor.models import SourceDocument
 
 
+@override_settings(DEBUG=True, SURREALDB_OFFLINE=True)
 class IngestSourcesCommandTestCase(TestCase):
     """Covers every ingest_sources branch: missing dir, empty dir, fresh
     async/sync ingestion, duplicate clone, and force-mode dedup cleanup."""

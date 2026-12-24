@@ -127,6 +127,12 @@ class TrustedProxyForwardedHeadersMiddleware:
         if not is_ip_in_networks(remote_addr, _configured_proxy_networks()):
             request.META.pop("HTTP_X_FORWARDED_HOST", None)
             request.META.pop("HTTP_X_FORWARDED_PROTO", None)
+            # USE_X_FORWARDED_PORT is enabled for the proxy chain, so the port
+            # header must be stripped from untrusted peers exactly like its
+            # siblings — otherwise a direct client can spoof ports into
+            # absolute URLs and the CSRF referer host:port construction
+            # (audit round 13, auth lens).
+            request.META.pop("HTTP_X_FORWARDED_PORT", None)
         return self.get_response(request)
 
 
