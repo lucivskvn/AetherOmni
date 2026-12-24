@@ -36,6 +36,7 @@ import hashlib
 import logging
 import os
 from collections.abc import Iterator
+from urllib.parse import urlparse
 
 import httpx
 from django.conf import settings
@@ -44,6 +45,7 @@ from google.cloud import storage
 from httpx import HTTPError as _HTTPError
 
 from extractor.management.commands._surreal_backup_common import (
+    is_loopback_host,
     normalize_offhost_http_url,
     sanitize_export_stream,
 )
@@ -233,6 +235,20 @@ class Command(BaseCommand):
         phase = "setup"
         try:
             with httpx.Client(base_url=http_url, auth=auth, timeout=timeout) as client:
+                # Round-15 RESTORE-F2: the runbook now carries the quiesce
+                # procedure, but the command itself must say it too — a
+                # live request or scheduler-fired task writing into the
+                # wiped/fresh database mid-import collides with the export's
+                # explicit-id INSERTs and strands the recovery in partial
+                # state. The command cannot enforce the quiesce (it runs
+                # outside the production workload identity by design), so it
+                # warns loudly at the point of no return instead.
+                if not is_loopback_host(urlparse(http_url).hostname or ""):
+                    self.stderr.write(
+                        "WARNING: ensure the application is quiesced (web/worker scaled to zero or a "
+                        "maintenance window) before this import — live writes into the target mid-import "
+                        "abort the stream and strand recovery in partial state. See the restore runbook."
+                    )
                 self._prepare_target(client, ns, db, wipe=wipe)
                 phase = "import"
                 resp = client.post(
