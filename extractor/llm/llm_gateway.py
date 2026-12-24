@@ -176,7 +176,17 @@ def _record_stream_usage_spend(
     # for the final leg's missing usage and never overlap the carries.
     input_tokens += extra_input_tokens
     output_tokens += extra_output_tokens
-    record_llm_spend(model_name, input_tokens, output_tokens, log_tag="[Gateway Stream]")
+    # Served-tier truth lives in usage_metadata.traffic_type (STREAM-F4): a
+    # flex-served stream bills at half the standard rate, and dropping the
+    # flag would overcount the ledger 2x. The sink already carries the object;
+    # extraction failure must degrade to standard pricing, never crash.
+    served_flex = False
+    if usage is not None:
+        try:
+            served_flex = _transport.traffic_type_from_usage(usage) == _transport.TRAFFIC_TYPE_FLEX
+        except Exception:
+            served_flex = False
+    record_llm_spend(model_name, input_tokens, output_tokens, log_tag="[Gateway Stream]", served_flex=served_flex)
 
 
 def record_unified_response_spend(resp: UnifiedResponse) -> None:
@@ -290,7 +300,21 @@ def generate_llm_stream_unified(
     # Fallback: non-streaming unified generation yielded as a single block.
     # Record spend whenever a response exists — an empty-text reply can still
     # carry provider-reported usage that must reach the monthly ledger.
-    full_resp = generate_llm_content_unified(prompt, system_instruction=system_instruction, model_name=final_model)
+    try:
+        full_resp = generate_llm_content_unified(prompt, system_instruction=system_instruction, model_name=final_model)
+    except _transport.AbnormalFinishError as rejection:
+        # STREAM-F3: a rejected fallback generation still billed its partial
+        # tokens, and this lane was the one path where that spend evaporated —
+        # the sync sibling records it before propagating (rag/core.py), the
+        # pipeline tasks flush it at the task boundary; mirror them exactly.
+        record_llm_spend(
+            rejection.billed_model or final_model,
+            rejection.input_tokens,
+            rejection.output_tokens,
+            log_tag="[Gateway Stream Spend/Rejection]",
+            served_flex=rejection.served_flex,
+        )
+        raise
     if full_resp:
         record_unified_response_spend(full_resp)
         if full_resp.text:
