@@ -146,6 +146,29 @@ describe('Dashboard refresh recovery', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it('F1: subscribes to the opaque owner topic token, never a raw identity', async () => {
+    // Round-11 F1: topic names previously embedded the raw owner subject-UUID
+    // — any anon-key holder learning a victim's identity could subscribe to
+    // their activity-timing channel. The server now injects a keyed digest.
+    const subscribedTopics = [];
+    const channel = {
+      on: vi.fn((_type, _filter, callback) => { broadcast = callback; return channel; }),
+      subscribe: vi.fn(callback => { subscriptionStatus = callback; return channel; }),
+    };
+    vi.stubGlobal('supabase', {
+      createClient: () => ({
+        channel: (topic) => { subscribedTopics.push(topic); return channel; },
+        removeChannel: vi.fn(),
+      }),
+    });
+    document.body.dataset.realtimeOwnerTopic = 'o-abc123digest';
+
+    poller = initializeSupabaseRealtime();
+    expect(subscribedTopics).toContain('document-updates:o-abc123digest');
+    expect(subscribedTopics).toContain('document-updates:shared');
+    expect(subscribedTopics.every((t) => !t.includes('supabase-user-id') && !/document-updates:(?!o-|shared)/.test(t))).toBe(true);
+  });
+
   it('coalesces broadcasts during a request into a follow-up fetch', async () => {
     let resolveInitial;
     fetch.mockImplementationOnce(() => new Promise(resolve => { resolveInitial = resolve; }));
@@ -2420,11 +2443,15 @@ describe('initializeAlerts & initializeSupabaseRealtime', () => {
 
     const container = document.querySelector('.alert-container');
     expect(container).not.toBeNull();
-    expect(container.getAttribute('aria-live')).toBe('polite');
-    expect(container.getAttribute('aria-atomic')).toBe('true');
+    // Round-11 U4: the container must NOT be a live region — aria-atomic on
+    // it re-announced every prior alert per new arrival. The announcement
+    // contract rides on each card's role="alert" implicit live region.
+    expect(container.hasAttribute('aria-live')).toBe(false);
+    expect(container.hasAttribute('aria-atomic')).toBe(false);
 
     const card = container.querySelector('.alert-card');
     expect(card).not.toBeNull();
+    expect(card.getAttribute('role')).toBe('alert');
     expect(card.querySelector('.alert-msg-span').textContent).toBe('Test notification message');
 
     const closeBtn = card.querySelector('.alert-close-btn');
@@ -2433,14 +2460,16 @@ describe('initializeAlerts & initializeSupabaseRealtime', () => {
     expect(card.classList.contains('fade-out')).toBe(true);
   });
 
-  it('ensures existing pre-rendered .alert-container receives live-region attributes', () => {
-    document.body.innerHTML = '<div class="alert-container"></div>';
+  it('strips legacy live-region attributes from pre-rendered alert containers', () => {
+    // Server-rendered containers from before the U4 correction may still
+    // carry the blast-inducing attributes: acquisition must neutralize them
+    // so a mixed-deployment page cannot re-introduce the atomic re-read.
+    document.body.innerHTML = '<div class="alert-container" aria-live="polite" aria-atomic="true"></div>';
     const container = document.querySelector('.alert-container');
-    expect(container.hasAttribute('aria-live')).toBe(false);
 
     showClientSideAlert('New warning', 'warning');
-    expect(container.getAttribute('aria-live')).toBe('polite');
-    expect(container.getAttribute('aria-atomic')).toBe('true');
+    expect(container.hasAttribute('aria-live')).toBe(false);
+    expect(container.hasAttribute('aria-atomic')).toBe(false);
   });
 });
 

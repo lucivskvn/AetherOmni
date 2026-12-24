@@ -195,12 +195,13 @@ def flush_document_cost(doc: DocumentRecord) -> bool:
         logger.warning("[SurrealDB] event=surrealdb_missing_created_at")
         return False
 
-    from django.utils.dateparse import parse_datetime as django_parse
+    from extractor.utils import parse_datetime as shared_parse_datetime
 
-    if isinstance(spend_ts, datetime):
-        spend_at = spend_ts
-    elif isinstance(spend_ts, str):
-        spend_at = django_parse(spend_ts)
+    if isinstance(spend_ts, datetime | str):
+        # The shared parser is the contract point: it normalizes naive stamps
+        # to UTC instead of passing them through, keeping offline/live month
+        # attribution consistent with every other spend path (round-11 D2).
+        spend_at = shared_parse_datetime(spend_ts)
     else:
         logger.warning("[SurrealDB] event=surrealdb_invalid_created_at type=%s", type(spend_ts).__name__)
         return False

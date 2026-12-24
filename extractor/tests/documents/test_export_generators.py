@@ -193,6 +193,40 @@ class ExportGeneratorsTestCase(TestCase):
         self.assertIn("manifest.json", namelist)
         self.assertIn("master_archival_source.md", namelist)
 
+    @patch("extractor.documents.export_generators.slugify")
+    @patch("extractor.models.SourceDocument.objects.filter")
+    def test_manifest_totals_coerce_through_generated_zip(self, mock_filter, mock_slugify):
+        # R11-B7 end-to-end (CodeRabbit on #590): the manifest wiring, not just
+        # the coercion helpers, must tolerate non-numeric rows — a string cost
+        # or None page count reaching raw summation raises TypeError and kills
+        # a fully-generated export at the final step. Reading the generated
+        # manifest.json discriminates the wiring itself: reverting the totals
+        # to raw attribute summation fails this test.
+        mock_slugify.side_effect = lambda x, **k: x.lower()
+
+        doc = MagicMock(spec=SourceDocument)
+        doc.id = 457
+        doc.language = "English"
+        doc.author = "Marlowe"
+        doc.title = "Faustus"
+        doc.document_type = "TXT"
+        doc.original_filename = "faustus.txt"
+        doc.page_count = None
+        doc.cost_usd = "0.05"
+        doc.file_hash = "coercehash"
+        doc.refined_markdown = "Was this the face"
+        doc.raw_markdown = None
+
+        mock_filter.return_value = [doc]
+
+        zip_bytes = export_generators.generate_curated_zip_bundle([457])
+        zip_file = zipfile.ZipFile(io.BytesIO(zip_bytes))
+        import json as _json
+
+        manifest = _json.loads(zip_file.read("manifest.json"))
+        self.assertAlmostEqual(manifest["total_cost_usd"], 0.05)
+        self.assertEqual(manifest["total_pages"], 0)
+
     def test_generate_curated_sqlite_bundle(self):
         import sqlite3
 

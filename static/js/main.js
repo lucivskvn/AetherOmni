@@ -788,17 +788,29 @@ function initializeFormSubmitSpinners() {
 let alertCardSequence = 0;
 
 /**
- * Create and render an accessible, animated client-side alert card.
+ * Acquire the shared alert container, creating it on first use. The container
+ * must NOT be a live region: aria-atomic on it re-announces every prior alert
+ * each time a new card arrives (round-11 U4). Each card carries role="alert"
+ * — itself an implicit assertive live region — so insertion announces exactly
+ * the new message and nothing else.
  */
-function showClientSideAlert(message, type = 'error') {
+function getOrCreateAlertContainer() {
     let container = document.querySelector('.alert-container');
     if (!container) {
         container = document.createElement('div');
         container.className = 'alert-container';
         document.body.appendChild(container);
     }
-    container.setAttribute('aria-live', 'polite');
-    container.setAttribute('aria-atomic', 'true');
+    container.removeAttribute('aria-live');
+    container.removeAttribute('aria-atomic');
+    return container;
+}
+
+/**
+ * Create and render an accessible, animated client-side alert card.
+ */
+function showClientSideAlert(message, type = 'error') {
+    const container = getOrCreateAlertContainer();
     // Date.now() alone collides for alerts raised inside the same millisecond
     // tick (the per-file rejection loop in filterUploadFiles does exactly
     // that), and a duplicated id makes the delegated dismiss listener resolve
@@ -874,7 +886,9 @@ function initializeSettingsModal() {
 
     if (settingsTriggerBtn && settingsModal) {
         settingsTriggerBtn.addEventListener('click', () => {
-            settingsModal.showModal();
+            // Guard the open state: a second arrival while the dialog is
+            // already open throws InvalidStateError otherwise (round-11 U7).
+            if (!settingsModal.open) settingsModal.showModal();
         });
     }
 
@@ -990,6 +1004,7 @@ function initializeDragAndDrop() {
         // double pipeline spend.
         if (uploadForm.dataset.uploadInFlight === 'true') {
             fileInput.value = '';
+            showClientSideAlert('An upload is already in progress — wait for it to finish before adding more files.', 'warning');
             return;
         }
         const validFiles = filterUploadFiles(files);
@@ -1506,7 +1521,7 @@ function initializeRAGSearch() {
         errorSettingsTrigger.addEventListener('click', (e) => {
             e.preventDefault();
             const modal = document.getElementById('settings-modal');
-            if (modal) modal.showModal();
+            if (modal && !modal.open) modal.showModal();
         });
     }
 
@@ -1690,7 +1705,7 @@ function initializeRAGSearch() {
             // as if the new input were already submitted.
             const synthStatus = document.getElementById('crystal-synth-status');
             if (synthStatus) synthStatus.textContent = '';
-            if (typeof crystalDialog.showModal === 'function') crystalDialog.showModal();
+            if (typeof crystalDialog.showModal === 'function' && !crystalDialog.open) crystalDialog.showModal();
         });
         [closeCrystalBtn, cancelCrystalBtn].forEach(el => {
             if (el) el.addEventListener('click', () => crystalDialog.close());
@@ -2040,11 +2055,14 @@ function initializeSupabaseRealtime() {
         const client = supabase.createClient(supabaseUrl, supabaseKey);
 
     // Gap D-7: Subscribe to broadcast events. The backend scopes topics per
-    // owner (document-updates:<owner_id>) because the channel is public; the
-    // shared topic carries only unowned public-corpus documents.
-    const viewerId = document.body.dataset.supabaseUserId || '';
+    // owner because the channel is public; the shared topic carries only
+    // unowned public-corpus documents. The owner token arrives as an opaque
+    // server-derived digest (round-11 F1) — the raw subject-UUID never
+    // appears in topic names, so knowing a victim's identity no longer
+    // reveals their activity-timing channel.
+    const ownerTopicToken = document.body.dataset.realtimeOwnerTopic || '';
     const topics = ['document-updates:shared'];
-    if (viewerId) topics.unshift(`document-updates:${viewerId}`);
+    if (ownerTopicToken && ownerTopicToken !== 'shared') topics.unshift(`document-updates:${ownerTopicToken}`);
     const channels = topics.map((topic) =>
         client
             .channel(topic)
@@ -2314,14 +2332,7 @@ function _updateDetailMetaFields(currentDoc, currentStatus) {
  */
 function _showDocumentRemovedNotice() {
     if (document.getElementById('document-removed-notice')) return;
-    let container = document.querySelector('.alert-container');
-    if (!container) {
-        container = document.createElement('div');
-        container.className = 'alert-container';
-        document.body.appendChild(container);
-    }
-    container.setAttribute('aria-live', 'polite');
-    container.setAttribute('aria-atomic', 'true');
+    const container = getOrCreateAlertContainer();
     const card = document.createElement('div');
     card.className = 'alert-card alert-error';
     card.id = 'document-removed-notice';

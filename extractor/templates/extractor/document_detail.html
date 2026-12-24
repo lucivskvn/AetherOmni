@@ -336,7 +336,7 @@
                 {% if can_modify %}
                 <span id="editor-keyboard-hint" class="visually-hidden">Tab indents text. Press Escape, then Tab, to move focus out of the editor.</span>
                 {% endif %}
-                <div class="editor-status-bar dd-statusbar-override" aria-live="polite">
+                <div class="editor-status-bar dd-statusbar-override">
                     <span id="editor-char-word-count">0 characters | 0 words</span>
                 </div>
             </div>
@@ -411,11 +411,12 @@
             <i data-lucide="x"></i>
         </button>
     </div>
-    <div id="sft-modal-body" aria-live="polite">
+    <div id="sft-modal-body">
         <div class="dd-empty-preview">
             Click "Inspect Dataset Pairs" to load prompt-completion pairs.
         </div>
     </div>
+    <span id="sft-modal-status" class="visually-hidden" role="status" aria-live="polite"></span>
 </dialog>
 {% endblock %}
 

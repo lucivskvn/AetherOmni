@@ -90,4 +90,21 @@ describe('loadPairsIntoModal stall-bounded fetch', () => {
     expect(modalBody.querySelector('.dd-pair-card')).not.toBeNull();
     expect(modalBody.textContent).toContain('PAIR #1');
   });
+
+  it('U5: announces load outcomes through the dedicated status node, not the body', async () => {
+    document.body.innerHTML = `
+      <div id="modal-body"></div>
+      <span id="sft-modal-status" role="status" aria-live="polite"></span>
+      <button data-preview-url="/preview/x"></button>`;
+    modalBody = document.getElementById('modal-body');
+    previewBtn = document.querySelector('button');
+    stubJsonResponseFetch({ pairs: [{ prompt: 'q', completion: 'a', metadata: {} }] });
+
+    await loadPairsIntoModal(previewBtn, modalBody);
+    const status = document.getElementById('sft-modal-status');
+    expect(status.textContent).toContain('Loaded 1 prompt-completion pairs');
+    // The pair content itself must never ride the live region — the atomic
+    // whole-dataset blast was the round-11 defect.
+    expect(status.textContent).not.toContain('q');
+  });
 });
