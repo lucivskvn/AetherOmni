@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 import urllib.parse
 from dataclasses import dataclass
 from typing import Any
@@ -37,6 +38,11 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
 import extractor.views.view_common as view_common
+from core.session_keys import (
+    SUPABASE_REFRESH_TOKEN_SESSION_KEY,
+    SUPABASE_USER_ID_SESSION_KEY,
+    SUPABASE_VALIDATED_AT_SESSION_KEY,
+)
 from extractor.request_utils import APPLICATION_JSON, get_client_ip
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
@@ -357,6 +363,56 @@ def reset_password_confirm_view(request: HttpRequest) -> HttpResponse:
     return render(request, "extractor/reset_password_confirm.html", context)
 
 
+def establish_session_revalidation(request: HttpRequest, body: Any) -> None:
+    """Stamp the revalidation epoch and capture the server-side renewal credential.
+
+    The access token was validated against GoTrue moments ago: this stamp
+    starts the revalidation clock the subject middleware enforces (Auth-1).
+    The refresh token is captured because the browser wipes its SDK session
+    after exchange — without server-side storage no renewal pipeline exists
+    at all (CodeRabbit on #611). DB-backed sessions keep it off the wire.
+    """
+    request.session[SUPABASE_VALIDATED_AT_SESSION_KEY] = time.time()
+    raw_refresh = body.get("refresh_token") if isinstance(body, dict) else None
+    if isinstance(raw_refresh, str) and raw_refresh.strip():
+        request.session[SUPABASE_REFRESH_TOKEN_SESSION_KEY] = raw_refresh.strip()
+
+
+def _refresh_supabase_token(
+    supabase_url: str, supabase_key: str, refresh_token: str
+) -> tuple[Any, JsonResponse | None]:
+    """Renew a GoTrue session through the refresh_token grant.
+
+    Returns (grant_data, None) on success or (None, JsonResponse) on failure.
+    4xx rejections → 401: the token is dead — ban, revocation, rotation
+    replay, or expiry — and retrying the same credential is pointless.
+    429/5xx → 503 so provider outages are not misreported as revocation
+    (AUD-417 parity; a provider blip must never masquerade as a ban).
+    """
+    import httpx
+
+    from extractor import http_utils
+    from extractor.utils import validate_url_scheme
+
+    url = f"{supabase_url.rstrip('/')}/auth/v1/token?grant_type=refresh_token"
+    validate_url_scheme(url)
+    headers = {
+        "apikey": supabase_key,
+        "Content-Type": APPLICATION_JSON,
+    }
+    try:
+        return http_utils.request_json(
+            "POST", url, headers=headers, json_body={"refresh_token": refresh_token}, timeout=5
+        ), None
+    except httpx.HTTPStatusError as exc:
+        status_code = exc.response.status_code
+        if status_code == 429 or status_code >= 500:
+            logger.warning("[Auth] Session renewal hit provider outage: HTTP %s", status_code)
+            return None, JsonResponse({"error": AUTHENTICATION_SERVICE_UNAVAILABLE_MESSAGE}, status=503)
+        logger.info("[Auth] Session renewal rejected by provider: HTTP %s", status_code)
+        return None, JsonResponse({"error": AUTHENTICATION_FAILED_MESSAGE}, status=401)
+
+
 def _fetch_supabase_user_info(
     supabase_url: str, supabase_key: str, access_token: str
 ) -> tuple[Any, JsonResponse | None]:
@@ -459,7 +515,107 @@ class SupabaseSessionExchangeView(View):
                 return JsonResponse({"error": AUTHENTICATION_FAILED_MESSAGE}, status=401)
             user.backend = "extractor.auth.SupabaseAuthBackend"
             login(request, user)
+            # The token was validated against GoTrue moments ago: this stamp
+            # starts the revalidation clock the subject middleware enforces
+            # (Auth-1). Without it the first heartbeat window would measure
+            # against a missing epoch and flush immediately.
+            establish_session_revalidation(request, body)
             return JsonResponse({"status": "ok", "user": user.username})
         except Exception as exc:
             logger.exception("[Auth] Supabase session exchange failed: %s", exc)
             return JsonResponse({"error": AUTHENTICATION_SERVICE_UNAVAILABLE_MESSAGE}, status=500)
+
+
+class SupabaseSessionRefreshView(View):
+    """Revalidate the GoTrue access token for an established Django session.
+
+    Auth-1 revocation propagation: Supabase-side bans, password resets, and
+    admin sign-outs revoke the victim's refresh tokens, so a compromised or
+    banned identity stops being able to produce valid access tokens within
+    the GoTrue token lifetime. The client heartbeat posts its current access
+    token here; a successful validation renews the session's revalidation
+    stamp. The subject middleware flushes sessions whose stamp outlives the
+    TTL, which bounds revocation propagation to (token lifetime + TTL)
+    instead of the two-week Django session default.
+    """
+
+    def post(self, request: HttpRequest) -> JsonResponse:
+        user = getattr(request, "user", None)
+        if not (user and user.is_authenticated):
+            return JsonResponse({"error": AUTHENTICATION_FAILED_MESSAGE}, status=401)
+
+        session_subject = request.session.get(SUPABASE_USER_ID_SESSION_KEY)
+        if not session_subject:
+            return JsonResponse({"error": "Session carries no Supabase subject."}, status=403)
+
+        # Failed validations never restamp, so without a throttle a caller
+        # could hammer GoTrue with bad tokens in a tight loop. The freshness
+        # short-circuit already bounds successful validation load; this bounds
+        # the failure lane. Per-user since the endpoint is authenticated.
+        rl_key = f"supabase_session_refresh:{view_common.get_request_actor_id(request)}"
+        if not view_common.consume_distributed_rate_limit_slot(
+            surreal_key=rl_key, cache_key=rl_key, max_requests=30, window_seconds=60
+        ):
+            return JsonResponse({"error": "Too many revalidation attempts. Please wait and try again."}, status=429)
+
+        # Freshness short-circuit: a session validated within the floor needs
+        # no GoTrue call. This is the load-shaping invariant — heartbeats are
+        # cheap no-ops in the common case and the provider sees at most one
+        # validation per session per floor window.
+        now = time.time()
+        validated_at = request.session.get(SUPABASE_VALIDATED_AT_SESSION_KEY)
+        shortcircuit = getattr(settings, "SUPABASE_SESSION_REFRESH_SHORTCIRCUIT_SECONDS", 900)
+        if isinstance(validated_at, (int, float)) and (now - validated_at) < shortcircuit:
+            return JsonResponse({"status": "ok", "revalidated": False})
+
+        return self._validate_and_restamp(request, session_subject, now)
+
+    def _validate_and_restamp(self, request: HttpRequest, session_subject: str, now: float) -> JsonResponse:
+        """Renew the session's GoTrue token server-side and restamp the epoch.
+
+        The renewal credential is the refresh token captured at login and
+        held in the DB-backed session — never anything browser-held, because
+        the SDK-local session is deliberately wiped at login (CodeRabbit on
+        #611: client-token validation left OAuth logins no renewal pipeline
+        at all). GoTrue rotates the token on success; a ban/revocation
+        rejects it, no restamp happens, and the middleware TTL is the
+        propagation bound.
+        """
+        refresh_token = request.session.get(SUPABASE_REFRESH_TOKEN_SESSION_KEY)
+        if not (isinstance(refresh_token, str) and refresh_token):
+            # Legacy sessions predate the capture; they cannot renew and die
+            # at the TTL exactly as pre-feature sessions did — no regression.
+            return JsonResponse({"error": "Session carries no renewal credential."}, status=403)
+
+        supabase_url = getattr(settings, "SUPABASE_URL", "").strip()
+        supabase_key = getattr(settings, "SUPABASE_PUBLIC_KEY", "").strip()
+        if not supabase_url or not supabase_key:
+            return JsonResponse({"error": "Supabase integration not configured."}, status=503)
+
+        try:
+            grant_data, grant_err = _refresh_supabase_token(supabase_url, supabase_key, refresh_token)
+        except Exception as exc:
+            logger.warning("[Auth] Session refresh transport failure: %s", exc)
+            return JsonResponse({"error": AUTHENTICATION_SERVICE_UNAVAILABLE_MESSAGE}, status=503)
+        if grant_err is not None:
+            return grant_err
+
+        # Identity coherence: the renewed identity must be the session's own
+        # subject. A mismatched grant proves nothing about this session's
+        # revocation state.
+        grant_user = grant_data.get("user", {}) if isinstance(grant_data, dict) else {}
+        token_subject = str(grant_user.get("id") or "")
+        if not token_subject or token_subject != str(session_subject):
+            logger.warning("[Auth] Session refresh renewed a mismatched subject.")
+            return JsonResponse({"error": AUTHENTICATION_FAILED_MESSAGE}, status=401)
+
+        # Rotate: GoTrue issues a fresh refresh token per renewal and the old
+        # one dies with this response. Persisting the successor is what lets
+        # the next beat renew; a rotation race between concurrent tabs is
+        # convergent because the short-circuit floor makes overlap rare and
+        # the next successful beat re-establishes the chain.
+        rotated = grant_data.get("refresh_token")
+        if isinstance(rotated, str) and rotated:
+            request.session[SUPABASE_REFRESH_TOKEN_SESSION_KEY] = rotated
+        request.session[SUPABASE_VALIDATED_AT_SESSION_KEY] = now
+        return JsonResponse({"status": "ok", "revalidated": True})

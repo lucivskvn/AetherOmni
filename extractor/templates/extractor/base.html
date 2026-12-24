@@ -45,6 +45,11 @@
     {% if SUPABASE_URL and SUPABASE_PUBLIC_KEY %}
     {% static 'vendor/supabase.js' as supabase_js_url %}
     <script src="{{ supabase_js_url|cache_bust }}"></script>
+    {% comment %} Session revocation heartbeat (Auth-1): revalidates the live
+    GoTrue token so Supabase-side bans/resets propagate into Django sessions.
+    Self-governing — no-ops on anonymous pages and offline mode. {% endcomment %}
+    {% static 'js/session_keepalive.js' as session_keepalive_js_url %}
+    <script defer src="{{ session_keepalive_js_url|cache_bust }}"></script>
     {% endif %}
 
 
@@ -56,7 +61,7 @@
     {% static 'css/base-skip-link.css' as base_skip_link_css_url %}
     <link rel="stylesheet" href="{{ base_skip_link_css_url|cache_bust }}">
 </head>
-<body data-supabase-url="{{ SUPABASE_URL|default:'' }}" data-supabase-key="{{ SUPABASE_PUBLIC_KEY|default:'' }}" data-realtime-owner-topic="{{ REALTIME_OWNER_TOPIC|default:'' }}">
+<body data-supabase-url="{{ SUPABASE_URL|default:'' }}" data-supabase-key="{{ SUPABASE_PUBLIC_KEY|default:'' }}" data-realtime-owner-topic="{{ REALTIME_OWNER_TOPIC|default:'' }}" data-authenticated="{{ user.is_authenticated|yesno:'1,0' }}">
     <a href="#main-content" class="skip-to-main">Skip to main content</a>
     <header>
         <div class="nav-container">

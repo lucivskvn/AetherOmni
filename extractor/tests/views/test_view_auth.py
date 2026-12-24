@@ -4,6 +4,7 @@ from django.contrib.auth.models import User
 from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
 
+from core.session_keys import SUPABASE_REFRESH_TOKEN_SESSION_KEY
 from extractor.models import AuditAction
 from extractor.tests.http_fixtures import json_response, ok_response, status_error, transport_error
 from extractor.utils import AuditEvent, log_audit_event
@@ -568,7 +569,7 @@ class SupabaseSessionExchangeTestCase(TestCase):
         ):
             response = self.client.post(
                 reverse("supabase_session_exchange"),
-                data=json.dumps({"access_token": "valid-mock-jwt"}),
+                data=json.dumps({"access_token": "valid-mock-jwt", "refresh_token": "exchange-refresh-1"}),
                 content_type="application/json",
             )
             self.assertEqual(response.status_code, 200)
@@ -576,6 +577,14 @@ class SupabaseSessionExchangeTestCase(TestCase):
             self.assertEqual(data["status"], "ok")
             self.assertEqual(data["user"], "oauth.user")
             self.assertEqual(self.client.session.get("supabase_user_id"), "oauth-uuid-123")
+            # Auth-1: the exchange stamps the revalidation epoch — the token was
+            # validated moments ago, and the middleware measures staleness from
+            # this stamp rather than flushing the fresh session immediately.
+            self.assertIsNotNone(self.client.session.get("supabase_validated_at"))
+            # The renewal credential rides this one-shot exchange into the
+            # DB-backed session — the browser wipes its copy immediately after
+            # (Auth-1 redesign, CodeRabbit on #611).
+            self.assertEqual(self.client.session.get(SUPABASE_REFRESH_TOKEN_SESSION_KEY), "exchange-refresh-1")
 
     @patch("extractor.http_utils.request")
     def test_supabase_session_exchange_unconfirmed_email(self, mock_request):
@@ -860,3 +869,126 @@ class AuthViewRegressionTests(TestCase):
         self.assertEqual(response.status_code, 200)
         cache_control = response.get("Cache-Control", "")
         self.assertIn("no-cache", cache_control)
+
+
+class SupabaseSessionRefreshTestCase(TestCase):
+    """Auth-1 heartbeat revalidation endpoint pins."""
+
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        self.user = User.objects.create_user(username="hbuser", email="hb@example.com")
+        self.client.force_login(self.user)
+        session = self.client.session
+        session["supabase_user_id"] = "subject-abc"
+        session.save()
+
+    def _post(self, payload):
+        import json
+
+        return self.client.post(
+            reverse("supabase_session_refresh"),
+            data=json.dumps(payload),
+            content_type="application/json",
+        )
+
+    def test_unauthenticated_rejected(self):
+        self.client.logout()
+        response = self._post({"access_token": "x"})
+        self.assertEqual(response.status_code, 401)
+
+    def test_session_without_subject_rejected(self):
+        session = self.client.session
+        session.pop("supabase_user_id", None)
+        session.save()
+        response = self._post({"access_token": "x"})
+        self.assertEqual(response.status_code, 403)
+
+    def test_fresh_stamp_shortcircuits_without_provider_call(self):
+        import time as time_mod
+
+        session = self.client.session
+        session["supabase_validated_at"] = time_mod.time()
+        session.save()
+        with patch("extractor.http_utils.request") as mock_request:
+            response = self._post({"access_token": "anything"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json().get("revalidated"), False)
+        mock_request.assert_not_called()
+
+    def _arm_renewal_session(self, stale_seconds=2000, refresh_token="refresh-1"):  # noqa: S107 -- fake harness credential
+        import time as time_mod
+
+        session = self.client.session
+        session["supabase_validated_at"] = time_mod.time() - stale_seconds
+        if refresh_token is not None:
+            session[SUPABASE_REFRESH_TOKEN_SESSION_KEY] = refresh_token
+        session.save()
+
+    def test_valid_renewal_restamps_and_rotates_the_refresh_token(self):
+        import time as time_mod
+
+        self._arm_renewal_session()
+        with patch("extractor.http_utils.request") as mock_request:
+            mock_request.return_value = json_response(
+                {"user": {"id": "subject-abc", "email": "hb@example.com"}, "refresh_token": "refresh-2"}
+            )
+            with self.settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="k"):
+                response = self._post({})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json().get("revalidated"), True)
+        stamped = self.client.session.get("supabase_validated_at")
+        self.assertIsNotNone(stamped)
+        self.assertLess(abs(time_mod.time() - stamped), 30)
+        # Rotation is the chain's integrity mechanism — the successor must
+        # replace the presented credential or the next beat replays a dead token.
+        self.assertEqual(self.client.session.get(SUPABASE_REFRESH_TOKEN_SESSION_KEY), "refresh-2")
+        # Renewal is server-driven: the grant, not any browser artifact, is
+        # what reaches the provider.
+        posted = mock_request.call_args.kwargs.get("json_body") or {}
+        self.assertEqual(posted.get("refresh_token"), "refresh-1")
+
+    def test_mismatched_subject_rejected_and_not_restamped(self):
+        import time as time_mod
+
+        self._arm_renewal_session()
+        stale = time_mod.time() - 2000
+        session = self.client.session
+        session["supabase_validated_at"] = stale
+        session.save()
+        with patch("extractor.http_utils.request") as mock_request:
+            # The grant succeeds — but belongs to a DIFFERENT subject. Accepting
+            # it would let any captured session be kept alive by any user.
+            mock_request.return_value = json_response(
+                {"user": {"id": "subject-OTHER", "email": "other@example.com"}, "refresh_token": "refresh-2"}
+            )
+            with self.settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="k"):
+                response = self._post({})
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(self.client.session.get("supabase_validated_at"), stale)
+
+    def test_session_without_renewal_credential_rejected(self):
+        # Legacy sessions predate the capture — they cannot renew and die at
+        # the TTL exactly as pre-feature sessions did. The 403 is terminal,
+        # never a retryable outage shape.
+        self._arm_renewal_session(refresh_token=None)
+        with patch("extractor.http_utils.request") as mock_request:
+            response = self._post({})
+        self.assertEqual(response.status_code, 403)
+        mock_request.assert_not_called()
+
+    def test_provider_rejection_does_not_restamp(self):
+
+        import httpx
+
+        self._arm_renewal_session()
+        stale = self.client.session.get("supabase_validated_at")
+        with patch("extractor.http_utils.request") as mock_request:
+            req = httpx.Request("POST", "https://project.supabase.co/auth/v1/token?grant_type=refresh_token")
+            resp = httpx.Response(401, request=req)
+            mock_request.side_effect = httpx.HTTPStatusError("rejected", request=req, response=resp)
+            with self.settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="k"):
+                response = self._post({})
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(self.client.session.get("supabase_validated_at"), stale)
