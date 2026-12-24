@@ -796,3 +796,74 @@ class SurrealDocsTestCase(TestCase):
         ids = [repeated] * _EXPORT_FETCH_BATCH_SIZE + [repeated]
         docs = _get_surreal_docs(ids, user, actor_id=str(user.id))
         self.assertEqual(len(docs), 1)
+
+
+class ExportCoherenceTestCase(TestCase):
+    """Round-15 EXPORT-F1: mid-export mutation/deletion detection pins."""
+
+    @patch("extractor.surreal_db")
+    @patch("extractor.documents.export_generators.is_offline", return_value=False)
+    def test_unchanged_stamps_pass_coherence(self, _mock_offline, mock_surreal):
+        # Same stored instant read twice normalizes identically across the
+        # DocumentView datetime shape and the raw wire string — no false tear.
+        from datetime import UTC, datetime
+
+        wire_stamp = "2026-12-20T21:00:00.123456+00:00"
+        doc = MagicMock()
+        doc.updated_at = datetime(2026, 12, 20, 21, 0, 0, 123456, tzinfo=UTC)
+        doc.uuid = "doc-1"
+        mock_surreal.get_documents.return_value = [{"doc_uuid": "doc-1", "updated_at": wire_stamp}]
+
+        export_generators._verify_export_coherence([doc])  # must not raise
+
+    @patch("extractor.surreal_db")
+    @patch("extractor.documents.export_generators.is_offline", return_value=False)
+    def test_mutated_stamp_fails_loudly(self, _mock_offline, mock_surreal):
+        # Re-embed/edit landing mid-export bumps updated_at — the artifact's
+        # metadata/chunk pairing is torn and the export must die, not ship.
+        from datetime import UTC, datetime
+
+        doc = MagicMock()
+        doc.updated_at = datetime(2026, 12, 20, 21, 0, 0, tzinfo=UTC)
+        doc.uuid = "doc-1"
+        mock_surreal.get_documents.return_value = [{"doc_uuid": "doc-1", "updated_at": "2026-12-20T21:00:05+00:00"}]
+
+        with self.assertRaises(ValueError) as ctx:
+            export_generators._verify_export_coherence([doc])
+        self.assertEqual(str(ctx.exception), export_generators.EXPORT_TORN_MSG)
+
+    @patch("extractor.surreal_db")
+    @patch("extractor.documents.export_generators.is_offline", return_value=False)
+    def test_vanished_document_fails_loudly(self, _mock_offline, mock_surreal):
+        # Deletion mid-export: absence from the probe is the tear — the
+        # pre-fix behavior emitted a zero-chunk archive row silently.
+        from datetime import UTC, datetime
+
+        doc = MagicMock()
+        doc.updated_at = datetime(2026, 12, 20, 21, 0, 0, tzinfo=UTC)
+        doc.uuid = "doc-1"
+        mock_surreal.get_documents.return_value = []
+
+        with self.assertRaises(ValueError) as ctx:
+            export_generators._verify_export_coherence([doc])
+        self.assertEqual(str(ctx.exception), export_generators.EXPORT_TORN_MSG)
+
+    @patch("extractor.documents.export_generators.is_offline", return_value=True)
+    def test_offline_path_skips_probe(self, _mock_offline):
+        # Offline is single-process dev — no meaningful cross-read race and
+        # no probe cost.
+        export_generators._verify_export_coherence([MagicMock()])  # must not raise
+
+    def test_stamp_normalization_is_format_neutral(self):
+        # The equality contract: same instant, different shapes — datetime
+        # object vs ISO wire string — must compare equal, or every export
+        # would false-tear by construction.
+        from datetime import UTC, datetime
+
+        dt = datetime(2026, 12, 20, 21, 0, 0, 123456, tzinfo=UTC)
+        wire = "2026-12-20T21:00:00.123456+00:00"
+        self.assertEqual(
+            export_generators._normalized_export_stamp(dt),
+            export_generators._normalized_export_stamp(wire),
+        )
+        self.assertEqual(export_generators._normalized_export_stamp(None), "")
