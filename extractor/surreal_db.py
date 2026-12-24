@@ -284,7 +284,7 @@ def _get_surreal_auth() -> SurrealAuthCredentials:
     }  # NOSONAR python:S2068 -- Dynamic auth credentials dictionary parameter mapping
 
 
-async def _detect_active_namespace(url: str, db_name: str) -> str:
+def _detect_active_namespace(url: str, db_name: str) -> str:
     global _detected_ns, _detected_ns_key
     env_ns = os.getenv("SURREAL_NS") or getattr(settings, "SURREAL_NS", None)
     ns_key = (url, env_ns or "", db_name)
@@ -512,7 +512,7 @@ async def _async_run(sql: str, params: dict[str, Any] | None = None) -> list[dic
             if not _detected_ns and "INFO FOR ROOT" not in sql:
                 # Detection probes namespaces on a dedicated connection so it
                 # cannot mutate the shared session while queries are in flight.
-                await _detect_active_namespace(url, db_name)
+                _detect_active_namespace(url, db_name)
             db = await _ensure_shared_db(url, auth)
             ns, _ = _get_surreal_ns_db()
             await _use_ns_db_if_needed(db, ns, db_name)
