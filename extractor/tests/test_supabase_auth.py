@@ -131,6 +131,27 @@ class SupabaseAuthBackendSecurityTests(TestCase):
         self.assertIsNone(authenticated)
 
     @override_settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="public-key")
+    @patch("extractor.http_utils.request")
+    def test_password_login_stamps_validation_epoch_and_captures_refresh_token(self, mock_request):
+        # CodeRabbit on #611: password logins reach the session through the
+        # post-login receiver rather than the exchange view — without the
+        # stamp the subject middleware flushed them on the first protected
+        # page, and without the renewal credential no heartbeat could ever
+        # restamp them.
+        import time as time_mod
+
+        payload = self._successful_payload(is_admin=False)
+        payload["refresh_token"] = "grant-refresh-1"
+        mock_request.return_value = json_response(payload)
+
+        response = self.client.post("/login/", {"username": self.email, "password": self.password}, follow=False)
+        self.assertIn(response.status_code, (200, 302))
+        stamped = self.client.session.get("supabase_validated_at")
+        self.assertIsNotNone(stamped)
+        self.assertLess(abs(time_mod.time() - stamped), 30)
+        self.assertEqual(self.client.session.get("supabase_refresh_token"), "grant-refresh-1")
+
+    @override_settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="public-key")
     def test_configured_supabase_rejects_local_username_login(self):
         authenticated = SupabaseAuthBackend().authenticate(None, username=self.user.username, password=self.password)
 

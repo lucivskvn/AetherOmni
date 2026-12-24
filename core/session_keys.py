@@ -32,3 +32,10 @@ SUPABASE_USER_ID_SESSION_KEY = "supabase_user_id"
 # The subject middleware flushes sessions whose stamp outlives
 # SUPABASE_SESSION_REVALIDATION_TTL_SECONDS.
 SUPABASE_VALIDATED_AT_SESSION_KEY = "supabase_validated_at"
+
+# The GoTrue refresh token captured at login, held server-side in the
+# DB-backed session — never in browser storage (Auth-1 redesign after
+# CodeRabbit on #611: the deliberate SDK-session wipe left the heartbeat
+# no token pipeline, so renewal must be server-driven). Rotated on every
+# successful renewal; GoTrue rejection of it is the revocation signal.
+SUPABASE_REFRESH_TOKEN_SESSION_KEY = "supabase_refresh_token"  # noqa: S105  # nosec B105 -- session-key label, not a credential

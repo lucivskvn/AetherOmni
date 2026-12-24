@@ -1,94 +1,52 @@
 /**
  * Auth-1 session keepalive heartbeat pins: the client half of revocation
- * propagation. Server-side staleness enforcement is worthless if the browser
- * never revalidates — these pins lock the heartbeat's self-governing behavior.
+ * propagation. Server-side renewal holds the credential; the client is a
+ * bare poster — these pins lock the self-governing behavior that keeps
+ * anonymous pages quiet and dead sessions silent.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 import {
-  createKeepaliveClient,
+  keepaliveCsrfToken,
   postSessionRevalidation,
   startSessionKeepalive,
+  KEEPALIVE_REFRESH_URL,
 } from '../../static/js/session_keepalive.js';
 
-function stubSupabaseSdk(session) {
-  globalThis.supabase = {
-    createClient: vi.fn(() => ({
-      auth: {
-        getSession: vi.fn(async () => ({ data: { session } })),
-      },
-    })),
-  };
-}
-
-function makeClient(session) {
-  return {
-    auth: {
-      getSession: vi.fn(async () => ({ data: { session } })),
-    },
-  };
-}
-
-describe('createKeepaliveClient', () => {
+describe('keepaliveCsrfToken', () => {
   beforeEach(() => {
     document.body.innerHTML = '';
-    document.body.dataset.supabaseUrl = '';
-    document.body.dataset.supabaseKey = '';
-    delete globalThis.supabase;
   });
 
-  it('returns null when supabase credentials are absent (offline mode)', () => {
-    expect(createKeepaliveClient()).toBeNull();
+  it('prefers the csrftoken cookie — formless pages still carry the header', () => {
+    // Canonical Django source: form-input tokens exist only on pages with
+    // forms, and the heartbeat fires on every authenticated page.
+    document.cookie = 'csrftoken=cookie-token';
+    expect(keepaliveCsrfToken()).toBe('cookie-token');
+    document.cookie = 'csrftoken=; expires=Thu, 01 Jan 1970 00:00:00 GMT';
   });
 
-  it('returns null when the SDK bundle is not loaded', () => {
-    document.body.dataset.supabaseUrl = 'https://project.supabase.co';
-    document.body.dataset.supabaseKey = 'key';
-    expect(createKeepaliveClient()).toBeNull();
+  it('falls back to the form input when no cookie is set', () => {
+    document.body.innerHTML = '<input name="csrfmiddlewaretoken" value="form-token">';
+    expect(keepaliveCsrfToken()).toBe('form-token');
   });
+}
 
-  it('creates a PKCE client when configured', () => {
-    document.body.dataset.supabaseUrl = 'https://project.supabase.co';
-    document.body.dataset.supabaseKey = 'key';
-    stubSupabaseSdk(null);
-    const client = createKeepaliveClient();
-    expect(client).not.toBeNull();
-    expect(globalThis.supabase.createClient).toHaveBeenCalledWith(
-      'https://project.supabase.co',
-      'key',
-      expect.objectContaining({ auth: expect.objectContaining({ flowType: 'pkce' }) }),
-    );
-  });
-});
+);
 
 describe('postSessionRevalidation', () => {
   beforeEach(() => {
     document.body.innerHTML = '';
   });
 
-  it('posts the access token with CSRF header when present', async () => {
-    document.body.innerHTML = '<input type="hidden" name="csrfmiddlewaretoken" value="tok-123">';
+  it('posts an empty body — renewal is server-driven, no browser token rides', async () => {
     const fetchMock = vi.fn(async () => ({ status: 200 }));
     globalThis.fetch = fetchMock;
-
-    await postSessionRevalidation('access-abc');
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('/api/auth/supabase-session-refresh/');
-    expect(init.method).toBe('POST');
-    expect(init.headers['X-CSRFToken']).toBe('tok-123');
-    expect(JSON.parse(init.body).access_token).toBe('access-abc');
-  });
-
-  it('omits the CSRF header when no token input exists', async () => {
-    const fetchMock = vi.fn(async () => ({ status: 200 }));
-    globalThis.fetch = fetchMock;
-
-    await postSessionRevalidation('access-abc');
-
+    await postSessionRevalidation();
     const [, init] = fetchMock.mock.calls[0];
-    expect(init.headers['X-CSRFToken']).toBeUndefined();
+    expect(fetchMock.mock.calls[0][0]).toBe(KEEPALIVE_REFRESH_URL);
+    expect(JSON.parse(init.body)).toEqual({});
+    expect(init.credentials).toBe('same-origin');
   });
 });
 
@@ -96,66 +54,59 @@ describe('startSessionKeepalive', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     document.body.innerHTML = '';
+    document.body.dataset.authenticated = '0';
   });
 
   afterEach(() => {
     vi.useRealTimers();
   });
 
-  it('posts the live access token on the first beat', async () => {
+  it('never fires on anonymous pages — zero network noise', () => {
     const fetchMock = vi.fn(async () => ({ status: 200 }));
     globalThis.fetch = fetchMock;
-    const client = makeClient({ access_token: 'live-token' });
-
-    startSessionKeepalive(client);
-    await vi.advanceTimersByTimeAsync(0);
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body).access_token).toBe('live-token');
-  });
-
-  it('no-ops when the client has no session (anonymous page)', async () => {
-    const fetchMock = vi.fn(async () => ({ status: 200 }));
-    globalThis.fetch = fetchMock;
-    const client = makeClient(null);
-
-    startSessionKeepalive(client);
-    await vi.advanceTimersByTimeAsync(0);
-
+    document.body.dataset.authenticated = '0';
+    startSessionKeepalive();
+    vi.advanceTimersByTime(20 * 60 * 1000);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('stops permanently after a 401 rejection', async () => {
-    const fetchMock = vi.fn(async () => ({ status: 401 }));
+  it('beats immediately and on interval for authenticated pages', async () => {
+    const fetchMock = vi.fn(async () => ({ status: 200 }));
     globalThis.fetch = fetchMock;
-    const client = makeClient({ access_token: 'revoked' });
-
-    startSessionKeepalive(client);
+    document.body.dataset.authenticated = '1';
+    startSessionKeepalive();
     await vi.advanceTimersByTimeAsync(0);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
 
-    // Even after several interval cycles, no further posts fire.
-    await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+  it('stops permanently on a 401 — dead sessions go silent', async () => {
+    const fetchMock = vi.fn(async () => ({ status: 401 }));
+    globalThis.fetch = fetchMock;
+    document.body.dataset.authenticated = '1';
+    const handle = startSessionKeepalive();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(handle.isStopped()).toBe(true);
+    await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps beating across transient network failures', async () => {
+  it('keeps beating through transient network failures', async () => {
     let calls = 0;
-    globalThis.fetch = vi.fn(async () => {
+    const fetchMock = vi.fn(async () => {
       calls += 1;
-      if (calls === 1) {
-        throw new Error('network down');
-      }
+      if (calls === 1) throw new Error('offline');
       return { status: 200 };
     });
-    const client = makeClient({ access_token: 'live' });
-
-    startSessionKeepalive(client);
+    globalThis.fetch = fetchMock;
+    document.body.dataset.authenticated = '1';
+    const handle = startSessionKeepalive();
     await vi.advanceTimersByTimeAsync(0);
-    expect(calls).toBe(1);
-
-    // The 15-minute interval fires again despite the first beat's failure.
-    await vi.advanceTimersByTimeAsync(15 * 60 * 1000 + 100);
-    expect(calls).toBeGreaterThanOrEqual(2);
+    await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
+    expect(handle.isStopped()).toBe(false);
+    expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 });

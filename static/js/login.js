@@ -42,7 +42,7 @@ function reportClientError(message) {
     }
 }
 
-function exchangeSupabaseToken(config, accessToken) {
+function exchangeSupabaseToken(config, accessToken, refreshToken) {
     stripHashFromAddressBar();
     const csrfInput = document.querySelector('[name=csrfmiddlewaretoken]');
     const csrfToken = csrfInput ? csrfInput.value : '';
@@ -59,7 +59,11 @@ function exchangeSupabaseToken(config, accessToken) {
             'Content-Type': 'application/json',
             'X-CSRFToken': csrfToken,
         },
-        body: JSON.stringify({ access_token: accessToken }),
+        // The refresh token rides the same one-shot exchange: the server
+        // stores it in the DB-backed session as the renewal credential
+        // (Auth-1), after which the browser wipes its copy — browser storage
+        // never carries a long-lived token at rest.
+        body: JSON.stringify({ access_token: accessToken, refresh_token: refreshToken || '' }),
         signal: controller.signal
     }).then(async res => {
         const data = await res.json().catch(err => {
@@ -145,7 +149,7 @@ async function handleOAuthCode(config) {
     }
     // The Django session is the durable artifact; the SDK-local session is
     // dead weight once exchanged, so wipe it from browser storage.
-    exchangeSupabaseToken(config, session.access_token);
+    exchangeSupabaseToken(config, session.access_token, session.refresh_token);
     client.auth.signOut({ scope: 'local' }).catch(() => {});
 }
 
@@ -165,7 +169,7 @@ function handleOAuthHash(config) {
         // token otherwise stays visible in the URL — leakable via
         // screenshot, copy-paste, or history inspection until expiry.
         // The token value is already held in the closure variable.
-        exchangeSupabaseToken(config, accessToken);
+        exchangeSupabaseToken(config, accessToken, params.get('refresh_token'));
     }
 }
 

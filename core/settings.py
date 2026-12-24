@@ -487,6 +487,17 @@ SUPABASE_SESSION_REVALIDATION_TTL_SECONDS = int(os.getenv("SUPABASE_SESSION_REVA
 # freshness short-circuit that bounds GoTrue validation load. Deliberately
 # not env-tunable: it is a load-shaping invariant, not policy.
 SUPABASE_SESSION_REFRESH_SHORTCIRCUIT_SECONDS = 900
+# Coherence invariant (CodeRabbit on #611): the TTL must comfortably exceed
+# the short-circuit floor, or a heartbeat arriving inside the floor window
+# restamps nothing while the stamp keeps aging — the session then flushes
+# despite an active, unrevoked user. Fail fast at boot rather than discover
+# the flush loop in production.
+if SUPABASE_SESSION_REVALIDATION_TTL_SECONDS < 2 * SUPABASE_SESSION_REFRESH_SHORTCIRCUIT_SECONDS:
+    raise ImproperlyConfigured(
+        "SUPABASE_SESSION_REVALIDATION_TTL_SECONDS must be at least twice "
+        "SUPABASE_SESSION_REFRESH_SHORTCIRCUIT_SECONDS — otherwise the heartbeat "
+        "cannot restamp before the session flushes."
+    )
 
 # Cloudflare Turnstile — site key is public (safe to render in templates).
 # The paired secret intentionally stays in Supabase GoTrue configuration rather

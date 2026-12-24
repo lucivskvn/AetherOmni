@@ -61,7 +61,7 @@
     {% static 'css/base-skip-link.css' as base_skip_link_css_url %}
     <link rel="stylesheet" href="{{ base_skip_link_css_url|cache_bust }}">
 </head>
-<body data-supabase-url="{{ SUPABASE_URL|default:'' }}" data-supabase-key="{{ SUPABASE_PUBLIC_KEY|default:'' }}" data-realtime-owner-topic="{{ REALTIME_OWNER_TOPIC|default:'' }}">
+<body data-supabase-url="{{ SUPABASE_URL|default:'' }}" data-supabase-key="{{ SUPABASE_PUBLIC_KEY|default:'' }}" data-realtime-owner-topic="{{ REALTIME_OWNER_TOPIC|default:'' }}" data-authenticated="{{ user.is_authenticated|yesno:'1,0' }}">
     <a href="#main-content" class="skip-to-main">Skip to main content</a>
     <header>
         <div class="nav-container">

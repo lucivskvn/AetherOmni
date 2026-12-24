@@ -14,6 +14,7 @@ from django.contrib.auth import SESSION_KEY
 from django.contrib.auth.models import User
 from django.test import TestCase, override_settings
 
+from core.session_keys import SUPABASE_REFRESH_TOKEN_SESSION_KEY
 from extractor.tests.http_fixtures import json_response
 
 
@@ -118,11 +119,16 @@ class RevalidationStalenessTestCase(TestCase):
         # Rate limiting is orthogonal to this pin — with SURREALDB_OFFLINE
         # overridden off, the distributed backend is indeterminate inside the
         # test harness and the endpoint correctly fails closed (429).
+        session = self.client.session
+        session[SUPABASE_REFRESH_TOKEN_SESSION_KEY] = "refresh-xyz"
+        session.save()
         with (
             patch("extractor.http_utils.request") as mock_request,
             patch("extractor.views.view_common.consume_distributed_rate_limit_slot", return_value=True),
         ):
-            mock_request.return_value = json_response({"id": "subject-xyz", "email": "m2@example.com"})
+            mock_request.return_value = json_response(
+                {"user": {"id": "subject-xyz", "email": "m2@example.com"}, "refresh_token": "refresh-rotated"}
+            )
             with self.settings(SUPABASE_URL="https://project.supabase.co", SUPABASE_PUBLIC_KEY="k"):
                 response = self.client.post(
                     "/api/auth/supabase-session-refresh/",
