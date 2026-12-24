@@ -406,7 +406,9 @@ def record_attempt(attempt: ExamAttempt) -> bool:
         )
     except RuntimeError as exc:
         detail = str(exc).lower()
-        if "idx_attempt_session_item" in detail or ("record" in detail and "already exists" in detail):
+        if (
+            "idx_attempt_session_item" in detail or ("record" in detail and "already exists" in detail)
+        ):  # NOSONAR python:S1110 -- the grouping parens are deliberate clarity mandated by ruff RUF021; the two linters conflict and the local gate wins
             # A concurrent duplicate submission lost the create race. Because
             # attempt_id is deterministic per (owner, session, item) and the
             # unique index covers the same key, the conflicting row is this

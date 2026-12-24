@@ -176,7 +176,7 @@ class DocumentView:
 # Document-shaped input accepted by projection helpers and view authz:
 # raw SurrealDB record dict, Django ``SourceDocument`` mirror row,
 # ``DocumentView`` read projection, plain mapping, or ``None``.
-DocumentLike: TypeAlias = "DocumentRecord | SourceDocument | DocumentView | dict[str, Any] | None"  # noqa: UP040  # semgrep cannot parse the PEP 695 `type` statement
+DocumentLike: TypeAlias = "DocumentRecord | SourceDocument | DocumentView | dict[str, Any] | None"  # noqa: UP040  # semgrep cannot parse the PEP 695 `type` statement  # NOSONAR python:S6794 -- the PEP 695 type statement would break the semgrep gate's parser; TypeAlias is deliberate
 
 
 def build_users_map(user_ids: Iterable[Any], fallback_user: Any = None) -> dict[str, Any]:
