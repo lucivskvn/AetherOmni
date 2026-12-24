@@ -1230,15 +1230,34 @@ def get_document_aggregates(*, user_id: str | None = None) -> DocumentAggregates
     )
 
 
+# Hourly-sweep batch ceilings (round-14 OPS-F3): the cleanup pass performs
+# external work per row — GCS blob delete, chunk cascade, audit write — inside
+# Cloud Scheduler's 3-minute default deadline, so an unbounded expired or
+# stale backlog overran the delivery and chained redeliveries. Bounded
+# oldest-first batches converge the backlog over successive hours instead;
+# the ordering keeps the bound starvation-free (oldest debt dies first).
+EXPIRED_DOCUMENT_SWEEP_LIMIT = 200
+STALE_DOCUMENT_SWEEP_LIMIT = 200
+
+
 def list_expired_documents(now: datetime) -> list[DocumentRecord]:
-    """Documents whose ``expires_at`` is at or before ``now``."""
+    """Oldest-first batch of documents whose ``expires_at`` is at or before ``now``.
+
+    Bounded (round-14 OPS-F3): the sweep converges over successive hourly
+    passes rather than overrunning the Scheduler deadline in one pass.
+    """
 
     from extractor import surreal_db
 
     if is_offline():
         from extractor.models import SourceDocument
 
-        return [surreal_db.model_to_dict(d) for d in SourceDocument.objects.filter(expires_at__lte=now)]
+        return [
+            surreal_db.model_to_dict(d)
+            for d in SourceDocument.objects.filter(expires_at__lte=now).order_by("expires_at")[
+                :EXPIRED_DOCUMENT_SWEEP_LIMIT
+            ]
+        ]
 
     from extractor.utils import format_datetime
 
@@ -1250,8 +1269,8 @@ def list_expired_documents(now: datetime) -> list[DocumentRecord]:
     # natively, so the guard is only needed — and only observable — here.
     rows = surreal_db.first_result(
         surreal_db.run(
-            "SELECT * FROM documents WHERE expires_at IS NOT NONE AND expires_at <= <datetime> $now;",
-            {"now": format_datetime(now)},
+            "SELECT * FROM documents WHERE expires_at IS NOT NONE AND expires_at <= <datetime> $now ORDER BY expires_at ASC LIMIT $limit;",
+            {"now": format_datetime(now), "limit": EXPIRED_DOCUMENT_SWEEP_LIMIT},
         )
     )
     return cast(list[DocumentRecord], rows)
@@ -1275,12 +1294,14 @@ def list_stale_documents(*, states: Sequence[DocumentStatusValue], threshold: da
     if is_offline():
         from extractor.models import DocumentStatus, SourceDocument
 
-        stale = SourceDocument.objects.filter(status__in=states, updated_at__lte=threshold)
+        stale = SourceDocument.objects.filter(status__in=states, updated_at__lte=threshold).order_by("updated_at")[
+            :STALE_DOCUMENT_SWEEP_LIMIT
+        ]
         marked = SourceDocument.objects.filter(
             status__in=[DocumentStatus.COMPLETED, DocumentStatus.FAILED],
             pending_operation=PENDING_OP_REEMBED,
             updated_at__lte=threshold,
-        )
+        ).order_by("updated_at")[:STALE_DOCUMENT_SWEEP_LIMIT]
         return [surreal_db.model_to_dict(d) for d in list(stale) + list(marked)]
 
     from extractor.utils import format_datetime
@@ -1292,12 +1313,14 @@ def list_stale_documents(*, states: Sequence[DocumentStatusValue], threshold: da
             # NONE sorts below every datetime, so an unguarded <= matches rows
             # materialized without the field (e.g. restore-time explicit field
             # lists) — they would scan as permanently stale and churn to FAILED.
-            "SELECT * FROM documents WHERE status INSIDE $states AND updated_at IS NOT NONE AND updated_at <= <datetime> $threshold;",
-            {"states": list(states), "threshold": threshold_str},
+            "SELECT * FROM documents WHERE status INSIDE $states AND updated_at IS NOT NONE AND updated_at <= <datetime> $threshold ORDER BY updated_at ASC LIMIT $limit;",
+            {"states": list(states), "threshold": threshold_str, "limit": STALE_DOCUMENT_SWEEP_LIMIT},
         )
     )
-    sql = f"SELECT * FROM documents WHERE status INSIDE ['{STATUS_COMPLETED}', '{STATUS_FAILED}'] AND pending_operation = '{PENDING_OP_REEMBED}' AND updated_at IS NOT NONE AND updated_at <= <datetime> $threshold;"  # nosec B608 # noqa: S608 -- constant literals; threshold bound
-    marked = surreal_db.first_result(surreal_db.run(sql, {"threshold": threshold_str}))
+    sql = f"SELECT * FROM documents WHERE status INSIDE ['{STATUS_COMPLETED}', '{STATUS_FAILED}'] AND pending_operation = '{PENDING_OP_REEMBED}' AND updated_at IS NOT NONE AND updated_at <= <datetime> $threshold ORDER BY updated_at ASC LIMIT $limit;"  # nosec B608 # noqa: S608 -- constant literals; threshold bound
+    marked = surreal_db.first_result(
+        surreal_db.run(sql, {"threshold": threshold_str, "limit": STALE_DOCUMENT_SWEEP_LIMIT})
+    )
     return cast(list[DocumentRecord], (in_flight or []) + (marked or []))
 
 
