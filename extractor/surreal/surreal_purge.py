@@ -25,8 +25,12 @@ rather than a single domain — currently ``purge_all``, the user-triggered
 
 from __future__ import annotations
 
+import logging
+
 from extractor.surreal import surreal_offline_store
 from extractor.surreal.surreal_offline_store import is_offline
+
+logger = logging.getLogger(__name__)
 
 
 def purge_all() -> None:
@@ -82,7 +86,5 @@ def purge_all() -> None:
     try:
         for content_prefix in ("ocr:", "refine:"):
             surreal_db.kv_cache_delete_pattern(content_prefix)
-    except Exception as exc:
-        import logging
-
-        logging.getLogger(__name__).error("[Purge] kv-cache content-prefix erasure failed: %s", exc)
+    except Exception:
+        logger.exception("[Purge] kv-cache content-prefix erasure failed")

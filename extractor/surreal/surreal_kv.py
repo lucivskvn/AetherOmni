@@ -32,6 +32,10 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+# Server-clock TTL expression shared by every kv write path: a client-clock
+# timestamp compared against time::now() mis-expires rows under host skew.
+_KV_EXPIRY_SQL = "time::now() + type::duration(string::concat(<string> $window_sec, 's'))"
+
 RAG_SEARCH_CACHE_PREFIX = "rag_search_cache:"
 
 
@@ -66,9 +70,7 @@ def kv_cache_set(key: str, value: Any, *, ttl_seconds: int | None = None) -> Non
 
     # Expiry is computed on the server clock: a client-clock timestamp compared
     # against time::now() mis-expires rows under host clock skew.
-    expiry_sql = (
-        "time::now() + type::duration(string::concat(<string> $window_sec, 's'))" if ttl_seconds is not None else "NONE"
-    )
+    expiry_sql = _KV_EXPIRY_SQL if ttl_seconds is not None else "NONE"
     window_sec = max(1, int(ttl_seconds)) if ttl_seconds is not None else 1
 
     # expiry_sql is one of two static literals selected by the Python
@@ -136,9 +138,7 @@ def kv_cache_set_if_document_exists(key: str, value: Any, doc_uuid: str, *, ttl_
         except Exception:
             return False
 
-    expiry_sql = (
-        "time::now() + type::duration(string::concat(<string> $window_sec, 's'))" if ttl_seconds is not None else "NONE"
-    )
+    expiry_sql = _KV_EXPIRY_SQL if ttl_seconds is not None else "NONE"
     window_sec = max(1, int(ttl_seconds)) if ttl_seconds is not None else 1
     # expiry_sql is one of two static literals selected by the Python
     # conditional above — no untrusted data enters the composition. The IF
@@ -194,9 +194,7 @@ def kv_cache_add(key: str, value: Any, *, ttl_seconds: int | None = None) -> boo
 
     from extractor import surreal_db
 
-    expiry_sql = (
-        "time::now() + type::duration(string::concat(<string> $window_sec, 's'))" if ttl_seconds is not None else "NONE"
-    )
+    expiry_sql = _KV_EXPIRY_SQL if ttl_seconds is not None else "NONE"
     window_sec = max(1, int(ttl_seconds)) if ttl_seconds is not None else 1
     # kv_cache_get treats expires_at <= now as expired; reclaim those rows before
     # the INSERT-only attempt or the unique index rejects the key until purge.
