@@ -37,15 +37,17 @@ class PurgeAllOnlineTests(SimpleTestCase):
         mock_list.assert_called_once_with()
         mock_flush.assert_called_once_with({"id": "documents:1"})
         # The corpus transaction plus one run per erased content prefix
-        # (ocr:/refine:) — round-9 R9-2 GDPR erasure.
-        self.assertEqual(mock_run.call_count, 3)
+        # (ocr:/refine:/rag_search_cache:) — round-9 R9-2 GDPR erasure,
+        # extended in round 13: cached generated answers are document-derived
+        # content too (S-F7).
+        self.assertEqual(mock_run.call_count, 4)
         sql = mock_run.call_args_list[0][0][0]
         self.assertIn("BEGIN TRANSACTION", sql)
         self.assertIn("COMMIT TRANSACTION", sql)
         prefix_sql = " ".join(str(call[0][0]) for call in mock_run.call_args_list[1:])
         self.assertIn("string::starts_with", prefix_sql)
         prefixes = [call[0][1]["prefix"] for call in mock_run.call_args_list[1:]]
-        self.assertEqual(sorted(prefixes), ["ocr:", "refine:"])
+        self.assertEqual(sorted(prefixes), ["ocr:", "rag_search_cache:", "refine:"])
         for table in (
             "documents",
             "chunks",
@@ -83,5 +85,5 @@ class PurgeAllOnlineTests(SimpleTestCase):
         surreal_purge.purge_all()
         mock_list.assert_called_once_with()
         mock_flush.assert_not_called()
-        # Corpus transaction plus the two content-prefix erasure runs.
-        self.assertEqual(mock_run.call_count, 3)
+        # Corpus transaction plus the content-prefix erasure runs.
+        self.assertEqual(mock_run.call_count, 4)

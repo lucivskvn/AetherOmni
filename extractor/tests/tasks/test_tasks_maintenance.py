@@ -353,6 +353,12 @@ class CleanupExpiredDocumentsTestCase(TestCase):
         # this same pass rather than one sweep later.
         scan_sql = mock_run.call_args_list[1].args[0]
         self.assertIn("embedding = NONE", scan_sql)
+        # Round-13 RAG-1 starvation pin: whitespace-only chunks can never embed
+        # (the viability predicate rejects them), so without the scan-level
+        # exclusion those rows are reselected every sweep forever — and because
+        # the scan is oldest-first with a small LIMIT, enough of them deadlock
+        # the lane ahead of every real pending chunk.
+        self.assertIn("string::trim(content)", scan_sql)
 
     @override_settings(SURREALDB_OFFLINE=False)
     def test_memory_backfill_adopts_cross_model_rows_before_scan(self):

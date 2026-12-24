@@ -107,15 +107,17 @@ def _fetch_missing_embeddings(
     return result
 
 
-def _resolve_cached_vector(cleaned_text: str, cached_map: dict[str, list[float]], batch_performed: bool):
+def _resolve_cached_vector(text: str, cached_map: dict[str, list[float]], batch_performed: bool):
     """Resolve one text's cached vector, falling back to the single-row lookup
-    only when the batch lookup never ran (avoids N+1 when it did)."""
+    only when the batch lookup never ran (avoids N+1 when it did). Keys are
+    raw text — the reuse identity is raw-content equality (see the batch
+    call-site comment)."""
     from extractor import surreal_db
 
-    cached_vector = cached_map.get(cleaned_text)
-    if not cached_vector and cleaned_text and not batch_performed:
+    cached_vector = cached_map.get(text)
+    if not cached_vector and text.strip() and not batch_performed:
         try:
-            cached_vector = surreal_db.find_chunk_embedding(cleaned_text)
+            cached_vector = surreal_db.find_chunk_embedding(text)
         except Exception as e:
             logger.debug("[Embeddings Cache] Failed fallback lookup of chunk embedding: %s", e)
     return cached_vector
@@ -131,18 +133,27 @@ def _lookup_cached_embeddings(
     missing_indices: list[int] = []
     missing_texts: list[str] = []
 
+    # Reuse lookups must key on the RAW text: chunk rows store unstripped
+    # content (build_chunk_payload persists chunk_text verbatim) and the
+    # embedding itself is computed on the raw text below, so identity in this
+    # cache is raw-text equality. The pre-fix shape queried and resolved by
+    # stripped text while storage stayed raw — any chunk with leading or
+    # trailing whitespace could never hit and was re-embedded at provider cost
+    # on every reprocess pass, deterministically (audit round 13 RAG-3). The
+    # strip survives only as the whitespace-only gate: whitespace chunks embed
+    # nothing.
     cleaned_texts = [text.strip() for text in chunks_list]
     cached_map: dict[str, list[float]] = {}
     batch_performed = False
     try:
-        cached_map = surreal_db.find_chunk_embeddings_batch(cleaned_texts)
+        cached_map = surreal_db.find_chunk_embeddings_batch(chunks_list)
         batch_performed = True
     except Exception as e:
         logger.debug("[Embeddings Cache] Failed batch lookup of chunk embeddings: %s", e)
 
     for idx, text in enumerate(chunks_list):
         cleaned_text = cleaned_texts[idx]
-        cached_vector = _resolve_cached_vector(cleaned_text, cached_map, batch_performed)
+        cached_vector = _resolve_cached_vector(text, cached_map, batch_performed)
         # Cached rows are not inherently width-safe: the schema constrains
         # element type, not dimension, so a pre-guard write or restore can
         # hold a wrong-width vector stamped with the current model — and

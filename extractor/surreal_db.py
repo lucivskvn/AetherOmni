@@ -400,7 +400,16 @@ def _submit_to_rpc_loop(coro: Coroutine[Any, Any, Any], timeout: float | None = 
     if not admission.acquire(blocking=False):
         coro.close()
         raise RuntimeError("SurrealDB RPC executor is saturated; retry later.")
-    future = asyncio.run_coroutine_threadsafe(coro, loop)
+    try:
+        future = asyncio.run_coroutine_threadsafe(coro, loop)
+    except Exception:
+        # run_coroutine_threadsafe raises when the loop is stopped or
+        # mid-shutdown — without the release the acquired permit leaks
+        # permanently, draining the bounded semaphore toward a state where
+        # every future call reports saturation (audit round 13 S-F4).
+        admission.release()
+        coro.close()
+        raise
     future.add_done_callback(lambda _f: admission.release())
     if timeout is None:
         timeout = max(1, getattr(settings, "SURREAL_RPC_TIMEOUT_SECONDS", 60))
@@ -688,10 +697,24 @@ def last_non_null_result(results: Any) -> Any:
 
 
 async def _async_check_health() -> bool:
-    url = _get_surreal_url()
+    # A bare WebSocket handshake proves nothing the app depends on: wrong
+    # credentials, a missing namespace/database, or an engine that accepts
+    # sockets while rejecting statements all report "healthy" while every real
+    # query fails. The probe must exercise the same signin/USE/query path the
+    # RPC lanes use — including namespace detection, which is itself
+    # credential-dependent (audit round 13 S-F2).
     try:
-        async with AsyncSurreal(url):
-            logger.debug("[SurrealDB] WebSocket health check ping successful.")
+        url = _get_surreal_url()
+        auth = _get_surreal_auth()
+        db_name = getattr(settings, "SURREAL_DB", os.getenv("SURREAL_DB", "extractor"))
+        global _detected_ns
+        if not _detected_ns:
+            _detect_active_namespace(url, db_name)
+        db = await _ensure_shared_db(url, auth)
+        ns, _ = _get_surreal_ns_db()
+        await _use_ns_db_if_needed(db, ns, db_name)
+        await db.query_raw("RETURN 1;")
+        logger.debug("[SurrealDB] Health check query successful.")
         return True
     except Exception as e:
         logger.exception("[SurrealDB] WebSocket health check failed: %s", e)

@@ -84,7 +84,14 @@ def purge_all() -> None:
     # operational keys stay. Best-effort per keyspace: the 24h TTL bounds any
     # leak, and a kv failure must not roll back the completed corpus purge.
     try:
-        for content_prefix in ("ocr:", "refine:"):
+        # rag_search_cache rows cache full generated answers — document-
+        # derived content, not operational metadata — so the preserve-kv
+        # justification does not cover them either; without erasure up to
+        # 24h of erased-corpus answers survive Reset Memory (audit round 13
+        # S-F7).
+        from extractor.surreal.surreal_kv import RAG_SEARCH_CACHE_PREFIX
+
+        for content_prefix in ("ocr:", "refine:", RAG_SEARCH_CACHE_PREFIX):
             surreal_db.kv_cache_delete_pattern(content_prefix)
     except Exception:
         logger.exception("[Purge] kv-cache content-prefix erasure failed")
