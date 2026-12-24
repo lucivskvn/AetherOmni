@@ -223,6 +223,21 @@ describe('login page OAuth', () => {
     vi.unstubAllGlobals();
   });
 
+  it('handleOAuthHash forwards the refresh token as the server-side renewal credential', async () => {
+    // Auth-1 redesign pin: the browser wipes its SDK session after exchange,
+    // so the renewal credential must reach the server in this one-shot post
+    // or no revalidation pipeline exists for OAuth logins at all.
+    globalThis.history.replaceState(null, '', '/login/#access_token=tok123&refresh_token=refr456&type=signup');
+    document.body.innerHTML = '<input type="hidden" name="csrfmiddlewaretoken" value="csrf-val">';
+    const fetchSpy = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    vi.stubGlobal('fetch', fetchSpy);
+    handleOAuthHash({ exchangeUrl: '/exchange/', dashboardUrl: '/dash/' });
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+    const [, init] = fetchSpy.mock.calls[0];
+    expect(JSON.parse(init.body).refresh_token).toBe('refr456');
+    vi.unstubAllGlobals();
+  });
+
 
 
   it('exchangeSupabaseToken is stall-bounded and surfaces a timeout signal', async () => {

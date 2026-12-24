@@ -877,8 +877,15 @@ class DashboardReliabilityTests(TestCase):
     def test_deployment_controller_preflight_warns_when_surreal_offline(
         self, _limiter, _settings, scale, _config, probe
     ):
+        import time as time_mod
+
         session = self.client.session
         session["supabase_user_id"] = "reliability-admin-subject"
+        # Post-Auth-1 the subject middleware flushes production sessions whose
+        # revalidation stamp is missing or stale — this test overrides offline
+        # mode off, so the fixture must carry the fresh stamp a real
+        # post-login session would.
+        session["supabase_validated_at"] = time_mod.time()
         session.save()
 
         response = self.client.post(reverse("deployment_controller"), {"mode": "on-demand"}, follow=True)

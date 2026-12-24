@@ -85,5 +85,10 @@ PUBLIC_VIEW_NAMES = frozenset(
 SELF_GATED_VIEW_NAMES = frozenset(
     {
         SENTRY_DEBUG_VIEW_NAME,
+        # JSON revalidation heartbeat: LoginRequiredMixin's 302-to-login is
+        # wrong for a fetch API (the client would follow the redirect and
+        # parse the login HTML), so the view self-gates with a JSON 401 and
+        # never exposes anything to anonymous callers.
+        "SupabaseSessionRefreshView",
     }
 )

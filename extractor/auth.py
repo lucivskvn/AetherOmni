@@ -28,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import time
 import uuid
 from typing import Any, cast
 
@@ -142,8 +143,37 @@ def attach_supabase_subject_after_login(user, request, **kwargs) -> None:
         return
     try:
         request.session["supabase_user_id"] = subject
+        # Stamp the revalidation epoch at establishment (CodeRabbit on #611):
+        # password and admin logins reach the session through this receiver
+        # rather than the exchange view, and without the stamp the subject
+        # middleware flushed them on the very first protected page load.
+        from core.session_keys import SUPABASE_REFRESH_TOKEN_SESSION_KEY, SUPABASE_VALIDATED_AT_SESSION_KEY
+
+        request.session[SUPABASE_VALIDATED_AT_SESSION_KEY] = time.time()
+        # Server-side renewal credential: the heartbeat revalidates through
+        # this token rather than any browser-held artifact (the SDK-local
+        # session is deliberately wiped at login). Absent on legacy sessions
+        # and paths where the provider response carried none — those simply
+        # cannot renew and die at the TTL as before.
+        refresh_token = getattr(user, "_supabase_refresh_token", None)
+        if isinstance(refresh_token, str) and refresh_token:
+            request.session[SUPABASE_REFRESH_TOKEN_SESSION_KEY] = refresh_token
     except Exception as sess_err:
         logger.debug("[Auth] Failed to set supabase_user_id on session: %s", sess_err)
+
+
+def carry_login_credentials(user: Any, user_info: dict, resp_data: dict) -> None:
+    """Carry login-establishment credentials on the user object.
+
+    The user_logged_in receiver writes them into the session after login()'s
+    flush (AUD: account switching wiped the pre-login write and emptied the
+    actor id). The grant/refresh response carries the renewal credential;
+    the receiver stores it server-side. Never logged, never rendered.
+    """
+    user._supabase_subject = user_info.get("id", "")
+    carried_refresh = resp_data.get("refresh_token")
+    if isinstance(carried_refresh, str) and carried_refresh:
+        user._supabase_refresh_token = carried_refresh
 
 
 def sync_supabase_user(
@@ -193,10 +223,7 @@ def sync_supabase_user(
         else:
             logger.info("[Auth] Supabase user session established: %s", user_email)
 
-        # Carry the subject on the user object; the user_logged_in receiver
-        # writes it into the session after login()'s flush (AUD: account
-        # switching wiped the pre-login write and emptied the actor id).
-        user._supabase_subject = user_info.get("id", "")
+        carry_login_credentials(user, user_info, resp_data)
 
     return user
 

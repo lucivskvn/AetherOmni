@@ -35,6 +35,7 @@ from django.db import DatabaseError
 from django.http import HttpRequest, HttpResponse
 from django.http.request import split_domain_port, validate_host
 from django.middleware.csrf import CsrfViewMiddleware
+from django.urls import reverse
 
 from core.public_routes import (
     HEALTHCHECK_PATH,
@@ -43,6 +44,7 @@ from core.public_routes import (
     PUBLIC_PATH_PREFIXES,
     PUBLIC_SESSION_REPAIR_URL_NAMES,
 )
+from core.session_keys import SUPABASE_USER_ID_SESSION_KEY, SUPABASE_VALIDATED_AT_SESSION_KEY
 from core.url_security import is_shared_service_wildcard
 
 logger = logging.getLogger(__name__)
@@ -575,6 +577,30 @@ class SupabaseSubjectSessionMiddleware:
     def _repair_or_public_path(path: str) -> bool:
         return _is_public_or_exempt_path(path, _resolve_exempt_url_paths(PUBLIC_SESSION_REPAIR_URL_NAMES))
 
+    def _flush_reason(self, request) -> str | None:
+        """Why this authenticated session must die, or None when it survives."""
+        if not request.session.get(SUPABASE_USER_ID_SESSION_KEY):
+            # A production Django session without the Supabase subject cannot
+            # safely establish tenant ownership.
+            return "Dropping authenticated session missing supabase_user_id."
+        # Revalidation enforcement (audit round 14, Auth-1): a production
+        # session must revalidate its GoTrue token through the heartbeat
+        # within the TTL. Supabase-side revocation (ban, password reset,
+        # admin sign-out) dries up the victim's token pipeline, so the stamp
+        # goes stale and the session dies here — closing the two-week window
+        # where revocation never propagated. The refresh endpoint itself is
+        # exempt: it is the revival path, and a valid fresh token presented
+        # there is itself proof of non-revocation.
+        if request.path == reverse("supabase_session_refresh"):
+            return None
+        import time as _time
+
+        ttl = getattr(settings, "SUPABASE_SESSION_REVALIDATION_TTL_SECONDS", 5400)
+        validated_at = request.session.get(SUPABASE_VALIDATED_AT_SESSION_KEY)
+        if isinstance(validated_at, (int, float)) and (_time.time() - validated_at) <= ttl:
+            return None
+        return "Flushing session whose Supabase revalidation expired."
+
     def __call__(self, request):
         from extractor.surreal.surreal_offline_store import is_offline
 
@@ -601,13 +627,10 @@ class SupabaseSubjectSessionMiddleware:
         if not (user and user.is_authenticated):
             return self.get_response(request)
 
-        if request.session.get("supabase_user_id"):
+        flush_reason = self._flush_reason(request)
+        if flush_reason is None:
             return self.get_response(request)
-
-        # A production Django session without the Supabase subject cannot safely
-        # establish tenant ownership. Drop it once, permit explicit repair/public
-        # paths, and force all other routes through reauthentication.
-        logger.warning("[Auth] Dropping authenticated session missing supabase_user_id.")
+        logger.warning("[Auth] %s", flush_reason)
         from django.contrib.auth import logout
 
         logout(request)
