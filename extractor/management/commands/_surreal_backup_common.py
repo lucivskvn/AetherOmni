@@ -8,9 +8,12 @@ constraints. Underscore-prefixed so Django does not register it as a command.
 from __future__ import annotations
 
 import ipaddress
+import logging
 import re
 from collections.abc import Iterator
 from urllib.parse import urlparse
+
+logger = logging.getLogger(__name__)
 
 # Export lines look like:
 #   DEFINE FIELD OVERWRITE correct_answer ON exam_item TYPE string | array<string> PERMISSIONS FULL;
@@ -217,6 +220,18 @@ def sanitize_export_stream(chunks: Iterator[bytes]) -> Iterator[bytes]:
     if buffer:
         yield from _emit(_process_export_line(buffer, field_types, pending_wildcards, terminated=False))
     # Wildcards whose parent never appeared pass through unresolved — the
-    # pre-redesign behavior — in their original relative order.
+    # pre-redesign behavior — in their original relative order. They emit at
+    # stream end, after any data statements: a schema-after-data ordering that
+    # is operator-visible rather than silently inherited, because late type
+    # constraints against populated tables are exactly the ambiguity a restore
+    # operator must know about when adjudicating a drifted artifact.
+    unresolved = sum(len(group) for group in pending_wildcards.values())
+    if unresolved:
+        logger.warning(
+            "[BackupSanitizer] %d wildcard field definition(s) lacked a parent definition anywhere in the "
+            "export and pass through at stream end, after data statements — verify the restore target's "
+            "schema ordering before relying on this artifact.",
+            unresolved,
+        )
     for deferred_group in pending_wildcards.values():
         yield from _emit(deferred_group)

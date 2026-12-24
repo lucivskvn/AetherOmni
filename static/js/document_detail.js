@@ -51,8 +51,18 @@ function buildPairCard(p, idx) {
     return card;
 }
 
+function announceModalOutcome(message) {
+    const status = document.getElementById('sft-modal-status');
+    if (!status) return;
+    // Clear-then-set forces re-announcement when consecutive loads end with
+    // identical copy (live regions dedupe unchanged textContent).
+    status.textContent = '';
+    status.textContent = message;
+}
+
 function showModalError(modalBody, err) {
     modalBody.textContent = `Failed to load preview: ${String(err?.message || 'Unexpected error')}`;
+    announceModalOutcome(modalBody.textContent);
     // Targeted properties only — assigning cssText here would erase
     // the layout styles (max-height/overflow/flex) permanently,
     // because the close handler restores content but not styles.
@@ -63,6 +73,7 @@ function showModalError(modalBody, err) {
 
 async function loadPairsIntoModal(previewBtn, modalBody) {
     modalBody.innerHTML = MODAL_LOADING_HTML;
+    announceModalOutcome('Loading dataset pairs.');
     // Stall-bounded like every other control: a connection that never delivers
     // would otherwise leave the modal on its loading state indefinitely with
     // no error surface. The body is consumed inside the timeout window.
@@ -88,8 +99,10 @@ async function loadPairsIntoModal(previewBtn, modalBody) {
         }
         if (Array.isArray(data.pairs) && data.pairs.length) {
             modalBody.replaceChildren(...data.pairs.map((p, idx) => buildPairCard(p, idx)));
+            announceModalOutcome(`Loaded ${data.pairs.length} prompt-completion pairs.`);
         } else {
             modalBody.innerHTML = MODAL_EMPTY_HTML;
+            announceModalOutcome('No dataset pairs generated yet for this document.');
         }
     } catch (err) {
         // The controller is internal, so any abort — pre-headers or mid-body —

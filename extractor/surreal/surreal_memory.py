@@ -51,14 +51,17 @@ def _memory_ttl_days() -> int:
 # ── User memory helpers ───────────────────────────────────────────────────────
 
 
-def add_user_memory(user_id: str, memory_text: str, embedding: list[float]) -> None:
+def add_user_memory(user_id: str, memory_text: str, embedding: list[float], *, dedupe_seed: str | None = None) -> None:
     """Persist a new user memory vector with a bounded retention window."""
     # Deterministic record id makes the write idempotent: concurrent or retried
     # calls UPSERT the same row instead of passing a check-then-insert dedupe
-    # race and accumulating duplicates (AUD-370).
+    # race and accumulating duplicates (AUD-370). When the memory text is a
+    # nondeterministic distillate, callers pass the delivery-stable source text
+    # as dedupe_seed — otherwise a redelivery that re-distills to different
+    # wording keys a second row for the same preference (round-11 T4).
     from extractor import surreal_db
 
-    mem_key = hashlib.sha256(f"{user_id}\x00{memory_text}".encode()).hexdigest()
+    mem_key = hashlib.sha256(f"{user_id}\x00{dedupe_seed or memory_text}".encode()).hexdigest()
     sql = (
         "LET $rec = type::record('user_memories', $mem_key);"
         "UPSERT $rec SET"

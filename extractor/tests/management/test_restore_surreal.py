@@ -120,6 +120,25 @@ class RestoreSurrealCommandTestCase(TestCase):
             self._run(blob, "--dry-run")
         self.assertIn("zero bytes", str(ctx.exception))
 
+    def test_undecodable_payload_surfaces_as_integrity_command_error(self):
+        # R11-B5: a corrupt artifact failing decompression during pass one must
+        # surface as a backup-integrity CommandError, not a raw gzip traceback
+        # the operator could misread as tooling failure.
+        import io as _io
+
+        blob = _make_blob(PAYLOAD, _sha256(PAYLOAD))
+
+        def _garbage_open(mode="rb", **kwargs):
+            ctx = MagicMock()
+            ctx.__enter__ = MagicMock(return_value=_io.BytesIO(b"\x1f\x8btruncated-gzip"))
+            ctx.__exit__ = MagicMock(return_value=False)
+            return ctx
+
+        blob.open.side_effect = lambda *a, **k: _garbage_open(*a, **k)
+        with self._env(), self.assertRaises(CommandError) as ctx:
+            self._run(blob, "--dry-run")
+        self.assertIn("corrupt or inaccessible", str(ctx.exception))
+
     def test_dry_run_verifies_without_importing(self):
         blob = _make_blob(PAYLOAD, _sha256(PAYLOAD))
         with patch("extractor.management.commands.restore_surreal.httpx") as mock_httpx:
