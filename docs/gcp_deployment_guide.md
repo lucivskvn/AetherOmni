@@ -623,6 +623,36 @@ list them with:
 gcloud storage ls "gs://${PROJECT_ID}-backup-korda/backups/korda/extractor/" --project="${PROJECT_ID}"
 ```
 
+**Quiesce the application before any production restore.** Export INSERT
+statements carry explicit record ids and abort on collision; a live request
+(or a scheduler-fired maintenance task) can recreate rows such as
+`system_settings:1` in a freshly wiped database mid-import, stranding the
+recovery in a partial state whose only recovery is another `--wipe` that
+destroys the already-imported prefix. Before step 2 (and before any
+`--wipe`), stop traffic and background work for the duration of the import:
+
+```bash
+gcloud run services update korda-web --max-instances=0 \
+  --region="${GCP_REGION}" --project="${PROJECT_ID}"
+gcloud run services update korda-worker --max-instances=0 \
+  --region="${GCP_REGION}" --project="${PROJECT_ID}"
+```
+
+Cloud Tasks deliveries and scheduler jobs fired during the window fail
+against the scaled-down services and retry with backoff after restoration —
+they are not lost. After the import verifies cleanly, restore concurrency:
+
+```bash
+gcloud run services update korda-web --max-instances=10 \
+  --region="${GCP_REGION}" --project="${PROJECT_ID}"
+gcloud run services update korda-worker --max-instances=10 \
+  --region="${GCP_REGION}" --project="${PROJECT_ID}"
+```
+
+(Use the configured production max-instances values if they differ from the
+defaults above — check `gcloud run services describe` before scaling down so
+the restoration values are recorded rather than guessed.)
+
 Restore with the reviewed management command. It downloads the object twice:
 the first pass only recomputes the uncompressed SHA-256 and compares it
 against the export-time metadata — a corrupt or truncated backup dies before
@@ -657,6 +687,24 @@ partial state and the same `--wipe` retry requirement.
 The command refuses objects without integrity metadata, refuses empty
 snapshots, and requires the explicit confirmation flag because importing
 overwrites and merges live state.
+
+**Backup scope is database rows only — physical document blobs are not
+backed up.** Uploaded files live in the media bucket, which is deliberately
+ephemeral (no versioning, no soft delete) because the corpus is treated as
+re-derivable user content. A restore after media-bucket loss — or into a
+fresh project during region/project disaster recovery — yields a fully
+populated `documents` table whose `file` pointers reference objects that no
+longer exist: the rows render in the dashboard but their content cannot be
+served, Eventarc will not refire for the missing objects, and re-uploading
+the same bytes collides with the resurrected rows' `file_hash`/`dedupe_key`
+uniqueness. The honest recovery paths are: (a) operators hold the original
+corpus outside the platform — purge the dangling rows and re-ingest; or
+(b) treat database restores as what they are — recovery from database
+corruption/loss with the media bucket intact — and plan media durability
+separately if the corpus ever becomes irreplaceable (bucket versioning or a
+mirrored copy is a deliberate cost decision, not an oversight to patch
+silently). Verify which scenario you are in before celebrating a
+"successful" restore.
 
 **Restore execution path — read carefully, this is not yet a managed flow.**
 The runtime service account is deliberately write-only on the backup bucket
