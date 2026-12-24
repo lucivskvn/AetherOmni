@@ -119,10 +119,16 @@ def system_settings(request: HttpRequest) -> dict[str, Any]:
         # directly and still fail closed; the outage page must remain renderable.
         logger.warning("[Context] System settings unavailable for template context: %s", exc)
         settings_obj = None
+    from extractor.utils import realtime_owner_topic
+
     return {
         "system_settings": settings_obj,
         "SUPABASE_URL": getattr(settings, "SUPABASE_URL", ""),
         "SUPABASE_PUBLIC_KEY": getattr(settings, "SUPABASE_PUBLIC_KEY", ""),
+        # The realtime owner token is an opaque keyed digest, never the raw
+        # subject-UUID: topics on the public channel must not be derivable
+        # from a known identity (round-11 F1).
+        "REALTIME_OWNER_TOPIC": realtime_owner_topic((getattr(request, "session", None) or {}).get("supabase_user_id")),
         "RELEASE_VERSION": resolve_release_version(),
         "COMMIT_SHA": resolve_commit_sha(),
         "CF_TURNSTILE_SITE_KEY": getattr(settings, "CF_TURNSTILE_SITE_KEY", ""),

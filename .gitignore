@@ -222,7 +222,10 @@ __marimo__/
 .codex/
 scratch/
 backups/
-scorecard.png
+# Machine-local desloppify artifact at the DEFAULT root path only — the
+# tracked project badge is docs/scorecard.png (see docs/scanner_setup.md);
+# a bare pattern would also match that badge path if it ever left the index.
+/scorecard.png
 Sources/
 data/samples/
 

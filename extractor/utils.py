@@ -222,6 +222,34 @@ def validate_url_scheme(url: str) -> None:
         raise ValueError("Insecure URL scheme. Production environments require https.")
 
 
+def realtime_owner_topic(owner_id: str | None) -> str:
+    """Derive the opaque realtime topic token for an owner identity.
+
+    The Realtime channel is public — any holder of the anon key can subscribe
+    to any topic name — so embedding the raw owner subject-UUID in the topic
+    would let anyone who learns a victim's UUID observe their private-corpus
+    activity timing (round-11 F1). The token is a keyed HMAC: an unsalted
+    digest would be trivially recomputable from the UUID, while keying on the
+    server-side secret keeps topics unguessable. Stable across restarts so
+    clients resubscribe to the same topic; empty input maps to the shared
+    public-corpus token.
+    """
+    import hashlib
+    import hmac
+
+    from django.conf import settings
+
+    token = str(owner_id).strip() if owner_id else ""
+    if not token:
+        return "shared"
+    digest = hmac.new(
+        str(settings.SECRET_KEY).encode("utf-8"),
+        f"realtime-topic:{token}".encode(),
+        hashlib.sha256,
+    ).hexdigest()
+    return f"o-{digest[:32]}"
+
+
 def broadcast_status_change(doc_uuid: str, status: str, owner_id: str | None = None) -> None:
     """
     Broadcast a document status change event over Supabase Realtime.
@@ -244,7 +272,7 @@ def broadcast_status_change(doc_uuid: str, status: str, owner_id: str | None = N
         # public (anon key), so scope the topic per owner — a shared topic would
         # leak every tenant's document UUIDs, statuses, and owner IDs to any
         # subscriber. Unowned (public-corpus) documents use the shared topic.
-        owner_topic = (str(owner_id).strip() if owner_id else "") or "shared"
+        owner_topic = realtime_owner_topic(owner_id)
         broadcast_url = f"{supabase_url.rstrip('/')}/realtime/v1/api/broadcast"
         validate_url_scheme(broadcast_url)
 

@@ -66,7 +66,12 @@ class BroadcastTopicTestCase(TestCase):
         broadcast_status_change("doc-uuid-1", "COMPLETED", owner_id="owner-uuid-1")
 
         payload = mock_request.call_args.kwargs["json_body"]
-        self.assertEqual(payload["messages"][0]["topic"], "document-updates:owner-uuid-1")
+        topic = payload["messages"][0]["topic"]
+        # Round-11 F1: topics must be opaque keyed digests — the raw owner
+        # subject-UUID in the topic name let any anon-key holder who learned
+        # an identity subscribe to that victim's activity-timing channel.
+        self.assertTrue(topic.startswith("document-updates:o-"), topic)
+        self.assertNotIn("owner-uuid-1", topic)
         # The channel is public: the payload must stay a content-free hint and
         # never carry doc UUIDs or owner identifiers to arbitrary subscribers.
         inner = payload["messages"][0]["payload"]
@@ -84,6 +89,25 @@ class BroadcastTopicTestCase(TestCase):
 
         topics = [call.kwargs["json_body"]["messages"][0]["topic"] for call in mock_request.call_args_list]
         self.assertEqual(topics, ["document-updates:shared", "document-updates:shared"])
+
+    def test_owner_topic_derivation_is_stable_distinct_and_keyed(self):
+        from extractor.utils import realtime_owner_topic
+
+        first = realtime_owner_topic("owner-uuid-1")
+        # Stability across calls is a hard requirement: clients subscribe by
+        # the template-injected token and must land on the publisher's topic.
+        self.assertEqual(first, realtime_owner_topic("owner-uuid-1"))
+        # Distinct owners must never collide onto one timing channel.
+        self.assertNotEqual(first, realtime_owner_topic("owner-uuid-2"))
+        self.assertTrue(first.startswith("o-"))
+        # Unsalted digests would be recomputable by anyone holding the UUID —
+        # the token must not be a plain hash of the identity.
+        import hashlib
+
+        self.assertNotIn(hashlib.sha256(b"owner-uuid-1").hexdigest()[:32], first)
+        # Empty inputs collapse to the shared public-corpus token.
+        self.assertEqual(realtime_owner_topic(None), "shared")
+        self.assertEqual(realtime_owner_topic("   "), "shared")
 
 
 class ParseDatetimeTestCase(TestCase):

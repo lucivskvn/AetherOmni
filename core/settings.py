@@ -660,7 +660,6 @@ def _tolerant_int_env(name: str, default: int) -> int:
 
 
 USER_MEMORY_TTL_DAYS = _tolerant_int_env("USER_MEMORY_TTL_DAYS", 180)
-MONTHLY_BUDGET_USD = float(os.getenv("MONTHLY_BUDGET_USD", "10.00"))
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 GEMINI_MODEL_LITE = os.getenv("GEMINI_MODEL_LITE", "gemini-3.5-flash-lite")
 # Single embedding-model selector: every producer/consumer must read this
