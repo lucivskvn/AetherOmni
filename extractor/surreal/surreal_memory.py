@@ -72,7 +72,14 @@ def add_user_memory(user_id: str, memory_text: str, embedding: list[float]) -> N
         "  embedding_pending = false,"
         "  expires_at = time::now() + type::duration(string::concat(<string> $ttl_days, 'd'));"
     )
-    res = surreal_db.run(
+    # Route through the conflict-retrying write primitive: the UPSERT is
+    # idempotent by deterministic key, so replay is exact, while a bare run()
+    # converts engine write conflicts (concurrent memories for the same user,
+    # or HNSW index-page contention) into spurious failures despite the write
+    # being safely retryable — the same vocabulary gap the deletion paths had
+    # (round-9 batch-1 review); the mainline CI flake of
+    # test_memory_upsert_live_clears_stale_pending_marker was this class.
+    res = surreal_db.execute_write_transaction(
         sql,
         {
             "mem_key": mem_key,
@@ -140,7 +147,9 @@ def clear_user_memories(user_id: str) -> None:
     from extractor import surreal_db
 
     sql = "DELETE FROM user_memories WHERE user_id = $user_id;"
-    res = surreal_db.run(sql, {"user_id": user_id})
+    # DELETE is idempotent (absent rows are already deleted), so the
+    # conflict-retrying primitive applies exactly like the upsert above.
+    res = surreal_db.execute_write_transaction(sql, {"user_id": user_id})
     surreal_db.check_surreal_error(res)
 
 
