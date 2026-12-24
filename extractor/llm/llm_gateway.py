@@ -131,6 +131,14 @@ def generate_llm_content_unified(
 
         try:
             return _transport.call_openrouter(prompt, system_instruction=system_instruction, model_name=final_model)
+        except _transport.AbnormalFinishError:
+            # Input-deterministic rejections never cascade (round-15 SPEND-F1):
+            # the type's own contract forbids re-billing the identical input
+            # across tiers, and the swallow simultaneously destroyed the
+            # billed-token carriage before the caller's rejection-spend
+            # accounting could record it — spend invisibility AND a second
+            # deterministic paid failure. Propagate with carriage intact.
+            raise
         except Exception as or_err:
             logger.warning(
                 f"[Gateway] OpenRouter request failed for model {final_model}: {or_err}. "

@@ -258,10 +258,19 @@ def _soft_match_pricing(model_name: str, pricing_map: dict[str, dict[str, Decima
 
 
 def usage_token_counts(usage: Any) -> tuple[int, int]:
-    """Return (input, output) token counts from a provider usage_metadata object."""
+    """Return (input, output) token counts from a provider usage_metadata object.
+
+    Output includes thoughts (round-15 SPEND-F2): the SDK's own total is
+    prompt + candidates + tool_use + thoughts, and thinking bills at the
+    output rate — a candidates-only read under-counted the most expensive
+    token class exactly where the extraction lane deliberately uncaps
+    thinking. Absence reads as zero, so non-thinking models are unchanged.
+    """
+    candidates = int(getattr(usage, "candidates_token_count", 0) or 0)
+    thoughts = int(getattr(usage, "thoughts_token_count", 0) or 0)
     return (
         int(getattr(usage, "prompt_token_count", 0) or 0),
-        int(getattr(usage, "candidates_token_count", 0) or 0),
+        candidates + thoughts,
     )
 
 

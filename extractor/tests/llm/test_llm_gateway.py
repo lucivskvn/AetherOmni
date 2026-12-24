@@ -465,6 +465,7 @@ class LLMGatewayTestCase(TestCase):
         usage = MagicMock()
         usage.prompt_token_count = 2400
         usage.candidates_token_count = 0
+        usage.thoughts_token_count = 0
 
         def empty_stream(model_name, prompt, system_instruction, usage_sink=None):
             if usage_sink is not None:
@@ -532,6 +533,7 @@ class LLMGatewayTestCase(TestCase):
         usage = MagicMock()
         usage.prompt_token_count = 1200
         usage.candidates_token_count = 300
+        usage.thoughts_token_count = 0
 
         def fake_stream(model_name, prompt, system_instruction, usage_sink=None):
             if usage_sink is not None:
@@ -670,6 +672,7 @@ class LLMGatewayTestCase(TestCase):
         failed_usage = MagicMock()
         failed_usage.prompt_token_count = 800
         failed_usage.candidates_token_count = 0
+        failed_usage.thoughts_token_count = 0
 
         def usage_then_fail():
             yield MagicMock(text="", usage_metadata=failed_usage)
@@ -678,6 +681,7 @@ class LLMGatewayTestCase(TestCase):
         final_usage = MagicMock()
         final_usage.prompt_token_count = 900
         final_usage.candidates_token_count = 200
+        final_usage.thoughts_token_count = 0
 
         bad_client = MagicMock()
         bad_client.models.generate_content_stream.return_value = usage_then_fail()
@@ -716,6 +720,7 @@ class LLMGatewayTestCase(TestCase):
         final_usage = MagicMock()
         final_usage.prompt_token_count = 10
         final_usage.candidates_token_count = 5
+        final_usage.thoughts_token_count = 0
 
         bad_client = MagicMock()
         bad_client.models.generate_content_stream.return_value = blocked_then_fail()
@@ -786,6 +791,7 @@ class LLMGatewayTestCase(TestCase):
         vertex_usage = MagicMock()
         vertex_usage.prompt_token_count = 500
         vertex_usage.candidates_token_count = 0
+        vertex_usage.thoughts_token_count = 0
 
         def vertex_fails_unemitted(*_a, **k):
             sink = k.get("usage_sink") or (_a[3] if len(_a) > 3 else None)
@@ -797,6 +803,7 @@ class LLMGatewayTestCase(TestCase):
         studio_usage = MagicMock()
         studio_usage.prompt_token_count = 600
         studio_usage.candidates_token_count = 150
+        studio_usage.thoughts_token_count = 0
 
         def studio_succeeds(*_a, **k):
             sink = k.get("usage_sink") or (_a[3] if len(_a) > 3 else None)
@@ -827,6 +834,7 @@ class LLMGatewayTestCase(TestCase):
         final_usage = MagicMock()
         final_usage.prompt_token_count = 900
         final_usage.candidates_token_count = 200
+        final_usage.thoughts_token_count = 0
 
         def stream_with_carry(model_name, prompt, system_instruction, usage_sink=None):
             if usage_sink is not None:
@@ -1050,3 +1058,131 @@ class RegionalModelTestCase(TestCase):
 
         model = get_cheapest_regional_gemini_model(region="asia-southeast1", is_vision=True)
         self.assertTrue(model in {"gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.8-flash"})
+
+
+class UsageTokenAccountingTestCase(TestCase):
+    """Round-15 SPEND-F2 pins: thinking tokens bill as output — the SDK's own
+    total is prompt + candidates + tool_use + thoughts, so an accounting path
+    that reads only candidates_token_count under-counts the most expensive
+    token class exactly where thinking is deliberately uncapped."""
+
+    def test_usage_token_counts_includes_thoughts_in_output(self):
+        from extractor.llm.llm_pricing import usage_token_counts
+
+        usage = MagicMock()
+        usage.prompt_token_count = 1000
+        usage.candidates_token_count = 200
+        usage.thoughts_token_count = 5000
+        input_tokens, output_tokens = usage_token_counts(usage)
+        self.assertEqual(input_tokens, 1000)
+        # 200 visible + 5000 thinking — all of it bills at the output rate.
+        self.assertEqual(output_tokens, 5200)
+
+    def test_usage_token_counts_absent_thoughts_unchanged(self):
+        from extractor.llm.llm_pricing import usage_token_counts
+
+        usage = MagicMock(spec=[])
+        usage.prompt_token_count = 1000
+        usage.candidates_token_count = 200
+        usage.thoughts_token_count = 0
+        # No thoughts attribute at all — non-thinking models must read exactly
+        # as before (absence reads as zero, never a crash on shape drift).
+        _input_tokens, output_tokens = usage_token_counts(usage)
+        self.assertEqual(output_tokens, 200)
+
+    def test_extract_usage_tokens_includes_thoughts_in_output(self):
+        from extractor.llm.llm_transport import extract_usage_tokens
+
+        response = MagicMock()
+        usage = MagicMock()
+        usage.prompt_token_count = 100
+        usage.candidates_token_count = 50
+        usage.thoughts_token_count = 900
+        response.usage_metadata = usage
+        _input_tokens, output_tokens = extract_usage_tokens(response)
+        self.assertEqual(output_tokens, 950)
+
+
+def _routing_by_name(model_name, _has_files=False, _key=None):
+    use_or = str(model_name).startswith("openrouter/")
+    return (model_name, use_or)
+
+
+class AbnormalFinishPropagationTestCase(TestCase):
+    """Round-15 SPEND-F1 pins: an input-deterministic rejection must propagate
+    to the caller's rejection-spend accounting with its billed-token carriage
+    intact — never be swallowed into a fallback that loses the spend AND
+    re-bills the identical input on a cascade the type contract forbids."""
+
+    def test_openrouter_rejection_propagates_without_gemini_fallback(self):
+        from extractor.llm import llm_gateway
+        from extractor.llm.llm_transport import AbnormalFinishError
+
+        real_unified = llm_gateway.generate_llm_content_unified
+        rejection = AbnormalFinishError(
+            "terminated abnormally (length)",
+            input_tokens=500,
+            output_tokens=100,
+            finish_reason="length",
+            billed_model="openrouter/test-model",
+        )
+        # The recursion guard: patching the module-global name intercepts
+        # any fallback re-entry (the in-module fallback resolves the global),
+        # while real_unified holds the original reference — so a swallowed
+        # rejection would surface as a recursive fallback call, and correct
+        # propagation surfaces as the exception itself.
+        with (
+            patch("extractor.llm.llm_gateway._transport.get_openrouter_api_key", return_value="k"),
+            patch("extractor.llm.llm_gateway._routing.determine_api_routing", side_effect=_routing_by_name),
+            patch("extractor.llm.llm_gateway._transport.call_openrouter", side_effect=rejection) as mock_or,
+            patch("extractor.llm.llm_gateway.generate_llm_content_unified") as mock_recursive,
+            self.assertRaises(AbnormalFinishError) as ctx,
+        ):
+            real_unified("prompt", model_name="openrouter/test-model")
+        self.assertIs(ctx.exception, rejection)
+        mock_or.assert_called_once()
+        mock_recursive.assert_not_called()
+
+    def test_rejection_carriage_survives_to_the_caller(self):
+        from extractor.llm import llm_gateway
+        from extractor.llm.llm_transport import AbnormalFinishError
+
+        rejection = AbnormalFinishError(
+            "terminated abnormally (content_filter)",
+            input_tokens=700,
+            output_tokens=250,
+            finish_reason="content_filter",
+            billed_model="openrouter/test-model",
+        )
+        with (
+            patch("extractor.llm.llm_gateway._transport.get_openrouter_api_key", return_value="k"),
+            patch("extractor.llm.llm_gateway._routing.determine_api_routing", side_effect=_routing_by_name),
+            patch("extractor.llm.llm_gateway._transport.call_openrouter", side_effect=rejection),
+            self.assertRaises(AbnormalFinishError) as ctx,
+        ):
+            llm_gateway.generate_llm_content_unified("prompt", model_name="openrouter/test-model")
+        # The caller's rejection-spend leg reads exactly these fields — if
+        # re-wrapping stripped them the spend would evaporate downstream.
+        self.assertEqual(ctx.exception.input_tokens, 700)
+        self.assertEqual(ctx.exception.output_tokens, 250)
+        self.assertEqual(ctx.exception.billed_model, "openrouter/test-model")
+
+    def test_transient_openrouter_failure_still_falls_back(self):
+        # Inverse pin: genuine provider outages keep the resilience fallback —
+        # the exemption targets input-deterministic rejections only.
+        from extractor.llm import llm_gateway
+        from extractor.llm.llm_transport import GeminiProcessingError
+
+        with (
+            patch("extractor.llm.llm_gateway._transport.get_openrouter_api_key", return_value="k"),
+            patch("extractor.llm.llm_gateway._routing.determine_api_routing", side_effect=_routing_by_name),
+            patch(
+                "extractor.llm.llm_gateway._transport.call_openrouter",
+                side_effect=GeminiProcessingError("OpenRouter routing error: boom"),
+            ),
+            patch("extractor.llm.llm_gateway._transport.call_gemini_with_fallback") as mock_gemini,
+        ):
+            mock_gemini.return_value = MagicMock(text="ok")
+            result = llm_gateway.generate_llm_content_unified("prompt", model_name="openrouter/test-model")
+        self.assertIsNotNone(result)
+        mock_gemini.assert_called_once()

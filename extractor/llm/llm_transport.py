@@ -195,9 +195,14 @@ def extract_usage_tokens(response: Any) -> tuple[int, int]:
         usage = getattr(response, "usage_metadata", None)
         if usage is None:
             return 0, 0
+        # Output includes thoughts exactly like usage_token_counts (round-15
+        # SPEND-F2) — the rejection-carriage path must account the same
+        # billed shape as the success path or rejection spend under-counts.
+        candidates = int(getattr(usage, "candidates_token_count", 0) or 0)
+        thoughts = int(getattr(usage, "thoughts_token_count", 0) or 0)
         return (
             int(getattr(usage, "prompt_token_count", 0) or 0),
-            int(getattr(usage, "candidates_token_count", 0) or 0),
+            candidates + thoughts,
         )
     except Exception:
         return 0, 0
@@ -677,6 +682,12 @@ def _try_direct_gemini_models(
         try:
             logger.info("[Gateway] Attempting direct Gemini call using model: %s", attempt_model)
             return _call_direct_gemini(prompt, system_instruction, attempt_model, files), None
+        except AbnormalFinishError:
+            # Input-deterministic terminations reproduce identically on every
+            # model in this list — cascading them was the exact multi-billed-
+            # rejection pattern the type exists to forbid (round-15 SPEND-F1).
+            # Explicit rather than relying on message-term luck.
+            raise
         except Exception as e:
             last_error = e
             if is_cascadable_error(e):
@@ -720,6 +731,12 @@ def call_gemini_with_fallback(
         try:
             # OpenRouter Free Router dynamically selects the best available free model
             return call_openrouter(prompt, system_instruction=system_instruction, model_name=MODEL_OPENROUTER_FREE)
+        except AbnormalFinishError:
+            # A rejection here is the same input-deterministic class: raising
+            # it preserves the billed-token carriage for the caller's
+            # rejection accounting rather than evaporating it behind the
+            # original Gemini error (round-15 SPEND-F1).
+            raise
         except Exception:
             logger.exception("[Gateway CRITICAL] OpenRouter fallback also failed.")
 
