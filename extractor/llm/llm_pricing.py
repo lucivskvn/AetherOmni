@@ -330,7 +330,7 @@ def record_llm_spend(
         from extractor.models import MonthlySpendLog
 
         if cost is None:
-            cost = calculate_gemini_cost(model_name, input_tokens, output_tokens, served_flex=served_flex)
+            cost = calculate_billed_cost(model_name, input_tokens, output_tokens, served_flex=served_flex)
         if not MonthlySpendLog.add_cost(
             datetime.now(UTC), Decimal(str(cost)), input_tokens=input_tokens, output_tokens=output_tokens
         ):
@@ -412,6 +412,25 @@ def calculate_gemini_cost(
 
     cost = (Decimal(input_tokens) / Decimal(1000000) * in_rate) + (Decimal(output_tokens) / Decimal(1000000) * out_rate)
     return cost
+
+
+def calculate_billed_cost(
+    model_name: str, input_tokens: int, output_tokens: int, *, served_flex: bool = False
+) -> Decimal:
+    """Provider-aware cost dispatcher keyed on the billed model's identity.
+
+    Rejection-spend paths historically priced every model through the Gemini
+    calculator regardless of which provider actually billed the partial
+    generation (CodeRabbit round-2 on round-15 SPEND): OpenRouter-rate models
+    were misrecorded at Gemini rates on every rejection. The provider
+    predicate mirrors determine_api_routing exactly — a slash-namespaced
+    model that does not carry the google/ prefix routes to OpenRouter —
+    duplicated here because pricing must stay import-clean of the transport
+    and routing modules (they already depend on this one).
+    """
+    if "/" in model_name and not model_name.startswith("google/"):
+        return calculate_openrouter_cost(model_name, input_tokens, output_tokens)
+    return calculate_gemini_cost(model_name, input_tokens, output_tokens, served_flex=served_flex)
 
 
 def calculate_openrouter_cost(model_name: str, input_tokens: int, output_tokens: int) -> Decimal:

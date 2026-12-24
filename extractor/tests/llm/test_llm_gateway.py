@@ -1186,3 +1186,140 @@ class AbnormalFinishPropagationTestCase(TestCase):
             result = llm_gateway.generate_llm_content_unified("prompt", model_name="openrouter/test-model")
         self.assertIsNotNone(result)
         mock_gemini.assert_called_once()
+
+
+class ErrorFinishFallbackTestCase(TestCase):
+    """Round-15 CodeRabbit T2 pins: an upstream-error finish is transient, not
+    input-deterministic — cross-provider fallback is the resilience the
+    gateway exists for. The error leg's billed tokens must be recorded
+    in-gateway before the fallback, because the caller never sees that leg."""
+
+    def _error_rejection(self):
+        from extractor.llm.llm_transport import AbnormalFinishError
+
+        return AbnormalFinishError(
+            "terminated abnormally (error)",
+            input_tokens=400,
+            output_tokens=80,
+            finish_reason="error",
+            billed_model="openrouter/test-model",
+        )
+
+    def test_error_finish_falls_back_to_gemini_and_records_error_leg(self):
+        from extractor.llm import llm_gateway
+        from extractor.llm.llm_transport import UnifiedResponse
+
+        real_unified = llm_gateway.generate_llm_content_unified
+        fallback_response = UnifiedResponse("fallback answer", 400, 90, None, "gemini-3.8-flash")
+
+        def unified_spy(prompt, *, system_instruction=None, model_name=None, files=None):
+            # Route the fallback re-entry to the real implementation while the
+            # module-global name is patched — mirroring the propagation pins'
+            # recursion-guard construction.
+            if model_name == "openrouter/test-model":
+                return real_unified(prompt, system_instruction=system_instruction, model_name=model_name, files=files)
+            return fallback_response
+
+        with (
+            patch("extractor.llm.llm_gateway._transport.get_openrouter_api_key", return_value="k"),
+            patch("extractor.llm.llm_gateway._routing.determine_api_routing", side_effect=_routing_by_name),
+            patch("extractor.llm.llm_gateway._transport.call_openrouter", side_effect=self._error_rejection()),
+            patch("extractor.llm.llm_gateway.generate_llm_content_unified", side_effect=unified_spy) as mock_unified,
+            patch("extractor.llm.llm_gateway.record_llm_spend") as mock_spend,
+        ):
+            result = llm_gateway.generate_llm_content_unified("prompt", model_name="openrouter/test-model")
+
+        self.assertIs(result, fallback_response)
+        # The fallback re-entered the unified lane pinned to the Gemini flash model.
+        fallback_calls = [
+            c for c in mock_unified.call_args_list if c.kwargs.get("model_name") != "openrouter/test-model"
+        ]
+        self.assertTrue(fallback_calls, "expected a Gemini fallback re-entry")
+        self.assertEqual(fallback_calls[0].kwargs.get("model_name"), "gemini-3.8-flash")
+        # The error leg's spend was recorded in-gateway with the billed model's
+        # carriage — never swallowed.
+        mock_spend.assert_called_once()
+        args = mock_spend.call_args
+        self.assertEqual(args.args[0], "openrouter/test-model")
+        self.assertEqual(args.args[1], 400)
+        self.assertEqual(args.args[2], 80)
+
+    def test_length_finish_still_propagates_without_fallback(self):
+        from extractor.llm import llm_gateway
+        from extractor.llm.llm_transport import AbnormalFinishError
+
+        rejection = AbnormalFinishError(
+            "terminated abnormally (length)",
+            input_tokens=500,
+            output_tokens=100,
+            finish_reason="length",
+            billed_model="openrouter/test-model",
+        )
+        # Same recursion-guard construction as the round-1 propagation pins:
+        # the module-global patch intercepts only a fallback re-entry, so the
+        # entry call must go through the original reference.
+        real_unified = llm_gateway.generate_llm_content_unified
+        with (
+            patch("extractor.llm.llm_gateway._transport.get_openrouter_api_key", return_value="k"),
+            patch("extractor.llm.llm_gateway._routing.determine_api_routing", side_effect=_routing_by_name),
+            patch("extractor.llm.llm_gateway._transport.call_openrouter", side_effect=rejection),
+            patch("extractor.llm.llm_gateway.generate_llm_content_unified") as mock_recursive,
+            patch("extractor.llm.llm_gateway.record_llm_spend") as mock_spend,
+            self.assertRaises(AbnormalFinishError),
+        ):
+            real_unified("prompt", model_name="openrouter/test-model")
+        mock_recursive.assert_not_called()
+        # No in-gateway recording on the propagation path — the caller's
+        # rejection-spend leg owns that spend exactly once.
+        mock_spend.assert_not_called()
+
+
+class BilledCostDispatchTestCase(TestCase):
+    """Round-15 CodeRabbit T1 pins: rejection spend must price at the BILLED
+    provider's rates — a slash-namespaced non-google model is OpenRouter —
+    never uniformly at Gemini rates."""
+
+    def test_record_llm_spend_prices_openrouter_model_at_openrouter_rates(self):
+        from decimal import Decimal
+
+        from extractor.llm import llm_pricing
+
+        with (
+            patch("extractor.llm.llm_pricing.calculate_openrouter_cost", return_value=Decimal("0.123")) as mock_or,
+            patch("extractor.llm.llm_pricing.calculate_gemini_cost") as mock_gem,
+            patch("extractor.models.MonthlySpendLog.add_cost", return_value=True),
+        ):
+            llm_pricing.record_llm_spend("openrouter/test-model", 1000, 200, log_tag="[pin]")
+        mock_or.assert_called_once_with("openrouter/test-model", 1000, 200)
+        mock_gem.assert_not_called()
+
+    def test_record_llm_spend_prices_gemini_model_at_gemini_rates(self):
+        from decimal import Decimal
+
+        from extractor.llm import llm_pricing
+
+        with (
+            patch("extractor.llm.llm_pricing.calculate_openrouter_cost") as mock_or,
+            patch("extractor.llm.llm_pricing.calculate_gemini_cost", return_value=Decimal("0.001")) as mock_gem,
+            patch("extractor.models.MonthlySpendLog.add_cost", return_value=True),
+        ):
+            llm_pricing.record_llm_spend("gemini-3.8-flash", 1000, 200, log_tag="[pin]")
+        mock_gem.assert_called_once_with("gemini-3.8-flash", 1000, 200, served_flex=False)
+        mock_or.assert_not_called()
+
+    def test_google_prefixed_slash_model_stays_gemini(self):
+        """The routing predicate's critical edge: google/-prefixed slash models
+        are Gemini-served, never OpenRouter — the dispatcher must mirror
+        determine_api_routing exactly."""
+        from decimal import Decimal
+
+        from extractor.llm import llm_pricing
+
+        with (
+            patch("extractor.llm.llm_pricing.calculate_openrouter_cost") as mock_or,
+            patch("extractor.llm.llm_pricing.calculate_gemini_cost", return_value=Decimal("0.001")) as mock_gem,
+            patch("extractor.models.MonthlySpendLog.add_cost", return_value=True),
+        ):
+            llm_pricing.record_llm_spend("google/gemini-3.8-flash", 100, 50, log_tag="[pin]")
+        mock_gem.assert_called_once()
+        mock_or.assert_not_called()
