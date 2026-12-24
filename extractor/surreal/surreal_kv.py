@@ -290,7 +290,12 @@ def purge_expired_kv_cache() -> int:
     from extractor.surreal import surreal_cache
 
     reclaimed = surreal_cache.purge_expired_table("kv_cache")
-    surreal_db.run(
+    res = surreal_db.run(
         "DELETE FROM kv_cache WHERE expires_at IS NONE AND (string::starts_with(cache_key, 'ocr:') OR string::starts_with(cache_key, 'refine:'));"
     )
+    # The envelope must be inspected here exactly like every other KV write:
+    # an unchecked ERR (e.g. a non-string cache_key breaking starts_with)
+    # silently retains GDPR-content rows while the sweep reports them
+    # reclaimed (audit round 13 S-F6).
+    surreal_db.check_surreal_error(res)
     return reclaimed

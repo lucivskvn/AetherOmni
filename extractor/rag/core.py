@@ -336,12 +336,16 @@ def _retrieve_matching_chunks(
     sparse_failed = False
     try:
         dense = surreal_db.search_chunks_hnsw(query_embedding, limit=top_k, allowed_doc_uuids=allowed_uuids)
-    except OSError, RuntimeError:
+    except Exception:
+        # Per-leg isolation must catch every non-fatal shape: transport
+        # outages surface as RuntimeError, but malformed-row coercion inside
+        # the leg (TypeError/ValueError) must not take the surviving leg down
+        # with it either (audit round 13 RAG-4).
         dense_failed = True
         logger.exception("[RAG Search] Dense (HNSW) leg failed — degrading to BM25-only fusion.")
     try:
         sparse = surreal_db.search_chunks_bm25(query_cleaned, limit=top_k, allowed_doc_uuids=allowed_uuids)
-    except OSError, RuntimeError:
+    except Exception:
         sparse_failed = True
         logger.exception("[RAG Search] Sparse (BM25) leg failed — degrading to dense-only fusion.")
     if dense_failed and sparse_failed:
@@ -618,7 +622,11 @@ def _get_grounded_context_and_sources(
                 "publication_year": doc_meta["publication_year"],
                 "license_type": doc_meta["license_type"],
                 "doi": doc_meta["doi"],
-                "chunk_index": int(chunk.get("chunk_index", 0)),
+                # ``or 0`` rather than a .get default: present-but-NONE values
+                # (legacy/restore/manual rows) raise TypeError inside int()
+                # otherwise, and one malformed row would poison every search
+                # that retrieves it (audit round 13 RAG-2).
+                "chunk_index": int(chunk.get("chunk_index") or 0),
                 "page_number": page_num,
                 "chapter_title": chap,
                 "anchor_id": anchor_id,

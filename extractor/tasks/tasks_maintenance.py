@@ -1239,8 +1239,11 @@ def _backfill_one_memory(row) -> str:
     )
     # Count only rows the CAS actually wrote: a concurrent memory wipe or
     # fresh UPSERT makes the update match nothing, and the embed spend is
-    # already sunk either way — but the pass count must stay honest.
-    return "embedded" if write_res else "skip"
+    # already sunk either way — but the pass count must stay honest. The raw
+    # statement envelope is truthy even for a zero-row match, so honesty
+    # requires unwrapping it exactly like the sibling chunk lane does
+    # (audit round 13 S-F3).
+    return "embedded" if surreal_db.first_result(write_res) else "skip"
 
 
 _MEMORY_EMBED_BACKFILL_BATCH = 20
@@ -1334,7 +1337,12 @@ def backfill_null_chunk_embeddings(_payload: TaskPayload | None = None) -> int:
     rows = surreal_db.first_result(
         surreal_db.run(
             "SELECT id, doc_uuid, content FROM chunks"
-            " WHERE embedding = NONE AND content != ''"
+            # Whitespace-only content can never embed — the viability predicate
+            # below rejects it, so without this scan-level exclusion such rows
+            # are reselected every sweep forever, and because the scan is
+            # oldest-first with a small LIMIT, 20 of them starve every real
+            # pending chunk behind them (the lane silently deadlocks). R13 RAG-1.
+            " WHERE embedding = NONE AND content != '' AND string::trim(content) != ''"
             " ORDER BY created_at ASC LIMIT $batch;",
             {"batch": _CHUNK_EMBED_BACKFILL_BATCH},
         )
