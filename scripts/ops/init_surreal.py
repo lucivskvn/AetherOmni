@@ -125,6 +125,10 @@ def apply_schema(client: httpx.Client, config: SurrealInitConfig) -> None:
     # surfaced as dozens of misleading per-statement schema errors instead of
     # one clear scope failure. Raising feeds the bounded retry rounds, which
     # is correct for transport flakiness and loud for persistent mis-scope.
+    # IF NOT EXISTS is mandatory, not cosmetic: in steady state the namespace
+    # and database already exist, and plain DEFINE answers ERR "already
+    # exists" — the success end-state, not a failure. Strictness without
+    # idempotency aborted every production pod's bootstrap (round-14 incident).
     logger.info("Ensuring namespace '%s' and database '%s' exist...", config.namespace, config.database)
 
     def _define_or_raise(content: bytes, headers: dict, label: str) -> None:
@@ -135,12 +139,12 @@ def apply_schema(client: httpx.Client, config: SurrealInitConfig) -> None:
                 raise RuntimeError(f"{label} rejected by engine: {stmt.get('detail')} - {stmt.get('result')}")
 
     _define_or_raise(
-        f"DEFINE NAMESPACE `{config.namespace}`;".encode(),
+        f"DEFINE NAMESPACE IF NOT EXISTS `{config.namespace}`;".encode(),
         {"Accept": APPLICATION_JSON},
         "DEFINE NAMESPACE",
     )
     _define_or_raise(
-        f"DEFINE DATABASE `{config.database}`;".encode(),
+        f"DEFINE DATABASE IF NOT EXISTS `{config.database}`;".encode(),
         {"surreal-ns": config.namespace, "Accept": APPLICATION_JSON},
         "DEFINE DATABASE",
     )
