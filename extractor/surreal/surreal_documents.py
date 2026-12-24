@@ -1532,12 +1532,11 @@ def delete_document(doc_uuid: str) -> None:
     # catch expires with the 24h TTL.
     try:
         _purge_document_content_cache(doc_uuid, file_hash, owner_id, doc)
-    except Exception as post_purge_exc:
-        logger.error(
-            "[Delete] Post-commit content-cache re-purge failed for doc_uuid=%s: %s — "
+    except Exception:
+        logger.exception(
+            "[Delete] Post-commit content-cache re-purge failed for doc_uuid=%s — "
             "residual entries (if any) expire with their TTL",
             doc_uuid,
-            post_purge_exc,
         )
 
 
