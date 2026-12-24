@@ -414,6 +414,11 @@ def generate_and_persist_quiz(request: QuizGenerationRequest) -> list[ExamItemRe
         config=llm_gateway.types.GenerateContentConfig(**quiz_config_kwargs),
     )
     _record_quiz_generation_spend(model_name, response)
+    # A MAX_TOKENS/SAFETY termination is input-deterministic: without this
+    # rejection the partial JSON parse fails downstream and the view answers
+    # 503, inviting a retry loop that re-bills the identical rejection on
+    # every attempt (audit round 13). Spend is already recorded above.
+    llm_gateway.raise_if_truncated(response, f"quiz {model_name}", billed_model=model_name)
     try:
         parsed = loads_json_within_budget(response.text or "{}")
     except json.JSONDecodeError as exc:
