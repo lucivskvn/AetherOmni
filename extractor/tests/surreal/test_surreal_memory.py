@@ -62,6 +62,24 @@ class UserMemoryWriteTests(SimpleTestCase):
 
         self.assertNotEqual(keys[0], keys[1])
 
+    def test_dedupe_seed_stabilizes_key_across_distillate_drift(self):
+        """R11-T4: a redelivered memory task re-distills to different wording —
+        keying on the delivery-stable seed must converge both writes onto one
+        record, while distinct seeds still key apart."""
+        keys = []
+
+        def fake_run(sql, params=None):
+            keys.append(params["mem_key"])
+            return []
+
+        with patch("extractor.surreal_db.run", side_effect=fake_run):
+            surreal_memory.add_user_memory("user-1", "User prefers terse output", [0.1] * 768, dedupe_seed="be brief")
+            surreal_memory.add_user_memory("user-1", "User wants concise answers", [0.1] * 768, dedupe_seed="be brief")
+            surreal_memory.add_user_memory("user-1", "User prefers terse output", [0.1] * 768, dedupe_seed="be verbose")
+
+        self.assertEqual(keys[0], keys[1], "same seed must key identically despite distillate drift")
+        self.assertNotEqual(keys[0], keys[2], "distinct seeds must key apart")
+
     @patch("extractor.surreal_db.run")
     def test_upsert_clears_embedding_pending_marker(self, mock_run):
         """A fresh write carries a current-model vector, so the row is
