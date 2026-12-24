@@ -155,6 +155,21 @@ class DeploymentControllerViewTestCase(TestCase):
         self.mocks[2].assert_called_once_with("korda-web")
         self.mocks[3].assert_called_once_with("korda-web", limit=50)
 
+    @override_settings(WORKER_SERVICE_NAME="")
+    def test_invalid_worker_name_warning_is_persistent(self):
+        # Round-13 class pin: warnings that report persistent conditions must
+        # carry the persistent tag — the misconfiguration explains the local
+        # defaults for the whole page lifetime and outlives a 5s dismissal.
+        response = self.client.get(reverse("deployment_controller"))
+        self.assertEqual(response.status_code, 200)
+        import re
+
+        cards = re.findall(
+            r'class="alert-card[^"]*"[^>]*>.*?worker scaling shows local defaults', response.content.decode(), re.DOTALL
+        )
+        self.assertTrue(cards, "expected the worker-name warning inside an alert card")
+        self.assertIn("persistent", cards[0])
+
     def test_post_hibernate(self):
         response = self.client.post(reverse("deployment_controller"), {"mode": "hibernate"})
         self.assertRedirects(response, reverse("deployment_controller"))
