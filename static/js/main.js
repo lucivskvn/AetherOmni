@@ -1909,7 +1909,7 @@ function initializeTokensChart() {
                     tooltip: {
                         callbacks: {
                             label: function(context) {
-                                if (tokensChartInstance && tokensChartInstance._kordaPlaceholder) {
+                                if (tokensChartInstance?._kordaPlaceholder) {
                                     return ' No token usage yet';
                                 }
                                 return ` ${context.label}: ${context.raw.toLocaleString()} tokens`;

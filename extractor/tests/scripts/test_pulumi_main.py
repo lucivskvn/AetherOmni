@@ -16,19 +16,19 @@ from extractor.tests.scripts._pulumi_stubs import (
     _unwrap,
 )
 
+_BASE_ENV = {
+    "GCP_PROJECT_ID": "test-proj",
+    "RELEASE_VERSION": "1.2.3",
+    "IMAGE_TAG": "1.2.3",
+    "GCP_QUEUE_LOCATION": "asia-southeast2",
+}
+
 
 class MainEntrypointValidationTests(TestCase):
     """__main__.py fails closed on missing or inconsistent release config."""
 
     def _env(self, **overrides):
-        env = {
-            "GCP_PROJECT_ID": "test-proj",
-            "RELEASE_VERSION": "1.2.3",
-            "IMAGE_TAG": "1.2.3",
-            "GCP_QUEUE_LOCATION": "asia-southeast2",
-        }
-        env.update(overrides)
-        return env
+        return {**_BASE_ENV, **overrides}
 
     def test_missing_project_fails_closed(self):
         registry = _Registry()
@@ -60,8 +60,9 @@ class MainEntrypointValidationTests(TestCase):
         # provider region — Cloud Build deploys an independent _QUEUE_REGION
         # default, so an unpinned stack strands every dispatched task.
         registry = _Registry()
+        env = self._env(GCP_QUEUE_LOCATION="")
         with self.assertRaises(ValueError):
-            _load_main(registry, env=self._env(GCP_QUEUE_LOCATION=""))
+            _load_main(registry, env=env)
 
     def test_queue_region_config_pin_satisfies_the_gate(self):
         registry = _Registry()
@@ -75,12 +76,7 @@ class MainEntrypointWiringTests(TestCase):
         self.registry = _Registry()
         self.module = _load_main(
             self.registry,
-            env={
-                "GCP_PROJECT_ID": "test-proj",
-                "RELEASE_VERSION": "1.2.3",
-                "IMAGE_TAG": "1.2.3",
-                "GCP_QUEUE_LOCATION": "asia-southeast2",
-            },
+            env=dict(_BASE_ENV),
         )
 
     def test_compliance_buckets_wired_with_project_names(self):
@@ -240,12 +236,7 @@ class MainEntrypointCustomDomainTests(TestCase):
         self.registry = _Registry()
         self.module = _load_main(
             self.registry,
-            env={
-                "GCP_PROJECT_ID": "test-proj",
-                "RELEASE_VERSION": "1.2.3",
-                "IMAGE_TAG": "1.2.3",
-                "GCP_QUEUE_LOCATION": "asia-southeast2",
-            },
+            env=dict(_BASE_ENV),
             config_values={
                 "custom_domain": "korda.example.com",
                 "extra_allowed_hosts": "alt.example.com",

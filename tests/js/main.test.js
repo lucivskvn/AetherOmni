@@ -2095,7 +2095,7 @@ describe('Live Realtime & Status DOM Updaters', () => {
     const instance = { data: null, update: vi.fn() };
     vi.stubGlobal('Chart', vi.fn(function (ctx, config) {
       captured = config;
-      instance.data = JSON.parse(JSON.stringify(config.data));
+      instance.data = structuredClone(config.data);
       return instance;
     }));
     // jsdom canvas contexts are unavailable — the initializer must tolerate that.

@@ -752,7 +752,7 @@
                 // failure — labeling it "Network error" misleads the user into
                 // immediate retries for a failure class retries cannot fix.
                 if (statusEl) {
-                    statusEl.textContent = err && err.name === 'AbortError'
+                    statusEl.textContent = err?.name === 'AbortError'
                         ? 'Quiz generation timed out — please retry.'
                         : 'Network error while generating quiz. Please retry.';
                 }

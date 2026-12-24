@@ -424,7 +424,7 @@ def _resolve_audit_context(request: HttpRequest | None) -> tuple[str | None, str
     return get_client_ip(request), getattr(request, "session", {}).get("supabase_user_id")
 
 
-def _emit_auth_audit(action: AuditActionValue, user: User, request: HttpRequest | None, details: str) -> None:
+def _emit_auth_audit(action: AuditActionValue, user: User | None, request: HttpRequest | None, details: str) -> None:
     from extractor.utils import AuditEvent, log_audit_event
 
     ip_address, actor_id = _resolve_audit_context(request)
