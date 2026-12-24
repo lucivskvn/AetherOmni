@@ -155,7 +155,19 @@ class Command(BaseCommand):
 
         # Pass one: recompute the uncompressed digest. Nothing is written and
         # nothing is imported, so a corrupt or truncated object dies here.
-        total_bytes, actual_sha256 = self._digest_download(blob)
+        # Digest-phase failures are artifact/compiler problems, not transport
+        # problems: an unreadable or corrupt object must surface as a
+        # backup-integrity CommandError rather than a raw traceback, or the
+        # operator can misread artifact corruption as tooling failure.
+        try:
+            total_bytes, actual_sha256 = self._digest_download(blob)
+        except CommandError:
+            raise
+        except Exception as exc:
+            raise CommandError(
+                f"Backup {blob_name} could not be read or decompressed for verification ({exc!r}). "
+                "The artifact is corrupt or inaccessible; refusing to import unverified state."
+            ) from exc
         if actual_sha256 != expected_sha256:
             raise CommandError(
                 f"Backup integrity mismatch for {blob_name}: metadata sha256 {expected_sha256[:12]}… "

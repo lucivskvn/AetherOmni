@@ -69,6 +69,62 @@ class ExportViewsTestCase(TestCase):
             f"no skip-disclosure message in {msgs}",
         )
 
+    def _cache(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        return cache
+
+    @patch("extractor.views.view_exports.generate_curated_zip_bundle")
+    def test_global_capacity_rejects_without_burning_quota(self, mock_zip):
+        # R11-B1: with both cross-account slots held, the export must be
+        # rejected with the capacity message before any rate-limit consumption
+        # or generation spend.
+        cache = self._cache()
+        cache_key = "export_global_slot_{}"
+        cache.set(cache_key.format(1), "held-1", 900)
+        cache.set(cache_key.format(2), "held-2", 900)
+        response = self.client.post(reverse("export_zip"), {"selected_documents": [self.doc.pk]})
+        self.assertEqual(response.status_code, 302)
+        mock_zip.assert_not_called()
+        msgs = [str(m) for m in response.wsgi_request._messages]
+        self.assertTrue(any("at capacity" in m for m in msgs), f"no capacity message in {msgs}")
+
+    @patch("extractor.views.view_exports.generate_curated_zip_bundle")
+    def test_single_held_slot_still_admits_export(self, mock_zip):
+        # R11-B1 inverse discrimination: one occupied slot must not block —
+        # the bound is two concurrent exports, not one.
+        cache = self._cache()
+        cache.set("export_global_slot_1", "held-1", 900)
+        mock_zip.return_value = b"fake-zip-data"
+        response = self.client.post(reverse("export_zip"), {"selected_documents": [self.doc.pk]})
+        self.assertEqual(response.status_code, 200)
+
+    @patch("extractor.views.view_exports.generate_curated_zip_bundle")
+    def test_actor_busy_releases_global_slot(self, mock_zip):
+        # R11-B1 leak check: when the per-actor lock rejects, the acquired
+        # global slot must be released — a leak would degrade the bound to
+        # permanent capacity exhaustion after two actor-busy rejections.
+        cache = self._cache()
+        actor_key = f"export_inflight_{self.user.pk}"
+        cache.set(actor_key, "actor-held", 900)
+        response = self.client.post(reverse("export_zip"), {"selected_documents": [self.doc.pk]})
+        self.assertEqual(response.status_code, 302)
+        mock_zip.assert_not_called()
+        self.assertIsNone(cache.get("export_global_slot_1"), "global slot leaked past actor-busy rejection")
+
+    def test_manifest_sums_tolerate_string_cost(self):
+        # R11-B7: a string-typed cost_usd must coerce through the helpers
+        # instead of raising TypeError mid-export.
+        from extractor.documents.export_generators import _doc_export_cost_usd, _doc_page_count
+
+        class _Doc:
+            cost_usd = "0.05"
+            page_count = None
+
+        self.assertAlmostEqual(_doc_export_cost_usd(_Doc()), 0.05)
+        self.assertEqual(_doc_page_count(_Doc()), 0)
+
     @patch("extractor.views.view_exports.generate_curated_zip_bundle")
     def test_full_export_has_no_skip_warning(self, mock_zip):
         # The inverse: a complete export must not cry partial.

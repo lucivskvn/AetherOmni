@@ -57,6 +57,18 @@ logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 EXPORT_RATE_LIMIT_MSG = "Export rate limit exceeded. Please wait 60 seconds before trying again."
 EXPORT_FAILURE_MSG = "Export generation failed. Please try again later."
 EXPORT_BUSY_MSG = "Another export is already in progress for your account. Please wait for it to finish."
+EXPORT_GLOBAL_BUSY_MSG = "Exports are at capacity right now. Please retry in a minute."
+
+# Cross-account bound on concurrent exports. The per-actor single-flight lock
+# serializes one user's exports but places no bound across accounts: every
+# export fully buffers output in memory (~100-160MB transient for a worst-case
+# 64MiB corpus after zip compression and the master-document accumulation), so
+# unbounded concurrency multiplies peak RSS toward the 1Gi instance ceiling and
+# a kill takes down every in-flight request on the instance, not just exports
+# (AUD-round11 B1). Two slots bound the worst case to what one instance can
+# survive even when both land on it; the kv backend makes the bound
+# deployment-wide rather than per-process.
+_EXPORT_GLOBAL_SLOT_COUNT = 2
 
 
 def export_skip_report_msg(exported: int, requested: int) -> str:
@@ -92,20 +104,13 @@ _EXPORT_LOCK_UNTRACKED = "untracked"
 _OFFLINE_EXPORT_LOCK_MUTEX = threading.Lock()
 
 
-def _acquire_export_lock(request) -> tuple[str, str | None]:
-    """Single-flight guard: exports fully buffer output in memory, so
-    concurrent exports multiply peak RSS several-fold (AUD-345).
+def _kv_lock_add(key: str, token: str) -> tuple[str, str | None]:
+    """Backend-aware atomic check-and-set for an export-lock key.
 
     Returns ``(state, token)``: the token is the lock row's ownership value —
     an expired lock can be reclaimed by a newer export, so release must
     compare it rather than deleting whatever row is present.
     """
-    key = f"export_inflight_{view_common.get_request_actor_id(request)}"
-    token = secrets.token_urlsafe(24)
-    # TTL must exceed worst-case generation time for the 1000-doc/64MiB
-    # budget, or the lock expires mid-export and a second export can start
-    # (AUD-363).
-
     if not is_offline():
         # LocMemCache is per-process: with multiple Gunicorn workers each has
         # its own lock table, so cache.add cannot exclude concurrent exports.
@@ -131,11 +136,10 @@ def _acquire_export_lock(request) -> tuple[str, str | None]:
         return _EXPORT_LOCK_UNTRACKED, None
 
 
-def _release_export_lock(request, token: str | None) -> None:
-
-    if not token:
+def _kv_lock_release(key: str | None, token: str | None) -> None:
+    """Compare-and-delete release for an export-lock key (stale-owner safe)."""
+    if not key or not token:
         return
-    key = f"export_inflight_{view_common.get_request_actor_id(request)}"
     try:
         if not is_offline():
             from extractor import surreal_db
@@ -153,6 +157,48 @@ def _release_export_lock(request, token: str | None) -> None:
                 cache.delete(key)
     except Exception as exc:
         logger.debug("[ExportLock] Failed to release export lock: %s", exc)
+
+
+def _acquire_export_lock(request) -> tuple[str, str | None]:
+    """Single-flight guard: exports fully buffer output in memory, so
+    concurrent exports multiply peak RSS several-fold (AUD-345).
+
+    Returns ``(state, token)`` from the keyed acquire primitive.
+    """
+    # TTL must exceed worst-case generation time for the 1000-doc/64MiB
+    # budget, or the lock expires mid-export and a second export can start
+    # (AUD-363).
+    key = f"export_inflight_{view_common.get_request_actor_id(request)}"
+    return _kv_lock_add(key, secrets.token_urlsafe(24))
+
+
+def _acquire_global_export_slot() -> tuple[str, str | None, str | None]:
+    """Cross-account concurrency bound: try the global slot keys in order.
+
+    Returns ``(state, slot_key, token)`` — the slot key identifies which slot
+    was acquired so release deletes exactly that row. Fails open untracked
+    when every backend read errors, mirroring the per-actor lock's
+    memory-vs-availability contract; a genuinely busy slot set returns BUSY.
+    """
+    saw_error = False
+    for slot in range(_EXPORT_GLOBAL_SLOT_COUNT):
+        key = f"export_global_slot_{slot + 1}"
+        state, token = _kv_lock_add(key, secrets.token_urlsafe(24))
+        if state == _EXPORT_LOCK_ACQUIRED:
+            return state, key, token
+        if state == _EXPORT_LOCK_UNTRACKED:
+            saw_error = True
+    if saw_error:
+        # Backend trouble is indistinguishable from busy slots here; the
+        # memory-guard contract is fail-open under outage rather than
+        # hard-blocking all exports on a lock-backend incident.
+        return _EXPORT_LOCK_UNTRACKED, None, None
+    return _EXPORT_LOCK_BUSY, None, None
+
+
+def _release_export_lock(request, token: str | None) -> None:
+    key = f"export_inflight_{view_common.get_request_actor_id(request)}"
+    _kv_lock_release(key, token)
 
 
 SFT_PREVIEW_RATE_LIMIT_MSG = "Preview rate limit reached. Please wait a moment before trying again."
@@ -248,10 +294,17 @@ def _run_document_export_post(request: HttpRequest, spec: _ExportSpec) -> HttpRe
         messages.error(request, spec.empty_message)
         return redirect("dashboard")
 
-    # Acquire the single-flight lock before consuming a rate-limit slot:
-    # a busy rejection must not burn the user's 1/min export quota (AUD-364).
+    # Acquire the cross-account slot before the per-actor lock (consistent
+    # ordering), and both before consuming a rate-limit slot: a busy
+    # rejection must not burn the user's 1/min export quota (AUD-364).
+    global_state, global_slot_key, global_token = _acquire_global_export_slot()
+    if global_state == _EXPORT_LOCK_BUSY:
+        messages.error(request, EXPORT_GLOBAL_BUSY_MSG)
+        return redirect("dashboard")
     lock_state, lock_token = _acquire_export_lock(request)
     if lock_state == _EXPORT_LOCK_BUSY:
+        if global_state == _EXPORT_LOCK_ACQUIRED:
+            _kv_lock_release(global_slot_key, global_token)
         messages.error(request, EXPORT_BUSY_MSG)
         return redirect("dashboard")
 
@@ -311,6 +364,8 @@ def _run_document_export_post(request: HttpRequest, spec: _ExportSpec) -> HttpRe
     finally:
         if lock_state == _EXPORT_LOCK_ACQUIRED:
             _release_export_lock(request, lock_token)
+        if global_state == _EXPORT_LOCK_ACQUIRED:
+            _kv_lock_release(global_slot_key, global_token)
 
 
 # Each spec's ``generate`` is a late-binding lambda so ``mock.patch`` on the
