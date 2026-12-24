@@ -600,6 +600,11 @@ describe('upload re-entry latch (C1)', () => {
       expect(warnings.length).toBe(1);
       expect(warnings[0].textContent).toMatch(/still be processing/);
       expect(form.dataset.uploadInFlight).toBeUndefined();
+      // Persistent per CodeRabbit on #595: the warning exists for the user
+      // who returns to the tab LATER — auto-dismissing after the standard
+      // 5s would retract exactly the transparency it provides.
+      vi.advanceTimersByTime(30000);
+      expect(document.querySelectorAll('.alert-card.alert-warning').length).toBe(1);
     } finally {
       vi.useRealTimers();
     }
