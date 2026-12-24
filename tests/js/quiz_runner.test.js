@@ -13,6 +13,7 @@ import {
   draftKey,
   collectAnswers,
   saveDraft,
+  sweepExpiredDrafts,
   restoreDraft,
   clearDraft,
   buildGenerationPayload,
@@ -146,6 +147,7 @@ describe('isSafeSignedGcsUrl', () => {
 describe('draft persistence', () => {
   beforeEach(() => {
     document.body.innerHTML = '';
+    localStorage.clear();
     sessionStorage.clear();
   });
 
@@ -187,6 +189,139 @@ describe('draft persistence', () => {
     saveDraft(form);
     clearDraft(form);
     expect(restoreDraft(form)).toBeNull();
+  });
+
+  it('round-14 F1: drafts survive in localStorage, not the tab-scoped store', () => {
+    document.body.innerHTML = examFormHtml;
+    const form = document.getElementById('exam-form');
+    saveDraft(form);
+    // The whole point of the migration: closing the tab (sessionStorage
+    // dying) must not take the answers with it.
+    sessionStorage.clear();
+    const key = draftKey(form);
+    expect(localStorage.getItem(key)).not.toBeNull();
+    expect(sessionStorage.getItem(key)).toBeNull();
+  });
+
+  it('stale drafts are discarded and evicted', () => {
+    document.body.innerHTML = examFormHtml;
+    const form = document.getElementById('exam-form');
+    const key = draftKey(form);
+    const ancient = Date.now() - (25 * 60 * 60 * 1000);
+    localStorage.setItem(key, JSON.stringify({ answers: { i1: 'A' }, endTime: Date.now() + 60000, savedAt: ancient }));
+    expect(restoreDraft(form)).toBeNull();
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+
+  it('pre-migration drafts without savedAt are discarded', () => {
+    document.body.innerHTML = examFormHtml;
+    const form = document.getElementById('exam-form');
+    const key = draftKey(form);
+    localStorage.setItem(key, JSON.stringify({ answers: { i1: 'A' }, endTime: Date.now() + 60000 }));
+    expect(restoreDraft(form)).toBeNull();
+  });
+
+  it('fresh drafts restore and return the endTime', () => {
+    document.body.innerHTML = examFormHtml;
+    const form = document.getElementById('exam-form');
+    saveDraft(form);
+    const endTime = restoreDraft(form);
+    // No active timer in the harness — saveDraft persisted a null endTime,
+    // which restores as null. The answers round-trip is the load-bearing pin.
+    expect(endTime === null || typeof endTime === 'number').toBe(true);
+    expect(form.querySelector('input[type="radio"]').checked).toBe(true);
+  });
+
+  it('migrateLegacyDraft returns the validated snapshot even when persistence throws', () => {
+    // CodeRabbit on #609: the draft is the user's work — a quota or storage
+    // failure on the migration write must not sacrifice it.
+    document.body.innerHTML = examFormHtml;
+    const form = document.getElementById('exam-form');
+    const key = draftKey(form);
+    const legacy = { answers: { 'item-1': 'A' }, endTime: Date.now() + 60000, savedAt: Date.now() - 1000 };
+    sessionStorage.setItem(key, JSON.stringify(legacy));
+    const originalSet = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k, v) {
+      if (k === key && this === localStorage) throw new Error('quota');
+      return originalSet.call(this, k, v);
+    };
+    try {
+      // restoreDraft returns the draft's deadline when a draft was applied —
+      // null is the no-draft sentinel, so a numeric return proves the
+      // validated snapshot survived the persistence failure.
+      const restored = restoreDraft(form);
+      expect(restored).toBe(legacy.endTime);
+    } finally {
+      Storage.prototype.setItem = originalSet;
+    }
+  });
+
+  it('restoreDraft returns a stored numeric endTime', () => {
+    // CodeRabbit on #609: the round-trip harness persists a null endTime, so
+    // a regression dropping numeric deadlines would pass it — seed directly.
+    document.body.innerHTML = examFormHtml;
+    const form = document.getElementById('exam-form');
+    const key = draftKey(form);
+    const endTime = Date.now() + 60000;
+    localStorage.setItem(key, JSON.stringify({ answers: { i1: 'A' }, endTime, savedAt: Date.now() }));
+    expect(restoreDraft(form)).toBe(endTime);
+  });
+
+  it('migrates a valid legacy sessionStorage draft', () => {
+    // CodeRabbit on #609: exams in flight across the storage transition hold
+    // their draft only in sessionStorage — migration preserves them once.
+    document.body.innerHTML = examFormHtml;
+    const form = document.getElementById('exam-form');
+    const key = draftKey(form);
+    const endTime = Date.now() + 60000;
+    sessionStorage.setItem(key, JSON.stringify({ answers: { i1: 'A' }, endTime }));
+    expect(restoreDraft(form)).toBe(endTime);
+    expect(sessionStorage.getItem(key)).toBeNull();
+    const migrated = JSON.parse(localStorage.getItem(key));
+    expect(migrated.answers.i1).toBe('A');
+    expect(typeof migrated.savedAt).toBe('number');
+  });
+
+  it('does not migrate an expired legacy draft', () => {
+    document.body.innerHTML = examFormHtml;
+    const form = document.getElementById('exam-form');
+    const key = draftKey(form);
+    sessionStorage.setItem(key, JSON.stringify({ answers: { i1: 'A' }, endTime: Date.now() - 1000 }));
+    expect(restoreDraft(form)).toBeNull();
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+
+  it('sweep evicts expired and corrupt drafts but preserves fresh and unrelated keys', () => {
+    const ancient = Date.now() - (25 * 60 * 60 * 1000);
+    localStorage.setItem('quiz_draft:2:aa', JSON.stringify({ answers: {}, savedAt: ancient }));
+    localStorage.setItem('quiz_draft:2:bb', JSON.stringify({ answers: {}, savedAt: Date.now() }));
+    localStorage.setItem('quiz_draft:2:cc', 'not-json{');
+    localStorage.setItem('unrelated_key', JSON.stringify({ savedAt: ancient }));
+    sweepExpiredDrafts();
+    expect(localStorage.getItem('quiz_draft:2:aa')).toBeNull();
+    expect(localStorage.getItem('quiz_draft:2:cc')).toBeNull();
+    expect(localStorage.getItem('quiz_draft:2:bb')).not.toBeNull();
+    expect(localStorage.getItem('unrelated_key')).not.toBeNull();
+  });
+
+  it('saveDraft merges over a sibling tab draft instead of replacing undirtied answers', () => {
+    // CodeRabbit on #609: concurrent tabs share the content-derived key.
+    // Keys never edited in this page (nothing is dirty in the harness) must
+    // survive a write rather than being replaced by this tab's blank reads.
+    document.body.innerHTML = examFormHtml;
+    const form = document.getElementById('exam-form');
+    const key = draftKey(form);
+    localStorage.setItem(key, JSON.stringify({
+      answers: { i1: 'sibling-answer', i9: 'outside-composition' },
+      endTime: Date.now() + 60000,
+      savedAt: Date.now()
+    }));
+    saveDraft(form);
+    const merged = JSON.parse(localStorage.getItem(key));
+    expect(merged.answers.i1).toBe('sibling-answer');
+    // Keys outside the composition are dead weight restoration never reads —
+    // the key-constrained merge drops them rather than mass-copying storage.
+    expect(merged.answers.i9).toBeUndefined();
   });
 
   it('collectAnswers reads checked radio values', () => {

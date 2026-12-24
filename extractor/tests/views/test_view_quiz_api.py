@@ -88,6 +88,51 @@ class QuizApiClientTests(TestCase):
         self.assertEqual(response.json()["status"], "ok")
         self.assertEqual(response.json()["count"], 1)
 
+    def test_quiz_generate_quality_floor_rejection_returns_terminal_422(self):
+        # CodeRabbit on #609: the floor rejection is input-deterministic — the
+        # same source material reproduces the degenerate yield — so the view
+        # must answer terminally rather than inviting spend-burning retries.
+        from extractor.documents import quiz_studio
+
+        response = _json_post(
+            self.client,
+            "quiz_generate",
+            {"count": 5},
+            patches=[
+                patch(
+                    "extractor.views.view_quiz._load_quiz_crystals",
+                    return_value=[{"crystal_id": "c1"}],
+                ),
+                patch(
+                    "extractor.documents.quiz_studio.generate_and_persist_quiz",
+                    side_effect=quiz_studio.InsufficientUsableItemsError("too few usable"),
+                ),
+            ],
+        )
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("could not be processed", response.json()["error"])
+
+    def test_quiz_generate_transient_failure_remains_retryable_503(self):
+        # Inverse pin: genuine provider-unavailability must keep the retryable
+        # 503 mapping — the terminal/transparent split is the load-bearing
+        # semantics of the dedicated exception.
+        response = _json_post(
+            self.client,
+            "quiz_generate",
+            {"count": 5},
+            patches=[
+                patch(
+                    "extractor.views.view_quiz._load_quiz_crystals",
+                    return_value=[{"crystal_id": "c1"}],
+                ),
+                patch(
+                    "extractor.documents.quiz_studio.generate_and_persist_quiz",
+                    side_effect=RuntimeError("provider unavailable"),
+                ),
+            ],
+        )
+        self.assertEqual(response.status_code, 503)
+
     def test_quiz_generate_concurrent_flight_conflict_returns_409(self):
         # R9-9: generation is paid work with no natural idempotency — a second
         # tab or client-timeout retry must never fire a full-price duplicate.

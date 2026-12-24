@@ -250,12 +250,14 @@ class QuizGenerateAPIView(LoginRequiredMixin, View):
                     blueprint_weights=weights if isinstance(weights, dict) else None,
                 )
             )
-        except llm_gateway.AbnormalFinishError as exc:
+        except (llm_gateway.AbnormalFinishError, quiz_studio.InsufficientUsableItemsError) as exc:
             # Input-deterministic rejection — the same document content and
-            # config reproduce it on every retry, so the honest answer is a
-            # terminal 4xx, not a retryable 503 that re-bills each attempt
-            # (audit round 13).
-            logger.info("[QuizGenerate] Generation rejected (abnormal finish) for actor=%s: %s", actor_id, exc)
+            # config reproduce it on every retry, whether the cause is an
+            # abnormal finish (audit round 13) or a degenerate quality-floor
+            # yield (CodeRabbit on #609). The honest answer is a terminal 4xx;
+            # a retryable 503 would re-bill generation spend per attempt.
+            # Spend for this attempt is already recorded inside generation.
+            logger.info("[QuizGenerate] Generation rejected (%s) for actor=%s: %s", type(exc).__name__, actor_id, exc)
             return JsonResponse(
                 {"error": "This document's content could not be processed into a quiz. Try different source material."},
                 status=422,
