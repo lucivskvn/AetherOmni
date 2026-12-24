@@ -1090,7 +1090,12 @@ def _backfill_pending_anchor_embeddings_offline(llm_stages) -> int:
     from extractor.surreal import surreal_offline_store
 
     embedded = 0
-    for row in surreal_offline_store.offline_korda_anchors.values():
+    # The list() snapshot is load-bearing, not redundant (python:S7504 is a
+    # false positive here): offline tasks run in separate threads, so document
+    # ingestion can insert anchors while this loop awaits an embedding —
+    # direct iteration would raise "dictionary changed size during iteration"
+    # and strand the remaining rows (CodeRabbit on #587).
+    for row in list(surreal_offline_store.offline_korda_anchors.values()):
         if embedded >= _EMBED_BACKFILL_BATCH:
             break
         if not row.get(ANCHOR_EMBEDDING_PENDING_KEY) or row.get("embedding") or row.get("status") != "active":
