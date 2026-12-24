@@ -128,13 +128,23 @@ def _parse_anchor_extraction_response(
 
 
 def _attempt_extraction(client: Any, model_name: str, part: Any, prompt: str, config_kwargs: dict[str, Any]) -> Any:
-    return _llm.execute_with_backoff(
+    outcome = _llm.execute_with_backoff(
         lambda: client.models.generate_content(
             model=model_name,
             contents=[part, prompt],
             config=types.GenerateContentConfig(**config_kwargs),
         )
     )
+    # Abnormal-finish validation is mandatory on the standard tier exactly as
+    # on flex: a MAX_TOKENS/SAFETY termination otherwise flows into
+    # _parse_anchor_extraction_response as either an empty extraction (acked
+    # as a successful zero-anchor digitalization) or — worse — a structurally
+    # valid PARTIAL anchor set that the redelivery witness then seals as the
+    # complete provenance for the generation permanently. The rejection is
+    # model+config+content-determined, so _extraction_error_is_terminal
+    # correctly refuses to rebill it across the region cascade.
+    _llm.raise_if_truncated(outcome, f"extraction {model_name}", billed_model=model_name)
+    return outcome
 
 
 def _extraction_error_is_terminal(err: Exception) -> bool:
