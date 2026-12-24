@@ -714,6 +714,13 @@ def _eventarc_service_accounts() -> tuple[str, ...]:
 
 
 DEFERRED_DIGITALIZATION_COUNTDOWN = 6 * 60 * 60
+# Explicit chain ceiling (round-12): the lifecycle TTL on raw/ephemeral/
+# objects already bounds legitimate chains to a handful of hops, but that
+# bound is infrastructural — a drifted lifecycle rule or a non-ephemeral
+# prefix would make a deterministic-failure chain perpetual. 40 hops is
+# ~10 days at the 6h cadence: unreachable by any legitimate chain, so the
+# ceiling converts the implicit infrastructure bound into an explicit one.
+MAX_DEFER_HOPS = 40
 
 
 def _enqueue_digitalization_retry(bucket_name: str, object_name: str, event: dict[str, Any]) -> None:
@@ -812,6 +819,22 @@ def digitalize_gcs_object_task(task_payload: TaskPayload) -> None:
     object_name = str(task_payload.get("name") or "")
     if not isinstance(event, dict) or not bucket_name or not object_name:
         logger.warning("[EventarcGCSRaw] Deferred digitalization task has an invalid payload; dropping.")
+        return
+    raw_hop: Any = event.get("_defer_hop") or 0
+    hop = raw_hop if isinstance(raw_hop, int) else int(str(raw_hop))
+    if hop > MAX_DEFER_HOPS:
+        # Terminal by design: a chain that outlived every legitimate window
+        # is definitionally failing deterministically (the object it pins
+        # would otherwise have been lifecycle-deleted long ago). Acking ends
+        # it — re-raising would burn another full attempt budget per hop.
+        logger.error(
+            "[EventarcGCSRaw] Defer hop ceiling (%d) reached for gs://%s/%s at hop %d; ending chain. "
+            "The underlying failure is deterministic — investigate the extraction path rather than retrying.",
+            MAX_DEFER_HOPS,
+            bucket_name,
+            object_name,
+            hop,
+        )
         return
     if not _deferred_object_still_exists(bucket_name, object_name, event):
         logger.warning(

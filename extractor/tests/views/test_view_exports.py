@@ -114,6 +114,21 @@ class ExportViewsTestCase(TestCase):
         self.assertIsNone(cache.get("export_global_slot_1"), "global slot leaked past actor-busy rejection")
 
     @patch("extractor.views.view_exports.generate_curated_zip_bundle")
+    def test_actor_lock_throw_releases_global_slot(self, mock_zip):
+        # R12-A3: an exception inside the per-actor acquisition (session
+        # access fault) must not orphan the global slot until its 900s TTL —
+        # capacity would halve per incident otherwise.
+        cache = self._cache()
+        with (
+            patch("extractor.views.view_exports._acquire_export_lock", side_effect=RuntimeError("session fault")),
+            self.assertRaises(RuntimeError),
+        ):
+            self.client.post(reverse("export_zip"), {"selected_documents": [self.doc.pk]})
+        mock_zip.assert_not_called()
+        self.assertIsNone(cache.get("export_global_slot_1"), "global slot leaked past acquisition throw")
+        self.assertIsNone(cache.get("export_global_slot_2"), "global slot leaked past acquisition throw")
+
+    @patch("extractor.views.view_exports.generate_curated_zip_bundle")
     def test_full_export_has_no_skip_warning(self, mock_zip):
         # The inverse: a complete export must not cry partial.
         from django.core.cache import cache
