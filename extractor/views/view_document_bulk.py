@@ -146,6 +146,11 @@ class DocumentPurgeAllView(LoginRequiredMixin, UserPassesTestMixin, View):
             messages.warning(
                 request,
                 "Document reset completed, but backup chunk cleanup failed. Retry cleanup before claiming full erasure.",
+                # Actionable failure guidance: the user must retry before the
+                # erasure claim is honest, so the card must survive until they
+                # read it — not evaporate on the passive-dismissal clock
+                # (CodeRabbit on #598).
+                extra_tags="persistent",
             )
             return redirect("dashboard")
 

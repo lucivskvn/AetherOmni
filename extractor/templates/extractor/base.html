@@ -110,8 +110,8 @@
     {% if messages %}
     <div class="alert-container">
         {% for message in messages %}
-        <div class="alert-card {% if message.tags == 'success' %}alert-success{% else %}alert-error{% endif %}" id="msg-{{ forloop.counter }}" role="alert">
-            <i data-lucide="{% if message.tags == 'success' %}check-circle{% else %}alert-triangle{% endif %}" aria-hidden="true"></i>
+        <div class="alert-card {% if 'success' in message.tags %}alert-success{% elif 'warning' in message.tags %}alert-warning{% else %}alert-error{% endif %}{% if 'persistent' in message.tags %} persistent{% endif %}" id="msg-{{ forloop.counter }}" role="alert">
+            <i data-lucide="{% if 'success' in message.tags %}check-circle{% elif 'warning' in message.tags %}info{% else %}alert-triangle{% endif %}" aria-hidden="true"></i>
             <span>{{ message }}</span>
             <button type="button" class="alert-close-btn" aria-label="Dismiss message" title="Dismiss message" data-dismiss="msg-{{ forloop.counter }}">
                 <i data-lucide="x" aria-hidden="true"></i>

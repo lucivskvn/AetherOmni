@@ -130,7 +130,12 @@ function bindSftPreview() {
 
     if (previewBtn && modal && modalBody) {
         previewBtn.addEventListener('click', async () => {
-            modal.showModal();
+            // showModal throws InvalidStateError when the dialog is already
+            // open — a rapid double-click before paint would otherwise surface
+            // as an unhandled rejection in the async listener (audit round 13).
+            if (!modal.open) {
+                modal.showModal();
+            }
             await loadPairsIntoModal(previewBtn, modalBody);
         });
     }

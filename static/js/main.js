@@ -461,7 +461,7 @@ function wireAlertDismissal(card, { persistent = false } = {}) {
         // they return to the tab long after it surfaced — auto-dismissing
         // them would silently retract exactly the transparency they exist
         // to provide (CodeRabbit on #595).
-        if (isError || persistent) return;
+        if (isError || persistent || card.classList.contains('persistent')) return;
         dismissTimeout = setTimeout(() => {
             dismissCard(card);
         }, AUTO_DISMISS_DELAY);
@@ -475,7 +475,13 @@ function wireAlertDismissal(card, { persistent = false } = {}) {
     arm();
 
     card.addEventListener('mouseenter', disarm);
-    card.addEventListener('mouseleave', arm);
+    card.addEventListener('mouseleave', () => {
+        // Re-arm only when focus is also outside the card: a keyboard user
+        // who tabbed onto the dismiss button and then moves the pointer away
+        // is still reading — the timer must not resume under their focus
+        // (CodeRabbit on #598).
+        if (!card.contains(document.activeElement)) arm();
+    });
     card.addEventListener('focusin', disarm);
     card.addEventListener('focusout', event => {
         // Only re-arm when focus leaves the card entirely, not when it moves

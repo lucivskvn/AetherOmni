@@ -414,6 +414,10 @@ class AuditLogListView(LoginRequiredMixin, View):
             messages.warning(
                 request,
                 "The primary audit store is unavailable; showing the local mirror, which may be incomplete.",
+                # Persistent: the degraded-store condition outlives a 5s
+                # auto-dismissal — the incomplete mirror stays visible and the
+                # user must retain the reason (CodeRabbit on #598).
+                extra_tags="persistent",
             )
             context = _get_offline_audit_logs(request, is_staff_or_superuser, action_filter, user_query, search_query)
 
