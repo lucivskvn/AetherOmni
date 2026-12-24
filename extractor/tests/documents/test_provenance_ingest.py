@@ -1315,6 +1315,17 @@ class ProvenanceIngestTests(TestCase):
             "event": {"bucket": "korda-media", "name": "raw/ephemeral/u1/spec/doc.pdf"},
         }
 
+    @override_settings(DEBUG=True)
+    def test_debug_defer_drop_warns_instead_of_silence(self):
+        """R11-T6: the offline DEBUG drop is correct (no Cloud Tasks transport)
+        but must not be silent — the developer otherwise watches a deferred
+        object never digitalize with no signal as to why."""
+        from extractor.gcp import eventarc_gcs
+
+        with self.assertLogs("extractor.gcp.eventarc_gcs", level="WARNING") as captured:
+            eventarc_gcs._defer_digitalization({}, "korda-media", "raw/ephemeral/u1/spec/doc.pdf")
+        self.assertTrue(any("cannot re-arm offline" in line for line in captured.output), captured.output)
+
     @override_settings(DEBUG=False)
     def test_deferred_failure_classification_drives_insurance_rearm(self):
         """R11-T1: a non-terminal failure must mint the successor hop as insurance

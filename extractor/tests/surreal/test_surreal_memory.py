@@ -1,29 +1,28 @@
 """Unit tests for extractor.surreal.surreal_memory user-memory adapter."""
 
 import hashlib
-import os
 from unittest.mock import patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 from extractor.surreal import surreal_memory
 
 
 class MemoryTtlTests(SimpleTestCase):
     def test_ttl_days_default(self):
-        with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(surreal_memory._memory_ttl_days(), 180)
+        self.assertEqual(surreal_memory._memory_ttl_days(), 180)
 
-    def test_ttl_days_env_override(self):
-        with patch.dict(os.environ, {"USER_MEMORY_TTL_DAYS": "30"}):
+    def test_ttl_days_settings_override(self):
+        # Round-11 D3: the lane reads through the Django settings layer, not
+        # os.environ directly — runtime overrides now govern memory retention
+        # uniformly with every other consumer of the setting.
+        with override_settings(USER_MEMORY_TTL_DAYS=30):
             self.assertEqual(surreal_memory._memory_ttl_days(), 30)
 
-    def test_ttl_days_invalid_falls_back(self):
-        with patch.dict(os.environ, {"USER_MEMORY_TTL_DAYS": "not-a-number"}):
-            self.assertEqual(surreal_memory._memory_ttl_days(), 180)
-
-    def test_ttl_days_clamped_to_minimum_one(self):
-        with patch.dict(os.environ, {"USER_MEMORY_TTL_DAYS": "0"}):
+    def test_ttl_days_clamped_at_settings_layer(self):
+        # The clamp/tolerant-parse contract lives in core/settings.py and is
+        # pinned in test_round8_config; the lane trusts the single owner.
+        with override_settings(USER_MEMORY_TTL_DAYS=1):
             self.assertEqual(surreal_memory._memory_ttl_days(), 1)
 
 
