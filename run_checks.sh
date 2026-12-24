@@ -614,13 +614,8 @@ modules = [
     for p in sorted(glob.glob('core/tests/**/test_*.py', recursive=True) + glob.glob('extractor/tests/**/test_*.py', recursive=True))
     if not p.endswith('__init__.py')
 ]
-view_mods = [m for m in modules if 'test_views' in m]
-non_view_mods = [m for m in modules if 'test_views' not in m]
-
 chunk_size = 10
-batches = [non_view_mods[i:i+chunk_size] for i in range(0, len(non_view_mods), chunk_size)]
-if view_mods:
-    batches.append(view_mods)
+batches = [modules[i:i+chunk_size] for i in range(0, len(modules), chunk_size)]
 
 for b in batches:
     print(' '.join(b))
