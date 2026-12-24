@@ -207,7 +207,16 @@ def _chain_dispatch_maintenance_sweeps() -> None:
                 preassigned_task_name=f"{_resolve_queue_path()}/tasks/{task_prefix}-{hour_slot}",
             )
         except Exception as exc:
-            logger.warning("[Cron] %s dispatch failed: %s", lane_label.capitalize(), exc)
+            # Round-14 OPS-F4: this failure must propagate. Swallowing it acked
+            # the cleanup delivery while the sweep chain silently died — a
+            # persistent dispatch outage (deleted queue, missing taskEnqueuer,
+            # quota) disabled every maintenance lane with zero signal. The
+            # redelivery is convergence-safe by construction: lanes already
+            # dispatched collide on their deterministic preassigned names,
+            # which enqueue treats as success, so a retry re-attempts exactly
+            # the lanes that failed.
+            logger.exception("[Cron] %s dispatch failed — propagating so the delivery stays retryable.", lane_label)
+            raise
 
 
 def cleanup_expired_documents_task(_payload: TaskPayload | None = None) -> None:

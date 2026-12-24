@@ -118,3 +118,45 @@ class UpdateDocumentOfflineTaskFenceTests(TestCase):
         finally:
             surreal_db.document_task_name.reset(token)
         self.assertIsNone(result)
+
+
+@override_settings(SURREALDB_OFFLINE=True)
+class SweepBoundOfflineTests(TestCase):
+    """Round-14 OPS-F3 pins: hourly sweeps bounded oldest-first so a backlog
+    converges over passes instead of overrunning the Scheduler deadline."""
+
+    def _expired_doc(self, name, hours_ago):
+        from django.utils import timezone
+
+        doc = SourceDocument.objects.create(
+            original_filename=name,
+            file_hash=f"hash-{name}",
+            status="COMPLETED",
+            expires_at=timezone.now() - timezone.timedelta(hours=hours_ago),
+        )
+        return doc
+
+    def test_expired_sweep_bounded_and_oldest_first(self):
+        from extractor.surreal.surreal_documents import EXPIRED_DOCUMENT_SWEEP_LIMIT
+
+        # Create more rows than the batch ceiling with staggered expiries.
+        for i in range(EXPIRED_DOCUMENT_SWEEP_LIMIT + 5):
+            self._expired_doc(f"exp-{i}.pdf", hours_ago=100 - i * 0.01)
+        rows = surreal_db.list_expired_documents(__import__("django.utils", fromlist=["timezone"]).timezone.now())
+        self.assertEqual(len(rows), EXPIRED_DOCUMENT_SWEEP_LIMIT)
+        # Oldest expiry first: the leading row must be the longest-expired one.
+        expiries = [str(r.get("original_filename") or "") for r in rows]
+        self.assertEqual(expiries[0], "exp-0.pdf")
+
+    def test_expired_sweep_sql_shape_carries_bound(self):
+        # The SurrealQL leg must carry ORDER BY + LIMIT — a regression to the
+        # unbounded form reopens the deadline hazard even if the offline leg
+        # stays correct.
+        import inspect
+
+        from extractor.surreal import surreal_documents
+
+        source = inspect.getsource(surreal_documents.list_expired_documents)
+        self.assertIn("ORDER BY expires_at ASC LIMIT $limit", source)
+        stale_source = inspect.getsource(surreal_documents.list_stale_documents)
+        self.assertIn("ORDER BY updated_at ASC LIMIT $limit", stale_source)
