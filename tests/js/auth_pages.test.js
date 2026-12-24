@@ -200,6 +200,66 @@ describe('login page OAuth', () => {
   });
 
 
+  // Shared scaffolding for the stall-boundedness pins: the exchange must
+  // surface the timeout copy whenever the watchdog fires, regardless of
+  // whether the stall is pre-response or mid-body.
+  async function expectExchangeTimeoutCopy(stubFactory) {
+    vi.useFakeTimers();
+    document.body.innerHTML = '<input type="hidden" name="csrfmiddlewaretoken" value="c">';
+    const helpers = await import('./fetch_stall_helpers.js');
+    helpers[stubFactory]();
+    const errorCalls = [];
+    globalThis.showClientSideAlert = (msg, kind) => errorCalls.push([msg, kind]);
+    const stub = stubLoginLocation('http://localhost/login/');
+    try {
+      exchangeSupabaseToken({ exchangeUrl: '/x/', dashboardUrl: '/d/' }, 'tok');
+      await vi.advanceTimersByTimeAsync(31000);
+      await vi.waitFor(() => expect(errorCalls.length).toBeGreaterThan(0));
+      expect(errorCalls[0][0]).toContain('timed out');
+    } finally {
+      vi.useRealTimers();
+      stub.restore();
+      vi.unstubAllGlobals();
+      delete globalThis.showClientSideAlert;
+    }
+  }
+
+  it('exchangeSupabaseToken is stall-bounded and surfaces a timeout signal', async () => {
+    // Round-13 pin: a connection that never responds must not strand the user
+    // until the browser TCP timeout — the access_token is already stripped
+    // from the URL, so a silent hang is unrecoverable. The watchdog must abort
+    // the fetch and surface the timeout message. The pre-fix shape carries no
+    // abort signal at all: advancing time never rejects the fetch, so no error
+    // ever surfaces.
+    await expectExchangeTimeoutCopy('stubStalledFetch');
+  });
+
+  it('exchangeSupabaseToken surfaces the timeout copy when the body stalls mid-parse', async () => {
+    // CodeRabbit #598 pin: headers can arrive promptly while the body stalls —
+    // the watchdog then fires during res.json(). Pre-fix the parse fallback
+    // swallowed the AbortError into {}, misreporting the stall as a generic
+    // authentication failure instead of the timeout the user can act on.
+    await expectExchangeTimeoutCopy('stubMidBodyStallFetch');
+  });
+
+  it('exchangeSupabaseToken passes an abort signal to fetch', async () => {
+    // Structural half of the pin: the request must carry a signal — without
+    // one the watchdog has nothing to fire on.
+    document.body.innerHTML = '<input type="hidden" name="csrfmiddlewaretoken" value="c">';
+    let capturedSignal = null;
+    const { stubJsonResponseFetch } = await import('./fetch_stall_helpers.js');
+    stubJsonResponseFetch({}, (signal) => { capturedSignal = signal; });
+    const stub = stubLoginLocation('http://localhost/login/');
+    try {
+      exchangeSupabaseToken({ exchangeUrl: '/x/', dashboardUrl: '/d/' }, 'tok');
+      await vi.waitFor(() => expect(stub.state.navigated).toBeTruthy());
+      expect(capturedSignal).toBeInstanceOf(AbortSignal);
+    } finally {
+      stub.restore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('exchangeSupabaseToken honors a local next path over the dashboard default', async () => {
     // C5 regression pin: a user bounced to /login/?next=/document/<uuid>/ who
     // signs in with OAuth must land on the deep link — the password form already
