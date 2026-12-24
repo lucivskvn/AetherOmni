@@ -342,6 +342,64 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(res.input_tokens, 10)
         self.assertEqual(res.output_tokens, 20)
 
+    @patch("extractor.http_utils.request")
+    @patch("extractor.llm.llm_transport.get_openrouter_api_key", return_value="test-key-123")
+    def testcall_openrouter_rejects_length_terminated_response(self, mock_key, mock_request):
+        """STREAM-F1: an OpenRouter choice terminated at the token cap carries
+        silently incomplete text that downstream lanes cache as complete.
+        The transport must reject it with the billed tokens attached."""
+        from extractor.llm.llm_transport import AbnormalFinishError
+
+        mock_response = MagicMock()
+        mock_response.content = json.dumps(
+            {
+                "choices": [{"finish_reason": "length", "message": {"content": "truncated half-answer"}}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 4096},
+            }
+        ).encode("utf-8")
+        mock_request.return_value = mock_response
+
+        with self.assertRaises(AbnormalFinishError) as ctx:
+            call_openrouter("prompt", system_instruction=None, model_name="openrouter/free")
+        self.assertEqual(ctx.exception.finish_reason, "length")
+        self.assertEqual(ctx.exception.input_tokens, 100)
+        self.assertEqual(ctx.exception.output_tokens, 4096)
+        self.assertEqual(ctx.exception.billed_model, "openrouter/free")
+
+    @patch("extractor.http_utils.request")
+    @patch("extractor.llm.llm_transport.get_openrouter_api_key", return_value="test-key-123")
+    def testcall_openrouter_accepts_stop_and_unknown_finish_reasons(self, mock_key, mock_request):
+        """Inverse pin: normal stop terminations and unrecognized vocabulary
+        must pass — the validator never fails closed on shapes it does not know."""
+        for reason in ("stop", None, "tool_calls", "some_future_reason"):
+            mock_response = MagicMock()
+            mock_response.content = json.dumps(
+                {
+                    "choices": [{"finish_reason": reason, "message": {"content": "complete"}}],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 2},
+                }
+            ).encode("utf-8")
+            mock_request.return_value = mock_response
+            res = call_openrouter("prompt", system_instruction=None, model_name="openrouter/free")
+            self.assertEqual(res.text, "complete", f"finish_reason={reason!r} must pass")
+
+    @patch("extractor.http_utils.request")
+    @patch("extractor.llm.llm_transport.get_openrouter_api_key", return_value="test-key-123")
+    def testcall_openrouter_rejects_content_filter_and_error(self, mock_key, mock_request):
+        from extractor.llm.llm_transport import AbnormalFinishError
+
+        for reason in ("content_filter", "error"):
+            mock_response = MagicMock()
+            mock_response.content = json.dumps(
+                {
+                    "choices": [{"finish_reason": reason, "message": {"content": "partial"}}],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 2},
+                }
+            ).encode("utf-8")
+            mock_request.return_value = mock_response
+            with self.assertRaises(AbnormalFinishError, msg=f"{reason} must reject"):
+                call_openrouter("prompt", system_instruction=None, model_name="openrouter/free")
+
     @patch("extractor.http_utils.request", side_effect=Exception("Connection reset"))
     @patch("extractor.llm.llm_transport.get_openrouter_api_key", return_value="test-key-123")
     def testcall_openrouter_handles_exception(self, mock_key, mock_request):
@@ -637,6 +695,85 @@ class LLMGatewayTestCase(TestCase):
         self.assertEqual(sink.get("carry_output_tokens", 0), 0)
         # The surviving leg's usage stays authoritative for its own spend.
         self.assertIs(sink.get("usage"), final_usage)
+
+    @patch("extractor.llm.llm_transport.get_vertex_client_for_location")
+    @patch("extractor.llm.llm_transport.vertex_region_fallback_chain", lambda: ["r1", "r2"])
+    def test_stream_failover_resets_truncated_verdict_of_zero_emission_leg(self, mock_client_for):
+        """STREAM-F2: a region blocked by SAFETY can emit a finish-reason chunk
+        with zero text — the sink's truncated flag must die with that leg, or a
+        replacement region's COMPLETE answer is discarded as truncated."""
+        from extractor.llm.llm_transport import _try_stream_vertex_fallback_chain
+
+        finish_chunk = MagicMock(text="")
+        finish_chunk.usage_metadata = None
+        # SAFETY is one of the abnormal finish reasons captured into the sink.
+        finish_chunk.finish_reason = type("FR", (), {"name": "SAFETY"})()
+
+        def blocked_then_fail():
+            yield finish_chunk
+            raise RuntimeError("connection reset")
+
+        final_usage = MagicMock()
+        final_usage.prompt_token_count = 10
+        final_usage.candidates_token_count = 5
+
+        bad_client = MagicMock()
+        bad_client.models.generate_content_stream.return_value = blocked_then_fail()
+        good_client = MagicMock()
+        good_client.models.generate_content_stream.return_value = iter(
+            [MagicMock(text="complete answer", usage_metadata=final_usage)]
+        )
+        mock_client_for.side_effect = [bad_client, good_client]
+
+        sink = {}
+        chunks = list(_try_stream_vertex_fallback_chain("gemini-2.5-flash", ["p"], MagicMock(), sink))
+
+        self.assertEqual(chunks, ["complete answer"])
+        self.assertFalse(
+            bool(sink.get("truncated")), "zero-emission leg's truncation verdict leaked into the complete leg"
+        )
+
+    def test_record_stream_usage_spend_carries_flex_traffic_tier(self):
+        """STREAM-F4: a flex-served stream bills at half rate — the ledger call
+        must carry served_flex rather than pricing standard."""
+        from types import SimpleNamespace
+
+        from extractor.llm import llm_gateway
+
+        usage = SimpleNamespace(prompt_token_count=100, candidates_token_count=50, traffic_type="ON_DEMAND_FLEX")
+        with patch("extractor.llm.llm_gateway.record_llm_spend") as mock_record:
+            llm_gateway._record_stream_usage_spend("gemini-2.5-flash", usage)
+        self.assertTrue(mock_record.call_args.kwargs.get("served_flex"), "flex tier dropped from stream spend")
+
+    def test_stream_fallback_records_rejection_spend_before_propagating(self):
+        """STREAM-F3: when every streaming leg fails zero-emission and the
+        non-streaming fallback rejects abnormally, the billed partial tokens
+        must reach the ledger before the exception propagates."""
+        from extractor.llm import llm_gateway
+        from extractor.llm.llm_transport import AbnormalFinishError
+
+        rejection = AbnormalFinishError(
+            "truncated", input_tokens=111, output_tokens=222, finish_reason="MAX_TOKENS", billed_model="billed-model-x"
+        )
+
+        def empty_stream(*_a, **_k):
+            if False:
+                yield ""
+            return (False, False)
+
+        with (
+            patch.object(llm_gateway, "_stream_gemini_with_spend", side_effect=empty_stream),
+            patch.object(llm_gateway, "generate_llm_content_unified", side_effect=rejection),
+            patch.object(llm_gateway._routing, "determine_api_routing", return_value=("gemini-2.5-flash", False)),
+            patch("extractor.llm.llm_gateway.record_llm_spend") as mock_record,
+            self.assertRaises(AbnormalFinishError),
+        ):
+            list(llm_gateway.generate_llm_stream_unified("prompt", model_name="gemini-2.5-flash"))
+        mock_record.assert_called_once()
+        args, _kwargs = mock_record.call_args
+        self.assertEqual(args[0], "billed-model-x")
+        self.assertEqual(args[1], 111)
+        self.assertEqual(args[2], 222)
 
     @patch("extractor.llm.llm_transport._try_stream_ai_studio")
     @patch("extractor.llm.llm_transport._try_stream_vertex_fallback_chain")

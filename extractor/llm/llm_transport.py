@@ -129,6 +129,13 @@ _ABNORMAL_FINISH_REASONS = frozenset(
     }
 )
 
+# OpenRouter/OpenAI-vocabulary abnormal terminations: the token cap, the
+# provider moderation filter, and upstream generation errors. "stop" is the
+# only normal text termination; "tool_calls" passes because these lanes never
+# request tools, and unrecognized future vocabulary passes per the same
+# never-fail-closed philosophy as the Gemini enum (STREAM-F1).
+_OPENROUTER_ABNORMAL_FINISH_REASONS = frozenset({"length", "content_filter", "error"})
+
 
 class GeminiProcessingError(Exception):
     """Raised when the Gemini API processing or upload fails."""
@@ -289,10 +296,32 @@ def call_openrouter(prompt: str, *, system_instruction: str | None, model_name: 
         input_tokens = usage.get("prompt_tokens", 0)
         output_tokens = usage.get("completion_tokens", 0)
 
+        # Truncation/moderation/upstream-error terminations carry silently
+        # incomplete text. Consuming lanes cache responses as complete — a
+        # length-terminated answer would otherwise poison the RAG caches for
+        # their full TTL and the extraction lanes would persist partial
+        # document text (STREAM-F1). The raise carries the billed tokens so
+        # the owning accounting path records the rejection spend, mirroring
+        # the Gemini raise_if_truncated contract.
+        finish_reason = choice_list[0].get("finish_reason")
+        if isinstance(finish_reason, str) and finish_reason in _OPENROUTER_ABNORMAL_FINISH_REASONS:
+            raise AbnormalFinishError(
+                f"OpenRouter {model_name} generation terminated abnormally ({finish_reason}); refusing partial output",
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                finish_reason=finish_reason,
+                billed_model=model_name,
+            )
+
         cost = calculate_openrouter_cost(model_name, input_tokens, output_tokens)
 
         return UnifiedResponse(text_content, input_tokens, output_tokens, cost, model_name)
 
+    except AbnormalFinishError:
+        # Rejections must propagate with their billed-token carriage intact —
+        # re-wrapping them as generic routing errors would strip the spend
+        # accounting the owning lanes rely on.
+        raise
     except Exception as e:
         logger.exception("[Gateway Error] OpenRouter request failed for %s.", model_name)
         raise GeminiProcessingError(f"OpenRouter routing error: {e!s}") from e
@@ -416,7 +445,13 @@ def usage_traffic_type(response: Any) -> str:
     verified against production Vertex 2026-12-21: gemini-3.5-flash-lite on the
     global endpoint serves ON_DEMAND_FLEX through the header lane).
     """
-    usage = getattr(response, "usage_metadata", None)
+    return traffic_type_from_usage(getattr(response, "usage_metadata", None))
+
+
+def traffic_type_from_usage(usage: Any) -> str:
+    """Served-tier extraction when only the usage object is at hand — the
+    streaming sink retains usage_metadata directly, not its parent response
+    envelope (STREAM-F4)."""
     if usage is None:
         return ""
     raw = getattr(usage, "traffic_type", "") or ""
@@ -722,6 +757,12 @@ def _fold_failed_leg_usage(usage_sink: StreamUsageSink | None) -> None:
     """
     if usage_sink is None:
         return
+    # The leg's truncation verdict dies with the leg (STREAM-F2): a zero-emission
+    # leg blocked by SAFETY/MAX_TOKENS still marked the sink, and without the
+    # reset a replacement leg's COMPLETE answer is discarded as truncated at the
+    # final accounting. The verdict is only meaningful for output that actually
+    # streamed, and failover by construction means nothing streamed.
+    usage_sink.pop("truncated", None)
     usage = usage_sink.pop("usage", None)
     if usage is None:
         return
@@ -822,6 +863,7 @@ def _try_stream_ai_studio(
     """Attempt streaming content on AI Studio fallback."""
     api_key = getattr(settings, "GEMINI_API_KEY", "")
     if api_key and api_key.strip().lower() not in ["", "none", "your-gemini-api-key", "placeholder"]:
+        emitted = False
         try:
             logger.info("[Gateway Stream] Attempting streaming on AI Studio using model %s...", model_name)
             client = genai.Client(api_key=api_key)
@@ -829,11 +871,15 @@ def _try_stream_ai_studio(
             for chunk in stream_resp:
                 _capture_stream_usage(usage_sink, chunk)
                 if chunk.text:
+                    emitted = True
                     yield chunk.text
             return
         except Exception as e:
             logger.warning("[Gateway Stream] AI Studio streaming failed: %s.", e)
-            if usage_sink is not None:
+            # Only emitted output can be truncated: a zero-emission failure is
+            # pure input spend, and marking it would poison the verdict of any
+            # replacement leg that completes cleanly (STREAM-F2).
+            if emitted and usage_sink is not None:
                 usage_sink["truncated"] = True
 
 

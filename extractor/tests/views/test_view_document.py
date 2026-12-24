@@ -229,6 +229,49 @@ class DocumentViewTestCase(TestCase):
             self.doc.refresh_from_db()
             self.assertEqual(self.doc.refined_markdown, "v2")
 
+    def test_document_save_rejected_when_cancel_requested(self):
+        # DOCLIFE-F2: an explicit Stop is terminal-editorial intent. The save
+        # payload itself writes cancel_requested=False — without a CAS fence
+        # the write would silently clobber the stop marker, flip the document
+        # back to PENDING, and burn a paid re-embed the user tried to prevent.
+        SourceDocument.objects.filter(pk=self.doc.pk).update(status="FAILED", cancel_requested=True)
+        self.doc.refresh_from_db()
+        base = self.doc.cloud_task_name or ""
+        with (
+            patch("django.db.transaction.on_commit", lambda f: f()),
+            patch("extractor.tasks.cloud_tasks.enqueue") as mock_enqueue,
+        ):
+            response = self.client.post(
+                reverse("save_document", args=[self.doc.uuid]),
+                {"refined_markdown": "resurrection attempt", "base_task_name": base},
+            )
+            self.assertEqual(response.status_code, 302)
+            self.doc.refresh_from_db()
+            self.assertEqual(self.doc.refined_markdown, "Refined Content")
+            self.assertTrue(self.doc.cancel_requested)
+            mock_enqueue.assert_not_called()
+            msgs = [str(m) for m in response.wsgi_request._messages]
+            self.assertTrue(
+                any("stopped and cannot be edited" in m for m in msgs),
+                f"no stopped-document message in {msgs}",
+            )
+
+    def test_document_save_not_over_rejected_after_retry_clears_cancel(self):
+        # Inverse pin: once a retry clears the stop marker, editing resumes —
+        # the fence must reject only genuinely-cancelled documents.
+        with (
+            patch("django.db.transaction.on_commit", lambda f: f()),
+            patch("extractor.tasks.cloud_tasks.enqueue"),
+        ):
+            SourceDocument.objects.filter(pk=self.doc.pk).update(cancel_requested=False)
+            response = self.client.post(
+                reverse("save_document", args=[self.doc.uuid]),
+                {"refined_markdown": "post-retry edit", "base_task_name": ""},
+            )
+            self.assertEqual(response.status_code, 302)
+            self.doc.refresh_from_db()
+            self.assertEqual(self.doc.refined_markdown, "post-retry edit")
+
     def test_document_delete_view_post_success(self):
         doc_to_delete = SourceDocument.objects.create(
             original_filename="delete_me.txt", file_hash="mock-hash-delete", title="Delete Me", status="COMPLETED"
