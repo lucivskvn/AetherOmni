@@ -1315,6 +1315,31 @@ class ProvenanceIngestTests(TestCase):
             "event": {"bucket": "korda-media", "name": "raw/ephemeral/u1/spec/doc.pdf"},
         }
 
+    def test_defer_hop_ceiling_ends_chain_terminally(self):
+        """R12-A1: a chain that outlives every legitimate window is failing
+        deterministically — the ceiling must end it without probing or
+        extracting, and must ack rather than burn another attempt budget."""
+        from extractor.gcp import eventarc_gcs
+
+        task_payload = {
+            "bucket": "korda-media",
+            "name": "raw/ephemeral/u1/spec/doc.pdf",
+            "event": {
+                "bucket": "korda-media",
+                "name": "raw/ephemeral/u1/spec/doc.pdf",
+                "_defer_hop": eventarc_gcs.MAX_DEFER_HOPS + 1,
+            },
+        }
+        with (
+            patch.object(eventarc_gcs, "_deferred_object_still_exists") as mock_probe,
+            patch.object(eventarc_gcs, "_digitalize_gcs_object") as mock_extract,
+            self.assertLogs("extractor.gcp.eventarc_gcs", level="ERROR") as captured,
+        ):
+            eventarc_gcs.digitalize_gcs_object_task(task_payload)
+        mock_probe.assert_not_called()
+        mock_extract.assert_not_called()
+        self.assertTrue(any("hop ceiling" in line for line in captured.output), captured.output)
+
     @override_settings(DEBUG=True)
     def test_debug_defer_drop_warns_instead_of_silence(self):
         """R11-T6: the offline DEBUG drop is correct (no Cloud Tasks transport)

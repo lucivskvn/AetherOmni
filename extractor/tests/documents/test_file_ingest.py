@@ -1,3 +1,4 @@
+import csv
 import io
 import os
 import tempfile
@@ -578,3 +579,20 @@ class OptionalParserPathsTestCase(TestCase):
                 self.assertEqual(file_ingest._parse_excel_openpyxl(path), "")
         finally:
             os.unlink(path)
+
+
+class CsvErrorClassificationTests(TestCase):
+    def test_oversized_field_is_terminal_value_error_not_raw_csv_error(self):
+        """R12-B5: csv.Error escaping raw produced an unclassified task
+        failure instead of the pipeline's bad-document vocabulary."""
+        from extractor.documents.file_ingest import convert_csv_local_to_markdown
+
+        oversized_cell = "x" * (csv.field_size_limit() + 1024)
+        with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, encoding="utf-8") as handle:
+            handle.write(f"col1,col2\n{oversized_cell},val\n")
+            temp_path = handle.name
+        try:
+            with self.assertRaises(ValueError):
+                convert_csv_local_to_markdown(temp_path)
+        finally:
+            os.unlink(temp_path)

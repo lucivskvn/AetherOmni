@@ -273,6 +273,12 @@ def convert_csv_local_to_markdown(file_path: str) -> str:
                     return "*Empty CSV Document*"
                 _emit_csv_table(reader, headers, markdown_lines, [0])
             return "\n".join(markdown_lines)
+        except csv.Error as exc:
+            # Parser-level rejection (oversized field, malformed quoting) is
+            # encoding-independent: the latin-1 fallback cannot help, and an
+            # unwrapped csv.Error escapes the pipeline's bad-document
+            # vocabulary as an unclassified failure (round-12 B5).
+            raise ValueError(f"CSV document could not be parsed: {exc}") from exc
         except UnicodeDecodeError as exc:
             last_error = exc
             markdown_lines.clear()

@@ -559,7 +559,12 @@ def _adjudicate_unrecorded_attempt(
     persisted = surreal_db.get_session_attempt(session_id=session_id, item_id=item_id, owner_id=owner_id)
     if persisted is not None:
         return True, bool(persisted.get("is_correct")), True
-    return True, is_correct, False
+    # The item survives but no attempt persisted despite the refusal being
+    # non-dedupe: a transient store inconsistency. The attempt truly never
+    # landed — reporting recorded=True would affirm a row that review and
+    # tombstone references later 404 on (round-12 B4). Ambiguity must not
+    # resolve affirmative.
+    return False, is_correct, False
 
 
 def _grade_single_item(
