@@ -74,16 +74,40 @@ def _json_nesting_within_budget(raw: str, max_depth: int = _MAX_JSON_NESTING_DEP
 
 
 import functions_framework
+import google.auth
 from google.api_core import exceptions as api_exceptions
 from google.cloud import billing_v1
 
-# No committed fallback project id: a hardstop that defaults to a literal
-# project targets the wrong blast radius in any deployment that forgets the
-# env var — either it mutates a stranger project (unthinkable for a billing
-# kill-switch) or it permission-fails against it forever. Missing config is
-# permanent operator state that trigger retries cannot fix, so the entrypoint
-# acknowledges with an error log rather than looping poison redeliveries.
-PROJECT_ID = os.environ.get("GCP_PROJECT", "").strip()
+
+def _resolve_project_id() -> str:
+    """Resolve the target project without ever defaulting to a literal id.
+
+    A hardstop that hardcodes a project targets the wrong blast radius in any
+    deployment that forgets configuration — either it mutates a stranger
+    project (unthinkable for a billing kill-switch) or permission-fails
+    against it forever. Explicit operator env wins first; otherwise the
+    runtime's own identity project is correct BY CONSTRUCTION because the
+    shield must kill billing for the project it executes in. ``GCP_PROJECT``
+    is NOT auto-populated on the gen2 runtime contract (gen1-only, removed
+    deliberately by the platform), so env-only resolution would silently
+    deaden the shield on the documented deploy path; google.auth falls back
+    to the metadata server, which every GCP compute runtime serves. Missing
+    resolution is permanent operator state that trigger retries cannot fix,
+    so the entrypoint acknowledges with an error log rather than looping
+    poison redeliveries.
+    """
+    explicit = os.environ.get("GCP_PROJECT", "").strip()
+    if explicit:
+        return explicit
+    try:
+        _, auth_project = google.auth.default()
+    except Exception as exc:
+        print(f"Hardstop cannot resolve any credentials project (acknowledging permanently): {type(exc).__name__}")
+        return ""
+    return str(auth_project or "").strip()
+
+
+PROJECT_ID = _resolve_project_id()
 PROJECT_NAME = f"projects/{PROJECT_ID}" if PROJECT_ID else ""
 
 
