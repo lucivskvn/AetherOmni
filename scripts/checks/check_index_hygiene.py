@@ -37,7 +37,11 @@ ROOT = Path(__file__).resolve().parents[2]
 ALLOWED_SYMLINKS: dict[str, str] = {}
 ALLOWED_SECRET_SHAPED: dict[str, str] = {}
 
-_DEPENDENCY_PATH_MARKERS = ("node_modules", "__pycache__", ".venv", "venv/lib")
+# Each marker must match a SINGLE path component: entries are compared against
+# Path(path).parts one component at a time, so a two-component marker like
+# "venv/lib" can never match — the exact dead-marker class audit round 14
+# found here (GATE-F5). "venv" covers the non-dotted virtualenv directory.
+_DEPENDENCY_PATH_MARKERS = ("node_modules", "__pycache__", ".venv", "venv")
 _SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".keystore")
 _SECRET_NAMES = {"credentials.json", "service-account.json", ".env"}
 
