@@ -145,6 +145,30 @@ describe('register page OAuth', () => {
   });
 });
 
+// Shared scaffolding for the stall-boundedness pins: the exchange must
+// surface the timeout copy whenever the watchdog fires, regardless of
+// whether the stall is pre-response or mid-body.
+async function expectExchangeTimeoutCopy(stubFactory) {
+  vi.useFakeTimers();
+  document.body.innerHTML = '<input type="hidden" name="csrfmiddlewaretoken" value="c">';
+  const helpers = await import('./fetch_stall_helpers.js');
+  helpers[stubFactory]();
+  const errorCalls = [];
+  globalThis.showClientSideAlert = (msg, kind) => errorCalls.push([msg, kind]);
+  const stub = stubLoginLocation('http://localhost/login/');
+  try {
+    exchangeSupabaseToken({ exchangeUrl: '/x/', dashboardUrl: '/d/' }, 'tok');
+    await vi.advanceTimersByTimeAsync(31000);
+    await vi.waitFor(() => expect(errorCalls.length).toBeGreaterThan(0));
+    expect(errorCalls[0][0]).toContain('timed out');
+  } finally {
+    vi.useRealTimers();
+    stub.restore();
+    vi.unstubAllGlobals();
+    delete globalThis.showClientSideAlert;
+  }
+}
+
 describe('login page OAuth', () => {
   beforeEach(() => {
     document.body.innerHTML = '';
@@ -200,29 +224,6 @@ describe('login page OAuth', () => {
   });
 
 
-  // Shared scaffolding for the stall-boundedness pins: the exchange must
-  // surface the timeout copy whenever the watchdog fires, regardless of
-  // whether the stall is pre-response or mid-body.
-  async function expectExchangeTimeoutCopy(stubFactory) {
-    vi.useFakeTimers();
-    document.body.innerHTML = '<input type="hidden" name="csrfmiddlewaretoken" value="c">';
-    const helpers = await import('./fetch_stall_helpers.js');
-    helpers[stubFactory]();
-    const errorCalls = [];
-    globalThis.showClientSideAlert = (msg, kind) => errorCalls.push([msg, kind]);
-    const stub = stubLoginLocation('http://localhost/login/');
-    try {
-      exchangeSupabaseToken({ exchangeUrl: '/x/', dashboardUrl: '/d/' }, 'tok');
-      await vi.advanceTimersByTimeAsync(31000);
-      await vi.waitFor(() => expect(errorCalls.length).toBeGreaterThan(0));
-      expect(errorCalls[0][0]).toContain('timed out');
-    } finally {
-      vi.useRealTimers();
-      stub.restore();
-      vi.unstubAllGlobals();
-      delete globalThis.showClientSideAlert;
-    }
-  }
 
   it('exchangeSupabaseToken is stall-bounded and surfaces a timeout signal', async () => {
     // Round-13 pin: a connection that never responds must not strand the user

@@ -172,6 +172,8 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
             messages.warning(
                 request,
                 "WORKER_SERVICE_NAME is not a valid Cloud Run service name; worker scaling shows local defaults.",
+                # Persistent: the misconfiguration outlives a 5s dismissal.
+                extra_tags="persistent",
             )
         web_config, _ = _resolve_service_config(settings.WEB_SERVICE_NAME, web_config)
 
@@ -245,7 +247,13 @@ class DeploymentControllerView(LoginRequiredMixin, UserPassesTestMixin, View):
 
         health_status = check_service_dependencies_health()
         if not health_status.get("surrealdb") and not is_offline():
-            messages.warning(request, "Preflight alert: SurrealDB is currently offline or unreachable.")
+            # Persistent: the outage explains everything the page renders
+            # and outlives a 5s dismissal.
+            messages.warning(
+                request,
+                "Preflight alert: SurrealDB is currently offline or unreachable.",
+                extra_tags="persistent",
+            )
 
         # Resolve which service to scale on GCP. Reject names that sanitize
         # to empty: sanitize_gcp_token would otherwise fall back to the web
