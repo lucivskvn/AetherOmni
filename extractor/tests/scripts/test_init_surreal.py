@@ -141,6 +141,27 @@ class InitSurrealTestCase(TestCase):
 
     @patch("pathlib.Path.read_text")
     @patch("pathlib.Path.exists", return_value=True)
+    def test_define_prelegs_are_idempotent(self, mock_exists, mock_read_text):
+        """Production regression pin: in steady state the namespace/database
+        already exist, and plain DEFINE answers ERR 'already exists' — the
+        success end-state. Envelope strictness without IF NOT EXISTS aborted
+        every production pod's bootstrap in the round-14 incident."""
+        mock_read_text.return_value = "DEFINE TABLE test;"
+
+        mock_client = MagicMock(spec=httpx.Client)
+        mock_resp = MagicMock(spec=httpx.Response)
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = [{"status": "OK", "result": None}]
+        mock_client.post.return_value = mock_resp
+
+        init_surreal.apply_schema(mock_client, _TEST_CONFIG)
+
+        bodies = [(call.kwargs.get("content") or b"").decode() for call in mock_client.post.call_args_list[:2]]
+        self.assertIn("IF NOT EXISTS", bodies[0])
+        self.assertIn("IF NOT EXISTS", bodies[1])
+
+    @patch("pathlib.Path.read_text")
+    @patch("pathlib.Path.exists", return_value=True)
     def test_define_preleg_err_envelope_rejected(self, mock_exists, mock_read_text):
         """OPS-F5 pin: an ERR inside a DEFINE pre-leg's HTTP-200 envelope must
         abort the bootstrap — HTTP status alone is never evidence of success."""
