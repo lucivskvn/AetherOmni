@@ -1307,6 +1307,43 @@ class ProvenanceIngestTests(TestCase):
         self.assertEqual(kwargs["countdown"], eventarc_gcs.DEFERRED_DIGITALIZATION_COUNTDOWN)
         self.assertEqual(args[1]["name"], "raw/ephemeral/u1/spec/doc.pdf")
 
+    @staticmethod
+    def _defer_task_payload():
+        return {
+            "bucket": "korda-media",
+            "name": "raw/ephemeral/u1/spec/doc.pdf",
+            "event": {"bucket": "korda-media", "name": "raw/ephemeral/u1/spec/doc.pdf"},
+        }
+
+    @override_settings(DEBUG=False)
+    def test_deferred_failure_classification_drives_insurance_rearm(self):
+        """R11-T1: a non-terminal failure must mint the successor hop as insurance
+        before propagating — without it, queue-retry exhaustion strands the object
+        permanently (no dead-letter queue exists) — while terminal classifications
+        must never re-arm, since a ValueError object cannot become valid."""
+        for exc, expect_enqueue, expect_raise in (
+            (RuntimeError("surreal outage"), True, True),
+            (ValueError("invalid metadata"), False, False),
+        ):
+            with self.subTest(failure=type(exc).__name__):
+                with (
+                    patch.object(eventarc_gcs, "_deferred_object_still_exists", return_value=True),
+                    patch.object(eventarc_gcs, "_digitalize_gcs_object", side_effect=exc),
+                    patch("extractor.tasks.cloud_tasks.enqueue") as mock_enqueue,
+                ):
+                    if expect_raise:
+                        with self.assertRaises(RuntimeError):
+                            eventarc_gcs.digitalize_gcs_object_task(self._defer_task_payload())
+                    else:
+                        eventarc_gcs.digitalize_gcs_object_task(self._defer_task_payload())
+                if expect_enqueue:
+                    mock_enqueue.assert_called_once()
+                    args, kwargs = mock_enqueue.call_args
+                    self.assertEqual(args[0], "digitalize_gcs_object")
+                    self.assertEqual(kwargs["countdown"], eventarc_gcs.DEFERRED_DIGITALIZATION_COUNTDOWN)
+                else:
+                    mock_enqueue.assert_not_called()
+
     @override_settings(DEBUG=False)
     def test_deferred_digitalization_drops_permanent_event_error(self):
         """Permanent validation failures must not consume Cloud Tasks retries forever."""

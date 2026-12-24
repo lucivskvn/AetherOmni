@@ -178,14 +178,19 @@ def _restart_single_document(doc: DocumentRecord, request: HttpRequest, cloud_ta
     retry_cnt = int(doc.get("retry_count") or 0)
     if status == DocumentStatus.FAILED and retry_cnt >= 3:
         return False
-    if status not in [DocumentStatus.PENDING, DocumentStatus.FAILED, DocumentStatus.COMPLETED]:
+    # PENDING is excluded for parity with the single-retry gate (round-11 T5):
+    # a still-queued document is live work the reaper already recovers when its
+    # delivery is genuinely lost — a second enqueue only mints a doomed
+    # duplicate delivery and resets retry_count on a row that consumed no
+    # attempt.
+    if status not in [DocumentStatus.FAILED, DocumentStatus.COMPLETED]:
         return False
 
     # The CAS write, pending-reembed preservation, and retry-count policy
     # live in document_lifecycle so this path cannot diverge from the single
     # retry view (AUD-355/AUD-433). Spend fields are not reset (AUD-311);
     # retry_count resets on a manual restart and increments on FAILED retry.
-    is_restart = status in (DocumentStatus.COMPLETED, DocumentStatus.PENDING)
+    is_restart = status == DocumentStatus.COMPLETED
     # Mint before the CAS so the identity rotates atomically with the status
     # flip — the interleaving that stranded documents mid-pipeline (P2-3).
     task_identity = cloud_tasks.mint_document_task_identity()
