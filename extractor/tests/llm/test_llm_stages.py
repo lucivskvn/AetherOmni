@@ -195,3 +195,58 @@ class VertexFallbackCascadeTests(SimpleTestCase):
             llm_stages._execute_vertex_fallback(["m1", "m2"], None, [])
 
         self.assertEqual(len(attempts), 4)
+
+
+class AnchorStandardTierValidationTests(SimpleTestCase):
+    """Round-10: standard-tier extraction legs must reject abnormal finishes
+    exactly as the flex leg does — an unvalidated MAX_TOKENS/SAFETY outcome
+    otherwise commits empty or partial provenance that the redelivery witness
+    then seals as the complete extraction for the generation permanently."""
+
+    @staticmethod
+    def _truncated_response(reason_name: str):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            candidates=[SimpleNamespace(finish_reason=SimpleNamespace(name=reason_name))],
+            usage_metadata=SimpleNamespace(prompt_token_count=100, candidates_token_count=40),
+            text='{"anchors": [{"anchor_id": "a1"',
+        )
+
+    def test_max_tokens_outcome_raises_abnormal_finish(self):
+        from unittest.mock import patch
+
+        from extractor.llm import llm_stages_anchors, llm_transport
+
+        client = SimpleNamespace()
+        with (
+            patch.object(
+                llm_stages_anchors._llm,
+                "execute_with_backoff",
+                return_value=self._truncated_response("MAX_TOKENS"),
+            ),
+            self.assertRaises(llm_transport.AbnormalFinishError) as ctx,
+        ):
+            llm_stages_anchors._attempt_extraction(client, "gemini-x", object(), "prompt", {})
+
+        # The rejection must carry provider-observed usage so the spend the
+        # truncated generation already billed can still be accounted.
+        self.assertEqual(ctx.exception.input_tokens, 100)
+        self.assertEqual(ctx.exception.output_tokens, 40)
+
+    def test_normal_stop_outcome_passes_through(self):
+        from unittest.mock import patch
+
+        from extractor.llm import llm_stages_anchors
+
+        response = self._truncated_response("STOP")
+        with patch.object(llm_stages_anchors._llm, "execute_with_backoff", return_value=response):
+            self.assertIs(llm_stages_anchors._attempt_extraction(object(), "gemini-x", object(), "p", {}), response)
+
+    def test_abnormal_finish_is_terminal_in_region_cascade(self):
+        # The rejection is model+config+content-determined: rebilling it in
+        # every region is pure waste, so the cascade must treat it as terminal.
+        from extractor.llm import llm_stages_anchors, llm_transport
+
+        err = llm_transport.AbnormalFinishError("extraction terminated abnormally")
+        self.assertTrue(llm_stages_anchors._extraction_error_is_terminal(err))
