@@ -197,7 +197,8 @@ class RegenerateChunksDecisionTreeTestCase(TestCase):
         # by value equality, so constant-valued claims let concurrent queries
         # both conclude they own the marker and duplicate the embedding spend.
         claim_value = claim_args.args[1]
-        assert isinstance(claim_value, str) and len(claim_value) >= 16, claim_value
+        assert isinstance(claim_value, str), claim_value
+        assert len(claim_value) >= 16, claim_value
         assert claim_args.kwargs == {"ttl_seconds": 900}
         sdb.kv_cache_set.assert_not_called()
         sdb.kv_cache_delete.assert_not_called()

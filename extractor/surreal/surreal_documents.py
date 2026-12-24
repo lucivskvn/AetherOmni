@@ -271,7 +271,7 @@ def offline_document_lookup_kwargs(doc_uuid: str | int | None) -> dict[str, Any]
 _T = TypeVar("_T")
 
 
-def retry_sqlite_lock(operation: Callable[[], _T]) -> _T:  # noqa: UP047  # semgrep 1.187 cannot parse PEP 695 generics alongside PEP 758 dotted excepts
+def retry_sqlite_lock(operation: Callable[[], _T]) -> _T:  # noqa: UP047  # semgrep 1.187 cannot parse PEP 695 generics alongside PEP 758 dotted excepts  # NOSONAR python:S6796 -- PEP 695 generics would break the semgrep gate's parser alongside PEP 758 excepts; TypeVar is deliberate
     """Retry only transient SQLite lock errors with a small bounded backoff."""
 
     from django.db import OperationalError, connection
