@@ -313,7 +313,13 @@ def _normalize_generated_items(
     valid_anchor_ids: set[str],
     n_items: int,
 ) -> list[ExamItemRecord]:
-    """Normalize LLM items and drop any whose answer key normalized empty."""
+    """Normalize LLM items and drop any whose answer key normalized empty.
+
+    Filtering precedes truncation: truncating first would let degenerate
+    items at the head of an overproduced batch starve usable items beyond
+    position n_items out of consideration entirely — ordering luck would
+    cripple the yield the quality floor is meant to protect.
+    """
     persisted = [
         _normalize_generated_item(
             raw,
@@ -322,7 +328,7 @@ def _normalize_generated_items(
             fallback_anchor_ids=fallback_anchor_ids,
             valid_anchor_ids=valid_anchor_ids,
         )
-        for raw in raw_items[:n_items]
+        for raw in raw_items
     ]
     usable = [
         item
@@ -337,7 +343,7 @@ def _normalize_generated_items(
             "[QuizStudio] Dropped %d degenerate item(s) (empty/unwinnable keys, blank stems, choice-floor).",
             len(persisted) - len(usable),
         )
-    return usable
+    return usable[:n_items]
 
 
 def _sanitize_blueprint_weights(blueprint_weights: dict[str, float] | None) -> dict[str, float]:
@@ -400,6 +406,16 @@ def _record_quiz_generation_spend(model_name: str, response: Any, prompt_chars: 
     )
 
 
+class InsufficientUsableItemsError(RuntimeError):
+    """Generation completed but yielded too few usable items for its spend.
+
+    Input-deterministic: the same source material and configuration reproduce
+    the degenerate yield on every retry, so callers must map this to a
+    terminal response — a retryable 503 would re-bill generation spend per
+    attempt without prospect of success (CodeRabbit on #609).
+    """
+
+
 def _enforce_quality_floor(persisted: list[ExamItemRecord], n_items: int) -> None:
     """Reject generations whose usable yield fails their purpose.
 
@@ -410,14 +426,14 @@ def _enforce_quality_floor(persisted: list[ExamItemRecord], n_items: int) -> Non
     the operator-visible warning carries the shortfall either way.
     """
     if not persisted:
-        raise RuntimeError("Quiz generation returned no usable items.")
-    if len(persisted) < max(1, n_items // 2):
+        raise InsufficientUsableItemsError("Quiz generation returned no usable items.")
+    if 2 * len(persisted) < n_items:
         logger.warning(
             "[QuizStudio] Quality floor: %d usable item(s) below half the requested %d — rejecting generation.",
             len(persisted),
             n_items,
         )
-        raise RuntimeError("Quiz generation yielded too few usable items.")
+        raise InsufficientUsableItemsError("Quiz generation yielded too few usable items.")
 
 
 def generate_and_persist_quiz(request: QuizGenerationRequest) -> list[ExamItemRecord]:

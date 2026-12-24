@@ -261,7 +261,7 @@ class QuizStudioTests(SimpleTestCase):
             patch("extractor.surreal_db.save_exam_items", return_value=3),
         ):
             items = quiz_studio.generate_and_persist_quiz(
-                quiz_studio.QuizGenerationRequest(owner_id="u1", crystals=crystals, count=3, formats=["MCQ"])
+                quiz_studio.QuizGenerationRequest(owner_id="u1", crystals=crystals, count=2, formats=["MCQ"])
             )
 
         self.assertEqual(len(items), 1)
@@ -957,7 +957,7 @@ class QuizQualityFloorTests(SimpleTestCase):
                 self._item(),
             ]
         }
-        items = self._run_generation(payload, count=3)
+        items = self._run_generation(payload, count=2)
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["stem"], "Which mode scales?")
 
@@ -971,7 +971,7 @@ class QuizQualityFloorTests(SimpleTestCase):
                 self._item(),
             ]
         }
-        items = self._run_generation(payload, count=3)
+        items = self._run_generation(payload, count=2)
         self.assertEqual(len(items), 1)
 
     def test_free_text_format_carries_no_choice_floor(self):
@@ -989,8 +989,15 @@ class QuizQualityFloorTests(SimpleTestCase):
         # Asking for 8 and getting 2 usable is a failed generation, not a
         # silently degraded exam — the user paid full spend for a 25% yield.
         payload = {"items": [self._item(), self._item(stem="Second valid question?")]}
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(quiz_studio.InsufficientUsableItemsError):
             self._run_generation(payload, count=8)
+
+    def test_odd_count_below_half_rejected(self):
+        # 1-of-3 is 33% — below half of an odd request. Floor division would
+        # admit it (3 // 2 == 1); the exact comparison must not (CodeRabbit on #609).
+        payload = {"items": [self._item(), self._item(stem=""), self._item(stem="  ")]}
+        with self.assertRaises(quiz_studio.InsufficientUsableItemsError):
+            self._run_generation(payload, count=3)
 
     def test_half_yield_survives(self):
         payload = {

@@ -511,6 +511,16 @@
         return answers;
     }
 
+    // Shared staleness horizon for both restore-time rejection and the
+    // init-time sweep (CodeRabbit on #609 — eviction must cover abandoned
+    // compositions, not just the reopened one).
+    const DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
+    // Per-page-load set of question ids the user actually edited in this tab.
+    // Restoration deliberately does not populate it — only genuine edits
+    // claim ownership, which is what lets concurrent tabs merge rather than
+    // clobber (CodeRabbit on #609).
+    const draftDirtyKeys = new Set();
+
     function saveDraft(examForm) {
         // Draft persistence is best-effort: storage may be disabled or full,
         // and a failed save must never interrupt the exam itself.
@@ -521,24 +531,73 @@
         // content-derived, so cross-tab same-exam drafts converge rather than
         // contaminate.
         try {
-            localStorage.setItem(draftKey(examForm), JSON.stringify({
-                answers: collectAnswers(examForm),
+            const key = draftKey(examForm);
+            const mine = collectAnswers(examForm);
+            // Cross-tab merge: a sibling tab editing the same composition
+            // writes the same content-derived key. Overlaying only the keys
+            // this tab genuinely dirtied preserves sibling answers instead of
+            // replacing the shared snapshot with this tab's stale blanks.
+            let merged = mine;
+            let prior = null;
+            try {
+                prior = JSON.parse(localStorage.getItem(key) || 'null');
+            } catch {
+                prior = null;
+            }
+            if (prior && typeof prior === 'object' && prior.answers && typeof prior.answers === 'object') {
+                // Key-constrained merge: only composition keys are ever
+                // copied — a wholesale Object.assign of parsed storage would
+                // be a mass-assignment/proto-pollution shape (semgrep), and
+                // answers for questions outside the composition are dead
+                // weight restoration never reads.
+                merged = {};
+                Object.keys(mine).forEach((itemId) => {
+                    if (draftDirtyKeys.has(itemId) || !Object.prototype.hasOwnProperty.call(prior.answers, itemId)) {
+                        merged[itemId] = mine[itemId];
+                    } else {
+                        merged[itemId] = prior.answers[itemId];
+                    }
+                });
+            }
+            localStorage.setItem(key, JSON.stringify({
+                answers: merged,
                 endTime: activeEndTime,
                 savedAt: Date.now()
             }));
         } catch { /* best-effort */ }
     }
 
+    function migrateLegacyDraft(examForm) {
+        // Legacy migration (CodeRabbit on #609): exams in flight across
+        // the sessionStorage→localStorage transition hold their draft
+        // only in sessionStorage. Migrate a valid unexpired legacy draft
+        // once; the legacy entry is removed only after persistence
+        // succeeds, so a storage failure loses nothing.
+        try {
+            const legacy = JSON.parse(sessionStorage.getItem(draftKey(examForm)) || 'null');
+            if (legacy && typeof legacy === 'object' && legacy.answers
+                && typeof legacy.endTime === 'number' && legacy.endTime > Date.now()) {
+                legacy.savedAt = Date.now();
+                localStorage.setItem(draftKey(examForm), JSON.stringify(legacy));
+                sessionStorage.removeItem(draftKey(examForm));
+                return legacy;
+            }
+        } catch { /* best-effort */ }
+        return null;
+    }
+
     function restoreDraft(examForm) {
         // Staleness cap: an ancient same-composition draft must not resurrect
         // — the auto-submit-on-expiry path would otherwise fire weeks later
         // against answers the user no longer remembers writing.
-        const DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
         let saved = null;
         try {
             saved = JSON.parse(localStorage.getItem(draftKey(examForm)) || 'null');
         } catch {
             saved = null;
+        }
+        if (!saved || typeof saved !== 'object' || !saved.answers) {
+            saved = migrateLegacyDraft(examForm);
         }
         if (!saved || typeof saved !== 'object' || !saved.answers) return null;
         if (typeof saved.savedAt !== 'number' || (Date.now() - saved.savedAt) > DRAFT_TTL_MS) {
@@ -566,6 +625,33 @@
     function clearDraft(examForm) {
         try {
             localStorage.removeItem(draftKey(examForm));
+        } catch { /* best-effort */ }
+    }
+
+    function sweepExpiredDrafts() {
+        // The restore path evicts only the reopened composition's own key;
+        // drafts abandoned for a different composition would otherwise
+        // outlive the stated 24h horizon forever (CodeRabbit on #609).
+        // Unexpired drafts and unrelated keys are never touched.
+        try {
+            const keys = [];
+            for (let i = 0; i < localStorage.length; i += 1) {
+                const k = localStorage.key(i);
+                if (k && k.startsWith('quiz_draft:')) keys.push(k);
+            }
+            keys.forEach((k) => {
+                let entry = null;
+                try {
+                    entry = JSON.parse(localStorage.getItem(k) || 'null');
+                } catch {
+                    entry = null;
+                }
+                if (!entry || typeof entry !== 'object'
+                    || typeof entry.savedAt !== 'number'
+                    || (Date.now() - entry.savedAt) > DRAFT_TTL_MS) {
+                    localStorage.removeItem(k);
+                }
+            });
         } catch { /* best-effort */ }
     }
 
@@ -608,7 +694,14 @@
         // heap — time spent reading before the first answer would silently
         // reset on refresh. Best-effort like every other draft write.
         saveDraft(examForm);
+        sweepExpiredDrafts();
         const persistDraft = () => { if (!isCompleted) saveDraft(examForm); };
+        const trackEdit = (e) => {
+            const card = e.target && e.target.closest ? e.target.closest('.quiz-question-card') : null;
+            if (card && card.dataset.itemId) draftDirtyKeys.add(card.dataset.itemId);
+        };
+        examForm.addEventListener('input', trackEdit);
+        examForm.addEventListener('change', trackEdit);
         examForm.addEventListener('input', persistDraft);
         examForm.addEventListener('change', persistDraft);
 
@@ -836,6 +929,7 @@
             draftKey,
             collectAnswers,
             saveDraft,
+            sweepExpiredDrafts,
             restoreDraft,
             clearDraft,
             buildGenerationPayload,
