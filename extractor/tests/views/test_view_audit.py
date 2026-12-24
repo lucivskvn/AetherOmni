@@ -396,3 +396,34 @@ class AuditScanWindowDisclosureTests(TestCase):
             response = self.client.get(reverse("audit_logs"))
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.context.get("scan_window_bounded", False))
+
+
+class AuditDegradedStorePersistencePinTests(TestCase):
+    """Round-13 CodeRabbit pin: the primary-store degradation warning must
+    render persistent — the incomplete mirror outlives a 5s auto-dismissal,
+    so the user must retain the reason the trail looks short."""
+
+    def setUp(self):
+        self.staff_user = User.objects.create_user(username="auditpin", password="password123", is_staff=True)
+        self.client.force_login(self.staff_user)
+
+    def test_fallback_warning_is_persistent(self):
+        # is_offline() must be patched False or the view never enters the
+        # surreal leg whose failure triggers the degradation warning.
+        with (
+            patch("extractor.views.view_audit.is_offline", return_value=False),
+            patch("extractor.views.view_audit._get_surreal_audit_logs", side_effect=RuntimeError("store down")),
+        ):
+            response = self.client.get(reverse("audit_logs"))
+        self.assertEqual(response.status_code, 200)
+        content = response.content.decode()
+        self.assertIn("showing the local mirror", content)
+        # The warning's alert card must carry the persistent class — without
+        # it the 5s auto-dismissal hides the degradation while the incomplete
+        # mirror stays visible.
+        self.assertIn("persistent", content)
+        import re
+
+        warning_cards = re.findall(r'class="alert-card[^"]*"[^>]*>.*?local mirror', content, re.DOTALL)
+        self.assertTrue(warning_cards, "expected the mirror warning inside an alert card")
+        self.assertIn("persistent", warning_cards[0])
