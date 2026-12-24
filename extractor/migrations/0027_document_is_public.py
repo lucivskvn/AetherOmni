@@ -10,7 +10,7 @@ def backfill_unowned_documents_public(apps, schema_editor):
     access, so previously-unowned rows must be explicitly marked public to
     keep their existing audience. Owned rows stay private (default False).
     """
-    SourceDocument = apps.get_model("extractor", "SourceDocument")
+    SourceDocument = apps.get_model("extractor", "SourceDocument")  # NOSONAR python:S117 -- frozen migration artifact
     SourceDocument.objects.filter(uploaded_by__isnull=True).update(is_public=True)
 
 

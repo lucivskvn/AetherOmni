@@ -1168,7 +1168,8 @@ def _backfill_pending_anchor_embeddings_offline(llm_stages) -> int:
     # ingestion can insert anchors while this loop awaits an embedding —
     # direct iteration would raise "dictionary changed size during iteration"
     # and strand the remaining rows (CodeRabbit on #587).
-    for row in list(surreal_offline_store.offline_korda_anchors.values()):
+    anchor_rows = list(surreal_offline_store.offline_korda_anchors.values())  # NOSONAR python:S7504 -- mutation guard
+    for row in anchor_rows:
         if embedded >= _EMBED_BACKFILL_BATCH:
             break
         if not row.get(ANCHOR_EMBEDDING_PENDING_KEY) or row.get("embedding") or row.get("status") != "active":
