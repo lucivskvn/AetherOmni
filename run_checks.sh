@@ -565,10 +565,22 @@ else
 fi
 
 echo -e "\n${YELLOW}[Supply Chain] Performing Pip-Audit Dependency Security Scan...${NC}"
-if "$PYTHON_BIN" -m pip_audit -r requirements.txt; then
+# Attribution matters (round-14 wording finding): pip-audit also exits non-zero
+# when its advisory-db fetch or environment bootstrap fails, and the old
+# message sent operators chasing phantom upgrades during what was actually a
+# transient network outage. Capture the output once, replay it verbatim, and
+# branch the verdict on the evidence.
+PIP_AUDIT_LOG="$TMPDIR_AET/pip_audit.log"
+if "$PYTHON_BIN" -m pip_audit -r requirements.txt >"$PIP_AUDIT_LOG" 2>&1; then
+    cat "$PIP_AUDIT_LOG"
     echo -e "${GREEN}✓ Dependency security audit passed cleanly (0 vulnerability advisories).${NC}"
 else
-    echo -e "${RED}✗ Pip-Audit detected vulnerable dependencies! Please upgrade them.${NC}" >&2
+    cat "$PIP_AUDIT_LOG" >&2
+    if grep -aqi "known vulnerabilit" "$PIP_AUDIT_LOG"; then
+        echo -e "${RED}✗ Pip-Audit detected vulnerable dependencies! Please upgrade them.${NC}" >&2
+    else
+        echo -e "${RED}✗ Pip-Audit could not complete (no vulnerability report in the output above) — this is an operational failure (network/advisory-db/toolchain), not a dependency verdict. Re-run before investigating upgrades.${NC}" >&2
+    fi
     exit 1
 fi
 

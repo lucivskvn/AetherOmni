@@ -26,7 +26,7 @@ function keepaliveCsrfToken() {
     // exist only on pages that render a form, and the heartbeat must fire on
     // every authenticated page (CodeRabbit-adjacent latent gap in the first
     // cut: form-scoped lookup silently died on formless pages).
-    var match = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]*)/);
+    var match = /(?:^|;\s*)csrftoken=([^;]*)/.exec(document.cookie);
     if (match) {
         return decodeURIComponent(match[1]);
     }
