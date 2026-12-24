@@ -352,6 +352,21 @@
         bindExamForm(form, session.duration_seconds || 900);
     }
 
+    // Reads the server-authored error distinction out of a failed rating
+    // response envelope. A watchdog abort during the body read is a timeout,
+    // not a malformed envelope — it must re-raise rather than be swallowed
+    // as a generic failure (CodeRabbit round-1 on #584).
+    async function readRatingErrorReason(resp) {
+        try {
+            const errBody = await resp.clone().json();
+            if (errBody && typeof errBody.error === 'string') return errBody.error;
+        } catch (envelopeErr) {
+            if (envelopeErr?.name === 'AbortError') throw envelopeErr;
+            /* non-JSON error envelope — generic copy governs */
+        }
+        return '';
+    }
+
     function buildFsrsRatingBar(sessionId, itemId, rateUrl) {
         const bar = document.createElement('div');
         bar.setAttribute('role', 'group');
@@ -409,18 +424,7 @@
                         // The backend supplies actionable distinctions (409
                         // stale attempt, 404 unknown attempt, 429 throttled)
                         // that "Could not update recall rating" erases.
-                        let reason = '';
-                        try {
-                            const errBody = await resp.clone().json();
-                            if (errBody && typeof errBody.error === 'string') reason = errBody.error;
-                        } catch (envelopeErr) {
-                            // A watchdog abort during the body read is a timeout,
-                            // not a malformed envelope — swallowing it here would
-                            // misclassify the stall as a generic rating failure
-                            // (CodeRabbit round-1 on #584).
-                            if (envelopeErr?.name === 'AbortError') throw envelopeErr;
-                            /* non-JSON error envelope — generic copy governs */
-                        }
+                        const reason = await readRatingErrorReason(resp);
                         throw new Error(reason || 'Rating failed');
                     }
                     ratingBtns.forEach((b) => b.setAttribute('aria-pressed', b === btn ? 'true' : 'false'));
