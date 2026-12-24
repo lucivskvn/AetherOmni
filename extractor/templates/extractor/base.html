@@ -195,20 +195,20 @@
             </fieldset>
         </form>
 
-        <!-- Danger Zone / Reset Memory -->
+        <!-- Danger Zone / Reset All Data -->
         {% if user.is_superuser %}
         <div class="danger-zone">
             <h4>
                 <i data-lucide="alert-octagon"></i> Danger Zone
             </h4>
             <p class="danger-desc">
-                Wipe all source documents, parsing metadata, semantic chunks, and vector embeddings physically and logically from memory.
+                Wipe every source document, uploaded file, semantic chunk, vector embedding, cached answer, and user memory — physically and permanently.
             </p>
 
             <!-- Interactive Dual Action Confirmation Flow -->
             <div id="reset-initial-state">
                 <button type="button" id="reset-trigger-btn" class="btn btn-danger full-width">
-                    <i data-lucide="trash-2"></i> Reset All Memory
+                    <i data-lucide="trash-2"></i> Reset All Data
                 </button>
             </div>
 

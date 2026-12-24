@@ -80,6 +80,14 @@ class SaveSettingsView(LoginRequiredMixin, UserPassesTestMixin, View):
         bad = []
         for origin in raw_entries:
             parsed = urlparse(origin)
+            try:
+                # urlparse keeps a malformed port inside netloc without
+                # complaint; accessing the property raises — without this,
+                # host:badport persists yet Django's exact-match CSRF check
+                # can never honor it (round-12 B7).
+                malformed_port = parsed.port is not None and not (0 < parsed.port < 65536)
+            except ValueError:
+                malformed_port = True
             if (
                 parsed.scheme != "https"
                 or not parsed.netloc
@@ -88,6 +96,7 @@ class SaveSettingsView(LoginRequiredMixin, UserPassesTestMixin, View):
                 or parsed.query
                 or parsed.fragment
                 or parsed.path
+                or malformed_port
                 or is_shared_service_wildcard(origin)
             ):
                 bad.append(origin)
@@ -123,7 +132,8 @@ class SaveSettingsView(LoginRequiredMixin, UserPassesTestMixin, View):
             if bad_origins:
                 messages.error(
                     request,
-                    f"Invalid trusted origin(s): {', '.join(bad_origins)}. Each entry must use HTTPS.",
+                    f"Invalid trusted origin(s): {', '.join(bad_origins)}. Each entry must be a bare HTTPS origin "
+                    "(scheme and host with optional valid port — no path, query, fragment, or credentials).",
                 )
                 return redirect("dashboard")
 

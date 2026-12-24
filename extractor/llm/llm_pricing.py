@@ -31,7 +31,6 @@ lookups that fall back to static tiers.
 from __future__ import annotations
 
 import logging
-import os
 import threading
 import time
 from datetime import UTC, datetime
@@ -39,6 +38,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 import httpx
+from django.conf import settings
 
 if TYPE_CHECKING:
     from django.core.cache.backends.base import BaseCache
@@ -270,20 +270,13 @@ def usage_token_counts(usage: Any) -> tuple[int, int]:
 # gemini-embedding-001 ($0.15/1M); text-embedding-004 is cheaper, so this errs
 # toward over-counting which is the safe direction for a budget cap.
 def _embedding_input_cost_per_1m() -> Decimal:
-    """Env-configurable embedding rate, read at call time so tests and
-    settings changes are not frozen by an import-time snapshot."""
-    raw = os.getenv("GEMINI_EMBEDDING_COST_PER_1M")
-    if raw is None:
-        return Decimal("0.15")
-    try:
-        rate = Decimal(raw)
-    except (ArithmeticError, ValueError, TypeError) as exc:
-        logger.warning("[Pricing] Invalid GEMINI_EMBEDDING_COST_PER_1M=%r; using default 0.15: %s", raw, exc)
-        return Decimal("0.15")
-    if not rate.is_finite() or rate <= 0:
-        logger.warning("[Pricing] Non-positive GEMINI_EMBEDDING_COST_PER_1M=%r; using default 0.15", raw)
-        return Decimal("0.15")
-    return rate
+    """Embedding rate from the settings layer, read at call time so tests and
+    settings changes are not frozen by an import-time snapshot. The tolerant
+    parse lives once in core/settings.py — re-reading os.environ here would
+    double-warn on invalid input and silently dead-end override_settings
+    (round-12 E3). Decimal(str()) round-trips the float cleanly for the
+    decimal-simple rates this config carries."""
+    return Decimal(str(settings.GEMINI_EMBEDDING_COST_PER_1M))
 
 
 def _estimate_embedding_tokens(contents: Any) -> int:
