@@ -102,7 +102,7 @@ function exchangeSupabaseToken(config, accessToken) {
         // recovery signal at all, only a silent console line. The abort path
         // surfaces as a timeout rather than a generic failure.
         console.error('OAuth session exchange failed:', err);
-        if (err && err.name === 'AbortError') {
+        if (err?.name === 'AbortError') {
             reportClientError('OAuth sign-in timed out. Check your connection and try again.');
         } else {
             reportClientError('OAuth sign-in could not reach the server. Check your connection and try again.');

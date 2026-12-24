@@ -179,6 +179,5 @@ if (typeof module !== 'undefined' && module.exports) {
         makeSubmitButtonRestorer,
         showError,
         updatePasswordWithToken,
-        bindConfirmResetForm,
     };
 }
