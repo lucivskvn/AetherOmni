@@ -72,6 +72,26 @@ class UserMemoryWriteTests(SimpleTestCase):
         sql = mock_run.call_args[0][0]
         self.assertIn("embedding_pending = false", sql)
 
+    @patch("extractor.surreal_db.execute_write_transaction", return_value=[])
+    def test_upsert_routes_through_conflict_retrying_primitive(self, mock_txn):
+        """Round-10: memory upserts must route through the conflict-retrying
+        write primitive — the write is idempotent by deterministic key, so a
+        bare run() converts engine write conflicts into spurious failures
+        despite safe retryability (the mainline CI flake of the live pin was
+        exactly this vocabulary gap)."""
+        surreal_memory.add_user_memory("user-1", "likes tea", [0.1] * 768)
+        mock_txn.assert_called_once()
+        sql = mock_txn.call_args[0][0]
+        self.assertIn("UPSERT", sql)
+
+    @patch("extractor.surreal_db.execute_write_transaction", return_value=[])
+    def test_clear_routes_through_conflict_retrying_primitive(self, mock_txn):
+        """Round-10: the DELETE leg shares the vocabulary — idempotent writes
+        retry conflicts rather than failing spuriously."""
+        surreal_memory.clear_user_memories("user-1")
+        mock_txn.assert_called_once()
+        self.assertIn("DELETE FROM user_memories", mock_txn.call_args[0][0])
+
     @patch("extractor.surreal_db.run")
     def test_deterministic_idempotent_key(self, mock_run):
         surreal_memory.add_user_memory("user-1", "likes tea", [0.1, 0.2])
