@@ -569,7 +569,7 @@ class SupabaseSessionExchangeTestCase(TestCase):
         ):
             response = self.client.post(
                 reverse("supabase_session_exchange"),
-                data=json.dumps({"access_token": "valid-mock-jwt"}),
+                data=json.dumps({"access_token": "valid-mock-jwt", "refresh_token": "exchange-refresh-1"}),
                 content_type="application/json",
             )
             self.assertEqual(response.status_code, 200)
@@ -581,6 +581,10 @@ class SupabaseSessionExchangeTestCase(TestCase):
             # validated moments ago, and the middleware measures staleness from
             # this stamp rather than flushing the fresh session immediately.
             self.assertIsNotNone(self.client.session.get("supabase_validated_at"))
+            # The renewal credential rides this one-shot exchange into the
+            # DB-backed session — the browser wipes its copy immediately after
+            # (Auth-1 redesign, CodeRabbit on #611).
+            self.assertEqual(self.client.session.get(SUPABASE_REFRESH_TOKEN_SESSION_KEY), "exchange-refresh-1")
 
     @patch("extractor.http_utils.request")
     def test_supabase_session_exchange_unconfirmed_email(self, mock_request):
