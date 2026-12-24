@@ -215,9 +215,19 @@ class QuizGenerateAPIView(LoginRequiredMixin, View):
         # per-minute rate limit happily admits them all. One generation per
         # actor at a time; the release in the finally path ends the guard
         # with the work itself so failures stay immediately retryable, and
-        # the window is only the crash backstop.
+        # the TTL is only the crash backstop. Ownership is token-compared on
+        # release (audit round 10): an expired-and-reclaimed slot must never
+        # be deletable by the stale holder — the pre-token window primitive
+        # let a stale release delete the replacement owner's live slot,
+        # converting a one-window overlap into perpetual concurrency. 900s
+        # matches the export inflight lock's worst-case sizing: realistic
+        # generations finish in tens of seconds, and even a pathological
+        # backoff cascade stays far inside this; if the backstop ever did
+        # misfire the token compare-delete contains the damage to a bounded
+        # overlap instead of the self-perpetuating duplication machine.
         flight_key = f"quiz_gen_flight:{actor_id}"
-        if not view_guards.acquire_single_flight_slot(surreal_key=flight_key, cache_key=flight_key, window_seconds=300):
+        flight_token = view_guards.acquire_single_flight_slot(key=flight_key, ttl_seconds=900)
+        if flight_token is None:
             return JsonResponse(
                 {
                     "error": "A quiz generation is already in progress for your account. Wait for it to finish before starting another."
@@ -246,7 +256,7 @@ class QuizGenerateAPIView(LoginRequiredMixin, View):
             logger.exception("[QuizGenerate] Unexpected error for actor=%s: %s", actor_id, exc)
             return JsonResponse({"error": view_common.ERR_SERVICE_UNAVAILABLE}, status=503)
         finally:
-            view_guards.release_single_flight_slot(surreal_key=flight_key, cache_key=flight_key)
+            view_guards.release_single_flight_slot(key=flight_key, token=flight_token)
 
         return JsonResponse(
             {"status": "ok", "count": len(items), "session": quiz_studio.build_mock_exam_session(items)}
