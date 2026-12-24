@@ -41,6 +41,17 @@ RULES = (
         "nosemgrep: rule-id -- reason",
     ),
     (re.compile(r"#\s*NOSONAR\b"), re.compile(r"#\s*NOSONAR\s+[^\s]+\s+--\s+\S+"), "NOSONAR rule-id -- reason"),
+    # The double-slash marker covers JavaScript single-line comments and the
+    # HTML/Django-template comment embeddings: SonarHTML's line scanner keys
+    # on the literal double-slash-NOSONAR text regardless of the enclosing
+    # comment idiom, so every one of those suppressions would otherwise escape
+    # this governance entirely (audit round 13). The idioms are spelled out
+    # here only indirectly because a literal example self-matches this rule.
+    (
+        re.compile(r"//\s*NOSONAR\b"),
+        re.compile(r"//\s*NOSONAR\s+[^\s]+\s+--\s+\S+"),
+        "//NOSONAR rule-id -- reason",
+    ),
 )
 
 

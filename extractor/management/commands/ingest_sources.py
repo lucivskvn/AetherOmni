@@ -75,6 +75,13 @@ class Command(BaseCommand):
                 "In production, documents and chunks live in SurrealDB, so this command would create "
                 "mirror rows invisible to the application. Run it only with SURREALDB_OFFLINE=True."
             )
+        from django.conf import settings as _dj_settings
+
+        if not _dj_settings.DEBUG:
+            raise CommandError(
+                "ingest_sources requires DJANGO_DEBUG=True alongside SURREALDB_OFFLINE=True: "
+                "task enqueue only routes locally in debug mode (audit round 13)."
+            )
 
         if not os.path.exists(sources_dir):
             raise CommandError(f"Sources directory does not exist: {sources_dir}")
@@ -203,9 +210,20 @@ class Command(BaseCommand):
         old_docs = list(SourceDocument.objects.filter(file_hash=file_hash))
         if not old_docs:
             return
+        deleting_pks = [d.pk for d in old_docs]
         for old_doc in old_docs:
             try:
-                old_doc.file.delete(save=False)
+                # Instant-cache clone rows share the original's physical
+                # storage path rather than copying it — deleting the blob is
+                # only safe when no row OUTSIDE this deletion set references
+                # the same path, mirroring the teardown path's shared-reference
+                # discipline (audit round 13).
+                path = str(old_doc.file.name or "")
+                if not path:
+                    continue
+                remaining_refs = SourceDocument.objects.filter(file=path).exclude(pk__in=deleting_pks).count()
+                if remaining_refs == 0 and old_doc.file.storage.exists(path):
+                    old_doc.file.delete(save=False)
             except Exception as exc:
                 self.stdout.write(self.style.WARNING(f"   - [WARNING] Failed to delete old file: {exc}"))
         SourceDocument.objects.filter(file_hash=file_hash).delete()

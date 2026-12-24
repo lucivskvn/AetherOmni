@@ -450,7 +450,7 @@ describe('initDeepLinkScroll & Anchor Deep Linking', () => {
     liveTarget.scrollIntoView = () => {
       liveScrolls += 1;
     };
-    container.replaceChild(liveTarget, staleTarget);
+    staleTarget.replaceWith(liveTarget);
 
     return new Promise(resolve => {
       setTimeout(() => {
