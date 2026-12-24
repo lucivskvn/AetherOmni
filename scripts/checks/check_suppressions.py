@@ -67,7 +67,7 @@ RULES = (
     # legitimately discusses these tokens out of the gate.
     (
         re.compile(r"#\s*noqa\b"),
-        re.compile(r"#\s*noqa:\s*[A-Z]+[0-9]+"),
+        re.compile(r"#\s*noqa:\s*[A-Z]+\d+"),
         "noqa: CODE123",
         (".py",),
     ),
@@ -144,9 +144,28 @@ def changed_lines(base: str | None = None) -> list[tuple[str, int, str]]:
     """
     if GIT is None:
         raise RuntimeError("Git is required to validate suppressions.")
-    # Safe: GIT resolves the local executable and every argument is constant;
-    # ``base`` is passed as a distinct argv element — never shell-interpolated.
-    diff_args = [GIT, "diff", "--unified=0", f"{base}...HEAD"] if base else [GIT, "diff", "--unified=0", "HEAD"]
+    # Safe: GIT resolves the local executable and arguments are passed as
+    # distinct argv elements — never shell-interpolated. ``base`` is the one
+    # non-constant input (the CI pull-request base ref): it is validated
+    # against a strict ref shape and resolved to a literal commit sha, so a
+    # hostile or malformed ref can neither inject a git flag nor smuggle
+    # metacharacters into the diff invocation.
+    if base:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}", base) or base.startswith("-") or ".." in base:
+            raise RuntimeError(f"Invalid merge base ref for suppression scan: {base!r}")
+        resolved = subprocess.run(  # nosec B603
+            [GIT, "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}"],
+            cwd=ROOT,
+            capture_output=True,
+            check=True,
+            text=True,
+            timeout=30,
+        ).stdout.strip()
+        if not re.fullmatch(r"[0-9a-f]{40}", resolved):
+            raise RuntimeError(f"Merge base ref did not resolve to a commit sha: {base!r}")
+        diff_args = [GIT, "diff", "--unified=0", f"{resolved}...HEAD"]
+    else:
+        diff_args = [GIT, "diff", "--unified=0", "HEAD"]
     diff = subprocess.run(  # nosec B603
         diff_args,
         cwd=ROOT,

@@ -106,3 +106,37 @@ class CheckSuppressionsTestCase(TestCase):
     def test_changed_lines_requires_git(self):
         with self.assertRaises(RuntimeError):
             check_suppressions.changed_lines()
+
+
+class MergeBaseValidationTestCase(TestCase):
+    """GATE-F1 hardening pins: the CI base ref is the one non-constant input
+    to the scanner's git invocation — it must be shape-validated and resolved
+    to a literal sha before use."""
+
+    def test_flag_shaped_base_rejected(self):
+        from scripts.checks.check_suppressions import changed_lines
+
+        with self.assertRaises(RuntimeError):
+            changed_lines("--output=/tmp/pwned")
+
+    def test_metachar_base_rejected(self):
+        from scripts.checks.check_suppressions import changed_lines
+
+        with self.assertRaises(RuntimeError):
+            changed_lines("main;rm -rf /")
+
+    def test_dotdot_base_rejected(self):
+        # ``..`` inside a ref is range syntax — validating it away keeps the
+        # diff anchored to exactly one revision expression.
+        from scripts.checks.check_suppressions import changed_lines
+
+        with self.assertRaises(RuntimeError):
+            changed_lines("main..HEAD")
+
+    def test_valid_base_resolves(self):
+        from scripts.checks.check_suppressions import changed_lines
+
+        # HEAD is always a valid base in a committed worktree; the scan of
+        # HEAD...HEAD is trivially empty but proves the resolution path.
+        rows = changed_lines("HEAD")
+        self.assertIsInstance(rows, list)
