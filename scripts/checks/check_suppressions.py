@@ -34,13 +34,20 @@ RULES = (
         re.compile(r"#\s*nosec\b", re.IGNORECASE),
         re.compile(r"#\s*nosec\s+B\d{3}(?:\s+B\d{3})*\b", re.IGNORECASE),
         "nosec B123",
+        None,
     ),
     (
         re.compile(r"#\s*nosemgrep\b", re.IGNORECASE),
         re.compile(r"#\s*nosemgrep:\s*[^\s]+\s+--\s+\S+", re.IGNORECASE),
         "nosemgrep: rule-id -- reason",
+        None,
     ),
-    (re.compile(r"#\s*NOSONAR\b"), re.compile(r"#\s*NOSONAR\s+[^\s]+\s+--\s+\S+"), "NOSONAR rule-id -- reason"),
+    (
+        re.compile(r"#\s*NOSONAR\b"),
+        re.compile(r"#\s*NOSONAR\s+[^\s]+\s+--\s+\S+"),
+        "NOSONAR rule-id -- reason",
+        None,
+    ),
     # The double-slash marker covers JavaScript single-line comments and the
     # HTML/Django-template comment embeddings: SonarHTML's line scanner keys
     # on the literal double-slash suppression text regardless of the enclosing
@@ -51,6 +58,36 @@ RULES = (
         re.compile(r"//\s*NOSONAR\b"),
         re.compile(r"//\s*NOSONAR\s+[^\s]+\s+--\s+\S+"),
         "//NOSONAR rule-id -- reason",
+        None,
+    ),
+    # Round-14 dialects (GATE-F4): the four most common suppression vectors
+    # were ungoverned — a bare form of any of these silences an entire linter
+    # class with no audit trail. Scoped by extension: suppression syntax only
+    # exists in its own language, and scoping keeps documentation prose that
+    # legitimately discusses these tokens out of the gate.
+    (
+        re.compile(r"#\s*noqa\b"),
+        re.compile(r"#\s*noqa:\s*[A-Z]+[0-9]+"),
+        "noqa: CODE123",
+        (".py",),
+    ),
+    (
+        re.compile(r"#\s*type:\s*ignore\b"),
+        re.compile(r"#\s*type:\s*ignore\[[^\]]+\]"),
+        "type: ignore[error-code]",
+        (".py",),
+    ),
+    (
+        re.compile(r"#\s*pragma:\s*no\s+cover\b"),
+        re.compile(r"#\s*pragma:\s*no\s+cover\s+--\s+\S+"),
+        "pragma: no cover -- reason",
+        (".py",),
+    ),
+    (
+        re.compile(r"eslint-disable(?:-next-line)?\b"),
+        re.compile(r"eslint-disable(?:-next-line)?\s+[\w@/-]"),
+        "eslint-disable-next-line rule-name",
+        (".js", ".html"),
     ),
 )
 
@@ -97,13 +134,21 @@ def _read_untracked_files() -> list[tuple[str, int, str]]:
     return result
 
 
-def changed_lines() -> list[tuple[str, int, str]]:
-    """Return added lines from tracked changes and all lines from untracked files."""
+def changed_lines(base: str | None = None) -> list[tuple[str, int, str]]:
+    """Return added lines from tracked changes and all lines from untracked files.
+
+    ``base`` switches the diff anchor from worktree-vs-HEAD (local pre-push)
+    to merge-base-vs-HEAD against the given ref — the CI pull-request shape,
+    where the checkout is clean and a worktree diff would scan nothing
+    (GATE-F1: without this the gate simply cannot exist in CI).
+    """
     if GIT is None:
         raise RuntimeError("Git is required to validate suppressions.")
-    # Safe: GIT resolves the local executable and every argument is constant.
+    # Safe: GIT resolves the local executable and every argument is constant;
+    # ``base`` is passed as a distinct argv element — never shell-interpolated.
+    diff_args = [GIT, "diff", "--unified=0", f"{base}...HEAD"] if base else [GIT, "diff", "--unified=0", "HEAD"]
     diff = subprocess.run(  # nosec B603
-        [GIT, "diff", "--unified=0", "HEAD"],
+        diff_args,
         cwd=ROOT,
         capture_output=True,
         check=True,
@@ -138,11 +183,17 @@ def tracked_lines() -> list[tuple[str, int, str]]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--all", action="store_true", help="Audit tracked source as well as new changes.")
+    parser.add_argument(
+        "--base", default=None, help="Diff merge-base-vs-HEAD against this ref (CI pull-request shape)."
+    )
     args = parser.parse_args([] if argv is None else argv)
     violations: list[str] = []
-    lines = tracked_lines() if args.all else changed_lines()
+    lines = tracked_lines() if args.all else changed_lines(args.base)
     for path, line_number, line in lines:
-        for marker, valid, example in RULES:
+        suffix = Path(path).suffix.lower()
+        for marker, valid, example, scopes in RULES:
+            if scopes is not None and suffix not in scopes:
+                continue
             if marker.search(line) and not valid.search(line):
                 violations.append(f"{path}:{line_number}: suppression must use `{example}`")
 

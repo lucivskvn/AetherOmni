@@ -38,6 +38,46 @@ class CheckSuppressionsTestCase(TestCase):
         result = check_suppressions.main()
         self.assertEqual(result, 1)
 
+    @patch("scripts.checks.check_suppressions.changed_lines")
+    def test_round14_dialects_bare_forms_fail(self, mock_changed):
+        """GATE-F4: bare noqa/type-ignore/pragma/eslint-disable suppress whole
+        linter classes with no audit trail — they must be violations."""
+        mock_changed.return_value = [
+            ("file.py", 10, "x = eval(expr)  #" + "noqa"),
+            ("file.py", 11, "x = eval(expr)  #" + "noqa:  "),
+            ("file.py", 12, "y = obj.attr  # type: " + "ignore"),
+            ("file.py", 13, "def f(): pass  # pragma: no " + "cover"),
+            ("file.js", 14, "x();  // eslint-disable-next" + "-line"),
+        ]
+
+        result = check_suppressions.main()
+        self.assertEqual(result, 1)
+
+    @patch("scripts.checks.check_suppressions.changed_lines")
+    def test_round14_dialects_identified_forms_pass(self, mock_changed):
+        mock_changed.return_value = [
+            ("file.py", 10, "x = eval(expr)  #" + "noqa: S307"),
+            ("file.py", 12, "y = obj.attr  # type: " + "ignore[attr-defined]"),
+            ("file.py", 13, "def f(): pass  # pragma: no " + "cover -- unreachable except in production"),
+            ("file.js", 14, "x();  // eslint-disable-next" + "-line no-eval"),
+        ]
+
+        result = check_suppressions.main()
+        self.assertEqual(result, 0)
+
+    @patch("scripts.checks.check_suppressions.changed_lines")
+    def test_round14_dialects_scoped_out_of_prose(self, mock_changed):
+        """Documentation prose may discuss these tokens: suppression syntax only
+        exists in its own language, so non-code files are out of scope."""
+        mock_changed.return_value = [
+            ("docs/guide.md", 10, "Use #" + "noqa sparingly, never bare."),
+            ("docs/guide.md", 11, "The eslint-disable" + "-next-line form requires a rule."),
+            ("README.md", 12, "pragma: no " + "cover shrinks the denominator."),
+        ]
+
+        result = check_suppressions.main()
+        self.assertEqual(result, 0)
+
     def test_parse_diff_added_lines(self):
         sample_diff = (
             "diff --git a/test.py b/test.py\n"
