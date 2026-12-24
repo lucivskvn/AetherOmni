@@ -1090,7 +1090,7 @@ def _backfill_pending_anchor_embeddings_offline(llm_stages) -> int:
     from extractor.surreal import surreal_offline_store
 
     embedded = 0
-    for row in list(surreal_offline_store.offline_korda_anchors.values()):
+    for row in surreal_offline_store.offline_korda_anchors.values():
         if embedded >= _EMBED_BACKFILL_BATCH:
             break
         if not row.get(ANCHOR_EMBEDDING_PENDING_KEY) or row.get("embedding") or row.get("status") != "active":

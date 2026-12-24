@@ -466,7 +466,7 @@
         let hash = 0x811c9dc5;
         const joined = ids.join('|');
         for (let i = 0; i < joined.length; i++) {
-            hash ^= joined.charCodeAt(i);
+            hash ^= joined.codePointAt(i);
             hash = (hash * 0x01000193) >>> 0;
         }
         return 'quiz_draft:' + ids.length + ':' + hash.toString(16);

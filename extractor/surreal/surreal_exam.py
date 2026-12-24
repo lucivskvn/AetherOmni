@@ -164,7 +164,7 @@ def save_exam_items(owner_id: str, items: list[ExamItemRecord], *, crystal_ids: 
     # Concurrent quiz generations for overlapping item ids collide on the
     # exam_item UPSERTs; the write is convergent (same content, same ids), so
     # snapshot-conflict retry turns a spurious 503 into silent convergence.
-    res = surreal_db.execute_write_transaction(
+    surreal_db.execute_write_transaction(
         sql,
         {
             "owner_id": str(owner_id),

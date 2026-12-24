@@ -15,7 +15,6 @@ import {
   initTurnstileFormWiring,
   initThemeToggle,
   currentSiteTheme,
-  renderTurnstileWidget,
   renderAllTurnstileWidgets,
   rerenderTurnstileWidgetsForTheme,
   loadTurnstileApiAndRender,

@@ -4,7 +4,7 @@
  * these modules were moved verbatim out of the templates and re-plumbed
  * through data attributes; the tests lock the pre-extraction behavior.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 import {
   scrollLogPanelsToLatest,

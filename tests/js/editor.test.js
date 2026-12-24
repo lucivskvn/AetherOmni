@@ -681,7 +681,7 @@ describe('initializeEditorDirtyGuard', () => {
   });
 
   it('restoring a metadata value exactly clears the dirty state', () => {
-    const refresh = initializeEditorDirtyGuard(editor);
+    initializeEditorDirtyGuard(editor);
     metaInput.value = 'Changed Title';
     fireInput(metaInput);
     expect(badge.style.display).toBe('inline');
