@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import os
 from typing import cast
 
 from extractor.document_record import UserMemorySearchRecord
@@ -35,17 +34,16 @@ from extractor.surreal.surreal_embedding_identity import EMBEDDING_MODEL_FIELD, 
 
 logger = logging.getLogger(__name__)
 
+
 # Memories are personal preference data; retain them on a bounded TTL rather
 # than forever. Legacy rows written before expires_at existed carry NONE and
-# are treated as expired by both search and purge.
-_DEFAULT_MEMORY_TTL_DAYS = 180
-
-
+# are treated as expired by both search and purge. The TTL reads through the
+# Django settings layer — never os.environ directly — so the single tolerant
+# parse in core/settings.py governs every consumer uniformly (round-11 D3).
 def _memory_ttl_days() -> int:
-    try:
-        return max(1, int(os.getenv("USER_MEMORY_TTL_DAYS", _DEFAULT_MEMORY_TTL_DAYS)))
-    except ValueError:
-        return _DEFAULT_MEMORY_TTL_DAYS
+    from django.conf import settings
+
+    return int(settings.USER_MEMORY_TTL_DAYS)
 
 
 # ── User memory helpers ───────────────────────────────────────────────────────

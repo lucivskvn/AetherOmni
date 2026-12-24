@@ -760,6 +760,16 @@ def _defer_digitalization(payload: dict[str, Any], bucket_name: str, object_name
     delete it before the monthly budget resets.
     """
     if settings.DEBUG:
+        # Offline development has no Cloud Tasks transport, so the deferral
+        # cannot execute — but dropping it silently leaves the developer
+        # watching a budget-deferred object never digitalize with no signal
+        # as to why (round-11 T6).
+        logger.warning(
+            "[EventarcGCSRaw] Budget-deferred digitalization of gs://%s/%s cannot re-arm offline "
+            "(no Cloud Tasks transport); the object will not be digitalized in this environment.",
+            bucket_name,
+            object_name,
+        )
         return
     _enqueue_digitalization_retry(bucket_name, object_name, payload)
 
