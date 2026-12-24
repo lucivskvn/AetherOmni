@@ -514,22 +514,37 @@
     function saveDraft(examForm) {
         // Draft persistence is best-effort: storage may be disabled or full,
         // and a failed save must never interrupt the exam itself.
+        // localStorage, not sessionStorage (round-14 QUIZ-F1): the exam items
+        // themselves persist server-side for weeks, so answers dying with the
+        // tab was a pure-loss artifact of the storage choice — a crash or
+        // close discarded both work and remaining wall-clock time. The key is
+        // content-derived, so cross-tab same-exam drafts converge rather than
+        // contaminate.
         try {
-            sessionStorage.setItem(draftKey(examForm), JSON.stringify({
+            localStorage.setItem(draftKey(examForm), JSON.stringify({
                 answers: collectAnswers(examForm),
-                endTime: activeEndTime
+                endTime: activeEndTime,
+                savedAt: Date.now()
             }));
         } catch { /* best-effort */ }
     }
 
     function restoreDraft(examForm) {
+        // Staleness cap: an ancient same-composition draft must not resurrect
+        // — the auto-submit-on-expiry path would otherwise fire weeks later
+        // against answers the user no longer remembers writing.
+        const DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
         let saved = null;
         try {
-            saved = JSON.parse(sessionStorage.getItem(draftKey(examForm)) || 'null');
+            saved = JSON.parse(localStorage.getItem(draftKey(examForm)) || 'null');
         } catch {
             saved = null;
         }
         if (!saved || typeof saved !== 'object' || !saved.answers) return null;
+        if (typeof saved.savedAt !== 'number' || (Date.now() - saved.savedAt) > DRAFT_TTL_MS) {
+            clearDraft(examForm);
+            return null;
+        }
         examForm.querySelectorAll('.quiz-question-card').forEach((card) => {
             const val = saved.answers[card.dataset.itemId];
             if (val === undefined || val === null) return;
@@ -550,7 +565,7 @@
 
     function clearDraft(examForm) {
         try {
-            sessionStorage.removeItem(draftKey(examForm));
+            localStorage.removeItem(draftKey(examForm));
         } catch { /* best-effort */ }
     }
 

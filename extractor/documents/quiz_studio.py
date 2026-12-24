@@ -211,6 +211,30 @@ def _is_winnable_choice_item(item: Mapping[str, Any]) -> bool:
     return all(normalized in choice_norms for key in keys if (normalized := _normalize_answer_text(key)))
 
 
+def _has_usable_stem(stem: Any) -> bool:
+    """False when the question text is absent or degenerate.
+
+    An empty stem renders a blank question card the user cannot answer from
+    evidence alone — a non-item that still costs generation spend and bank
+    storage (round-14 QUIZ-F4).
+    """
+    return bool(str(stem or "").strip())
+
+
+def _meets_choice_floor(item: Mapping[str, Any]) -> bool:
+    """False when a choice-format item carries fewer than two real choices.
+
+    A single-choice MCQ is answerable without reading anything, and a
+    zero-choice 'choice item' silently degrades into a free-text input the
+    grading normalization was never shaped for (round-14 QUIZ-F4).
+    Free-text formats carry no floor.
+    """
+    if item.get("item_format") not in ("MCQ", "Multi-Select"):
+        return True
+    choices = [str(c).strip() for c in (item.get("choices") or []) if str(c or "").strip()]
+    return len(choices) >= 2
+
+
 def _canonicalize_correct_answer(correct_answer: Any, choices: list[Any], item_format: str) -> Any:
     if not choices:
         return correct_answer
@@ -301,11 +325,17 @@ def _normalize_generated_items(
         for raw in raw_items[:n_items]
     ]
     usable = [
-        item for item in persisted if _has_answer_key(item.get("correct_answer")) and _is_winnable_choice_item(item)
+        item
+        for item in persisted
+        if _has_answer_key(item.get("correct_answer"))
+        and _is_winnable_choice_item(item)
+        and _has_usable_stem(item.get("stem"))
+        and _meets_choice_floor(item)
     ]
     if len(usable) != len(persisted):
         logger.warning(
-            "[QuizStudio] Dropped %d item(s) with empty or unwinnable answer keys.", len(persisted) - len(usable)
+            "[QuizStudio] Dropped %d degenerate item(s) (empty/unwinnable keys, blank stems, choice-floor).",
+            len(persisted) - len(usable),
         )
     return usable
 
@@ -348,11 +378,46 @@ def _project_crystals_for_prompt(crystals: Sequence[CrystalRecord]) -> str:
     return json.dumps(projected, ensure_ascii=False)
 
 
-def _record_quiz_generation_spend(model_name: str, response: Any) -> None:
-    """Itemize quiz-generation LLM spend into the monthly budget ledger."""
+def _record_quiz_generation_spend(model_name: str, response: Any, prompt_chars: int = 0) -> None:
+    """Itemize quiz-generation LLM spend into the monthly budget ledger.
+
+    A provider response that bills tokens but omits usage metadata records
+    nothing — and unlike the streaming lane, which estimates from emitted
+    volume, this lane knows the exact prompt it sent, so the chars/4 floor
+    covers the dominant input side (round-14 QUIZ-F3). Output stays
+    unestimable here: a response with no usage metadata typically carried no
+    usable text either, and overestimating output would overcount.
+    ``served_flex`` reads the served tier from usage metadata, never the
+    requested one — a downgraded request bills standard.
+    """
     usage = getattr(response, "usage_metadata", None)
     input_tokens, output_tokens = llm_gateway.usage_token_counts(usage)
-    llm_gateway.record_llm_spend(model_name, input_tokens, output_tokens, log_tag="[QuizStudio]")
+    if input_tokens <= 0 and prompt_chars > 0:
+        input_tokens = max(1, prompt_chars // 4)
+    served_flex = llm_gateway.usage_traffic_type(response) == llm_gateway.TRAFFIC_TYPE_FLEX
+    llm_gateway.record_llm_spend(
+        model_name, input_tokens, output_tokens, log_tag="[QuizStudio]", served_flex=served_flex
+    )
+
+
+def _enforce_quality_floor(persisted: list[ExamItemRecord], n_items: int) -> None:
+    """Reject generations whose usable yield fails their purpose.
+
+    Quality floor (round-14 QUIZ-F4): a generation that yields less than
+    half the requested count has failed its purpose — the user paid full
+    generation spend for a crippled exam. Failing terminally (same shape
+    as the zero-usable rejection) beats silently persisting a 3% yield;
+    the operator-visible warning carries the shortfall either way.
+    """
+    if not persisted:
+        raise RuntimeError("Quiz generation returned no usable items.")
+    if len(persisted) < max(1, n_items // 2):
+        logger.warning(
+            "[QuizStudio] Quality floor: %d usable item(s) below half the requested %d — rejecting generation.",
+            len(persisted),
+            n_items,
+        )
+        raise RuntimeError("Quiz generation yielded too few usable items.")
 
 
 def generate_and_persist_quiz(request: QuizGenerationRequest) -> list[ExamItemRecord]:
@@ -413,7 +478,7 @@ def generate_and_persist_quiz(request: QuizGenerationRequest) -> list[ExamItemRe
         contents=[prompt],
         config=llm_gateway.types.GenerateContentConfig(**quiz_config_kwargs),
     )
-    _record_quiz_generation_spend(model_name, response)
+    _record_quiz_generation_spend(model_name, response, prompt_chars=len(prompt))
     # A MAX_TOKENS/SAFETY termination is input-deterministic: without this
     # rejection the partial JSON parse fails downstream and the view answers
     # 503, inviting a retry loop that re-bills the identical rejection on
@@ -444,8 +509,7 @@ def generate_and_persist_quiz(request: QuizGenerationRequest) -> list[ExamItemRe
         valid_anchor_ids=valid_anchor_ids,
         n_items=n_items,
     )
-    if not persisted:
-        raise RuntimeError("Quiz generation returned no usable items.")
+    _enforce_quality_floor(persisted, n_items)
 
     crystal_ids = [str(c["crystal_id"]) for c in crystals if c.get("crystal_id")]
     surreal_db.save_exam_items(owner_id, persisted, crystal_ids=crystal_ids)

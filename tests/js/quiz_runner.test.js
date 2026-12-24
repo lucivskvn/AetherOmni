@@ -146,6 +146,7 @@ describe('isSafeSignedGcsUrl', () => {
 describe('draft persistence', () => {
   beforeEach(() => {
     document.body.innerHTML = '';
+    localStorage.clear();
     sessionStorage.clear();
   });
 
@@ -187,6 +188,47 @@ describe('draft persistence', () => {
     saveDraft(form);
     clearDraft(form);
     expect(restoreDraft(form)).toBeNull();
+  });
+
+  it('round-14 F1: drafts survive in localStorage, not the tab-scoped store', () => {
+    document.body.innerHTML = examFormHtml;
+    const form = document.getElementById('exam-form');
+    saveDraft(form);
+    // The whole point of the migration: closing the tab (sessionStorage
+    // dying) must not take the answers with it.
+    sessionStorage.clear();
+    const key = draftKey(form);
+    expect(localStorage.getItem(key)).not.toBeNull();
+    expect(sessionStorage.getItem(key)).toBeNull();
+  });
+
+  it('stale drafts are discarded and evicted', () => {
+    document.body.innerHTML = examFormHtml;
+    const form = document.getElementById('exam-form');
+    const key = draftKey(form);
+    const ancient = Date.now() - (25 * 60 * 60 * 1000);
+    localStorage.setItem(key, JSON.stringify({ answers: { i1: 'A' }, endTime: Date.now() + 60000, savedAt: ancient }));
+    expect(restoreDraft(form)).toBeNull();
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+
+  it('pre-migration drafts without savedAt are discarded', () => {
+    document.body.innerHTML = examFormHtml;
+    const form = document.getElementById('exam-form');
+    const key = draftKey(form);
+    localStorage.setItem(key, JSON.stringify({ answers: { i1: 'A' }, endTime: Date.now() + 60000 }));
+    expect(restoreDraft(form)).toBeNull();
+  });
+
+  it('fresh drafts restore and return the endTime', () => {
+    document.body.innerHTML = examFormHtml;
+    const form = document.getElementById('exam-form');
+    saveDraft(form);
+    const endTime = restoreDraft(form);
+    // No active timer in the harness — saveDraft persisted a null endTime,
+    // which restores as null. The answers round-trip is the load-bearing pin.
+    expect(endTime === null || typeof endTime === 'number').toBe(true);
+    expect(form.querySelector('input[type="radio"]').checked).toBe(true);
   });
 
   it('collectAnswers reads checked radio values', () => {

@@ -274,7 +274,10 @@ class QuizStudioTests(SimpleTestCase):
                     "topic": "Scaling",
                     "item_format": "MCQ",
                     "stem": "Which setting scales to zero?",
-                    "choices": "1",
+                    # Mixed-type choice list: coercion must stringify every
+                    # member. (A single-choice MCQ would now trip the round-14
+                    # degeneracy floor, so this pin uses two choices.)
+                    "choices": [1, "2"],
                     "correct_answer": 1,
                     "hint": "Hint",
                     "distractor_rationales": ["not", "a", "dict"],
@@ -295,7 +298,7 @@ class QuizStudioTests(SimpleTestCase):
                 quiz_studio.QuizGenerationRequest(owner_id="u1", crystals=crystals, count=1, formats=["MCQ"])
             )
 
-        self.assertEqual(items[0]["choices"], ["1"])
+        self.assertEqual(items[0]["choices"], ["1", "2"])
         self.assertEqual(items[0]["correct_answer"], "1")
         self.assertEqual(items[0]["distractor_rationales"], {})
         self.assertEqual(items[0]["anchor_ids"], ["anc-1"])
@@ -915,3 +918,130 @@ class GradeAttemptPersistenceTests(SimpleTestCase):
     def test_deleted_item_marks_unpersisted(self):
         _correct, row = self._grade(recorded=False, surviving=[])
         self.assertFalse(row["attempt_recorded"])
+
+
+class QuizQualityFloorTests(SimpleTestCase):
+    """Round-14 QUIZ-F4 floor pins: degenerate items die at admission,
+    and a crippled yield fails the generation rather than silently billing."""
+
+    def _run_generation(self, llm_payload, count):
+        mock_response = MagicMock(text=json.dumps(llm_payload))
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = mock_response
+        crystals = [{"crystal_id": "cry-1", "anchor_ids": ["anc-1"]}]
+        with (
+            patch("extractor.llm.llm_stages.get_ocr_vertex_client", return_value=mock_client),
+            patch("extractor.surreal_db.save_exam_items", return_value=3),
+        ):
+            return quiz_studio.generate_and_persist_quiz(
+                quiz_studio.QuizGenerationRequest(owner_id="u1", crystals=crystals, count=count, formats=["MCQ"])
+            )
+
+    def _item(self, **overrides):
+        base = {
+            "topic": "T",
+            "item_format": "MCQ",
+            "stem": "Which mode scales?",
+            "choices": ["Alpha mode", "Beta mode"],
+            "correct_answer": "beta mode",
+            "anchor_ids": ["anc-1"],
+        }
+        base.update(overrides)
+        return base
+
+    def test_empty_stem_items_dropped(self):
+        payload = {
+            "items": [
+                self._item(stem=""),
+                self._item(stem="   "),
+                self._item(),
+            ]
+        }
+        items = self._run_generation(payload, count=3)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["stem"], "Which mode scales?")
+
+    def test_choice_format_below_choice_floor_dropped(self):
+        payload = {
+            "items": [
+                # Zero choices: would silently degrade into a free-text input.
+                self._item(choices=[], correct_answer="anything"),
+                # Single choice: answerable without reading anything.
+                self._item(choices=["Alpha mode"], correct_answer="Alpha mode"),
+                self._item(),
+            ]
+        }
+        items = self._run_generation(payload, count=3)
+        self.assertEqual(len(items), 1)
+
+    def test_free_text_format_carries_no_choice_floor(self):
+        payload = {
+            "items": [
+                self._item(item_format="Short Answer", choices=[], correct_answer="because scaling"),
+                self._item(item_format="Short Answer", choices=[], correct_answer="second valid answer"),
+                self._item(),
+            ]
+        }
+        items = self._run_generation(payload, count=3)
+        self.assertEqual(len(items), 3)
+
+    def test_crippled_yield_rejects_generation(self):
+        # Asking for 8 and getting 2 usable is a failed generation, not a
+        # silently degraded exam — the user paid full spend for a 25% yield.
+        payload = {"items": [self._item(), self._item(stem="Second valid question?")]}
+        with self.assertRaises(RuntimeError):
+            self._run_generation(payload, count=8)
+
+    def test_half_yield_survives(self):
+        payload = {
+            "items": [
+                self._item(),
+                self._item(stem="Second valid question?"),
+                self._item(stem=""),
+                self._item(stem=""),
+            ]
+        }
+        # 4 requested, floor at 2, exactly 2 usable — the boundary survives.
+        items = self._run_generation(payload, count=4)
+        self.assertEqual(len(items), 2)
+
+
+class QuizSpendHonestyTests(SimpleTestCase):
+    """Round-14 QUIZ-F3 pins: absent usage metadata still floors input spend
+    from the known prompt length, and the served tier reaches the ledger."""
+
+    def test_missing_usage_metadata_floors_input_tokens(self):
+        response = MagicMock()
+        response.usage_metadata = None
+        with patch("extractor.llm.llm_gateway.record_llm_spend") as mock_record:
+            quiz_studio._record_quiz_generation_spend("gemini-3.8-flash", response, prompt_chars=4000)
+        mock_record.assert_called_once()
+        _, kwargs = mock_record.call_args
+        args = mock_record.call_args[0]
+        # chars/4 input floor: 4000 chars -> 1000 input tokens.
+        self.assertEqual(args[1], 1000)
+        self.assertEqual(args[2], 0)
+        self.assertFalse(kwargs.get("served_flex", False))
+
+    def test_zero_prompt_chars_no_floor(self):
+        response = MagicMock()
+        response.usage_metadata = None
+        with patch("extractor.llm.llm_gateway.record_llm_spend") as mock_record:
+            quiz_studio._record_quiz_generation_spend("gemini-3.8-flash", response, prompt_chars=0)
+        args = mock_record.call_args[0]
+        self.assertEqual(args[1], 0)
+
+    def test_flex_traffic_reaches_ledger(self):
+        usage = MagicMock()
+        usage.prompt_token_count = 100
+        usage.candidates_token_count = 50
+        usage.traffic_type = "ON_DEMAND_FLEX"
+        response = MagicMock()
+        response.usage_metadata = usage
+        with patch("extractor.llm.llm_gateway.record_llm_spend") as mock_record:
+            quiz_studio._record_quiz_generation_spend("gemini-3.8-flash", response, prompt_chars=400)
+        kwargs = mock_record.call_args[1]
+        self.assertTrue(kwargs.get("served_flex"))
+        # Provider-observed usage wins over the estimate floor.
+        args = mock_record.call_args[0]
+        self.assertEqual(args[1], 100)
