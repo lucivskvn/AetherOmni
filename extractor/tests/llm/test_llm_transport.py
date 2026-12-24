@@ -640,3 +640,166 @@ class FinishReasonValidationTests(TestCase):
         # The SDK enum exposes .name — confirm the attribute contract the
         # extraction relies on actually exists on the real type.
         self.assertEqual(types.FinishReason.MAX_TOKENS.name, "MAX_TOKENS")
+
+
+class ModelCascadeRestorationTests(TestCase):
+    """Round-13 F1: the multi-model cascade and OpenRouter failover must be
+    reachable. The pre-fix shape collapsed every per-model failure into a
+    plain RuntimeError wrapper, which is_cascadable_error always judged
+    terminal — the cascade re-raised on the FIRST model and the OpenRouter
+    leg was dead code."""
+
+    @staticmethod
+    def _cascadable_error():
+        err = Exception("503 service unavailable")
+        err.status_code = 503
+        return err
+
+    @staticmethod
+    def _terminal_error():
+        err = Exception("400 invalid argument")
+        err.status_code = 400
+        return err
+
+    @patch("extractor.llm.llm_transport._try_ai_studio_fallback")
+    @patch("extractor.llm.llm_transport._try_vertex_fallback_chain")
+    def test_cascadable_failure_attempts_next_model(self, mock_vertex, mock_studio):
+        from extractor.llm.llm_transport import _try_direct_gemini_models
+
+        mock_vertex.return_value = (None, self._cascadable_error())
+        mock_studio.return_value = (None, self._cascadable_error())
+
+        success = MagicMock()
+        call_count = {"vertex": 0}
+
+        def vertex_side_effect(model_name, contents, config):
+            call_count["vertex"] += 1
+            if call_count["vertex"] >= 2:
+                return success, None
+            return None, self._cascadable_error()
+
+        mock_vertex.side_effect = vertex_side_effect
+
+        response, _err = _try_direct_gemini_models("p", None, None, ["model-a", "model-b"])
+        self.assertIs(response, success)
+        self.assertEqual(call_count["vertex"], 2)
+
+    @patch("extractor.llm.llm_transport._try_ai_studio_fallback")
+    @patch("extractor.llm.llm_transport._try_vertex_fallback_chain")
+    def test_terminal_failure_does_not_cascade(self, mock_vertex, mock_studio):
+        from extractor.llm.llm_transport import _try_direct_gemini_models
+
+        mock_vertex.return_value = (None, self._terminal_error())
+        mock_studio.return_value = (None, self._terminal_error())
+
+        with self.assertRaises(Exception) as ctx:
+            _try_direct_gemini_models("p", None, None, ["model-a", "model-b"])
+        self.assertEqual(getattr(ctx.exception, "status_code", None), 400)
+        # The terminal verdict stops at the first model — cascading a
+        # request-deterministic rejection burns quota for nothing.
+        self.assertEqual(mock_vertex.call_count, 1)
+
+    @patch("extractor.llm.llm_transport._try_ai_studio_fallback")
+    @patch("extractor.llm.llm_transport._try_vertex_fallback_chain")
+    def test_all_models_exhausted_returns_last_error_for_openrouter_leg(self, mock_vertex, mock_studio):
+        """When every model fails cascadably the loop must exhaust the list and
+        RETURN (None, last_error) — the pre-fix shape raised instead, stranding
+        the OpenRouter failover in call_gemini_with_fallback as dead code."""
+        from extractor.llm.llm_transport import _try_direct_gemini_models
+
+        mock_vertex.return_value = (None, self._cascadable_error())
+        mock_studio.return_value = (None, self._cascadable_error())
+
+        response, last_error = _try_direct_gemini_models("p", None, None, ["model-a", "model-b"])
+        self.assertIsNone(response)
+        self.assertIsNotNone(last_error)
+        self.assertEqual(mock_vertex.call_count, 2)
+
+    @patch("extractor.llm.llm_transport._try_ai_studio_fallback")
+    @patch("extractor.llm.llm_transport._try_vertex_fallback_chain")
+    def test_mixed_verdicts_prefer_availability(self, mock_vertex, mock_studio):
+        """A terminal verdict in one pathway must not veto the cascade when the
+        other pathway failed cascadably — validation differs across models, so
+        one provider's 400 is not proof the next model cannot serve."""
+        from extractor.llm.llm_transport import _try_direct_gemini_models
+
+        mock_vertex.return_value = (None, self._terminal_error())
+        mock_studio.return_value = (None, self._cascadable_error())
+
+        success = MagicMock()
+        state = {"n": 0}
+
+        def vertex_side_effect(model_name, contents, config):
+            state["n"] += 1
+            if state["n"] >= 2:
+                return success, None
+            return None, self._terminal_error()
+
+        mock_vertex.side_effect = vertex_side_effect
+
+        response, _err = _try_direct_gemini_models("p", None, None, ["model-a", "model-b"])
+        self.assertIs(response, success)
+        self.assertEqual(state["n"], 2)
+
+    @patch("extractor.llm.llm_transport._try_ai_studio_fallback")
+    @patch("extractor.llm.llm_transport._try_vertex_fallback_chain")
+    def test_unconfigured_pathways_still_raise_wrapper(self, mock_vertex, mock_studio):
+        """No clients configured at all is a configuration failure, not a
+        provider failure — the indeterminate wrapper remains correct there."""
+        from extractor.llm.llm_transport import _try_direct_gemini_models
+
+        mock_vertex.return_value = (None, None)
+        mock_studio.return_value = (None, None)
+
+        with self.assertRaises(RuntimeError) as ctx:
+            _try_direct_gemini_models("p", None, None, ["model-a"])
+        self.assertIn("exhausted", str(ctx.exception))
+
+
+class StreamFinishReasonTests(TestCase):
+    """Round-13 F2: a stream ending cleanly with MAX_TOKENS/SAFETY carries no
+    exception — the finish reason on the chunk is the only truncation signal,
+    and the sink flag is what keeps the partial answer out of the stream cache."""
+
+    @staticmethod
+    def _chunk(text, reason_name=None, usage=None):
+        chunk = MagicMock()
+        chunk.text = text
+        candidate = MagicMock()
+        if reason_name is None:
+            candidate.finish_reason = None
+        else:
+            import types as _t
+
+            candidate.finish_reason = _t.SimpleNamespace(name=reason_name)
+        chunk.candidates = [candidate]
+        chunk.usage_metadata = usage
+        return chunk
+
+    def test_abnormal_finish_marks_sink_truncated(self):
+        from extractor.llm.llm_transport import _capture_stream_usage
+
+        sink = {}
+        _capture_stream_usage(sink, self._chunk("partial answer", "MAX_TOKENS"))
+        self.assertTrue(sink.get("truncated"))
+
+    def test_stop_finish_does_not_mark(self):
+        from extractor.llm.llm_transport import _capture_stream_usage
+
+        sink = {}
+        _capture_stream_usage(sink, self._chunk("complete answer", "STOP"))
+        self.assertFalse(sink.get("truncated", False))
+
+    def test_absent_reason_does_not_mark(self):
+        from extractor.llm.llm_transport import _capture_stream_usage
+
+        sink = {}
+        _capture_stream_usage(sink, self._chunk("intermediate"))
+        self.assertFalse(sink.get("truncated", False))
+
+    def test_safety_finish_marks_truncated(self):
+        from extractor.llm.llm_transport import _capture_stream_usage
+
+        sink = {}
+        _capture_stream_usage(sink, self._chunk("blocked", "SAFETY"))
+        self.assertTrue(sink.get("truncated"))
