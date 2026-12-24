@@ -109,6 +109,18 @@ class SurrealDBClientTestCase(TestCase):
         )
 
     @override_settings(SURREALDB_OFFLINE=True)
+    @patch("extractor.models.MonthlySpendLog.add_cost", return_value=True)
+    def testflush_document_cost_normalizes_naive_timestamps_to_utc(self, mock_add_cost):
+        # Round-11 D2: the audit path previously bypassed the shared
+        # naive→UTC parser, so a naive stamp reached the ledger unnormalized
+        # while every other spend path attributed it in UTC — offline/live
+        # month attribution diverged for the same document.
+        self.assertTrue(surreal_audit.flush_document_cost({"created_at": "2026-08-12T00:00:00", "cost_usd": 1.25}))
+        date_arg = mock_add_cost.call_args.kwargs["date"]
+        self.assertIsNotNone(date_arg.tzinfo)
+        self.assertEqual(date_arg, datetime(2026, 8, 12, tzinfo=UTC))
+
+    @override_settings(SURREALDB_OFFLINE=True)
     @patch("extractor.models.MonthlySpendLog.add_cost", return_value=False)
     def testflush_document_cost_reports_ledger_persistence_failure(self, mock_add_cost):
         self.assertFalse(surreal_audit.flush_document_cost({"created_at": "2026-08-12T00:00:00Z", "cost_usd": 1.25}))

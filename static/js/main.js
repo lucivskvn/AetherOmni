@@ -2055,11 +2055,14 @@ function initializeSupabaseRealtime() {
         const client = supabase.createClient(supabaseUrl, supabaseKey);
 
     // Gap D-7: Subscribe to broadcast events. The backend scopes topics per
-    // owner (document-updates:<owner_id>) because the channel is public; the
-    // shared topic carries only unowned public-corpus documents.
-    const viewerId = document.body.dataset.supabaseUserId || '';
+    // owner because the channel is public; the shared topic carries only
+    // unowned public-corpus documents. The owner token arrives as an opaque
+    // server-derived digest (round-11 F1) — the raw subject-UUID never
+    // appears in topic names, so knowing a victim's identity no longer
+    // reveals their activity-timing channel.
+    const ownerTopicToken = document.body.dataset.realtimeOwnerTopic || '';
     const topics = ['document-updates:shared'];
-    if (viewerId) topics.unshift(`document-updates:${viewerId}`);
+    if (ownerTopicToken && ownerTopicToken !== 'shared') topics.unshift(`document-updates:${ownerTopicToken}`);
     const channels = topics.map((topic) =>
         client
             .channel(topic)

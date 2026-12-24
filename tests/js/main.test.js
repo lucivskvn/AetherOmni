@@ -146,6 +146,29 @@ describe('Dashboard refresh recovery', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it('F1: subscribes to the opaque owner topic token, never a raw identity', async () => {
+    // Round-11 F1: topic names previously embedded the raw owner subject-UUID
+    // — any anon-key holder learning a victim's identity could subscribe to
+    // their activity-timing channel. The server now injects a keyed digest.
+    const subscribedTopics = [];
+    const channel = {
+      on: vi.fn((_type, _filter, callback) => { broadcast = callback; return channel; }),
+      subscribe: vi.fn(callback => { subscriptionStatus = callback; return channel; }),
+    };
+    vi.stubGlobal('supabase', {
+      createClient: () => ({
+        channel: (topic) => { subscribedTopics.push(topic); return channel; },
+        removeChannel: vi.fn(),
+      }),
+    });
+    document.body.dataset.realtimeOwnerTopic = 'o-abc123digest';
+
+    poller = initializeSupabaseRealtime();
+    expect(subscribedTopics).toContain('document-updates:o-abc123digest');
+    expect(subscribedTopics).toContain('document-updates:shared');
+    expect(subscribedTopics.every((t) => !t.includes('supabase-user-id') && !/document-updates:(?!o-|shared)/.test(t))).toBe(true);
+  });
+
   it('coalesces broadcasts during a request into a follow-up fetch', async () => {
     let resolveInitial;
     fetch.mockImplementationOnce(() => new Promise(resolve => { resolveInitial = resolve; }));
