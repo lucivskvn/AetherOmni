@@ -25,6 +25,20 @@ import {
   buildFsrsRatingBar,
 } from '../../static/js/quiz_runner.js';
 
+// Shared stalled-connection fetch shape: the promise settles only when the
+// caller's abort signal fires — the exact production stall both timeout tests
+// exercise. Extracted so the tests assert copy classes rather than re-typing
+// the harness (scanner duplication gate).
+function makeStalledFetch() {
+  return vi.fn().mockImplementation((url, init) => new Promise((resolve, reject) => {
+    init.signal.addEventListener('abort', () => {
+      const err = new Error('The operation was aborted');
+      err.name = 'AbortError';
+      reject(err);
+    });
+  }));
+}
+
 describe('parseBlueprintWeights', () => {
   it('accepts empty input as no weights', () => {
     expect(parseBlueprintWeights('')).toEqual({ ok: true, weights: null });
@@ -486,13 +500,7 @@ describe('full exam submit flow', () => {
       <span id="exam-submit-status"></span>`;
     // A connection that never emits bytes: the promise only settles when the
     // caller's abort signal fires — the exact production stall shape.
-    const stalledFetch = vi.fn().mockImplementation((url, init) => new Promise((resolve, reject) => {
-      init.signal.addEventListener('abort', () => {
-        const err = new Error('The operation was aborted');
-        err.name = 'AbortError';
-        reject(err);
-      });
-    }));
+    const stalledFetch = makeStalledFetch();
     vi.stubGlobal('fetch', stalledFetch);
     const mod = await import('../../static/js/quiz_runner.js');
     mod.renderSessionQuestions({
@@ -528,13 +536,7 @@ describe('full exam submit flow', () => {
         <span id="gen-status"></span>
       </form>
       <div id="exam-container" data-submit-url="/submit/" data-rate-url="/rate/"></div>`;
-    const stalledFetch = vi.fn().mockImplementation((url, init) => new Promise((resolve, reject) => {
-      init.signal.addEventListener('abort', () => {
-        const err = new Error('The operation was aborted');
-        err.name = 'AbortError';
-        reject(err);
-      });
-    }));
+    const stalledFetch = makeStalledFetch();
     vi.stubGlobal('fetch', stalledFetch);
     await import('../../static/js/quiz_runner.js');
     document.getElementById('quiz-generate-form').dispatchEvent(new Event('submit', { cancelable: true }));
