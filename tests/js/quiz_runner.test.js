@@ -515,6 +515,37 @@ describe('full exam submit flow', () => {
     vi.unstubAllGlobals();
   });
 
+  it('labels generation watchdog timeouts as timeouts, not network errors', async () => {
+    // Round-10: a stalled provider call must not masquerade as a connectivity
+    // failure — the copy classes drive the user's retry decision.
+    vi.resetModules();
+    vi.useFakeTimers();
+    document.body.innerHTML = `
+      <form id="quiz-generate-form" data-generate-url="/generate/">
+        <input type="checkbox" name="gen_format" value="MCQ" checked>
+        <input type="hidden" name="csrfmiddlewaretoken" value="tok">
+        <button id="btn-generate-quiz" type="submit">Generate</button>
+        <span id="gen-status"></span>
+      </form>
+      <div id="exam-container" data-submit-url="/submit/" data-rate-url="/rate/"></div>`;
+    const stalledFetch = vi.fn().mockImplementation((url, init) => new Promise((resolve, reject) => {
+      init.signal.addEventListener('abort', () => {
+        const err = new Error('The operation was aborted');
+        err.name = 'AbortError';
+        reject(err);
+      });
+    }));
+    vi.stubGlobal('fetch', stalledFetch);
+    await import('../../static/js/quiz_runner.js');
+    document.getElementById('quiz-generate-form').dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => expect(stalledFetch).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(61000);
+    await vi.waitFor(() => expect(document.getElementById('gen-status').textContent).toContain('timed out'));
+    expect(document.getElementById('gen-status').textContent).not.toContain('Network error');
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
   it('surfaces server-side grading failures in the submit status', async () => {
     vi.resetModules();
     document.body.innerHTML = `

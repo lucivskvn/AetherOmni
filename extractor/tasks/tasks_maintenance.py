@@ -979,6 +979,28 @@ def _backfill_budget_stop(enforce_fn, lane: str, embedded: int) -> bool:
     return False
 
 
+def _is_permanently_unembeddable(text: str) -> bool:
+    """Whether embedding input text can never succeed regardless of retries.
+
+    Two deterministic classes: empty-after-strip (the helper returns nothing
+    by design), and malformed unicode — lone surrogates reach anchor quotes
+    and memory text through JSON \\uD800-style escapes and fail UTF-8
+    serialization identically on every attempt, locally or provider-side.
+    The test targets exactly the form the embedding helper transmits (stripped,
+    truncated to its 4000-char window), so truncation-split pairs classify as
+    the poison they genuinely are to the provider call, while content beyond
+    the transmit window never condemns a row.
+    """
+    clean = (text or "").strip()
+    if not clean:
+        return True
+    try:
+        clean[:4000].encode("utf-8")
+    except UnicodeEncodeError:
+        return True
+    return False
+
+
 def backfill_pending_anchor_embeddings(_payload: TaskPayload | None = None) -> int:
     """Re-embed anchors the ingestion pass skipped (cap or budget), in small
     budget-fenced batches. Returns the number of anchors embedded this pass.
@@ -1030,12 +1052,15 @@ def backfill_pending_anchor_embeddings(_payload: TaskPayload | None = None) -> i
         anchor_id = str(row.get("anchor_id") or "")
         if not anchor_id:
             continue
-        if not quote:
-            # Permanently unembeddable (the embedding helper strips to empty
-            # and returns nothing by design): the batch selection is
-            # deterministic (created_at ASC), so skipping without clearing
-            # would reselect the same dead rows every pass and starve every
-            # valid anchor behind them. Retryable failures keep their marker.
+        if _is_permanently_unembeddable(quote):
+            # Permanently unembeddable input — empty after stripping, or
+            # carrying malformed unicode (lone surrogates decodable from JSON
+            # \uD800-style escapes) that fails UTF-8 serialization identically
+            # on every provider attempt. The batch selection is deterministic
+            # (created_at ASC), so skipping without clearing reselects the
+            # same dead rows every pass and starves every valid row behind
+            # them — a poison head-of-queue blocks the lane forever. Genuine
+            # retryable failures keep their marker.
             surreal_db.execute_write_transaction(
                 "UPDATE anchor SET embedding_pending = false"
                 " WHERE anchor_id = $anchor_id AND embedding_pending = true AND quote = $selected_quote;",
@@ -1071,9 +1096,12 @@ def _backfill_pending_anchor_embeddings_offline(llm_stages) -> int:
         if not row.get(ANCHOR_EMBEDDING_PENDING_KEY) or row.get("embedding") or row.get("status") != "active":
             continue
         quote = str(row.get("quote") or "").strip()
-        if not quote:
+        if _is_permanently_unembeddable(quote):
             # Mirror of the live leg: dead rows must leave the pending set or
-            # they starve valid anchors under deterministic selection.
+            # they starve valid anchors under deterministic selection. The
+            # shared predicate keeps malformed-unicode classification in
+            # lockstep — a divergent offline leg would hide the poison-row
+            # starvation class from exactly the tests meant to pin it.
             row["embedding_pending"] = False
             continue
         emb = llm_stages.generate_query_embedding(quote)
@@ -1100,10 +1128,12 @@ def _backfill_one_memory(row) -> str:
     record_id = row.get("id")
     if not record_id:
         return "skip"
-    if not memory_text:
-        # Unembeddable by construction: deterministic selection would reselect
-        # the same dead rows every pass and starve every valid memory behind
-        # them — same starvation defense as the anchor lane.
+    if _is_permanently_unembeddable(memory_text):
+        # Unembeddable by construction (empty, or malformed unicode the
+        # provider serialization deterministically rejects): deterministic
+        # selection would reselect the same dead rows every pass and starve
+        # every valid memory behind them — same starvation defense as the
+        # anchor lane.
         surreal_db.execute_write_transaction(
             "UPDATE user_memories SET embedding_pending = false"
             " WHERE id = $rid AND embedding_pending = true AND memory_text = $selected_text;",

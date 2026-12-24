@@ -18,7 +18,6 @@ Hardening delta vs. the deployed original:
 """
 
 import base64
-import binascii
 import json
 import math
 import os
@@ -75,10 +74,17 @@ def _json_nesting_within_budget(raw: str, max_depth: int = _MAX_JSON_NESTING_DEP
 
 
 import functions_framework
+from google.api_core import exceptions as api_exceptions
 from google.cloud import billing_v1
 
-PROJECT_ID = os.environ.get("GCP_PROJECT", "esbpcs-lab-un")
-PROJECT_NAME = f"projects/{PROJECT_ID}"
+# No committed fallback project id: a hardstop that defaults to a literal
+# project targets the wrong blast radius in any deployment that forgets the
+# env var — either it mutates a stranger project (unthinkable for a billing
+# kill-switch) or it permission-fails against it forever. Missing config is
+# permanent operator state that trigger retries cannot fix, so the entrypoint
+# acknowledges with an error log rather than looping poison redeliveries.
+PROJECT_ID = os.environ.get("GCP_PROJECT", "").strip()
+PROJECT_NAME = f"projects/{PROJECT_ID}" if PROJECT_ID else ""
 
 
 def _parse_budget_message(cloud_event) -> dict | None:
@@ -95,7 +101,7 @@ def _parse_budget_message(cloud_event) -> dict | None:
             print("Budget notification exceeds the container-depth budget (acknowledging, not retrying).")
             return None
         payload = json.loads(decoded)
-    except (KeyError, TypeError, ValueError, binascii.Error) as exc:
+    except (KeyError, TypeError, ValueError) as exc:  # ValueError covers malformed-base64 binascii.Error
         print(f"Unparseable budget notification (acknowledging, not retrying): {type(exc).__name__}")
         return None
     if not isinstance(payload, dict):
@@ -131,12 +137,29 @@ def _threshold_decision(cost_amount: float, budget_amount: float) -> bool:
     return True
 
 
+# Permanent API errors — the project does not exist, the caller can never
+# read it, or the request shape is invalid — cannot be fixed by redelivery:
+# re-raising them loops the poison notification for the full retry window
+# while billing stays enabled anyway. Genuinely transient classes (overload,
+# deadline, internal) keep the re-raise-and-redeliver contract because this
+# function is the shield of last resort and a missed invocation has no
+# second chance.
+_PERMANENT_BILLING_ERRORS = (
+    api_exceptions.NotFound,
+    api_exceptions.PermissionDenied,
+    api_exceptions.InvalidArgument,
+    api_exceptions.Unauthenticated,
+    api_exceptions.FailedPrecondition,
+)
+
+
 def _disable_project_billing() -> None:
     """Execute the billing-disable mutation and confirm the post-mutation state.
 
-    Transient failures (API errors, permission drift) deliberately re-raise:
-    the trigger retry policy must redeliver — this function is the shield of
-    last resort and a missed invocation has no second chance.
+    Transient failures deliberately re-raise: the trigger retry policy must
+    redeliver. Permanent failures (``_PERMANENT_BILLING_ERRORS``) are logged
+    and swallowed by the caller — retrying them burns the full retry window
+    for an outcome that can never change.
     """
     client = billing_v1.CloudBillingClient()
     project_billing_info = client.get_project_billing_info(name=PROJECT_NAME)
@@ -175,5 +198,22 @@ def stop_billing(cloud_event):
     if not _threshold_decision(cost_amount, budget_amount):
         return
 
+    if not PROJECT_ID:
+        # Permanent operator-config state — no retry can fix a missing env
+        # var, and the pre-fallback design would have mutated or hammered a
+        # hardcoded stranger project here. Acknowledge with the error visible
+        # rather than looping redeliveries until the retention window ends.
+        print("ERROR: GCP_PROJECT is not configured; hardstop cannot act. Redeploy with the variable set.")
+        return
+
     print(f"Cost ({cost_amount}) reached budget ({budget_amount}). DISABLING BILLING on project {PROJECT_ID}...")
-    _disable_project_billing()
+    try:
+        _disable_project_billing()
+    except _PERMANENT_BILLING_ERRORS as permanent_err:
+        # Acknowledged, not retried: redelivering a permanently failing
+        # mutation loops the poison notification for the full retry window
+        # while changing nothing — the operator needs the loud log line and
+        # the dead letter, not retry noise.
+        print(
+            f"ERROR: billing disable failed permanently ({type(permanent_err).__name__}) — manual intervention required."
+        )

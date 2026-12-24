@@ -2087,6 +2087,46 @@ describe('Live Realtime & Status DOM Updaters', () => {
     expect(() => initializeTokensChart()).not.toThrow();
   });
 
+  it('renders an honestly-labeled placeholder instead of a fake token slice at zero usage', () => {
+    // Round-10: the pre-fix seed fabricated a 1-token input slice, so a fresh
+    // account's doughnut rendered a full ring claiming spend that never happened.
+    document.body.innerHTML = '<canvas id="tokensChart" data-prompt="0" data-candidates="0"></canvas>';
+    let captured = null;
+    const instance = { data: null, update: vi.fn() };
+    vi.stubGlobal('Chart', vi.fn(function (ctx, config) {
+      captured = config;
+      instance.data = JSON.parse(JSON.stringify(config.data));
+      return instance;
+    }));
+    // jsdom canvas contexts are unavailable — the initializer must tolerate that.
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => ({}));
+
+    initializeTokensChart();
+
+    expect(captured).not.toBeNull();
+    expect(captured.data.labels).toEqual(['No usage yet']);
+    expect(captured.data.datasets[0].data).toEqual([1]);
+    // The placeholder must not masquerade in usage colors.
+    expect(captured.data.datasets[0].backgroundColor).not.toContain('#6366f1');
+    vi.unstubAllGlobals();
+  });
+
+  it('seeds real slices without fabrication when usage exists', () => {
+    document.body.innerHTML = '<canvas id="tokensChart" data-prompt="100" data-candidates="200"></canvas>';
+    let captured = null;
+    vi.stubGlobal('Chart', vi.fn(function (ctx, config) {
+      captured = config;
+      return { data: config.data, update: vi.fn() };
+    }));
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => ({}));
+
+    initializeTokensChart();
+
+    expect(captured.data.labels).toEqual(['Input Prompt', 'Output Reason']);
+    expect(captured.data.datasets[0].data).toEqual([100, 200]);
+    vi.unstubAllGlobals();
+  });
+
   it('updates document detail screen metadata, cost, and tokens cleanly', () => {
     document.body.innerHTML = `
       <div class="timeline-container">

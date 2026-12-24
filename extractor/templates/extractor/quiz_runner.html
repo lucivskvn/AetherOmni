@@ -127,7 +127,7 @@
             {% endfor %}
             <div class="qr-submit-row">
                 <button type="submit" id="btn-submit-exam" class="btn btn-primary">Submit Mock Exam</button>
-                <output id="exam-submit-status" class="text-muted" for="mock-exam-form"></output>
+                <output id="exam-submit-status" class="text-muted" for="mock-exam-form" role="status" aria-live="polite"></output>
             </div>
         </form>
         {% else %}

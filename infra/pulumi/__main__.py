@@ -50,7 +50,20 @@ if not project or "${" in project:
 
 region = config.get("resource_region") or os.getenv("GCP_REGION") or "asia-southeast1"
 provider_region = gcp_config.get("region") or region
-queue_region = config.get("queue_region") or provider_region
+# queue_region fails closed like release_version: silently deriving it from
+# the provider region diverges from Cloud Build's independent _QUEUE_REGION
+# default (asia-southeast2 vs asia-southeast1), so a fresh stack would create
+# the queue in one region while the next deploy train points both services at
+# another — every create_task then NotFounds after the task identity is
+# already persisted, stranding documents in PENDING. Requiring the explicit
+# pin surfaces the placement decision once at stack setup instead of at the
+# first stranded extraction.
+queue_region = config.get("queue_region") or os.getenv("GCP_QUEUE_LOCATION")
+if not queue_region:
+    raise ValueError(
+        "Cloud Tasks queue region must be specified explicitly via 'pulumi config set korda-infra:queue_region <region>'"
+        " or GCP_QUEUE_LOCATION env var — it is independently configured from the provider region by contract."
+    )
 
 
 def _is_semver(value: str) -> bool:

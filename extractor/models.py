@@ -34,7 +34,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, cast
 
 from django.contrib.auth.models import User
-from django.contrib.auth.signals import user_logged_in, user_logged_out
+from django.contrib.auth.signals import user_logged_in, user_logged_out, user_login_failed
 from django.db import models
 from django.db.models import JSONField
 from django.db.models.signals import post_delete, post_save, pre_delete
@@ -221,6 +221,7 @@ class AuditAction:
     """Shared string constants for AuditLog.action to eliminate magic strings."""
 
     LOGIN: AuditActionValue = "LOGIN"
+    LOGIN_FAILED: AuditActionValue = "LOGIN_FAILED"
     LOGOUT: AuditActionValue = "LOGOUT"
     UPLOAD: AuditActionValue = "UPLOAD"
     UPLOAD_CACHED: AuditActionValue = "UPLOAD_CACHED"
@@ -433,6 +434,27 @@ def _emit_auth_audit(action: AuditActionValue, user: User, request: HttpRequest 
 @receiver(user_logged_in)
 def log_user_login(sender: type[models.Model], request: HttpRequest | None, user: User, **kwargs: Any) -> None:
     _emit_auth_audit(AuditAction.LOGIN, user, request, f"User '{user.username}' authenticated successfully.")
+
+
+@receiver(user_login_failed)
+def log_user_login_failed(
+    sender: type[models.Model], credentials: dict[str, Any] | None, request: HttpRequest | None, **kwargs: Any
+) -> None:
+    # The login page tells users unauthorized access is recorded — this is
+    # what makes the claim true. Without it a brute-force or credential-
+    # stuffing campaign leaves zero trace in the audit trail while the UI
+    # advertises surveillance. The attempted username is security-essential
+    # signal (targeted brute force vs stuffing read very differently) and the
+    # audit trail is operator-only; it is truncated and the credentials
+    # mapping's password entry must NEVER be logged — a typo'd password in
+    # the username field is unfortunate but standard-practice accepted
+    # (sshd logs identically), while password material is categorically
+    # different. Failure volume is bounded by the per-IP auth throttle, so
+    # the write cannot amplify a stuffing loop beyond the request rate.
+    username = str((credentials or {}).get("username") or "")[:64]
+    _emit_auth_audit(
+        AuditAction.LOGIN_FAILED, None, request, f"Failed authentication attempt for username '{username}'."
+    )
 
 
 @receiver(user_logged_out)

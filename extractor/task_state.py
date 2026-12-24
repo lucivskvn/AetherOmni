@@ -90,6 +90,7 @@ IN_FLIGHT_STATUSES: list[DocumentStatusValue] = [
 # accept only these values rather than arbitrary strings.
 AuditActionValue = Literal[
     "LOGIN",
+    "LOGIN_FAILED",
     "LOGOUT",
     "UPLOAD",
     "UPLOAD_CACHED",

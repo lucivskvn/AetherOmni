@@ -372,6 +372,33 @@ class DocumentStatusApiDisplayTests(TestCase):
         owned_ids = {str(d.id) for d in SourceDocument.objects.filter(uploaded_by=user)}
         self.assertTrue(owned_ids.issubset(set(data["dashboard_document_ids"])))
 
+    def test_dashboard_document_ids_exclude_beyond_window_rows(self):
+        # Round-10: renderability must be exact — rows beyond the render
+        # probe's 501-row window never render, so their ids in the poll list
+        # trigger reloads that render nothing new. The pre-fix payload
+        # claimed every id renderable regardless of the window.
+        user = User.objects.create_user(username="windowed_ids", password="Password123!")
+        self.client.force_login(user)
+        SourceDocument.objects.bulk_create(
+            [
+                SourceDocument(
+                    original_filename=f"win-{i}.pdf",
+                    file_hash=f"win-hash-{i}",
+                    title=f"Win Doc {i}",
+                    status="COMPLETED",
+                    uploaded_by=user,
+                )
+                for i in range(505)
+            ]
+        )
+        response = self.client.get(reverse("document_status_api"))
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        # The render window is 501 rows (probe of 502 less the limit+1
+        # detection row); the unbounded pre-fix payload carried all 505.
+        self.assertLessEqual(len(data["dashboard_document_ids"]), 501)
+        self.assertGreater(len(data["dashboard_document_ids"]), 0)
+
     def test_success_rate_count_basis_is_library_wide_not_row_window(self):
         # R9-4: the success-rate numerator (unbounded COMPLETED count) over a
         # capped-or-filtered row-count denominator could render above 100%.

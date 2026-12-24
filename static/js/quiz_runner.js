@@ -405,14 +405,28 @@
                         signal: ratingAbort.signal,
                         body: JSON.stringify({ session_id: sessionId, item_id: itemId, rating: rt.val }),
                     });
-                    if (!resp.ok) throw new Error('Rating failed');
+                    if (!resp.ok) {
+                        // The backend supplies actionable distinctions (409
+                        // stale attempt, 404 unknown attempt, 429 throttled)
+                        // that "Could not update recall rating" erases.
+                        let reason = '';
+                        try {
+                            const errBody = await resp.clone().json();
+                            if (errBody && typeof errBody.error === 'string') reason = errBody.error;
+                        } catch { /* non-JSON error envelope — generic copy governs */ }
+                        throw new Error(reason || 'Rating failed');
+                    }
                     ratingBtns.forEach((b) => b.setAttribute('aria-pressed', b === btn ? 'true' : 'false'));
                     status.textContent = 'Scheduled (' + rt.text + ')';
                 } catch (err) {
                     console.error('Failed to update recall rating:', err);
-                    status.textContent = err.name === 'AbortError'
-                        ? 'Rating update timed out — please retry.'
-                        : 'Could not update recall rating.';
+                    if (err.name === 'AbortError') {
+                        status.textContent = 'Rating update timed out — please retry.';
+                    } else if (err.message && err.message !== 'Rating failed') {
+                        status.textContent = err.message;
+                    } else {
+                        status.textContent = 'Could not update recall rating.';
+                    }
                 } finally {
                     clearTimeout(ratingTimeout);
                     ratingRequestInFlight = false;
@@ -734,7 +748,14 @@
                 await submitQuizGeneration(genForm, parsedWeights.weights, statusEl);
             } catch (err) {
                 console.error('Failed to generate quiz:', err);
-                if (statusEl) statusEl.textContent = 'Network error while generating quiz. Please retry.';
+                // The watchdog abort is a server-side stall, not a connectivity
+                // failure — labeling it "Network error" misleads the user into
+                // immediate retries for a failure class retries cannot fix.
+                if (statusEl) {
+                    statusEl.textContent = err && err.name === 'AbortError'
+                        ? 'Quiz generation timed out — please retry.'
+                        : 'Network error while generating quiz. Please retry.';
+                }
             } finally {
                 isGenerating = false;
                 if (genBtn) {

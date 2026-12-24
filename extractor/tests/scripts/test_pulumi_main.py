@@ -21,7 +21,12 @@ class MainEntrypointValidationTests(TestCase):
     """__main__.py fails closed on missing or inconsistent release config."""
 
     def _env(self, **overrides):
-        env = {"GCP_PROJECT_ID": "test-proj", "RELEASE_VERSION": "1.2.3", "IMAGE_TAG": "1.2.3"}
+        env = {
+            "GCP_PROJECT_ID": "test-proj",
+            "RELEASE_VERSION": "1.2.3",
+            "IMAGE_TAG": "1.2.3",
+            "GCP_QUEUE_LOCATION": "asia-southeast2",
+        }
         env.update(overrides)
         return env
 
@@ -50,13 +55,32 @@ class MainEntrypointValidationTests(TestCase):
         with self.assertRaises(ValueError):
             _load_main(registry, env=self._env(IMAGE_TAG="1.2.4"))
 
+    def test_missing_queue_region_fails_closed(self):
+        # Round-10: the queue region must never silently derive from the
+        # provider region — Cloud Build deploys an independent _QUEUE_REGION
+        # default, so an unpinned stack strands every dispatched task.
+        registry = _Registry()
+        with self.assertRaises(ValueError):
+            _load_main(registry, env=self._env(GCP_QUEUE_LOCATION=""))
+
+    def test_queue_region_config_pin_satisfies_the_gate(self):
+        registry = _Registry()
+        env = self._env(GCP_QUEUE_LOCATION="")
+        module = _load_main(registry, env=env, config_values={"queue_region": "asia-southeast2"})
+        self.assertEqual(module.queue_region, "asia-southeast2")
+
 
 class MainEntrypointWiringTests(TestCase):
     def setUp(self):
         self.registry = _Registry()
         self.module = _load_main(
             self.registry,
-            env={"GCP_PROJECT_ID": "test-proj", "RELEASE_VERSION": "1.2.3", "IMAGE_TAG": "1.2.3"},
+            env={
+                "GCP_PROJECT_ID": "test-proj",
+                "RELEASE_VERSION": "1.2.3",
+                "IMAGE_TAG": "1.2.3",
+                "GCP_QUEUE_LOCATION": "asia-southeast2",
+            },
         )
 
     def test_compliance_buckets_wired_with_project_names(self):
@@ -70,7 +94,7 @@ class MainEntrypointWiringTests(TestCase):
     def test_tasks_queue_defaults_and_retry_policy(self):
         queue = _find(self.registry, "gcp:cloudtasks/Queue", "korda-tasks-queue")
         self.assertEqual(queue["name"], "extractor-tasks-v2")
-        self.assertEqual(queue["location"], "asia-southeast1")
+        self.assertEqual(queue["location"], "asia-southeast2")
         self.assertEqual(queue["rate_limits"].max_concurrent_dispatches, 10)
         self.assertEqual(queue["retry_config"].max_attempts, 5)
 
@@ -131,7 +155,7 @@ class MainEntrypointWiringTests(TestCase):
             "https://korda-worker-123456789012.asia-southeast1.run.app",
         )
         self.assertEqual(_env_value(worker_env["GS_BUCKET_NAME"]), "test-proj-media-korda")
-        self.assertEqual(_env_value(worker_env["GCP_QUEUE_LOCATION"]), "asia-southeast1")
+        self.assertEqual(_env_value(worker_env["GCP_QUEUE_LOCATION"]), "asia-southeast2")
 
         web_env = _env_map(_find(self.registry, "gcp:cloudrunv2/Service", "korda-web-service"))
         self.assertEqual(_env_value(web_env["GUNICORN_WORKERS"]), "2")
@@ -216,7 +240,12 @@ class MainEntrypointCustomDomainTests(TestCase):
         self.registry = _Registry()
         self.module = _load_main(
             self.registry,
-            env={"GCP_PROJECT_ID": "test-proj", "RELEASE_VERSION": "1.2.3", "IMAGE_TAG": "1.2.3"},
+            env={
+                "GCP_PROJECT_ID": "test-proj",
+                "RELEASE_VERSION": "1.2.3",
+                "IMAGE_TAG": "1.2.3",
+                "GCP_QUEUE_LOCATION": "asia-southeast2",
+            },
             config_values={
                 "custom_domain": "korda.example.com",
                 "extra_allowed_hosts": "alt.example.com",
