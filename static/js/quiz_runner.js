@@ -350,6 +350,20 @@
         const resultsSection = document.getElementById('exam-results-section');
         if (resultsSection) resultsSection.style.display = 'none';
         bindExamForm(form, session.duration_seconds || 900);
+        // Generation morphs the page off-viewport: keyboard and screen-reader
+        // users must not hunt for the exam they just asked for. The target is
+        // the first question card rather than its legend — legends here are
+        // visually-hidden, so focusing one would leave sighted keyboard users
+        // with no visible focus indicator. Focus is programmatic-only, so the
+        // card needs a transient tabstop.
+        const firstCard = form.querySelector('.quiz-question-card');
+        if (firstCard) {
+            if (!firstCard.hasAttribute('tabindex')) firstCard.setAttribute('tabindex', '-1');
+            examContainer.scrollIntoView({
+                behavior: globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+            });
+            firstCard.focus({ preventScroll: true });
+        }
     }
 
     // Reads the server-authored error distinction out of a failed rating
@@ -546,7 +560,10 @@
         let isCompleted = false;
 
         examForm.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter' && e.target?.tagName === 'INPUT' && e.target.type === 'text') {
+            // Implicit submission also fires from radio/checkbox focus in
+            // major browsers, and grading is a one-shot irreversible action —
+            // only the submit control itself may trigger it via keyboard.
+            if (e.key === 'Enter' && e.target?.tagName === 'INPUT' && e.target.type !== 'submit') {
                 e.preventDefault();
             }
         });
@@ -635,6 +652,11 @@
                     return;
                 }
                 isCompleted = true;
+                // Grading is recorded permanently at first submission: inputs
+                // left editable would invite corrections that can never apply.
+                examForm.querySelectorAll('input:not([type="hidden"]), textarea').forEach((el) => {
+                    el.disabled = true;
+                });
                 stopTimer();
                 // A completed exam must never re-arm: clearing the deadline
                 // keeps a bfcache restore from restarting the countdown and

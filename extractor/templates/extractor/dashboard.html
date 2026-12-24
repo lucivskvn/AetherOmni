@@ -72,7 +72,7 @@
                 </div>
             </div>
             <div class="chart-wrapper-sm">
-                <canvas id="tokensChart" data-prompt="{{ prompt_tokens|default:0 }}" data-candidates="{{ candidates_tokens|default:0 }}"></canvas>
+                <canvas id="tokensChart" aria-hidden="true" data-prompt="{{ prompt_tokens|default:0 }}" data-candidates="{{ candidates_tokens|default:0 }}"></canvas>
             </div>
         </div>
     </div>
@@ -380,7 +380,7 @@
 
 <!-- Floating Actions bottom bar (positioned relative to viewport for correct float/sticky behavior) -->
 <section id="export-actions-bar" class="export-footer" aria-label="Selected source actions">
-    <span>
+    <span aria-live="polite">
         <span id="selected-count">0</span> sources selected
     </span>
     <div class="flex-gap-sm db-export-actions">
