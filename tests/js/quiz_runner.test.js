@@ -632,3 +632,73 @@ describe('full exam submit flow', () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe('round-11 accessibility pins', () => {
+  const oneMcqSession = {
+    session_id: 'sess-a11y',
+    questions: [{ item_id: 'q1', index: 1, item_format: 'MCQ', stem: 'Q', choices: ['alpha', 'beta'] }],
+  };
+
+  async function mountRenderedSession() {
+    vi.resetModules();
+    document.body.innerHTML = `
+      <div id="exam-container" data-submit-url="/submit/" data-rate-url="/rate/"></div>
+      <div id="exam-results-section" style="display:none"></div>
+      <h2 id="exam-score-heading" tabindex="-1"></h2>
+      <div id="exam-results-list"></div>`;
+    globalThis.HTMLElement.prototype.scrollIntoView = vi.fn();
+    const mod = await import('../../static/js/quiz_runner.js');
+    mod.renderSessionQuestions(oneMcqSession);
+    return document.getElementById('mock-exam-form');
+  }
+
+  it('U3: Enter on answer inputs is suppressed from implicit submission', async () => {
+    const form = await mountRenderedSession();
+    const radio = form.querySelector('input[type="radio"]');
+    const evt = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    radio.dispatchEvent(evt);
+    expect(evt.defaultPrevented).toBe(true);
+    // The submit control itself must stay keyboard-operable — suppression is
+    // scoped to non-submit inputs only.
+    const submitBtn = form.querySelector('button[type="submit"]');
+    const submitEvt = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    submitBtn.dispatchEvent(submitEvt);
+    expect(submitEvt.defaultPrevented).toBe(false);
+  });
+
+  it('U12: generation moves focus to the first question card', async () => {
+    // Earlier tests in this file replace HTMLElement.prototype.focus with
+    // mocks, so activeElement semantics are unreliable here — pin the focus
+    // invocation target directly instead.
+    const focused = [];
+    globalThis.HTMLElement.prototype.focus = function () { focused.push(this); };
+    const form = await mountRenderedSession();
+    const firstCard = form.querySelector('.quiz-question-card');
+    expect(firstCard.getAttribute('tabindex')).toBe('-1');
+    expect(focused).toContain(firstCard);
+    // Sighted users must be scrolled to the exam as well.
+    expect(globalThis.HTMLElement.prototype.scrollIntoView).toHaveBeenCalled();
+  });
+
+  it('U11: graded exams disable answer inputs but never the FSRS rating buttons', async () => {
+    const form = await mountRenderedSession();
+    const fetchSpy = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        score: 1, total: 1,
+        results: [{ is_correct: true, stem: 'Q', submitted: 'alpha', correct_answer: 'alpha', item_id: 'q1', evidence: [] }],
+      }),
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    form.querySelector('input[type="radio"]').checked = true;
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => expect(document.getElementById('exam-score-heading').textContent).toContain('Score: 1 / 1'));
+    form.querySelectorAll('input[name^="q_"]').forEach((el) => expect(el.disabled).toBe(true));
+    // The rating bar renders outside the exam form and is button-built:
+    // post-grading FSRS feedback must remain operable.
+    const ratingButtons = document.querySelectorAll('#exam-results-list button');
+    expect(ratingButtons.length).toBeGreaterThan(0);
+    ratingButtons.forEach((btn) => expect(btn.disabled).toBe(false));
+    vi.unstubAllGlobals();
+  });
+});

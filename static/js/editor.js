@@ -333,6 +333,10 @@ function _showEditorDraftNotice() {
     if (statusBar && !document.getElementById('editor-draft-notice')) {
         const notice = document.createElement('span');
         notice.id = 'editor-draft-notice';
+        // One-shot insertion, announced via its own implicit polite live
+        // region — the parent status bar is deliberately not live because the
+        // per-keystroke counter shares it (round-11 U1).
+        notice.setAttribute('role', 'status');
         notice.textContent = 'Recovered unsaved draft — review and save again.';
         statusBar.appendChild(notice);
     }
