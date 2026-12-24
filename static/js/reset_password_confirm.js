@@ -111,8 +111,16 @@ function bindConfirmResetForm() {
     const submitBtn = form.querySelector('button[type="submit"]');
     const restoreSubmitButton = makeSubmitButtonRestorer(submitBtn);
 
+    // In-flight latch: disabling the submit button does not stop a second
+    // submit event (Enter key in a still-editable input), and two concurrent
+    // PUTs race the same recovery token — the loser can overwrite the winner's
+    // success state with an error, or land a different password last (audit
+    // round 13).
+    let isSubmitting = false;
+
     form.addEventListener('submit', (e) => {
         e.preventDefault();
+        if (isSubmitting) return;
         errorDiv.style.display = 'none';
 
         const newPassword = document.getElementById('new_password').value;
@@ -144,6 +152,7 @@ function bindConfirmResetForm() {
             return;
         }
 
+        isSubmitting = true;
         updatePasswordWithToken(supabaseUrl, supabaseKey, token, newPassword)
             .then(() => {
                 // Redirect back to login with success indicator so the login
@@ -151,6 +160,7 @@ function bindConfirmResetForm() {
                 globalThis.location.href = `${config.loginUrl}?reset_success=1`;
             })
             .catch(err => {
+                isSubmitting = false;
                 showError(errorDiv, `Error: ${err.message}`);
                 restoreSubmitButton();
             });
@@ -163,6 +173,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
+        bindConfirmResetForm,
         captureRecoveryToken,
         showMissingTokenError,
         makeSubmitButtonRestorer,

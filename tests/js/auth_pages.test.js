@@ -200,6 +200,51 @@ describe('login page OAuth', () => {
   });
 
 
+  it('exchangeSupabaseToken is stall-bounded and surfaces a timeout signal', async () => {
+    // Round-13 pin: a connection that never responds must not strand the user
+    // until the browser TCP timeout — the access_token is already stripped
+    // from the URL, so a silent hang is unrecoverable. The watchdog must abort
+    // the fetch and surface the timeout message.
+    vi.useFakeTimers();
+    document.body.innerHTML = '<input type="hidden" name="csrfmiddlewaretoken" value="c">';
+    const { stubStalledFetch } = await import('./fetch_stall_helpers.js');
+    stubStalledFetch();
+    const errorCalls = [];
+    globalThis.showClientSideAlert = (msg, kind) => errorCalls.push([msg, kind]);
+    const stub = stubLoginLocation('http://localhost/login/');
+    try {
+      exchangeSupabaseToken({ exchangeUrl: '/x/', dashboardUrl: '/d/' }, 'tok');
+      // The pre-fix shape carries no abort signal at all: advancing time never
+      // rejects the fetch, so no error ever surfaces.
+      await vi.advanceTimersByTimeAsync(31000);
+      await vi.waitFor(() => expect(errorCalls.length).toBeGreaterThan(0));
+      expect(errorCalls[0][0]).toContain('timed out');
+    } finally {
+      vi.useRealTimers();
+      stub.restore();
+      vi.unstubAllGlobals();
+      delete globalThis.showClientSideAlert;
+    }
+  });
+
+  it('exchangeSupabaseToken passes an abort signal to fetch', async () => {
+    // Structural half of the pin: the request must carry a signal — without
+    // one the watchdog has nothing to fire on.
+    document.body.innerHTML = '<input type="hidden" name="csrfmiddlewaretoken" value="c">';
+    let capturedSignal = null;
+    const { stubJsonResponseFetch } = await import('./fetch_stall_helpers.js');
+    stubJsonResponseFetch({}, (signal) => { capturedSignal = signal; });
+    const stub = stubLoginLocation('http://localhost/login/');
+    try {
+      exchangeSupabaseToken({ exchangeUrl: '/x/', dashboardUrl: '/d/' }, 'tok');
+      await vi.waitFor(() => expect(stub.state.navigated).toBeTruthy());
+      expect(capturedSignal).toBeInstanceOf(AbortSignal);
+    } finally {
+      stub.restore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('exchangeSupabaseToken honors a local next path over the dashboard default', async () => {
     // C5 regression pin: a user bounced to /login/?next=/document/<uuid>/ who
     // signs in with OAuth must land on the deep link — the password form already

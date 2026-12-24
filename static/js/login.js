@@ -46,13 +46,21 @@ function exchangeSupabaseToken(config, accessToken) {
     stripHashFromAddressBar();
     const csrfInput = document.querySelector('[name=csrfmiddlewaretoken]');
     const csrfToken = csrfInput ? csrfInput.value : '';
+    // Stall-bound the exchange exactly like every other network call in the
+    // client: a connection that stops emitting bytes without closing would
+    // otherwise strand the user until the browser TCP timeout (minutes) with
+    // the access_token already stripped from the URL and zero UI feedback —
+    // the .catch can never fire on a stall (audit round 13).
+    const controller = new AbortController();
+    const watchdog = setTimeout(() => controller.abort(), 30000);
     fetch(config.exchangeUrl, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
             'X-CSRFToken': csrfToken,
         },
-        body: JSON.stringify({ access_token: accessToken })
+        body: JSON.stringify({ access_token: accessToken }),
+        signal: controller.signal
     }).then(async res => {
         const data = await res.json().catch(() => ({}));
         if (res.ok) {
@@ -85,12 +93,20 @@ function exchangeSupabaseToken(config, accessToken) {
         } else if (typeof globalThis.showClientSideAlert === 'function') {
             globalThis.showClientSideAlert(data.error || 'OAuth authentication failed.', 'error');
         }
+    }).then(() => {
+        clearTimeout(watchdog);
     }).catch(err => {
+        clearTimeout(watchdog);
         // A transport failure here strands the user on the login page with the
         // hash already stripped — without a visible message there is no
-        // recovery signal at all, only a silent console line.
+        // recovery signal at all, only a silent console line. The abort path
+        // surfaces as a timeout rather than a generic failure.
         console.error('OAuth session exchange failed:', err);
-        reportClientError('OAuth sign-in could not reach the server. Check your connection and try again.');
+        if (err && err.name === 'AbortError') {
+            reportClientError('OAuth sign-in timed out. Check your connection and try again.');
+        } else {
+            reportClientError('OAuth sign-in could not reach the server. Check your connection and try again.');
+        }
     });
 }
 
