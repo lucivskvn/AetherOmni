@@ -10,11 +10,11 @@
  */
 function _decodeHtmlEntities(text) {
     return text
-        .replace(/&lt;/g, '<')
-        .replace(/&gt;/g, '>')
-        .replace(/&quot;/g, '"')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
         .replace(/&#0?39;/g, "'")
-        .replace(/&amp;/g, '&');
+        .replaceAll('&amp;', '&');
 }
 
 function _transformNonCodeSegment(seg) {

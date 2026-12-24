@@ -47,18 +47,21 @@ class MainEntrypointValidationTests(TestCase):
 
     def test_non_semver_release_version_fails_closed(self):
         registry = _Registry()
+        env = self._env(RELEASE_VERSION="v1.2.3")
         with self.assertRaises(ValueError):
-            _load_main(registry, env=self._env(RELEASE_VERSION="v1.2.3"))
+            _load_main(registry, env=env)
 
     def test_floating_latest_image_tag_fails_closed(self):
         registry = _Registry()
+        env = self._env(IMAGE_TAG="latest")
         with self.assertRaises(ValueError):
-            _load_main(registry, env=self._env(IMAGE_TAG="latest"))
+            _load_main(registry, env=env)
 
     def test_image_tag_must_match_release_version(self):
         registry = _Registry()
+        env = self._env(IMAGE_TAG="1.2.4")
         with self.assertRaises(ValueError):
-            _load_main(registry, env=self._env(IMAGE_TAG="1.2.4"))
+            _load_main(registry, env=env)
 
     def test_missing_queue_region_fails_closed(self):
         # Round-10: the queue region must never silently derive from the
@@ -108,9 +111,9 @@ class MainEntrypointWiringTests(TestCase):
         project_roles = {
             _unwrap(kwargs["role"]) for kwargs in _find_all(self.registry, "gcp:projects/IAMMember") if "role" in kwargs
         }
-        self.assertTrue(
-            {"roles/aiplatform.user", "roles/cloudtasks.enqueuer", "roles/run.viewer", "roles/eventarc.eventReceiver"}
-            <= project_roles
+        self.assertLessEqual(
+            {"roles/aiplatform.user", "roles/cloudtasks.enqueuer", "roles/run.viewer", "roles/eventarc.eventReceiver"},
+            project_roles,
         )
         custom_roles = _find_all(self.registry, "gcp:projects/IAMCustomRole")
         self.assertEqual(

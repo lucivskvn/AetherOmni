@@ -24,7 +24,6 @@ import http.client
 import json
 import re
 import sys
-import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -44,7 +43,7 @@ NPM_PACKAGE_BY_PROJECT = {
 # version column is captured loosely and validated separately, so a malformed
 # or non-semver version fails loudly downstream instead of the row silently
 # never reaching the scan (the exact blind spot this tool exists to close).
-_ROW_RE = re.compile(r"^\|\s*`(?P<file>[^`]+)`\s*\|\s*(?P<project>[^|]+)\|\s*(?P<version>[^|]+)\|")
+_ROW_RE = re.compile(r"^\|\s*`(?P<file>[^`]+)`\s*\|(?P<project>[^|]+)\|(?P<version>[^|]+)\|")
 _VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 
 
@@ -113,7 +112,7 @@ def main() -> int:
         package = NPM_PACKAGE_BY_PROJECT[row["project"]]
         try:
             vulns = query_osv_advisories(package, row["version"])
-        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
+        except (http.client.HTTPException, OSError, ValueError) as exc:
             inconclusive.append(f"{package}@{row['version']}: {exc}")
             continue
         for vuln in vulns:

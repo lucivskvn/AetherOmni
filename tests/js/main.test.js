@@ -924,10 +924,8 @@ describe('Drag and Drop File Input Validation', () => {
   // it, payload assertions would silently inspect the original unfiltered
   // selection and pass vacuously.
   class MockDataTransfer {
-    constructor() {
-      this._files = [];
-      this.items = { add: (f) => this._files.push(f) };
-    }
+    _files = [];
+    items = { add: (f) => this._files.push(f) };
     get files() {
       return this._files;
     }
@@ -2676,8 +2674,8 @@ describe('ragStreamSupported pre-flight probe', () => {
   });
 
   it('returns false when the Response constructor throws', () => {
-    vi.stubGlobal('Response', class {
-      constructor() { throw new Error('no construction'); }
+    vi.stubGlobal('Response', function () {
+      throw new Error('no construction');
     });
     expect(ragStreamSupported()).toBe(false);
   });
