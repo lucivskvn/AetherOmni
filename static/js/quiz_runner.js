@@ -616,7 +616,16 @@
                         answers: answers
                     })
                 });
-                const data = await resp.json().catch(() => ({}));
+                // A watchdog abort during the body read must propagate —
+                // swallowing it into `{}` here would render a false
+                // 'Exam graded.' with Score 0/0, latch isCompleted against
+                // retry, and clear the answer draft: silent data loss on a
+                // stalled connection. Malformed envelopes still degrade to
+                // the generic failure copy.
+                const data = await resp.json().catch((bodyErr) => {
+                    if (bodyErr?.name === 'AbortError') throw bodyErr;
+                    return {};
+                });
                 if (!resp.ok) {
                     if (submitStatus) submitStatus.textContent = data.error || 'Exam submission failed. Please retry.';
                     return;
@@ -724,7 +733,12 @@
             // fetch() resolves when headers arrive — the body budget must cover
             // resp.json() too or a stalled body still wedges generation forever.
             // The abort signal propagates into body reads per the fetch spec.
-            data = await resp.json().catch(() => ({}));
+            data = await resp.json().catch((bodyErr) => {
+                // Watchdog aborts are timeouts, not malformed envelopes —
+                // swallowing them would misclassify the stall downstream.
+                if (bodyErr?.name === 'AbortError') throw bodyErr;
+                return {};
+            });
         } finally {
             clearTimeout(genTimeout);
         }
