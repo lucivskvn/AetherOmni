@@ -200,22 +200,19 @@ describe('login page OAuth', () => {
   });
 
 
-  it('exchangeSupabaseToken is stall-bounded and surfaces a timeout signal', async () => {
-    // Round-13 pin: a connection that never responds must not strand the user
-    // until the browser TCP timeout — the access_token is already stripped
-    // from the URL, so a silent hang is unrecoverable. The watchdog must abort
-    // the fetch and surface the timeout message.
+  // Shared scaffolding for the stall-boundedness pins: the exchange must
+  // surface the timeout copy whenever the watchdog fires, regardless of
+  // whether the stall is pre-response or mid-body.
+  async function expectExchangeTimeoutCopy(stubFactory) {
     vi.useFakeTimers();
     document.body.innerHTML = '<input type="hidden" name="csrfmiddlewaretoken" value="c">';
-    const { stubStalledFetch } = await import('./fetch_stall_helpers.js');
-    stubStalledFetch();
+    const helpers = await import('./fetch_stall_helpers.js');
+    helpers[stubFactory]();
     const errorCalls = [];
     globalThis.showClientSideAlert = (msg, kind) => errorCalls.push([msg, kind]);
     const stub = stubLoginLocation('http://localhost/login/');
     try {
       exchangeSupabaseToken({ exchangeUrl: '/x/', dashboardUrl: '/d/' }, 'tok');
-      // The pre-fix shape carries no abort signal at all: advancing time never
-      // rejects the fetch, so no error ever surfaces.
       await vi.advanceTimersByTimeAsync(31000);
       await vi.waitFor(() => expect(errorCalls.length).toBeGreaterThan(0));
       expect(errorCalls[0][0]).toContain('timed out');
@@ -225,6 +222,16 @@ describe('login page OAuth', () => {
       vi.unstubAllGlobals();
       delete globalThis.showClientSideAlert;
     }
+  }
+
+  it('exchangeSupabaseToken is stall-bounded and surfaces a timeout signal', async () => {
+    // Round-13 pin: a connection that never responds must not strand the user
+    // until the browser TCP timeout — the access_token is already stripped
+    // from the URL, so a silent hang is unrecoverable. The watchdog must abort
+    // the fetch and surface the timeout message. The pre-fix shape carries no
+    // abort signal at all: advancing time never rejects the fetch, so no error
+    // ever surfaces.
+    await expectExchangeTimeoutCopy('stubStalledFetch');
   });
 
   it('exchangeSupabaseToken surfaces the timeout copy when the body stalls mid-parse', async () => {
@@ -232,24 +239,7 @@ describe('login page OAuth', () => {
     // the watchdog then fires during res.json(). Pre-fix the parse fallback
     // swallowed the AbortError into {}, misreporting the stall as a generic
     // authentication failure instead of the timeout the user can act on.
-    vi.useFakeTimers();
-    document.body.innerHTML = '<input type="hidden" name="csrfmiddlewaretoken" value="c">';
-    const { stubMidBodyStallFetch } = await import('./fetch_stall_helpers.js');
-    stubMidBodyStallFetch();
-    const errorCalls = [];
-    globalThis.showClientSideAlert = (msg, kind) => errorCalls.push([msg, kind]);
-    const stub = stubLoginLocation('http://localhost/login/');
-    try {
-      exchangeSupabaseToken({ exchangeUrl: '/x/', dashboardUrl: '/d/' }, 'tok');
-      await vi.advanceTimersByTimeAsync(31000);
-      await vi.waitFor(() => expect(errorCalls.length).toBeGreaterThan(0));
-      expect(errorCalls[0][0]).toContain('timed out');
-    } finally {
-      vi.useRealTimers();
-      stub.restore();
-      vi.unstubAllGlobals();
-      delete globalThis.showClientSideAlert;
-    }
+    await expectExchangeTimeoutCopy('stubMidBodyStallFetch');
   });
 
   it('exchangeSupabaseToken passes an abort signal to fetch', async () => {
