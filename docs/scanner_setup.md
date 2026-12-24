@@ -77,6 +77,10 @@ This is the canonical scanner reference for AetherOmni. `AGENTS.md` defines cros
 - AST-grep rewrite fixes must preserve JavaScript regex literals and replacement semantics. The `js-prefer-replaceall` rewrite therefore emits `replaceAll(/pattern/g, ...)`, not a stringified pattern; HTML entity escaping chains are excluded because their ordered sanitization is governed separately. `js-no-duplicate-char-class` is a disabled tombstone because generic ast-grep patterns cannot evaluate duplicate characters inside regex character classes without producing false positives.
 - Use the CI workflow as the source of truth for those pins. Do not hardcode the current versions in documentation; repair commands must substitute the version reported by the gate.
 
+## Checker-internal complexity budget
+
+- The gate scripts under `scripts/checks/` are themselves SonarCloud-scanned, and `check_reliability_contracts.py` previously crossed the cognitive-complexity threshold by nesting the anchor-value evaluator inside the scan loop. Evaluator helpers for checker scans belong at module scope so the scan function stays below the python:S3776 budget; do not reintroduce nested evaluator closures when extending the contract inventory.
+
 ## Desloppify
 
 - Install or repair Desloppify in an isolated `uv` tool environment using the project interpreter and Pillow:

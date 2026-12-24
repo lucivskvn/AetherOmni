@@ -831,6 +831,48 @@ def _check_application_contracts(errors: list[str], sources: dict[str, str]) -> 
     _check_settings_write_contracts(errors, sources)
 
 
+def _deadline_numeric_constant(errors: list[str], src: str, pattern: str, label: str) -> float | None:
+    """Evaluate the COMPLETE assigned expression as a numeric constant.
+
+    Regex prefix capture accepts ``1650.0e-3`` as ``1650.0`` — a wrong-value
+    pass exactly when the margin collapses (CodeRabbit round-1 on #577).
+    Parse the full expression with ast and fail closed on anything that is
+    not a plain numeric literal so the contract stays machine-checkable.
+    """
+    match = re.search(pattern, src)
+    if not match:
+        errors.append(f"Deadline-margin constants must remain parseable: {label} assignment missing.")
+        return None
+    try:
+        node = ast.parse(match.group(1), mode="eval").body
+    except SyntaxError:
+        errors.append(f"Deadline-margin constants must remain parseable: {label} expression is not valid Python.")
+        return None
+    sign = 1.0
+    while isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        if isinstance(node.op, ast.USub):
+            sign = -sign
+        node = node.operand
+    if not (isinstance(node, ast.Constant) and isinstance(node.value, (int, float))):
+        errors.append(
+            f"Deadline-margin constants must stay plain numeric literals: {label} is a compound expression "
+            "the checker refuses to evaluate (use the literal, not arithmetic)."
+        )
+        return None
+    value = sign * float(node.value)
+    if not math.isfinite(value):
+        # 1e309 parses as a plain literal yet overflows to infinity: the
+        # margin arithmetic then trivially passes while timedelta(minutes=...)
+        # raises OverflowError at runtime — a wrong-value pass exactly when
+        # the constant is most broken (CodeRabbit round-2 on #577).
+        errors.append(
+            f"Deadline-margin constants must stay finite: {label} evaluates to {value}, "
+            "which overflows the timedelta arithmetic it feeds."
+        )
+        return None
+    return value
+
+
 def _check_deadline_margin_contract(errors: list[str]) -> None:
     """The reaper/heartbeat/dispatch-deadline margin invariant (audit round 9 R9-6).
 
@@ -844,50 +886,14 @@ def _check_deadline_margin_contract(errors: list[str]) -> None:
     pipeline_src = _read("extractor/tasks/tasks_pipeline.py")
     maintenance_src = _read("extractor/tasks/tasks_maintenance.py")
 
-    def numeric_constant(src: str, pattern: str, label: str) -> float | None:
-        """Evaluate the COMPLETE assigned expression as a numeric constant.
-
-        Regex prefix capture accepts ``1650.0e-3`` as ``1650.0`` — a wrong-value
-        pass exactly when the margin collapses (CodeRabbit round-1 on #577).
-        Parse the full expression with ast and fail closed on anything that is
-        not a plain numeric literal so the contract stays machine-checkable.
-        """
-        match = re.search(pattern, src)
-        if not match:
-            errors.append(f"Deadline-margin constants must remain parseable: {label} assignment missing.")
-            return None
-        try:
-            node = ast.parse(match.group(1), mode="eval").body
-        except SyntaxError:
-            errors.append(f"Deadline-margin constants must remain parseable: {label} expression is not valid Python.")
-            return None
-        sign = 1.0
-        while isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
-            if isinstance(node.op, ast.USub):
-                sign = -sign
-            node = node.operand
-        if not (isinstance(node, ast.Constant) and isinstance(node.value, (int, float))):
-            errors.append(
-                f"Deadline-margin constants must stay plain numeric literals: {label} is a compound expression "
-                "the checker refuses to evaluate (use the literal, not arithmetic)."
-            )
-            return None
-        value = sign * float(node.value)
-        if not math.isfinite(value):
-            # 1e309 parses as a plain literal yet overflows to infinity: the
-            # margin arithmetic then trivially passes while timedelta(minutes=...)
-            # raises OverflowError at runtime — a wrong-value pass exactly when
-            # the constant is most broken (CodeRabbit round-2 on #577).
-            errors.append(
-                f"Deadline-margin constants must stay finite: {label} evaluates to {value}, "
-                "which overflows the timedelta arithmetic it feeds."
-            )
-            return None
-        return value
-
-    interval = numeric_constant(pipeline_src, r"_HEARTBEAT_INTERVAL_SECONDS\s*=\s*([^\n#]+)", "heartbeat interval")
-    heartbeat_max = numeric_constant(pipeline_src, r"_HEARTBEAT_MAX_SECONDS\s*=\s*([^\n#]+)", "heartbeat max")
-    staleness_minutes = numeric_constant(
+    interval = _deadline_numeric_constant(
+        errors, pipeline_src, r"_HEARTBEAT_INTERVAL_SECONDS\s*=\s*([^\n#]+)", "heartbeat interval"
+    )
+    heartbeat_max = _deadline_numeric_constant(
+        errors, pipeline_src, r"_HEARTBEAT_MAX_SECONDS\s*=\s*([^\n#]+)", "heartbeat max"
+    )
+    staleness_minutes = _deadline_numeric_constant(
+        errors,
         maintenance_src,
         r"stale_threshold\s*=\s*timezone\.now\(\)\s*-\s*timedelta\(minutes=([^)\n]+)\)",
         "reaper staleness",

@@ -26,7 +26,9 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import secrets
 import socket
+import threading
 from typing import Any
 from urllib.parse import urlparse
 
@@ -172,56 +174,78 @@ def safe_metadata_source_link(value: object) -> str:
     return source_link
 
 
-def acquire_single_flight_slot(*, surreal_key: str, cache_key: str, window_seconds: int) -> bool:
-    """Acquire a single-flight in-flight-work guard, or False when already held.
+# The offline release must be compound-atomic: cache.add for the replacement
+# owner and the stale owner's compare-delete can otherwise interleave (the
+# export lock carries the same mutex for the same reason).
+_OFFLINE_SINGLE_FLIGHT_MUTEX = threading.Lock()
 
-    Rate limiting meters pressure over a window; this guards WORK — at most
-    one holder at a time per key, with the window as the crash backstop and
-    explicit release (``release_single_flight_slot``) as the normal path.
-    Production acquires through the atomic distributed primitive so
-    concurrent web instances cannot both win; offline/debug uses the cache
-    backend's atomic add. Fail-closed on backend errors like every other
-    enforcement read: an indeterminate backend must never open a paid-work
-    duplication channel.
+
+def acquire_single_flight_slot(*, key: str, ttl_seconds: int) -> str | None:
+    """Acquire a single-flight in-flight-work guard; return its ownership token.
+
+    Returns None when the slot is already held or the backend is indeterminate
+    (fail-closed like every other enforcement read: an indeterminate backend
+    must never open a paid-work duplication channel). The token IS the
+    ownership proof for release: the TTL is the crash backstop, so an expired
+    slot can be reclaimed by a replacement owner while the original work is
+    still finishing — and an unconditional release would then delete the
+    replacement's live slot, converting a one-window overlap into perpetual
+    concurrency (round-10 audit: the rate-limit-window primitive used before
+    this redesign had exactly that stale-release race). The export inflight
+    lock is the same shape by the same reasoning. The TTL must exceed
+    worst-case guarded work or the backstop itself misfires mid-flight.
     """
+    token = secrets.token_urlsafe(24)
     if not getattr(settings, "DEBUG", False) and not is_offline():
         try:
             from extractor import surreal_db
 
-            return bool(
-                surreal_db.consume_rate_limit_slot_atomic(surreal_key, max_requests=1, window_seconds=window_seconds)
-            )
+            if surreal_db.kv_cache_add(key, token, ttl_seconds=ttl_seconds):
+                return token
+            return None
         except Exception as surreal_err:
-            logger.warning("[SingleFlight] SurrealDB acquire error for %s: %s", surreal_key, surreal_err)
-            return False
+            logger.warning("[SingleFlight] SurrealDB acquire error for %s: %s", key, surreal_err)
+            return None
 
     from django.core.cache import cache
 
     try:
-        return bool(cache.add(cache_key, 1, window_seconds))
+        with _OFFLINE_SINGLE_FLIGHT_MUTEX:
+            if cache.add(key, token, ttl_seconds):
+                return token
+        return None
     except Exception as exc:
-        logger.warning("[SingleFlight] Cache acquire error for %s: %s", cache_key, exc)
-        return False
+        logger.warning("[SingleFlight] Cache acquire error for %s: %s", key, exc)
+        return None
 
 
-def release_single_flight_slot(*, surreal_key: str, cache_key: str) -> None:
-    """Release a single-flight guard after the guarded work finishes.
+def release_single_flight_slot(*, key: str, token: str | None) -> None:
+    """Release a single-flight guard, but only if the caller still owns it.
 
-    Best-effort in both backends: the acquire window expiry is the crash
-    backstop, so a failed release costs at most one window of blocking —
-    never a correctness leak. Releasing on failure outcomes is exactly what
-    distinguishes this from a fixed-window dedupe: a transiently failed
-    generation must stay retryable immediately.
+    Compare-and-delete on the ownership token: a stale holder whose slot
+    expired mid-work and was reclaimed must not delete the replacement
+    owner's live slot. Best-effort in both backends — the TTL backstop bounds
+    the worst case, and a failed release costs at most one window of
+    blocking. Releasing on failure outcomes is exactly what distinguishes
+    this from a fixed-window dedupe: a transiently failed operation must
+    stay retryable immediately.
     """
+    if not token:
+        return
     if not getattr(settings, "DEBUG", False) and not is_offline():
-        from extractor.surreal import surreal_rate_limit
+        try:
+            from extractor import surreal_db
 
-        surreal_rate_limit.release_rate_limit_window(surreal_key)
+            surreal_db.kv_cache_delete_if_value(key, token)
+        except Exception as exc:
+            logger.warning("[SingleFlight] Release error for %s (TTL backstop governs): %s", key, exc)
         return
 
     from django.core.cache import cache
 
     try:
-        cache.delete(cache_key)
+        with _OFFLINE_SINGLE_FLIGHT_MUTEX:
+            if cache.get(key) == token:
+                cache.delete(key)
     except Exception as exc:
-        logger.debug("[SingleFlight] Cache release error for %s (expiry backstop governs): %s", cache_key, exc)
+        logger.debug("[SingleFlight] Cache release error for %s (expiry backstop governs): %s", key, exc)

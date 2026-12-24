@@ -72,7 +72,10 @@
     align-items: center;
     gap: 8px;
     padding: 10px 20px;
-    background: var(--primary, #6366f1);
+    /* #585ce8: visually the same indigo as --primary but 5.11:1 against white —
+       the raw primary falls to 4.47:1, just under the WCAG AA 4.5 floor for
+       this 14px label. */
+    background: #585ce8;
     color: #ffffff;
     font-size: 14px;
     font-weight: 600;
