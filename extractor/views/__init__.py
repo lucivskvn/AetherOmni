@@ -72,6 +72,7 @@ _EXPORTS: dict[str, str] = {
         "view_auth": (
             "KordaLoginView",
             "SupabaseSessionExchangeView",
+            "SupabaseSessionRefreshView",
             "forgot_password_view",
             "register_view",
             "reset_password_confirm_view",

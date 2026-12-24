@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 import urllib.parse
 from dataclasses import dataclass
 from typing import Any
@@ -37,6 +38,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
 import extractor.views.view_common as view_common
+from core.session_keys import SUPABASE_USER_ID_SESSION_KEY, SUPABASE_VALIDATED_AT_SESSION_KEY
 from extractor.request_utils import APPLICATION_JSON, get_client_ip
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
@@ -459,7 +461,93 @@ class SupabaseSessionExchangeView(View):
                 return JsonResponse({"error": AUTHENTICATION_FAILED_MESSAGE}, status=401)
             user.backend = "extractor.auth.SupabaseAuthBackend"
             login(request, user)
+            # The token was validated against GoTrue moments ago: this stamp
+            # starts the revalidation clock the subject middleware enforces
+            # (Auth-1). Without it the first heartbeat window would measure
+            # against a missing epoch and flush immediately.
+            request.session[SUPABASE_VALIDATED_AT_SESSION_KEY] = time.time()
             return JsonResponse({"status": "ok", "user": user.username})
         except Exception as exc:
             logger.exception("[Auth] Supabase session exchange failed: %s", exc)
             return JsonResponse({"error": AUTHENTICATION_SERVICE_UNAVAILABLE_MESSAGE}, status=500)
+
+
+class SupabaseSessionRefreshView(View):
+    """Revalidate the GoTrue access token for an established Django session.
+
+    Auth-1 revocation propagation: Supabase-side bans, password resets, and
+    admin sign-outs revoke the victim's refresh tokens, so a compromised or
+    banned identity stops being able to produce valid access tokens within
+    the GoTrue token lifetime. The client heartbeat posts its current access
+    token here; a successful validation renews the session's revalidation
+    stamp. The subject middleware flushes sessions whose stamp outlives the
+    TTL, which bounds revocation propagation to (token lifetime + TTL)
+    instead of the two-week Django session default.
+    """
+
+    def post(self, request: HttpRequest) -> JsonResponse:
+        user = getattr(request, "user", None)
+        if not (user and user.is_authenticated):
+            return JsonResponse({"error": AUTHENTICATION_FAILED_MESSAGE}, status=401)
+
+        session_subject = request.session.get(SUPABASE_USER_ID_SESSION_KEY)
+        if not session_subject:
+            return JsonResponse({"error": "Session carries no Supabase subject."}, status=403)
+
+        # Failed validations never restamp, so without a throttle a caller
+        # could hammer GoTrue with bad tokens in a tight loop. The freshness
+        # short-circuit already bounds successful validation load; this bounds
+        # the failure lane. Per-user since the endpoint is authenticated.
+        rl_key = f"supabase_session_refresh:{view_common.get_request_actor_id(request)}"
+        if not view_common.consume_distributed_rate_limit_slot(
+            surreal_key=rl_key, cache_key=rl_key, max_requests=30, window_seconds=60
+        ):
+            return JsonResponse({"error": "Too many revalidation attempts. Please wait and try again."}, status=429)
+
+        # Freshness short-circuit: a session validated within the floor needs
+        # no GoTrue call. This is the load-shaping invariant — heartbeats are
+        # cheap no-ops in the common case and the provider sees at most one
+        # validation per session per floor window.
+        now = time.time()
+        validated_at = request.session.get(SUPABASE_VALIDATED_AT_SESSION_KEY)
+        shortcircuit = getattr(settings, "SUPABASE_SESSION_REFRESH_SHORTCIRCUIT_SECONDS", 900)
+        if isinstance(validated_at, (int, float)) and (now - validated_at) < shortcircuit:
+            return JsonResponse({"status": "ok", "revalidated": False})
+
+        return self._validate_and_restamp(request, session_subject, now)
+
+    def _validate_and_restamp(self, request: HttpRequest, session_subject: str, now: float) -> JsonResponse:
+        """Validate the posted GoTrue token and restamp the session epoch."""
+        body, parse_err = view_common.parse_json_dict_body(request)
+        if parse_err is not None:
+            return parse_err
+
+        raw_access_token = body.get("access_token") if isinstance(body, dict) else None
+        access_token = raw_access_token.strip() if isinstance(raw_access_token, str) else ""
+        if not access_token:
+            return JsonResponse({"error": "Missing access token."}, status=400)
+
+        supabase_url = getattr(settings, "SUPABASE_URL", "").strip()
+        supabase_key = getattr(settings, "SUPABASE_PUBLIC_KEY", "").strip()
+        if not supabase_url or not supabase_key:
+            return JsonResponse({"error": "Supabase integration not configured."}, status=503)
+
+        try:
+            user_info, fetch_err = _fetch_supabase_user_info(supabase_url, supabase_key, access_token)
+        except Exception as exc:
+            logger.warning("[Auth] Session refresh transport failure: %s", exc)
+            return JsonResponse({"error": AUTHENTICATION_SERVICE_UNAVAILABLE_MESSAGE}, status=503)
+        if fetch_err is not None:
+            return fetch_err
+
+        # Identity coherence: the presented token must belong to the same
+        # subject the session was established for. A mismatched token proves
+        # nothing about this session's revocation state, and accepting it
+        # would let any valid token keep any captured session alive.
+        token_subject = str(user_info.get("id") or "")
+        if not token_subject or token_subject != str(session_subject):
+            logger.warning("[Auth] Session refresh presented a token for a mismatched subject.")
+            return JsonResponse({"error": AUTHENTICATION_FAILED_MESSAGE}, status=401)
+
+        request.session[SUPABASE_VALIDATED_AT_SESSION_KEY] = now
+        return JsonResponse({"status": "ok", "revalidated": True})

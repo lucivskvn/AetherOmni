@@ -93,6 +93,21 @@ exists before building, using the same project-derived names as Pulumi.
   and rate limits; production sessions missing the subject are invalidated
   rather than falling back to Django/SQLite IDs. Django integer IDs are
   offline-only.
+- Supabase-side session revocation (ban, password reset, admin sign-out)
+  propagates into Django sessions through the client revalidation heartbeat:
+  revocation invalidates GoTrue refresh tokens, the browser stops being able
+  to produce valid access tokens within the token lifetime, and the subject
+  middleware flushes any Django session whose revalidation stamp outlives
+  `SUPABASE_SESSION_REVALIDATION_TTL_SECONDS` (default 5400s). Worst-case
+  propagation is bounded by (GoTrue access-token lifetime + TTL); typical
+  propagation is far faster because heartbeat failure stops restamping at the
+  next beat. Residual, documented honestly: a stolen Django session cookie
+  rides the victim's own heartbeats while the victim stays active (the rows
+  are shared), so cookie exfiltration is not independently detectable by this
+  mechanism — the defense is that operator response actions (ban/reset) now
+  actually terminate the web session instead of silently not doing so. Django
+  admin-side deactivation (`is_active=False`) remains the required immediate
+  ban action and is enforced per-request independently of this TTL.
 - JSON request-boundary parsers enforce the shared deterministic
   container-depth budget before `json.loads`. Deeply nested hostile payloads
   fail consistently instead of depending on the process C-stack recursion

@@ -92,6 +92,13 @@ urlpatterns = [
         views.SupabaseSessionExchangeView.as_view(),
         name="supabase_session_exchange",
     ),
+    # Heartbeat revalidation: the client posts its live GoTrue access token so
+    # Supabase-side revocation propagates into Django sessions (Auth-1).
+    path(
+        "api/auth/supabase-session-refresh/",
+        views.SupabaseSessionRefreshView.as_view(),
+        name="supabase_session_refresh",
+    ),
     # Sentry verification debug endpoint (development / superuser restricted)
     path("sentry-debug/", views.sentry_debug_view, name="sentry_debug"),
 ]

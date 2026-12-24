@@ -45,6 +45,11 @@
     {% if SUPABASE_URL and SUPABASE_PUBLIC_KEY %}
     {% static 'vendor/supabase.js' as supabase_js_url %}
     <script src="{{ supabase_js_url|cache_bust }}"></script>
+    {% comment %} Session revocation heartbeat (Auth-1): revalidates the live
+    GoTrue token so Supabase-side bans/resets propagate into Django sessions.
+    Self-governing — no-ops on anonymous pages and offline mode. {% endcomment %}
+    {% static 'js/session_keepalive.js' as session_keepalive_js_url %}
+    <script defer src="{{ session_keepalive_js_url|cache_bust }}"></script>
     {% endif %}
 
 

@@ -472,6 +472,22 @@ SUPABASE_PUBLIC_KEY = os.getenv("SUPABASE_PUBLIC_KEY", "")
 # must opt out explicitly.
 SUPABASE_CONFIRM_EMAIL_REQUIRED = os.getenv("SUPABASE_CONFIRM_EMAIL_REQUIRED", "True").lower() in ("true", "1", "t")
 
+# Session revalidation contract (audit round 14, Auth-1): Supabase-side
+# revocation — ban, password reset, admin sign-out — invalidates the victim's
+# GoTrue refresh tokens within the access-token lifetime, but nothing server-
+# side observed that: a Django session rode for up to two weeks regardless.
+# The client heartbeat revalidates the GoTrue access token through
+# /auth/session-refresh/; this TTL is how long a Django session may go without
+# a successful revalidation before the subject middleware flushes it. Worst-
+# case revocation propagation is bounded by (GoTrue access-token lifetime +
+# this TTL); the heartbeat cadence and silent-revival design keep legitimate
+# users seamless. Deployment-tunable within sane bounds.
+SUPABASE_SESSION_REVALIDATION_TTL_SECONDS = int(os.getenv("SUPABASE_SESSION_REVALIDATION_TTL_SECONDS", "5400"))
+# Client heartbeat posts revalidate at most this often per session — the
+# freshness short-circuit that bounds GoTrue validation load. Deliberately
+# not env-tunable: it is a load-shaping invariant, not policy.
+SUPABASE_SESSION_REFRESH_SHORTCIRCUIT_SECONDS = 900
+
 # Cloudflare Turnstile — site key is public (safe to render in templates).
 # The paired secret intentionally stays in Supabase GoTrue configuration rather
 # than Django: Turnstile tokens are single-use and GoTrue is the sole verifier.
