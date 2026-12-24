@@ -92,7 +92,7 @@ class QuizApiClientTests(TestCase):
         # R9-9: generation is paid work with no natural idempotency — a second
         # tab or client-timeout retry must never fire a full-price duplicate.
         with (
-            patch("extractor.views.view_guards.acquire_single_flight_slot", return_value=False) as mock_acquire,
+            patch("extractor.views.view_guards.acquire_single_flight_slot", return_value=None) as mock_acquire,
             patch("extractor.documents.quiz_studio.generate_and_persist_quiz") as mock_generate,
         ):
             response = _json_post(
@@ -115,7 +115,7 @@ class QuizApiClientTests(TestCase):
         # The guard ends with the work, not the window: a completed generation
         # must free the actor for immediate legitimate regeneration.
         with (
-            patch("extractor.views.view_guards.acquire_single_flight_slot", return_value=True),
+            patch("extractor.views.view_guards.acquire_single_flight_slot", return_value="tok-owned"),
             patch("extractor.views.view_guards.release_single_flight_slot") as mock_release,
             patch(
                 "extractor.views.view_quiz._load_quiz_crystals",
@@ -139,7 +139,7 @@ class QuizApiClientTests(TestCase):
         # the release is exactly what separates the single-flight guard from
         # a fixed-window dedupe that would punish users for provider hiccups.
         with (
-            patch("extractor.views.view_guards.acquire_single_flight_slot", return_value=True),
+            patch("extractor.views.view_guards.acquire_single_flight_slot", return_value="tok-owned"),
             patch("extractor.views.view_guards.release_single_flight_slot") as mock_release,
             patch(
                 "extractor.views.view_quiz._load_quiz_crystals",
