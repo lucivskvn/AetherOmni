@@ -164,3 +164,83 @@ class SafeMetadataSourceLinkTests(SimpleTestCase):
         # AUD-429: browsers resolve "127.1"/decimal/hex IP forms.
         for bad in ("https://127.1/x", "https://2130706433/x", "https://0x7f.1/x"):
             self.assertEqual(view_guards.safe_metadata_source_link(bad), "", bad)
+
+
+class SingleFlightSlotTests(SimpleTestCase):
+    """Round-10 token-ownership contract: the crash-backstop TTL means an
+    expired slot can be reclaimed while the original work still finishes —
+    release must compare ownership or a stale holder deletes the replacement
+    owner's live slot, converting a bounded overlap into perpetual
+    concurrency."""
+
+    @patch("extractor.views.view_guards.is_offline", return_value=False)
+    @patch("extractor.surreal_db.kv_cache_add", return_value=True)
+    def test_production_acquire_returns_token(self, mock_add, _mock):
+        with override_settings(DEBUG=False):
+            token = view_guards.acquire_single_flight_slot(key="k", ttl_seconds=900)
+        self.assertIsNotNone(token)
+        # The token itself must be the persisted ownership value — anything
+        # else cannot anchor the compare-delete release.
+        self.assertEqual(mock_add.call_args.args[1], token)
+        self.assertEqual(mock_add.call_args.kwargs.get("ttl_seconds"), 900)
+
+    @patch("extractor.views.view_guards.is_offline", return_value=False)
+    @patch("extractor.surreal_db.kv_cache_add", return_value=False)
+    def test_production_busy_returns_none(self, _mock_add, _mock):
+        with override_settings(DEBUG=False):
+            self.assertIsNone(view_guards.acquire_single_flight_slot(key="k", ttl_seconds=900))
+
+    @patch("extractor.views.view_guards.is_offline", return_value=False)
+    @patch("extractor.surreal_db.kv_cache_add", side_effect=RuntimeError("backend down"))
+    def test_production_backend_error_fails_closed(self, _mock_add, _mock):
+        # Indeterminate backend must never open a paid-work duplication channel.
+        with override_settings(DEBUG=False):
+            self.assertIsNone(view_guards.acquire_single_flight_slot(key="k", ttl_seconds=900))
+
+    @patch("extractor.views.view_guards.is_offline", return_value=False)
+    @patch("extractor.surreal_db.kv_cache_delete_if_value")
+    def test_production_release_is_compare_delete(self, mock_del, _mock):
+        # THE discriminating pin: release must route through the ownership-
+        # comparing primitive — an unconditional key delete is the round-10
+        # stale-release race this redesign eliminates.
+        with override_settings(DEBUG=False):
+            view_guards.release_single_flight_slot(key="k", token="tok-stale")
+        mock_del.assert_called_once_with("k", "tok-stale")
+
+    @patch("extractor.views.view_guards.is_offline", return_value=False)
+    @patch("extractor.surreal_db.kv_cache_delete_if_value")
+    def test_production_release_without_token_is_noop(self, mock_del, _mock):
+        with override_settings(DEBUG=False):
+            view_guards.release_single_flight_slot(key="k", token=None)
+        mock_del.assert_not_called()
+
+    def test_offline_stale_owner_release_preserves_replacement(self):
+        # Expired-slot reclamation simulation: owner A acquires, the slot is
+        # overwritten by replacement owner B (the expired-reclaim path), then
+        # A's late release fires. The replacement owner's slot must survive.
+        from django.core.cache import cache
+
+        with override_settings(DEBUG=True):
+            cache.clear()
+            token_a = view_guards.acquire_single_flight_slot(key="flight-x", ttl_seconds=900)
+            self.assertIsNotNone(token_a)
+            # Reclaim: the expired row is gone, owner B installs its own token.
+            cache.delete("flight-x")
+            token_b = view_guards.acquire_single_flight_slot(key="flight-x", ttl_seconds=900)
+            self.assertIsNotNone(token_b)
+            self.assertNotEqual(token_a, token_b)
+            # Stale owner A releases — B's live slot must survive the compare.
+            view_guards.release_single_flight_slot(key="flight-x", token=token_a)
+            self.assertEqual(cache.get("flight-x"), token_b)
+            # Genuine owner release frees the slot for immediate retry.
+            view_guards.release_single_flight_slot(key="flight-x", token=token_b)
+            self.assertIsNone(cache.get("flight-x"))
+
+    def test_offline_busy_returns_none(self):
+        from django.core.cache import cache
+
+        with override_settings(DEBUG=True):
+            cache.clear()
+            first = view_guards.acquire_single_flight_slot(key="flight-y", ttl_seconds=900)
+            self.assertIsNotNone(first)
+            self.assertIsNone(view_guards.acquire_single_flight_slot(key="flight-y", ttl_seconds=900))
