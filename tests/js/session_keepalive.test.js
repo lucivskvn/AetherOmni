@@ -21,6 +21,14 @@ function stubSupabaseSdk(session) {
   };
 }
 
+function makeClient(session) {
+  return {
+    auth: {
+      getSession: vi.fn(async () => ({ data: { session } })),
+    },
+  };
+}
+
 describe('createKeepaliveClient', () => {
   beforeEach(() => {
     document.body.innerHTML = '';
@@ -93,14 +101,6 @@ describe('startSessionKeepalive', () => {
   afterEach(() => {
     vi.useRealTimers();
   });
-
-  function makeClient(session) {
-    return {
-      auth: {
-        getSession: vi.fn(async () => ({ data: { session } })),
-      },
-    };
-  }
 
   it('posts the live access token on the first beat', async () => {
     const fetchMock = vi.fn(async () => ({ status: 200 }));

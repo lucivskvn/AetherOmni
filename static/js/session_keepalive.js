@@ -73,13 +73,13 @@ function startSessionKeepalive(client) {
         var session = null;
         try {
             var result = await client.auth.getSession();
-            session = result && result.data ? result.data.session : null;
+            session = (result?.data?.session) || null;
         } catch {
             // Transient SDK/storage failure — skip this beat; the next
             // interval or visibility change retries.
             return;
         }
-        var accessToken = session && session.access_token ? session.access_token : '';
+        var accessToken = (session?.access_token) || '';
         if (!accessToken) {
             // Anonymous page or signed-out client: nothing to revalidate.
             return;
@@ -99,20 +99,23 @@ function startSessionKeepalive(client) {
         }
     }
 
-    beat();
+    // The beats are deliberately fire-and-forget: every await inside beat is
+    // already try/caught, and the void marks the intentional non-await exactly
+    // like the page-load probe in login.js.
+    void beat();
     var interval = setInterval(function () {
         if (stopped) {
             clearInterval(interval);
             return;
         }
-        beat();
+        void beat();
     }, KEEPALIVE_INTERVAL_MS);
     document.addEventListener('visibilitychange', function () {
         // Wake-from-sleep is the critical revocation window: the token may
         // have expired while suspended, and the SDK refreshes it on demand —
         // beating here restamps before the user's next navigation.
         if (!stopped && document.visibilityState === 'visible') {
-            beat();
+            void beat();
         }
     });
     return {
