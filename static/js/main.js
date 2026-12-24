@@ -1066,6 +1066,16 @@ function initializeDragAndDrop() {
             if (uploadForm.dataset.uploadInFlight !== 'true') return;
             delete uploadForm.dataset.uploadInFlight;
             setUploadTriggersDisabled(false);
+            // The still-alive page proves the navigation never committed, but
+            // NOT that the request died: a slow server-side upload is very
+            // possibly still processing. Identical bytes are serialized by
+            // the dedupe index, yet the user should re-submit knowing the
+            // original may still land — a conscious choice, not a silent
+            // reset (round-12 A2).
+            showClientSideAlert(
+                'The upload is taking unusually long. The original may still be processing — retrying now could duplicate the work.',
+                'warning'
+            );
             dropZone.innerHTML = originalDropZoneHtml;
             dropZone.removeAttribute('aria-disabled');
             dropZone.style.pointerEvents = '';
