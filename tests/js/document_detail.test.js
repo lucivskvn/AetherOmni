@@ -94,7 +94,7 @@ describe('loadPairsIntoModal stall-bounded fetch', () => {
   it('U5: announces load outcomes through the dedicated status node, not the body', async () => {
     document.body.innerHTML = `
       <div id="modal-body"></div>
-      <span id="sft-modal-status" role="status" aria-live="polite"></span>
+      <output id="sft-modal-status" for="btn-preview-sft"></output>
       <button data-preview-url="/preview/x"></button>`;
     modalBody = document.getElementById('modal-body');
     previewBtn = document.querySelector('button');

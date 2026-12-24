@@ -24,7 +24,8 @@ control-plane calls, so they live outside ``deployment.py``'s Cloud Run remit.
 from __future__ import annotations
 
 import logging
-import os
+
+from django.conf import settings
 
 from extractor import http_utils
 from extractor.surreal_db import check_health
@@ -37,8 +38,11 @@ def check_service_dependencies_health() -> dict[str, bool]:
     """Fast pre-flight connectivity probe checking SurrealDB and Supabase reachability."""
     surreal_ok = check_health()
 
-    supabase_url = os.getenv("SUPABASE_URL", "")
-    supabase_key = os.getenv("SUPABASE_PUBLIC_KEY", "")
+    # Read through the settings layer: core/settings.py owns the tolerant
+    # parse plus production HTTPS enforcement, and raw env reads would bypass
+    # both while freezing override_settings in tests (round-12 E4).
+    supabase_url = getattr(settings, "SUPABASE_URL", "")
+    supabase_key = getattr(settings, "SUPABASE_PUBLIC_KEY", "")
     supabase_ok = bool(supabase_url and supabase_key)
     if not supabase_ok:
         logger.warning("[Deployment] Supabase health probe skipped: SUPABASE_URL/SUPABASE_PUBLIC_KEY not configured.")

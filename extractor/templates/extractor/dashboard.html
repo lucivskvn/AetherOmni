@@ -72,6 +72,7 @@
                 </div>
             </div>
             <div class="chart-wrapper-sm">
+                <!-- NOSONAR Web:S6825 -- canvas without tabindex/fallback is not focusable; hiding is deliberate dedup (adjacent text carries identical data) -->
                 <canvas id="tokensChart" aria-hidden="true" data-prompt="{{ prompt_tokens|default:0 }}" data-candidates="{{ candidates_tokens|default:0 }}"></canvas>
             </div>
         </div>
