@@ -206,7 +206,7 @@ def _chain_dispatch_maintenance_sweeps() -> None:
                 {},
                 preassigned_task_name=f"{_resolve_queue_path()}/tasks/{task_prefix}-{hour_slot}",
             )
-        except Exception as exc:
+        except Exception:
             # Round-14 OPS-F4: this failure must propagate. Swallowing it acked
             # the cleanup delivery while the sweep chain silently died — a
             # persistent dispatch outage (deleted queue, missing taskEnqueuer,
