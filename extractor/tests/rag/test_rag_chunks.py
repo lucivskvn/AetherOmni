@@ -189,7 +189,17 @@ class RegenerateChunksDecisionTreeTestCase(TestCase):
         # Claim-first design: the atomic kv_cache_add IS the marker — no
         # redundant post-enqueue kv_cache_set (the pre-fix double-write let
         # concurrent queries both pass the get-check and double-enqueue).
-        sdb.kv_cache_add.assert_called_once_with(_regen_marker_key(self.DOC_UUID), True, ttl_seconds=900)
+        sdb.kv_cache_add.assert_called_once()
+        claim_args = sdb.kv_cache_add.call_args
+        assert claim_args.args[0] == _regen_marker_key(self.DOC_UUID)
+        # Round-13 S-F1: the claim value must be a per-attempt unique token,
+        # never a constant — kv_cache_add resolves ambiguous-commit collisions
+        # by value equality, so constant-valued claims let concurrent queries
+        # both conclude they own the marker and duplicate the embedding spend.
+        claim_value = claim_args.args[1]
+        assert isinstance(claim_value, str), claim_value
+        assert len(claim_value) >= 16, claim_value
+        assert claim_args.kwargs == {"ttl_seconds": 900}
         sdb.kv_cache_set.assert_not_called()
         sdb.kv_cache_delete.assert_not_called()
 

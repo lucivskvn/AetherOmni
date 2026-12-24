@@ -763,6 +763,78 @@ def record_memory_distill_spend(model_used: str, response: Any) -> None:
     )
 
 
+def _distill_preference_or_none(client, model: str, distill_prompt: str) -> str | None:
+    """Run the paid preference-distillation call with its spend honesty.
+
+    Returns the distilled statement, "" when the model answered NONE/empty,
+    and None when the delivery must end here — either terminally (budget
+    exhaustion or an input-deterministic abnormal finish, both already
+    accounted/logged inside) or because the caller must re-raise for
+    retryability. Retryable provider failures propagate as exceptions.
+    """
+    from extractor.llm.llm_gateway import (
+        AbnormalFinishError,
+        BudgetExceededException,
+        capped_thinking_config_kwargs,
+        enforce_monthly_budget,
+        record_llm_spend,
+    )
+    from extractor.llm.llm_stages import execute_generate_content_with_fallback
+
+    # The distill call below is paid — every other paid lane (eventarc
+    # extraction, pipeline stages, embedding lanes) gates on the monthly
+    # budget first, and this one must too (audit round 13). Budget
+    # exhaustion is terminal for a best-effort enrichment: the preference
+    # signal is ephemeral and the next qualifying query re-enqueues it.
+    try:
+        enforce_monthly_budget()
+    except BudgetExceededException:
+        logger.info("[Memory Task] Monthly budget exhausted — dropping preference distillation terminally.")
+        return None
+    try:
+        # Async maintenance lane: flex-first (deadline-tolerant, half price) and
+        # capped thinking — the output is a one-line preference statement or
+        # NONE, deep deliberation only burns output-priced thinking tokens.
+        from google.genai import types as genai_types
+
+        # cascade_safe: the config object is reused across fallback cascade
+        # candidates — a lite-tuned MINIMAL would hard-fail the 3.8-class
+        # fallbacks and loop the delivery retryably.
+        distill_kwargs = capped_thinking_config_kwargs(model, cascade_safe=True)
+        distill_config = genai_types.GenerateContentConfig(**distill_kwargs) if distill_kwargs else None
+        response, model_used = execute_generate_content_with_fallback(
+            client, model, contents=[distill_prompt], config=distill_config, flex_first=True
+        )
+        record_memory_distill_spend(model_used, response)
+        # Cap the distilled statement: raw_text is bounded at 1000 chars but the
+        # model response is not, and an unbounded memory_text inflates every
+        # future embedding call and RAG context block.
+        return (response.text or "").strip().strip("\"'").rstrip(".")[:500]
+    except AbnormalFinishError as rejection:
+        # Input-deterministic rejection (MAX_TOKENS/SAFETY/...): redelivery
+        # reproduces it exactly, so retrying re-bills the same doomed call for
+        # the full attempt budget. Record the billed partial spend — the
+        # generic path below never reached record_memory_distill_spend — and
+        # classify terminally, mirroring the eventarc boundary (audit round 13).
+        record_llm_spend(
+            rejection.billed_model or model,
+            rejection.input_tokens,
+            rejection.output_tokens,
+            served_flex=rejection.served_flex,
+        )
+        logger.info("[Memory Task] Distillation rejected with abnormal finish — terminal drop.")
+        return None
+    except Exception as exc:
+        # No durable outcome was reached — the delivery must stay retryable
+        # rather than ack a loss, exactly like the embedding-unavailable path
+        # below. Storing the raw query instead (the pre-fix behavior) bypassed
+        # the NONE filter precisely when the provider was degraded: broad-regex
+        # noise like "can you summarize this" then persisted verbatim as a
+        # 180-day "preference", polluting every future RAG context block.
+        logger.exception("[Memory Task] Gemini preference distillation failed: %s; delivery remains retryable.", exc)
+        raise
+
+
 def store_user_memory_task(payload: TaskPayload) -> None:
     """
     Cloud Tasks receiver: Distill a user preference statement, generate its embedding,
@@ -781,10 +853,7 @@ def store_user_memory_task(payload: TaskPayload) -> None:
     enrich_sentry_user_scope(user_id)
 
     from extractor.llm.llm_gateway import resolve_model_name
-    from extractor.llm.llm_stages import (
-        execute_generate_content_with_fallback,
-        init_refinement_client,
-    )
+    from extractor.llm.llm_stages import init_refinement_client
     from extractor.rag.rag_embeddings import generate_surreal_embeddings
 
     user = resolve_user_by_id(user_id)
@@ -811,37 +880,10 @@ def store_user_memory_task(payload: TaskPayload) -> None:
 
     model = resolve_model_name(MODEL_GEMINI_FLASH_LITE)
 
-    try:
-        # Async maintenance lane: flex-first (deadline-tolerant, half price) and
-        # capped thinking — the output is a one-line preference statement or
-        # NONE, deep deliberation only burns output-priced thinking tokens.
-        from google.genai import types as genai_types
-
-        from extractor.llm.llm_gateway import capped_thinking_config_kwargs
-
-        # cascade_safe: the config object is reused across fallback cascade
-        # candidates — a lite-tuned MINIMAL would hard-fail the 3.8-class
-        # fallbacks and loop the delivery retryably.
-        distill_kwargs = capped_thinking_config_kwargs(model, cascade_safe=True)
-        distill_config = genai_types.GenerateContentConfig(**distill_kwargs) if distill_kwargs else None
-        response, model_used = execute_generate_content_with_fallback(
-            client, model, contents=[distill_prompt], config=distill_config, flex_first=True
-        )
-        record_memory_distill_spend(model_used, response)
-        # Cap the distilled statement: raw_text is bounded at 1000 chars but the
-        # model response is not, and an unbounded memory_text inflates every
-        # future embedding call and RAG context block.
-        distilled = (response.text or "").strip().strip("\"'").rstrip(".")[:500]
-    except Exception as exc:
-        # No durable outcome was reached — the delivery must stay retryable
-        # rather than ack a loss, exactly like the embedding-unavailable path
-        # below. Storing the raw query instead (the pre-fix behavior) bypassed
-        # the NONE filter precisely when the provider was degraded: broad-regex
-        # noise like "can you summarize this" then persisted verbatim as a
-        # 180-day "preference", polluting every future RAG context block.
-        logger.exception("[Memory Task] Gemini preference distillation failed: %s; delivery remains retryable.", exc)
-        raise
-
+    distilled_result = _distill_preference_or_none(client, model, distill_prompt)
+    if distilled_result is None:
+        return
+    distilled = distilled_result
     if not distilled or distilled.upper() == "NONE":
         logger.info("[Memory Task] Query did not contain a storable preference. Skipped.")
         return
@@ -1197,8 +1239,11 @@ def _backfill_one_memory(row) -> str:
     )
     # Count only rows the CAS actually wrote: a concurrent memory wipe or
     # fresh UPSERT makes the update match nothing, and the embed spend is
-    # already sunk either way — but the pass count must stay honest.
-    return "embedded" if write_res else "skip"
+    # already sunk either way — but the pass count must stay honest. The raw
+    # statement envelope is truthy even for a zero-row match, so honesty
+    # requires unwrapping it exactly like the sibling chunk lane does
+    # (audit round 13 S-F3).
+    return "embedded" if surreal_db.first_result(write_res) else "skip"
 
 
 _MEMORY_EMBED_BACKFILL_BATCH = 20
@@ -1292,7 +1337,12 @@ def backfill_null_chunk_embeddings(_payload: TaskPayload | None = None) -> int:
     rows = surreal_db.first_result(
         surreal_db.run(
             "SELECT id, doc_uuid, content FROM chunks"
-            " WHERE embedding = NONE AND content != ''"
+            # Whitespace-only content can never embed — the viability predicate
+            # below rejects it, so without this scan-level exclusion such rows
+            # are reselected every sweep forever, and because the scan is
+            # oldest-first with a small LIMIT, 20 of them starve every real
+            # pending chunk behind them (the lane silently deadlocks). R13 RAG-1.
+            " WHERE embedding = NONE AND content != '' AND string::trim(content) != ''"
             " ORDER BY created_at ASC LIMIT $batch;",
             {"batch": _CHUNK_EMBED_BACKFILL_BATCH},
         )

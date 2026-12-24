@@ -24,6 +24,7 @@ missing at query time. The query/retrieval path lives in ``core.py``.
 from __future__ import annotations
 
 import logging
+import secrets
 import uuid
 from typing import Any
 
@@ -75,7 +76,16 @@ def _regenerate_chunks_for_doc(doc: DocumentRecord, doc_uuid_str: str, surreal_d
         # chunk-missing doc all pass both checks and each dispatches its own
         # REEMBED task, duplicating embedding spend for every chunk.
         try:
-            claimed = surreal_db.kv_cache_add(_regen_marker_key(doc_uuid_str), True, ttl_seconds=900)
+            # The claim value MUST be a per-attempt unique token, not a
+            # constant: kv_cache_add resolves an ambiguous-commit collision by
+            # comparing the stored value with ours — two concurrent queries
+            # both writing True would EACH read the holder's "true", see it
+            # equal to their own, and both conclude they own the claim,
+            # duplicating the REEMBED dispatch and its embedding spend (audit
+            # round 13 S-F1).
+            claimed = surreal_db.kv_cache_add(
+                _regen_marker_key(doc_uuid_str), secrets.token_urlsafe(16), ttl_seconds=900
+            )
         except Exception as exc:
             # An indeterminate claim must not enqueue either: a false positive
             # merely defers regeneration to a later query, a duplicated task
