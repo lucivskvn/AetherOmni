@@ -196,7 +196,7 @@ function translateRagTransportError(err) {
     // Raw DOMException/TypeError text ("The operation was aborted.", "Failed
     // to fetch") is meaningless to end users — map transport-class failures
     // to curated copy and leave server-authored messages untouched.
-    if (err && err.name === 'AbortError') return new Error('Search timed out — please retry.');
+    if (err?.name === 'AbortError') return new Error('Search timed out — please retry.');
     // fetch() network-class rejections are TypeError in every browser, but
     // the message text is vendor-specific: Chromium 'Failed to fetch', Safari
     // 'Load failed', Firefox 'NetworkError when attempting…'. Match the type,
@@ -723,9 +723,9 @@ function initializeDeleteDocumentConfirm() {
     form.addEventListener('submit', event => {
         if (event.defaultPrevented) return;
         const btn = form.querySelector('button[type="submit"]');
-        const title = (btn && btn.getAttribute('aria-label') || '').replace(/^Delete Document\s*/, '').trim();
+        const title = (btn?.getAttribute('aria-label') || '').replace(/^Delete Document\s*/, '').trim();
         const target = title ? `"${title}"` : 'this document';
-        if (!window.confirm(`Are you sure you want to permanently delete ${target}? This cannot be undone.`)) {
+        if (!globalThis.confirm(`Are you sure you want to permanently delete ${target}? This cannot be undone.`)) {
             event.preventDefault();
         }
     });
@@ -1272,7 +1272,7 @@ function initializeExportActions() {
  */
 function isDocCheckboxVisible(cb) {
     const row = cb.closest('tr');
-    return !row || row.style.display !== 'none';
+    return row?.style.display !== 'none';
 }
 
 function submitFormScopingVisible(form) {
@@ -1343,9 +1343,9 @@ function initializeDashboardPageControls() {
         sortSelect.addEventListener('change', () => {
             const val = sortSelect.value;
             if (/^[-a-zA-Z0-9_]+$/.test(val)) {
-                const url = new URL(window.location.href);
+                const url = new URL(globalThis.location.href);
                 url.searchParams.set('sort_by', val);
-                window.location.href = url.pathname + url.search;
+                globalThis.location.href = url.pathname + url.search;
             }
         });
     }
@@ -1751,7 +1751,7 @@ function initializeRAGSearch() {
         // Mute the live region while tokens stream, then restore it and announce
         // completion once through the dedicated status node.
         const liveRegion = ragAnswer.closest('[aria-live]');
-        const hadPolite = liveRegion && liveRegion.getAttribute('aria-live') === 'polite';
+        const hadPolite = liveRegion?.getAttribute('aria-live') === 'polite';
         if (hadPolite) liveRegion.setAttribute('aria-live', 'off');
         // The server emits a terminal {done:true} event only after the final
         // token. Transport-level cuts (worker timeout, proxy reset, scale-down)
@@ -2700,7 +2700,7 @@ function initializeRetryActions() {
         // restart); a completed-row restart must not be the silent exception.
         confirmMsg: (btn) => {
             const host = btn.closest('[data-status]');
-            const status = (btn.dataset.status || (host && host.dataset.status) || '').toUpperCase();
+            const status = (btn.dataset.status || host?.dataset.status || '').toUpperCase();
             return status === 'COMPLETED'
                 ? 'Restarting curation re-runs the full extraction pipeline (provider cost applies) and overwrites the current curated content, including any manual edits. Continue?'
                 : '';

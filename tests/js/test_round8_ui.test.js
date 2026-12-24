@@ -22,6 +22,52 @@ import {
 
 import { buildFsrsRatingBar } from '../../static/js/quiz_runner.js';
 
+// Shared harness: SSE probe declines (body null) so the JSON fallback
+// renders the given sources through renderRagSources.
+async function submitJsonFallbackRag(sources) {
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce({ ok: true, body: null })
+    .mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ answer_html: '<p>answer</p>', sources }),
+    }));
+  initializeRAGSearch();
+  document.getElementById('rag-search-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  await new Promise(resolve => setTimeout(resolve, 0));
+}
+
+function buildLibraryDom(filterValue) {
+  document.body.innerHTML = `
+    <div class="table-filter-wrapper">
+      <input type="text" id="table-filter" value="${filterValue}">
+    </div>
+    <div id="export-actions-bar">
+      <span id="selected-count">0</span>
+    </div>
+    <div class="files-panel">
+      <table>
+        <tbody>
+          <tr data-doc-id="1" data-status="COMPLETED">
+            <td><input type="checkbox" class="doc-selector" checked></td>
+            <td>Document Alpha</td>
+            <td>Author One</td>
+            <td class="cost-cell"><div>$0.00</div></td>
+            <td class="status-cell"></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  `;
+  // Establish the pre-poll truth: the row is selected, the bar counts it.
+  toggleExportFooter();
+}
+
+function clickRating(bar, index) {
+  const buttons = bar.querySelectorAll('button');
+  buttons[index].click();
+  return buttons;
+}
+
 // ---------------------------------------------------------------------------
 // M5 — fabricated RAG citation coordinate
 // ---------------------------------------------------------------------------
@@ -44,19 +90,6 @@ describe('M5: RAG citation coordinates', () => {
     vi.unstubAllGlobals();
   });
 
-  // Shared harness: SSE probe declines (body null) so the JSON fallback
-  // renders the given sources through renderRagSources.
-  async function submitJsonFallbackRag(sources) {
-    vi.stubGlobal('fetch', vi.fn()
-      .mockResolvedValueOnce({ ok: true, body: null })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ answer_html: '<p>answer</p>', sources }),
-      }));
-    initializeRAGSearch();
-    document.getElementById('rag-search-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    await new Promise(resolve => setTimeout(resolve, 0));
-  }
 
   it('omits the chunk coordinate for cached citations carrying chunk_index null', async () => {
     // The backend deliberately emits null coordinates for cached semantic
@@ -212,31 +245,6 @@ describe('M6: detail page deletion adjudication', () => {
 // M9 — stale selection count after poll-driven row removal
 // ---------------------------------------------------------------------------
 describe('M9: poll-pruned rows resync the selection affordance', () => {
-  function buildLibraryDom(filterValue) {
-    document.body.innerHTML = `
-      <div class="table-filter-wrapper">
-        <input type="text" id="table-filter" value="${filterValue}">
-      </div>
-      <div id="export-actions-bar">
-        <span id="selected-count">0</span>
-      </div>
-      <div class="files-panel">
-        <table>
-          <tbody>
-            <tr data-doc-id="1" data-status="COMPLETED">
-              <td><input type="checkbox" class="doc-selector" checked></td>
-              <td>Document Alpha</td>
-              <td>Author One</td>
-              <td class="cost-cell"><div>$0.00</div></td>
-              <td class="status-cell"></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    `;
-    // Establish the pre-poll truth: the row is selected, the bar counts it.
-    toggleExportFooter();
-  }
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -314,11 +322,6 @@ describe('L4: recall rating fetch is stall-bounded', () => {
     vi.unstubAllGlobals();
   });
 
-  function clickRating(bar, index) {
-    const buttons = bar.querySelectorAll('button');
-    buttons[index].click();
-    return buttons;
-  }
 
   it('times out a fetch that never settles, re-enables the buttons, and surfaces retryable copy', async () => {
     vi.useFakeTimers();

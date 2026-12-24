@@ -247,7 +247,7 @@ function collectEditorDraftFields(editor) {
     // the exact field set the dirty guard tracks. Unnamed inputs cannot be
     // keyed in the draft object and do not submit either, so they drop out.
     const fields = [];
-    if (editor && editor.name) fields.push(editor);
+    if (editor?.name) fields.push(editor);
     for (const input of document.querySelectorAll('input[form="editor-form"]')) {
         if (input.name) fields.push(input);
     }
@@ -576,7 +576,7 @@ function initializeEditorDirtyGuard(editor) {
     }
     document.addEventListener('input', (event) => {
         const target = event.target;
-        const inEditor = target === editor || (target && target.closest && target.closest('[form="editor-form"]'));
+        const inEditor = target === editor || target?.closest?.('[form="editor-form"]');
         if (inEditor) rearmGuard();
     });
     // Ctrl+S must reach the form from every editor-associated control —
@@ -584,7 +584,7 @@ function initializeEditorDirtyGuard(editor) {
     document.addEventListener('keydown', (e) => {
         if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
             const target = e.target;
-            const inEditor = target === editor || (target && target.closest && target.closest('[form="editor-form"]'));
+            const inEditor = target === editor || target?.closest?.('[form="editor-form"]');
             if (inEditor) {
                 e.preventDefault();
                 const form = document.getElementById('editor-form');

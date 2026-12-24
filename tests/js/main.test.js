@@ -53,6 +53,50 @@ import {
   RagStreamUnavailableError,
 } from '../../static/js/main.js';
 
+// Shared harness: submit one RAG query whose SSE body emits the given
+// data payloads in order, then settle one microtask flush.
+async function submitRagStream(query, payloads) {
+  initializeRAGSearch();
+  document.getElementById('rag-query').value = query;
+  const encoder = new TextEncoder();
+  const stream = new globalThis.ReadableStream({
+    start(controller) {
+      for (const payload of payloads) {
+        controller.enqueue(encoder.encode(`data: ${payload}\n\n`));
+      }
+      controller.close();
+    },
+  });
+  globalThis.fetch.mockResolvedValueOnce({ ok: true, body: stream });
+  document.getElementById('rag-search-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  await new Promise(resolve => setTimeout(resolve, 0));
+}
+
+// Shared harness: fetch stubbed to the given bundle metadata plus a click
+// recorder on dynamically created anchors (the download mechanism).
+async function clickCompileAndCaptureDownloads(bundleCount) {
+  wireCompileButton();
+  vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ status: 'ok', bundle_count: bundleCount, bundles: [] }),
+  })));
+  const clicks = [];
+  const realCreate = document.createElement.bind(document);
+  vi.spyOn(document, 'createElement').mockImplementation((tag) => {
+    const el = realCreate(tag);
+    if (tag === 'a') {
+      el.click = () => clicks.push({ href: el.href, download: el.download });
+    }
+    return el;
+  });
+
+  document.querySelector('.btn-compile-kb').click();
+  await new Promise(r => setTimeout(r, 50));
+  document.createElement.mockRestore();
+  return clicks;
+}
+
 describe('Dashboard refresh recovery', () => {
   let poller;
   let subscriptionStatus;
@@ -767,7 +811,7 @@ describe('initializeSettingsModal Danger Zone Reset Flow', () => {
     expect(confirmState.style.display).toBe('none');
   });
 
-  it('prevents submission when window.confirm is rejected on finalResetBtn click', () => {
+  it('prevents submission when globalThis.confirm is rejected on finalResetBtn click', () => {
     initializeSettingsModal();
 
     const finalResetBtn = document.getElementById('final-reset-btn');
@@ -1382,24 +1426,6 @@ describe('initializeRAGSearch Flow', () => {
     }
   });
 
-  // Shared harness: submit one RAG query whose SSE body emits the given
-  // data payloads in order, then settle one microtask flush.
-  async function submitRagStream(query, payloads) {
-    initializeRAGSearch();
-    document.getElementById('rag-query').value = query;
-    const encoder = new TextEncoder();
-    const stream = new globalThis.ReadableStream({
-      start(controller) {
-        for (const payload of payloads) {
-          controller.enqueue(encoder.encode(`data: ${payload}\n\n`));
-        }
-        controller.close();
-      },
-    });
-    globalThis.fetch.mockResolvedValueOnce({ ok: true, body: stream });
-    document.getElementById('rag-search-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    await new Promise(resolve => setTimeout(resolve, 0));
-  }
 
   it('surfaces server-sent SSE error events instead of swallowing them', async () => {
     await submitRagStream('Stream the failure', ['{"error":"provider failed"}']);
@@ -2298,11 +2324,11 @@ describe('UI a11y/ergonomics regression pins', () => {
       </form>
     `;
     initializeDeleteDocumentConfirm();
-    vi.spyOn(window, 'confirm').mockReturnValue(false);
+    vi.spyOn(globalThis, 'confirm').mockReturnValue(false);
     const form = document.getElementById('delete-document-form');
     const blocked = !form.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
     expect(blocked).toBe(true);
-    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('My Paper'));
+    expect(globalThis.confirm).toHaveBeenCalledWith(expect.stringContaining('My Paper'));
   });
 
   it('delete-document-form submits when confirmed', () => {
@@ -2312,7 +2338,7 @@ describe('UI a11y/ergonomics regression pins', () => {
       </form>
     `;
     initializeDeleteDocumentConfirm();
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    vi.spyOn(globalThis, 'confirm').mockReturnValue(true);
     const form = document.getElementById('delete-document-form');
     const allowed = form.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
     expect(allowed).toBe(true);
@@ -2798,30 +2824,6 @@ describe('compile-KB multi-part download', () => {
     document.body.innerHTML = '';
   });
 
-  // Shared harness: fetch stubbed to the given bundle metadata plus a click
-  // recorder on dynamically created anchors (the download mechanism).
-  async function clickCompileAndCaptureDownloads(bundleCount) {
-    wireCompileButton();
-    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({ status: 'ok', bundle_count: bundleCount, bundles: [] }),
-    })));
-    const clicks = [];
-    const realCreate = document.createElement.bind(document);
-    vi.spyOn(document, 'createElement').mockImplementation((tag) => {
-      const el = realCreate(tag);
-      if (tag === 'a') {
-        el.click = () => clicks.push({ href: el.href, download: el.download });
-      }
-      return el;
-    });
-
-    document.querySelector('.btn-compile-kb').click();
-    await new Promise(r => setTimeout(r, 50));
-    document.createElement.mockRestore();
-    return clicks;
-  }
 
   it('downloads a single zip archive for multi-part bundles', async () => {
     // Browser multi-download protection silently drops programmatic downloads

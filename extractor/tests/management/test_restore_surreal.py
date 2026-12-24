@@ -391,7 +391,7 @@ class RestoreSurrealCommandTestCase(TestCase):
         with (
             patch(
                 "extractor.management.commands.restore_surreal.sanitize_export_stream",
-                lambda stream: dying_stream(),
+                return_value=dying_stream(),
             ),
             patch("extractor.management.commands.restore_surreal.httpx") as mock_httpx,
         ):

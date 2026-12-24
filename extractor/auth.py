@@ -130,7 +130,7 @@ def _evaluate_admin_claim(user_email: str, user_info: dict[str, Any]) -> bool:
     return bool(admin_emails) and user_email.lower() in admin_emails
 
 
-def attach_supabase_subject_after_login(sender, user, request, **kwargs) -> None:
+def attach_supabase_subject_after_login(user, request, **kwargs) -> None:
     """Write the Supabase subject into the post-flush session.
 
     django.contrib.auth.login() flushes the session when switching accounts,
