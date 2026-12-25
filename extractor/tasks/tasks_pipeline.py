@@ -49,7 +49,7 @@ from extractor import surreal_db
 from extractor.document_record import ChunkRecord, DocumentRecord, DocumentWritePayload
 from extractor.documents.document_chunking import build_chunk_payload, chunk_document_semantically
 from extractor.llm.llm_gateway import AbnormalFinishError, BudgetExceededException, enforce_monthly_budget
-from extractor.llm.llm_pricing import calculate_gemini_cost
+from extractor.llm.llm_pricing import calculate_billed_cost
 from extractor.llm.llm_results import RefinementResult
 from extractor.llm.llm_stages import run_stage2_editorial_refinement
 from extractor.models import DocumentStatus
@@ -376,7 +376,7 @@ def _refine_one_chunk(
     try:
         chunk_results, flex_first_out = _refine_chunk_adaptive(chunk, selected_model, flex_first, idx, total_chunks)
     except AbnormalFinishError as rejection:
-        rejection_cost = calculate_gemini_cost(
+        rejection_cost = calculate_billed_cost(
             rejection.billed_model or selected_model,
             rejection.input_tokens,
             rejection.output_tokens,

@@ -131,6 +131,76 @@ describe('Dashboard refresh recovery', () => {
     vi.unstubAllGlobals();
   });
 
+  it('round-15 REALTIME-F1: bfcache restore resumes polling — pagehide is a suspend, not a death', async () => {
+    // Safari/Chrome page-cache restore: the pre-navigation dashboard snapshot
+    // frozen forever was the failure — the poller's stopped flag latched
+    // permanently on pagehide and pageshow's refresh hit dead code.
+    poller = initializeSupabaseRealtime();
+    await vi.advanceTimersByTimeAsync(0);
+    const callsBefore = fetch.mock.calls.length;
+    expect(callsBefore).toBeGreaterThan(0);
+
+    globalThis.dispatchEvent(new Event('pagehide'));
+    const pageshow = new Event('pageshow');
+    Object.defineProperty(pageshow, 'persisted', { value: true });
+    globalThis.dispatchEvent(pageshow);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch.mock.calls.length).toBeGreaterThan(callsBefore);
+
+    // And the cadence itself must be alive — not just the immediate resume ping.
+    const afterResume = fetch.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(fetch.mock.calls.length).toBeGreaterThan(afterResume);
+  });
+
+  // Shared subscription-counting harness for the bfcache pins: a fresh
+  // channel object per subscription with every subscribe callback captured.
+  function setupChannelCounter() {
+    const removeChannel = vi.fn();
+    const subscribeCalls = [];
+    const makeChannel = () => {
+      const ch = {
+        on: vi.fn((_t, _f, cb) => { broadcast = cb; return ch; }),
+        subscribe: vi.fn(cb => { subscribeCalls.push(cb); return ch; }),
+      };
+      return ch;
+    };
+    vi.stubGlobal('supabase', {
+      createClient: () => ({ channel: vi.fn(() => makeChannel()), removeChannel }),
+    });
+    return { removeChannel, subscribeCalls };
+  }
+
+  it('round-15 REALTIME-F1: bfcache restore re-subscribes the realtime channel', async () => {
+    // Channels are torn down on pagehide; without re-subscription the resume
+    // leaves polling alive but hints dead — half a freshness contract.
+    const { removeChannel, subscribeCalls } = setupChannelCounter();
+    poller = initializeSupabaseRealtime();
+    await vi.advanceTimersByTimeAsync(0);
+    const subscriptionsAtInit = subscribeCalls.length;
+    expect(subscriptionsAtInit).toBeGreaterThan(0);
+
+    globalThis.dispatchEvent(new Event('pagehide'));
+    expect(removeChannel).toHaveBeenCalled();
+    const pageshow = new Event('pageshow');
+    Object.defineProperty(pageshow, 'persisted', { value: true });
+    globalThis.dispatchEvent(pageshow);
+    // Discriminating assertion: the restore must build NEW subscriptions,
+    // not merely keep polling — the torn-down channels are gone for good.
+    expect(subscribeCalls.length).toBeGreaterThan(subscriptionsAtInit);
+  });
+
+  it('round-15 REALTIME-F1: non-persisted pageshow does not double-subscribe', async () => {
+    // Inverse pin: a fresh load's pageshow (persisted=false) must not stack
+    // duplicate channels on the live ones.
+    const { subscribeCalls } = setupChannelCounter();
+    poller = initializeSupabaseRealtime();
+    await vi.advanceTimersByTimeAsync(0);
+    const atInit = subscribeCalls.length;
+    globalThis.dispatchEvent(new Event('pageshow'));
+    expect(subscribeCalls.length).toBe(atInit);
+  });
+
   it('continues refreshing after a Realtime connection error', async () => {
     poller = initializeSupabaseRealtime();
     await vi.advanceTimersByTimeAsync(0);
@@ -2254,6 +2324,65 @@ describe('Live Realtime & Status DOM Updaters', () => {
     expect(document.getElementById('detail-cost').textContent).toBe('$0.15');
   });
 
+  it('round-15 REALTIME-F2: FAILED with the editor present surfaces a non-destructive banner', () => {
+    // The terminal reload is correctly suppressed to protect unsaved edits —
+    // but pre-fix that suppression was the whole story: nothing told the user
+    // the pipeline failed at all.
+    delete globalThis.location;
+    globalThis.location = { pathname: '/document/doc-1/', reload: vi.fn() };
+    document.body.innerHTML = `
+      <div class="timeline-container">
+        <div class="timeline-step"></div><div class="timeline-step"></div>
+        <div class="timeline-step"></div><div class="timeline-step"></div>
+      </div>
+      <form id="editor-form"><textarea>unsaved work</textarea></form>
+      <span id="detail-cost"></span><span id="detail-lang"></span><span id="detail-author"></span>`;
+    updateDocumentDetailScreen({
+      documents: [{ uuid: 'doc-1', status: 'FAILED', title: 'T', author: 'A', language: 'en' }],
+      documents_complete: true,
+    });
+    const banner = document.getElementById('polled-failure-banner');
+    expect(banner).toBeTruthy();
+    expect(banner.textContent).toMatch(/failed/i);
+    // Non-destructive means exactly that: the editor and its unsaved content survive.
+    expect(document.getElementById('editor-form')).toBeTruthy();
+    expect(globalThis._reloadTriggered).toBeUndefined();
+  });
+
+  it('round-15 REALTIME-F2: the failure banner is idempotent across polls', () => {
+    delete globalThis.location;
+    globalThis.location = { pathname: '/document/doc-1/', reload: vi.fn() };
+    document.body.innerHTML = `
+      <div class="timeline-container">
+        <div class="timeline-step"></div><div class="timeline-step"></div>
+        <div class="timeline-step"></div><div class="timeline-step"></div>
+      </div>
+      <form id="editor-form"></form>
+      <span id="detail-cost"></span><span id="detail-lang"></span><span id="detail-author"></span>`;
+    const data = { documents: [{ uuid: 'doc-1', status: 'FAILED', title: 'T', author: 'A', language: 'en' }], documents_complete: true };
+    updateDocumentDetailScreen(data);
+    updateDocumentDetailScreen(data);
+    expect(document.querySelectorAll('#polled-failure-banner').length).toBe(1);
+  });
+
+  it('round-15 REALTIME-F2: the banner clears when the status recovers', () => {
+    // Retry requeued -> PENDING: a stale failure alarm must not outlive the
+    // recovery it reports on.
+    delete globalThis.location;
+    globalThis.location = { pathname: '/document/doc-1/', reload: vi.fn() };
+    document.body.innerHTML = `
+      <div class="timeline-container">
+        <div class="timeline-step"></div><div class="timeline-step"></div>
+        <div class="timeline-step"></div><div class="timeline-step"></div>
+      </div>
+      <form id="editor-form"></form>
+      <span id="detail-cost"></span><span id="detail-lang"></span><span id="detail-author"></span>`;
+    updateDocumentDetailScreen({ documents: [{ uuid: 'doc-1', status: 'FAILED', title: 'T', author: 'A', language: 'en' }], documents_complete: true });
+    expect(document.getElementById('polled-failure-banner')).toBeTruthy();
+    updateDocumentDetailScreen({ documents: [{ uuid: 'doc-1', status: 'PENDING', title: 'T', author: 'A', language: 'en' }], documents_complete: true });
+    expect(document.getElementById('polled-failure-banner')).toBeNull();
+  });
+
   it('never reloads a FAILED document while the editor form is present', () => {
     // C3 regression pin: the template renders the editor whenever
     // refined_markdown is truthy — including for FAILED documents, where the
@@ -2948,3 +3077,28 @@ describe('compile-KB multi-part download', () => {
   });
 });
 
+
+describe('round-15 REALTIME-F3 absent-document messaging', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    delete globalThis._reloadTriggered;
+  });
+
+  it('owners see the deletion truth; viewers see the scope truth', () => {
+    // Exercise through the public surface: an empty complete snapshot puts
+    // the detail page's document into the absent path.
+    delete globalThis.location;
+    globalThis.location = { pathname: '/document/doc-1/', reload: vi.fn() };
+    // Owner: mutation control present -> deletion message
+    document.body.innerHTML = '<div class="timeline-container"></div><button class="btn-retry-doc"></button>';
+    updateDocumentDetailScreen({ documents: [], documents_complete: true });
+    expect(document.getElementById('document-removed-notice').textContent).toMatch(/was deleted/);
+
+    // Viewer: no mutation controls -> scope-honest message, no false deletion claim
+    document.body.innerHTML = '<div class="timeline-container"></div>';
+    updateDocumentDetailScreen({ documents: [], documents_complete: true });
+    const notice = document.getElementById('document-removed-notice');
+    expect(notice.textContent).toMatch(/no longer visible/);
+    expect(notice.textContent).not.toMatch(/was deleted — it no longer exists/);
+  });
+});
