@@ -917,6 +917,9 @@ def run_chunking_stage(text_for_chunks: str, doc_uuid: str) -> DocumentRecord | 
                 chunks,
                 model_name=settings.GEMINI_EMBEDDING_MODEL,
                 halt_check=lambda: not check_pipeline_active(doc_uuid),
+                # Round-15 TENANT-T1: reuse draws only from this tenant's own
+                # documents plus the public corpus — never cross-tenant.
+                reuse_scope_owner_id=str(pre_doc.get("uploaded_by_id") or ""),
             )
         except EmbeddingPassHalted:
             logger.warning(

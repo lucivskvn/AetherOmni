@@ -887,6 +887,8 @@ def _recreate_and_embed_chunks(
             chunks,
             model_name=settings.GEMINI_EMBEDDING_MODEL,
             halt_check=lambda: not check_pipeline_active(doc_uuid),
+            # Round-15 TENANT-T1: tenant-scoped reuse (see tasks_pipeline).
+            reuse_scope_owner_id=str(doc.get("uploaded_by_id") or ""),
         )
     except EmbeddingPassHalted:
         logger.info("[Worker] Document %s halted mid re-embedding pass, aborting.", doc_uuid)
