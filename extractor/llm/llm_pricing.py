@@ -322,8 +322,14 @@ def record_llm_spend(
     calculate_gemini_cost. All ledger writes share this single warning
     contract and UTC clock.
     """
-    input_tokens = int(input_tokens or 0)
-    output_tokens = int(output_tokens or 0)
+    try:
+        input_tokens = max(0, int(input_tokens or 0))
+        output_tokens = max(0, int(output_tokens or 0))
+    except TypeError, ValueError:
+        # Contract is absolute: never breaks the caller. Malformed counts
+        # degrade to an unrecorded warning rather than a raised ledger path.
+        logger.warning("%s Malformed token counts (%r/%r); spend unrecorded.", log_tag, input_tokens, output_tokens)
+        return
     if input_tokens <= 0 and output_tokens <= 0:
         return
     try:

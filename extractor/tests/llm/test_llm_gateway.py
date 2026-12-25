@@ -1323,3 +1323,60 @@ class BilledCostDispatchTestCase(TestCase):
             llm_pricing.record_llm_spend("google/gemini-3.8-flash", 100, 50, log_tag="[pin]")
         mock_gem.assert_called_once()
         mock_or.assert_not_called()
+
+
+class MalformedUsageResilienceTestCase(TestCase):
+    """Round-15 CodeRabbit round-3 pins: untrusted OpenRouter usage payloads
+    must never defeat the fallback or crash the accounting lane — a
+    non-numeric token count degrades to zero, and record_llm_spend's
+    never-breaks-the-caller contract is absolute."""
+
+    def test_error_finish_with_malformed_usage_still_falls_back(self):
+        from extractor.llm import llm_gateway
+        from extractor.llm.llm_transport import AbnormalFinishError, UnifiedResponse
+
+        real_unified = llm_gateway.generate_llm_content_unified
+        fallback_response = UnifiedResponse("fallback answer", 10, 5, None, "gemini-3.8-flash")
+        # The malformed carriage shape pre-coercion would be a raw string; the
+        # pin drives the boundary directly: even if a malformed value somehow
+        # reached the exception, the gateway path must not raise.
+        rejection = AbnormalFinishError(
+            "terminated abnormally (error)",
+            input_tokens="unknown",  # malformed — untrusted payload shape
+            output_tokens=None,
+            finish_reason="error",
+            billed_model="openrouter/test-model",
+        )
+
+        def unified_spy(prompt, *, system_instruction=None, model_name=None, files=None):
+            if model_name == "openrouter/test-model":
+                return real_unified(prompt, system_instruction=system_instruction, model_name=model_name, files=files)
+            return fallback_response
+
+        with (
+            patch("extractor.llm.llm_gateway._transport.get_openrouter_api_key", return_value="k"),
+            patch("extractor.llm.llm_gateway._routing.determine_api_routing", side_effect=_routing_by_name),
+            patch("extractor.llm.llm_gateway._transport.call_openrouter", side_effect=rejection),
+            patch("extractor.llm.llm_gateway.generate_llm_content_unified", side_effect=unified_spy),
+        ):
+            result = llm_gateway.generate_llm_content_unified("prompt", model_name="openrouter/test-model")
+        # The fallback fired despite the malformed carriage — before the
+        # hardening, int("unknown") raised out of record_llm_spend's
+        # unprotected conversion and the fallback never ran.
+        self.assertIs(result, fallback_response)
+
+    def test_record_llm_spend_never_raises_on_malformed_counts(self):
+        from extractor.llm import llm_pricing
+
+        # Must simply return — no raise, no ledger write.
+        llm_pricing.record_llm_spend("gemini-3.8-flash", "unknown", {"weird": 1}, log_tag="[pin]")
+        llm_pricing.record_llm_spend("gemini-3.8-flash", None, None, log_tag="[pin]")
+
+    def test_openrouter_extraction_coerces_malformed_usage(self):
+        from extractor.llm import llm_transport
+
+        self.assertEqual(llm_transport._coerce_token_count("unknown"), 0)
+        self.assertEqual(llm_transport._coerce_token_count(None), 0)
+        self.assertEqual(llm_transport._coerce_token_count(250), 250)
+        self.assertEqual(llm_transport._coerce_token_count("300"), 300)
+        self.assertEqual(llm_transport._coerce_token_count(-50), 0)

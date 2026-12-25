@@ -238,6 +238,18 @@ def raise_if_truncated(response: Any, lane: str, *, billed_model: str = "") -> N
         )
 
 
+def _coerce_token_count(value: Any) -> int:
+    """Best-effort non-negative int for untrusted provider token counts.
+
+    Absence and malformed shapes read as zero — usage metadata must never
+    crash the lane that carries it (mirrors extract_usage_tokens' explicit
+    never-crash contract)."""
+    try:
+        return max(0, int(value or 0))
+    except TypeError, ValueError:
+        return 0
+
+
 def get_openrouter_api_key() -> str:
     """SEC-02 fix: Resolve OPENROUTER_API_KEY strictly from environment variable / GCP Secret Manager.
 
@@ -298,8 +310,13 @@ def call_openrouter(prompt: str, *, system_instruction: str | None, model_name: 
             text_content = str(text_content)
 
         usage = result.get("usage", {})
-        input_tokens = usage.get("prompt_tokens", 0)
-        output_tokens = usage.get("completion_tokens", 0)
+        # Untrusted payload coercion: a non-numeric count must degrade to
+        # zero (under-recorded rejection spend) rather than crash every
+        # downstream int() — the fallback path's in-gateway accounting runs
+        # outside record_llm_spend's protected block, so a raw malformed
+        # value would defeat the Gemini fallback itself (CR round-3 #614).
+        input_tokens = _coerce_token_count(usage.get("prompt_tokens", 0))
+        output_tokens = _coerce_token_count(usage.get("completion_tokens", 0))
 
         # Truncation/moderation/upstream-error terminations carry silently
         # incomplete text. Consuming lanes cache responses as complete — a
