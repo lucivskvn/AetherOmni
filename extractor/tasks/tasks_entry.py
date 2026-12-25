@@ -78,7 +78,7 @@ from extractor.llm.llm_gateway import (
     BudgetExceededException,
     enforce_monthly_budget,
 )
-from extractor.llm.llm_pricing import calculate_gemini_cost
+from extractor.llm.llm_pricing import calculate_billed_cost
 from extractor.llm.llm_stages import run_stage1_multimodal_ocr
 from extractor.log_security import logsafe
 from extractor.models import AuditAction, DocumentStatus, SourceDocument
@@ -457,7 +457,7 @@ def _flush_rejection_spend(doc_uuid: str, ocr_model: str, rejection: AbnormalFin
     Best-effort accounting: the provider charged for the partial output
     whether or not it is usable, so rejection-shaped inputs would otherwise
     burn unrecorded spend (CodeRabbit round-1 on #577)."""
-    rejection_cost = calculate_gemini_cost(
+    rejection_cost = calculate_billed_cost(
         rejection.billed_model or ocr_model,
         rejection.input_tokens,
         rejection.output_tokens,

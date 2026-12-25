@@ -258,10 +258,19 @@ def _soft_match_pricing(model_name: str, pricing_map: dict[str, dict[str, Decima
 
 
 def usage_token_counts(usage: Any) -> tuple[int, int]:
-    """Return (input, output) token counts from a provider usage_metadata object."""
+    """Return (input, output) token counts from a provider usage_metadata object.
+
+    Output includes thoughts (round-15 SPEND-F2): the SDK's own total is
+    prompt + candidates + tool_use + thoughts, and thinking bills at the
+    output rate — a candidates-only read under-counted the most expensive
+    token class exactly where the extraction lane deliberately uncaps
+    thinking. Absence reads as zero, so non-thinking models are unchanged.
+    """
+    candidates = int(getattr(usage, "candidates_token_count", 0) or 0)
+    thoughts = int(getattr(usage, "thoughts_token_count", 0) or 0)
     return (
         int(getattr(usage, "prompt_token_count", 0) or 0),
-        int(getattr(usage, "candidates_token_count", 0) or 0),
+        candidates + thoughts,
     )
 
 
@@ -313,15 +322,21 @@ def record_llm_spend(
     calculate_gemini_cost. All ledger writes share this single warning
     contract and UTC clock.
     """
-    input_tokens = int(input_tokens or 0)
-    output_tokens = int(output_tokens or 0)
+    try:
+        input_tokens = max(0, int(input_tokens or 0))
+        output_tokens = max(0, int(output_tokens or 0))
+    except TypeError, ValueError:
+        # Contract is absolute: never breaks the caller. Malformed counts
+        # degrade to an unrecorded warning rather than a raised ledger path.
+        logger.warning("%s Malformed token counts (%r/%r); spend unrecorded.", log_tag, input_tokens, output_tokens)
+        return
     if input_tokens <= 0 and output_tokens <= 0:
         return
     try:
         from extractor.models import MonthlySpendLog
 
         if cost is None:
-            cost = calculate_gemini_cost(model_name, input_tokens, output_tokens, served_flex=served_flex)
+            cost = calculate_billed_cost(model_name, input_tokens, output_tokens, served_flex=served_flex)
         if not MonthlySpendLog.add_cost(
             datetime.now(UTC), Decimal(str(cost)), input_tokens=input_tokens, output_tokens=output_tokens
         ):
@@ -403,6 +418,25 @@ def calculate_gemini_cost(
 
     cost = (Decimal(input_tokens) / Decimal(1000000) * in_rate) + (Decimal(output_tokens) / Decimal(1000000) * out_rate)
     return cost
+
+
+def calculate_billed_cost(
+    model_name: str, input_tokens: int, output_tokens: int, *, served_flex: bool = False
+) -> Decimal:
+    """Provider-aware cost dispatcher keyed on the billed model's identity.
+
+    Rejection-spend paths historically priced every model through the Gemini
+    calculator regardless of which provider actually billed the partial
+    generation (CodeRabbit round-2 on round-15 SPEND): OpenRouter-rate models
+    were misrecorded at Gemini rates on every rejection. The provider
+    predicate mirrors determine_api_routing exactly — a slash-namespaced
+    model that does not carry the google/ prefix routes to OpenRouter —
+    duplicated here because pricing must stay import-clean of the transport
+    and routing modules (they already depend on this one).
+    """
+    if "/" in model_name and not model_name.startswith("google/"):
+        return calculate_openrouter_cost(model_name, input_tokens, output_tokens)
+    return calculate_gemini_cost(model_name, input_tokens, output_tokens, served_flex=served_flex)
 
 
 def calculate_openrouter_cost(model_name: str, input_tokens: int, output_tokens: int) -> Decimal:
