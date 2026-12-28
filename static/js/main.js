@@ -87,27 +87,37 @@ const ALLOWED_UPLOAD_EXTENSIONS = new Set([
     '.mp4', '.mov', '.m4v', '.webm'
 ]);
 
+// Per-file validation extracted from filterUploadFiles (scanner S3776):
+// extension allowlist, the server-mirrored meaningful-stem rule, and the
+// single-file size cap. Alerts internally and returns admission.
+function validateUploadFile(file) {
+    const hasExtension = file.name.includes('.') && !file.name.startsWith('.');
+    const extension = hasExtension ? `.${file.name.split('.').pop().toLowerCase()}` : '';
+    if (!extension || !ALLOWED_UPLOAD_EXTENSIONS.has(extension)) {
+        showClientSideAlert(`Skipped "${file.name}": Unsupported format. Supported: PDF, Images (PNG, JPG, WEBP, GIF, TIFF, HEIC), Markdown, Text, CSV, JSON, Excel (XLSX), Video (MP4, MOV, M4V, WEBM).`);
+        return false;
+    }
+    // Round-18 UPLOAD-F6: mirror the server-side meaningful-stem rule
+    // (view_upload._validate_upload_file) so a punctuation-only name is
+    // rejected before its bytes cross the wire, not after.
+    // Exact mirror of the server rule: underscores/hyphens become spaces,
+    // whitespace trims, and a stem that empties is rejected.
+    const stem = file.name.slice(0, file.name.length - extension.length).replace(/[-_]/g, ' ').trim();
+    if (!stem) {
+        showClientSideAlert(`Skipped "${file.name}": Filename must include a meaningful title before its extension.`);
+        return false;
+    }
+    if (file.size > MAX_UPLOAD_FILE_SIZE) {
+        showClientSideAlert(`Skipped "${file.name}": Exceeds maximum size limit of 30MB.`);
+        return false;
+    }
+    return true;
+}
+
 function filterUploadFiles(files) {
     const valid = [];
     for (const file of files) {
-        const hasExtension = file.name.includes('.') && !file.name.startsWith('.');
-        const extension = hasExtension ? `.${file.name.split('.').pop().toLowerCase()}` : '';
-        if (!extension || !ALLOWED_UPLOAD_EXTENSIONS.has(extension)) {
-            showClientSideAlert(`Skipped "${file.name}": Unsupported format. Supported: PDF, Images (PNG, JPG, WEBP, GIF, TIFF, HEIC), Markdown, Text, CSV, JSON, Excel (XLSX), Video (MP4, MOV, M4V, WEBM).`);
-            continue;
-        }
-        // Round-18 UPLOAD-F6: mirror the server-side meaningful-stem rule
-        // (view_upload._validate_upload_file) so a punctuation-only name is
-        // rejected before its bytes cross the wire, not after.
-        // Exact mirror of the server rule: underscores/hyphens become spaces,
-        // whitespace trims, and a stem that empties is rejected.
-        const stem = file.name.slice(0, file.name.length - extension.length).replace(/[-_]/g, ' ').trim();
-        if (!stem) {
-            showClientSideAlert(`Skipped "${file.name}": Filename must include a meaningful title before its extension.`);
-            continue;
-        }
-        if (file.size > MAX_UPLOAD_FILE_SIZE) {
-            showClientSideAlert(`Skipped "${file.name}": Exceeds maximum size limit of 30MB.`);
+        if (!validateUploadFile(file)) {
             continue;
         }
         valid.push(file);

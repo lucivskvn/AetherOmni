@@ -3281,10 +3281,11 @@ describe('round-17 session-expiry adjudication', () => {
   });
 });
 
+function fileNamed(name, size = 100) {
+  return { name, size };
+}
+
 describe('round-18 upload filter parity', () => {
-  function fileNamed(name, size = 100) {
-    return { name, size };
-  }
 
   it('UPLOAD-F6: punctuation-only stems are rejected client-side, mirroring the server rule', () => {
     // The pre-fix gap let ---.pdf pass the client gate and fail only after
