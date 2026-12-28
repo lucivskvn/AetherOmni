@@ -56,6 +56,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 NO_COMPLETED_DOCS_MSG = "No completed documents selected for export bundle."
+NO_TRAINING_PAIRS_MSG = (
+    "The selected documents produced no training pairs — their extracted content is empty or unusable."
+)
 EXPORT_SHARED_ONLY_MSG = (
     "Only your own uploads can be exported — the completed documents in "
     "this selection are shared documents owned by other users."
@@ -611,18 +614,30 @@ def _offline_doc_chunks(doc: SourceDocument | DocumentView) -> list[ChunkRecord]
     return [build_chunk_payload(idx, raw_text, None, lang) for idx, raw_text in enumerate(raw_chunks)]
 
 
-def _get_doc_chunks(doc: SourceDocument | DocumentView, doc_uuid: str, limit: int) -> list[ChunkRecord]:
+def _get_doc_chunks(
+    doc: SourceDocument | DocumentView, doc_uuid: str, limit: int, read_cap: int | None = None
+) -> list[ChunkRecord]:
     """Return SFT chunks; retrieval errors propagate so exports fail loudly.
 
     Uses the atomic full-document read rather than the 500-row-clamped
     paginated getter: routing through get_document_chunks silently dropped
     every chunk past 500, shipping incomplete training data as a successful
     export. The pair budget remains an explicit caller-side cap.
+
+    ``read_cap`` is the explicit sampling exception (round-18 EXPORT-F5): the
+    dataset preview builds a handful of pairs yet the full-document read made
+    its cost scale with document size — a 2,000-chunk book read every chunk to
+    render 25 preview pairs. Sampling callers pass a cap and get the bounded
+    paginated read, which is correct there because a preview is a sample by
+    contract; export callers must never pass one.
     """
     from extractor import surreal_db
 
     if is_offline():
         return _offline_doc_chunks(doc)[:limit]
+
+    if read_cap is not None:
+        return list(surreal_db.get_document_chunks(doc_uuid, limit=read_cap))
 
     return list(surreal_db.get_document_all_chunks(doc_uuid))
 
@@ -644,7 +659,9 @@ def _iter_all_doc_chunks(doc: SourceDocument | DocumentView, doc_uuid: str) -> I
     yield from surreal_db.get_document_all_chunks(doc_uuid)
 
 
-def _collect_pairs_for_document(doc, limit: int, current_count: int) -> list[SftTrainingPair]:
+def _collect_pairs_for_document(
+    doc, limit: int, current_count: int, read_cap: int | None = None
+) -> list[SftTrainingPair]:
     """Retrieve chunks and build SFT pairs for a single document."""
     doc_uuid = _doc_export_uuid(doc)
     doc_info = _SftDocInfo(
@@ -658,8 +675,14 @@ def _collect_pairs_for_document(doc, limit: int, current_count: int) -> list[Sft
         license_type=doc_field_str(doc, "license_type"),
     )
     doc_pairs: list[SftTrainingPair] = []
-    chunks = _get_doc_chunks(doc, doc_uuid, limit)
-    for chunk_item in chunks[:limit]:
+    chunks = _get_doc_chunks(doc, doc_uuid, limit, read_cap=read_cap)
+    # Iterate every fetched chunk, not just the first `limit`: the preview
+    # reads a 4x headroom exactly so front-matter chunks too thin to pair
+    # (title pages, tables of contents) do not falsely produce the
+    # no-training-pairs failure when substantive chunks sit just beyond the
+    # first `limit` rows. The fetch itself is bounded by read_cap, so this
+    # scan cannot grow unboundedly; the pair count still caps at limit.
+    for chunk_item in chunks:
         pair = _build_sft_pair(doc_info, chunk_item)
         if pair:
             doc_pairs.append(pair)
@@ -675,6 +698,7 @@ def generate_sft_dataset_pairs(
     actor_id: str | None = None,
     prefetched_docs: list | None = None,
     limit: int = 100,
+    chunk_read_cap: int | None = None,
 ) -> list[SftTrainingPair]:
     """
     Generates structured instruction fine-tuning (SFT) prompt-completion and chat message pairs
@@ -697,7 +721,7 @@ def generate_sft_dataset_pairs(
     pairs: list[SftTrainingPair] = []
     total_pair_bytes = 0
     for doc in docs_list:
-        doc_pairs = _collect_pairs_for_document(doc, limit, len(pairs))
+        doc_pairs = _collect_pairs_for_document(doc, limit, len(pairs), read_cap=chunk_read_cap)
         for pair in doc_pairs:
             total_pair_bytes += len(json.dumps(pair, ensure_ascii=False).encode("utf-8"))
             if total_pair_bytes > EXPORT_MAX_TOTAL_CONTENT_BYTES:
@@ -705,6 +729,14 @@ def generate_sft_dataset_pairs(
         pairs.extend(doc_pairs)
         if len(pairs) >= limit:
             break
+
+    if not pairs:
+        # EXPORT-F1 (round-18): the docs-level guard above passes any COMPLETED
+        # row, but a document whose chunks are absent or all unpairable yields
+        # zero pairs — and the JSONL bundle then materializes as a one-byte
+        # newline artifact downloaded behind a successful-looking export.
+        # An empty dataset is never a valid training artifact: fail loudly.
+        raise ValueError(NO_TRAINING_PAIRS_MSG)
 
     return pairs
 

@@ -516,7 +516,12 @@ def _check_rate_limit_contracts(errors: list[str], sources: dict[str, str]) -> N
     _require(
         errors,
         views,
-        ("[ExportRateLimit] SurrealDB rate limit fallback error", "return False"),
+        # Round-21 shape: the reservation-token refactor routes backend
+        # failures through the shared fail-closed helper (returns None), and
+        # the caller must treat None as denial. The triple pins the helper's
+        # presence in the consume path, the denial branch, and the backend
+        # error log — the semantic contract is unchanged.
+        ("_acquire_export_reservation_surreal", "reservation is None", "[ExportRateLimit] SurrealDB rate limit error"),
         "Export rate-limit backend failures must deny the request.",
     )
     _require(
