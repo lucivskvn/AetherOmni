@@ -3279,3 +3279,33 @@ describe('round-17 session-expiry adjudication', () => {
     expect(isSessionExpiryResponse(resp, { documents: [] })).toBe(false);
   });
 });
+
+describe('round-18 rag citation hygiene', () => {
+  beforeEach(() => {
+    document.body.innerHTML = `
+      <form id="rag-search-form">
+        <input type="text" id="rag-query" value="test query" />
+        <button type="submit" id="rag-btn">Search</button>
+      </form>
+      <div id="rag-loader" style="display: none;">Searching...</div>
+      <div id="rag-results-container" style="display: none;">
+        <div id="rag-answer"></div>
+        <div id="rag-sources"><ul id="rag-sources-list"><li>STALE CITATION</li></ul></div>
+      </div>
+      <input type="checkbox" class="doc-selector" value="doc-1" checked />
+    `;
+    globalThis.fetch = vi.fn().mockImplementation(() => new Promise(() => {}));
+  });
+
+  it('RAG-F3: submitting a new query clears the previous citations immediately', async () => {
+    // Pre-fix the sources list survived the answer clear — a failed or
+    // in-flight new query left the stale citations reading as if they
+    // grounded whatever state the pane showed.
+    initializeRAGSearch();
+    const form = document.getElementById('rag-search-form');
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(document.getElementById('rag-sources-list').innerHTML).toBe('');
+    expect(document.getElementById('rag-sources').style.display).toBe('none');
+  });
+});

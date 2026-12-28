@@ -1941,6 +1941,17 @@ function initializeRAGSearch() {
 
     let ragSearchInFlight = false;
 
+    // Round-18 RAG-F3: the previous answer's citations survived the answer
+    // clear — a failed or in-flight new query left stale sources reading as
+    // if they grounded whatever state the pane showed. Both generation paths
+    // re-render sources only on completion, so the list must empty at
+    // submission time.
+    function _clearRagCitations() {
+        ragSourcesList.innerHTML = '';
+        const ragSourcesWrap = document.getElementById('rag-sources');
+        if (ragSourcesWrap) ragSourcesWrap.style.display = 'none';
+    }
+
     async function runSemanticRAG() {
         if (!ragQuery || !ragBtn || !ragLoader || !ragResults || !ragAnswer || !ragSourcesList) return;
         // Re-entrant submissions (Enter inside the query input re-fires the
@@ -1958,6 +1969,7 @@ function initializeRAGSearch() {
 
         ragSearchInFlight = true;
         _setRagSearchBusy(true);
+        _clearRagCitations();
 
         try {
             const strictToggle = document.getElementById('strict-librarian-toggle');
