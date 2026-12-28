@@ -2309,7 +2309,17 @@ function updateDocumentsTable(documents, complete = false, visibleIds = []) {
         const row = _findTableRowForDoc(tbody, doc, rowIndex);
         if (!row) {
             // Render new documents through the server template, including actions.
-            if (complete && visibleIds.includes(String(doc.id))) newVisibleDocument = true;
+            // Round-17 DASHPOLL-F7 correction: the `complete` conjunction was
+            // inert while the poll read unbounded (completeness was structural)
+            // and became actively wrong once the poll bounded to the probe
+            // window — window membership, not completeness, is the correct
+            // new-document test: visible_ids is the exact set of ids the
+            // render window would contain NOW, so an id inside it belongs in
+            // the visible table regardless of whether rows exist beyond the
+            // window. Ordering is created_at DESC: anything genuinely new
+            // prepends and is always in-window. `complete` remains the correct
+            // gate ONLY for pruning, where absence is ambiguous under capping.
+            if (visibleIds.includes(String(doc.id))) newVisibleDocument = true;
             return;
         }
 

@@ -3150,6 +3150,16 @@ describe('round-17 dashpoll reconciliation', () => {
     expect(reload).not.toHaveBeenCalled();
   });
 
+  it('F7: new-document detection fires even when the window is capped', () => {
+    // complete=false means rows exist beyond the probe window — it must NOT
+    // suppress detection of a genuinely new in-window document. Ordering is
+    // created_at DESC: new uploads prepend, so they are always in-window.
+    const reload = vi.fn();
+    vi.stubGlobal('location', { reload, search: '' });
+    updateDocumentsTable([{ id: 'brand-new' }], false, ['brand-new']);
+    expect(reload).toHaveBeenCalled();
+  });
+
   it('F1: indexed lookup resolves rows identically to the scan', () => {
     // Behavior-preservation pin: the Map-indexed path must resolve the same
     // row the iterative scan did, including the checkbox fallback leg.
