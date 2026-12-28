@@ -1413,49 +1413,36 @@ describe('initializeRAGSearch Flow', () => {
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
+  const submitRagWithCheckedSelectors = (lastIndex) => {
+    // Shared arrangement for the scope-cap pins: the harness starts with
+    // doc-1 checked; the caller picks the last additional index so the total
+    // selection size is exact. One owner — the duplication gate correctly
+    // rejected the copy-pasted arrangement on the first pass.
+    initializeRAGSearch();
+    for (let i = 3; i <= lastIndex; i += 1) {
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.className = 'doc-selector';
+      cb.value = `doc-${i}`;
+      cb.checked = true;
+      document.body.appendChild(cb);
+    }
+    document.getElementById('rag-query').value = 'epigraphy';
+    globalThis.fetch.mockResolvedValue({ ok: true, json: async () => ({ answer_html: '<p>x</p>', sources: [] }) });
+    document.getElementById('rag-search-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    return Array.from(document.querySelectorAll('.alert-card')).map((el) => el.textContent);
+  };
+
   it('discloses the 50-document scope cap when the selection exceeds it', () => {
     // Round-16 APICON-F4: the server truncates document_ids at 50 — pre-fix a
     // larger selection silently grounded the answer in only the first 50
     // while the user believed the whole corpus was consulted.
-    initializeRAGSearch();
-    for (let i = 3; i <= 55; i += 1) {
-      const cb = document.createElement('input');
-      cb.type = 'checkbox';
-      cb.className = 'doc-selector';
-      cb.value = `doc-${i}`;
-      cb.checked = true;
-      document.body.appendChild(cb);
-    }
-    const queryInput = document.getElementById('rag-query');
-    queryInput.value = 'epigraphy';
-    globalThis.fetch.mockResolvedValue({ ok: true, json: async () => ({ answer_html: '<p>x</p>', sources: [] }) });
-
-    const form = document.getElementById('rag-search-form');
-    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-
-    const alerts = Array.from(document.querySelectorAll('.alert-card')).map((el) => el.textContent);
+    const alerts = submitRagWithCheckedSelectors(55);
     expect(alerts.some((text) => text.includes('limited to 50 documents'))).toBe(true);
   });
 
   it('stays silent on the scope cap at exactly 50 selected documents', () => {
-    initializeRAGSearch();
-    // The harness starts with doc-1 checked (1) — add 49 more for exactly 50.
-    for (let i = 3; i <= 51; i += 1) {
-      const cb = document.createElement('input');
-      cb.type = 'checkbox';
-      cb.className = 'doc-selector';
-      cb.value = `doc-${i}`;
-      cb.checked = true;
-      document.body.appendChild(cb);
-    }
-    const queryInput = document.getElementById('rag-query');
-    queryInput.value = 'epigraphy';
-    globalThis.fetch.mockResolvedValue({ ok: true, json: async () => ({ answer_html: '<p>x</p>', sources: [] }) });
-
-    const form = document.getElementById('rag-search-form');
-    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-
-    const alerts = Array.from(document.querySelectorAll('.alert-card')).map((el) => el.textContent);
+    const alerts = submitRagWithCheckedSelectors(51);
     expect(alerts.some((text) => text.includes('limited to 50 documents'))).toBe(false);
   });
 
