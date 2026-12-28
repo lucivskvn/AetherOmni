@@ -252,3 +252,59 @@ class ExportViewsTestCase(TestCase):
         self.assertEqual(response.status_code, 404)
         data = response.json()
         self.assertEqual(data["status"], "error")
+
+
+class Round18ExportRefundTests(TestCase):
+    def test_generation_failure_refunds_rate_limit_windows(self):
+        # EXPORT-F4: a generation-stage failure must not burn the user's
+        # 1/min quota — no artifact was produced.
+        user = User.objects.create_user(username="export_refund_user", password="Password123!")
+        self.client.force_login(user)
+        with (
+            patch(
+                "extractor.views.view_exports._acquire_export_locks_or_reject",
+                return_value=("slot", "gtok", "ltok", None),
+            ),
+            patch("extractor.views.view_exports._consume_export_rate_limit", return_value=True),
+            patch("extractor.views.view_exports._refund_export_rate_limit") as refund,
+            patch("extractor.views.view_exports._release_export_lock"),
+            patch("extractor.views.view_exports._kv_lock_release"),
+            patch(
+                "extractor.documents.export_generators._get_export_docs",
+                return_value=[],
+            ),
+            patch(
+                "extractor.views.view_exports.generate_curated_zip_bundle",
+                side_effect=RuntimeError("store exploded"),
+            ),
+        ):
+            response = self.client.post(reverse("export_zip"), {"selected_documents": ["doc-1"]})
+        self.assertEqual(response.status_code, 302)
+        refund.assert_called_once()
+
+    def test_successful_export_does_not_refund(self):
+        # The quota correctly stays consumed when an artifact IS produced.
+        user = User.objects.create_user(username="export_success_user", password="Password123!")
+        self.client.force_login(user)
+        with (
+            patch(
+                "extractor.views.view_exports._acquire_export_locks_or_reject",
+                return_value=("slot", "gtok", "ltok", None),
+            ),
+            patch("extractor.views.view_exports._consume_export_rate_limit", return_value=True),
+            patch("extractor.views.view_exports._refund_export_rate_limit") as refund,
+            patch("extractor.views.view_exports._release_export_lock"),
+            patch("extractor.views.view_exports._kv_lock_release"),
+            patch("extractor.documents.export_generators._verify_export_coherence"),
+            patch(
+                "extractor.documents.export_generators._get_export_docs",
+                return_value=[object()],
+            ),
+            patch(
+                "extractor.views.view_exports.generate_curated_zip_bundle",
+                return_value=b"zip-bytes",
+            ),
+        ):
+            response = self.client.post(reverse("export_zip"), {"selected_documents": ["doc-1"]})
+        self.assertEqual(response.status_code, 200)
+        refund.assert_not_called()
