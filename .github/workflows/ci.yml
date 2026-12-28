@@ -238,7 +238,14 @@ jobs:
           # directly (semgrep run-shell-injection); the env indirection quotes it.
           BASE_REF: ${{ github.base_ref || 'main' }}
         run: |
-          git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}" --depth=1
+          # depth=1 loses every race against an active merge train: the PR
+          # merge ref is built against the OLD base tip, so the triple-dot
+          # merge-base walk needs base-side lineage that a tip-only fetch
+          # does not have — the gate then dies on `git diff` before scanning
+          # anything (round-16 CI-F1; observed 3x in one round). The checkout
+          # already carries full PR-side history, so deepening the base fetch
+          # to 50 covers any realistic train depth with bounded cost.
+          git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}" --depth=50
           python scripts/checks/check_suppressions.py --base "origin/${BASE_REF}"
 
       - name: Bandit Python Security Audit

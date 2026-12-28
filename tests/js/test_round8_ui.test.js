@@ -367,7 +367,7 @@ describe('L4: recall rating fetch is stall-bounded', () => {
   });
 
   it('passes an abort signal to the rating fetch even on the fast path', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ status: 'ok', item_id: 'item-1', rating: 3 }) }));
 
     const bar = buildFsrsRatingBar('sess-1', 'item-1', '/rate/');
     document.body.appendChild(bar);
@@ -380,7 +380,7 @@ describe('L4: recall rating fetch is stall-bounded', () => {
   });
 
   it('rates successfully on a normal fast response', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ status: 'ok', item_id: 'item-1', rating: 3 }) }));
 
     const bar = buildFsrsRatingBar('sess-1', 'item-1', '/rate/');
     document.body.appendChild(bar);
