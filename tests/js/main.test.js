@@ -1417,6 +1417,51 @@ describe('initializeRAGSearch Flow', () => {
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
+  const submitRagWithCheckedSelectors = (lastIndex) => {
+    // Shared arrangement for the scope-cap pins: the harness starts with
+    // doc-1 checked; the caller picks the last additional index so the total
+    // selection size is exact. One owner — the duplication gate correctly
+    // rejected the copy-pasted arrangement on the first pass.
+    initializeRAGSearch();
+    for (let i = 3; i <= lastIndex; i += 1) {
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.className = 'doc-selector';
+      cb.value = `doc-${i}`;
+      cb.checked = true;
+      document.body.appendChild(cb);
+    }
+    document.getElementById('rag-query').value = 'epigraphy';
+    globalThis.fetch.mockResolvedValue({ ok: true, json: async () => ({ answer_html: '<p>x</p>', sources: [] }) });
+    document.getElementById('rag-search-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    return Array.from(document.querySelectorAll('.alert-card')).map((el) => el.textContent);
+  };
+
+  it('discloses the 50-document scope cap when the selection exceeds it', () => {
+    // Round-16 APICON-F4: the server truncates document_ids at 50 — pre-fix a
+    // larger selection silently grounded the answer in only the first 50
+    // while the user believed the whole corpus was consulted.
+    const alerts = submitRagWithCheckedSelectors(55);
+    expect(alerts.some((text) => text.includes('limited to 50 documents'))).toBe(true);
+  });
+
+  it('replaces rather than stacks scope-cap notices across searches', () => {
+    // Streaming build plus fallback build both fire the disclosure — the
+    // pre-fix shape appended one card per build, and a later within-cap
+    // search inherited stale notices describing the wrong answer (review
+    // thread correction on PR #623).
+    const first = submitRagWithCheckedSelectors(55);
+    expect(first.some((text) => text.includes('limited to 50 documents'))).toBe(true);
+    submitRagWithCheckedSelectors(55);
+    const capCards = document.querySelectorAll('.rag-scope-cap-alert');
+    expect(capCards.length).toBeLessThanOrEqual(1);
+  });
+
+  it('stays silent on the scope cap at exactly 50 selected documents', () => {
+    const alerts = submitRagWithCheckedSelectors(51);
+    expect(alerts.some((text) => text.includes('limited to 50 documents'))).toBe(false);
+  });
+
   it('renders grounded answer and sources upon successful search', async () => {
     initializeRAGSearch();
     const queryInput = document.getElementById('rag-query');
@@ -3107,6 +3152,73 @@ describe('round-15 REALTIME-F3 absent-document messaging', () => {
   });
 });
 
+describe('round-17 dashpoll reconciliation', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '<div class="files-panel"><table><tbody></tbody></table></div>';
+    delete globalThis._reloadTriggered;
+  });
+
+  const seedRow = (id, status) => {
+    const tbody = document.querySelector('tbody');
+    tbody.innerHTML = `<tr data-doc-id="${id}" data-status="${status}"><td></td><td></td><td></td><td><div></div></td><td></td><td></td></tr>`;
+  };
+
+  it('F3: batch terminal transitions fire at most one reload per page', () => {
+    // Two rows go terminal in the same poll pass — the pre-fix path called
+    // location.reload() once per row in a single tick.
+    const reload = vi.fn();
+    vi.stubGlobal('location', { reload, search: '' });
+    const tbody = document.querySelector('tbody');
+    tbody.innerHTML = [1, 2].map((i) => `<tr data-doc-id="${i}" data-status="EXTRACTING"><td></td><td></td><td></td><td><div></div></td><td></td><td></td></tr>`).join('');
+    updateDocumentsTable([
+      { id: '1', status: 'COMPLETED' },
+      { id: '2', status: 'COMPLETED' },
+    ], true, ['1', '2']);
+    expect(reload.mock.calls.length).toBeLessThanOrEqual(1);
+    expect(globalThis._reloadTriggered).toBe(true);
+  });
+
+  it('F4: terminal-to-inflight transition also reloads for the action set', () => {
+    // A retry issued from another device flips FAILED back to PENDING: the
+    // row must reload so the cancel affordance appears — the badge-only
+    // update leaves a processing document without one.
+    const reload = vi.fn();
+    vi.stubGlobal('location', { reload, search: '' });
+    seedRow('9', 'FAILED');
+    updateDocumentsTable([{ id: '9', status: 'PENDING' }], true, ['9']);
+    expect(reload).toHaveBeenCalled();
+  });
+
+  it('F4: in-flight to in-flight progression never reloads', () => {
+    // EXTRACTING→REFINING is ordinary pipeline progress inside the same
+    // action set — reloading for it would churn the page constantly.
+    const reload = vi.fn();
+    vi.stubGlobal('location', { reload, search: '' });
+    seedRow('9', 'EXTRACTING');
+    updateDocumentsTable([{ id: '9', status: 'REFINING' }], true, ['9']);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('F7: new-document detection fires even when the window is capped', () => {
+    // complete=false means rows exist beyond the probe window — it must NOT
+    // suppress detection of a genuinely new in-window document. Ordering is
+    // created_at DESC: new uploads prepend, so they are always in-window.
+    const reload = vi.fn();
+    vi.stubGlobal('location', { reload, search: '' });
+    updateDocumentsTable([{ id: 'brand-new' }], false, ['brand-new']);
+    expect(reload).toHaveBeenCalled();
+  });
+
+  it('F1: indexed lookup resolves rows identically to the scan', () => {
+    // Behavior-preservation pin: the Map-indexed path must resolve the same
+    // row the iterative scan did, including the checkbox fallback leg.
+    seedRow('42', 'PENDING');
+    updateDocumentsTable([{ id: '42', status: 'PENDING' }], true, ['42']);
+    const row = document.querySelector('tr[data-doc-id="42"]');
+    expect(row.dataset.status).toBe('PENDING');
+  });
+});
+
 describe('round-17 session-expiry adjudication', () => {
   beforeEach(() => {
     document.body.innerHTML = '';
@@ -3202,5 +3314,35 @@ describe('round-18 upload filter parity', () => {
     const result = filterUploadFiles(files);
     expect(result.length).toBe(15);
     expect(document.body.textContent).toContain('maximum 20 files per batch');
+  });
+});
+
+describe('round-18 rag citation hygiene', () => {
+  beforeEach(() => {
+    document.body.innerHTML = `
+      <form id="rag-search-form">
+        <input type="text" id="rag-query" value="test query" />
+        <button type="submit" id="rag-btn">Search</button>
+      </form>
+      <div id="rag-loader" style="display: none;">Searching...</div>
+      <div id="rag-results-container" style="display: none;">
+        <div id="rag-answer"></div>
+        <div id="rag-sources"><ul id="rag-sources-list"><li>STALE CITATION</li></ul></div>
+      </div>
+      <input type="checkbox" class="doc-selector" value="doc-1" checked />
+    `;
+    globalThis.fetch = vi.fn().mockImplementation(() => new Promise(() => {}));
+  });
+
+  it('RAG-F3: submitting a new query clears the previous citations immediately', async () => {
+    // Pre-fix the sources list survived the answer clear — a failed or
+    // in-flight new query left the stale citations reading as if they
+    // grounded whatever state the pane showed.
+    initializeRAGSearch();
+    const form = document.getElementById('rag-search-form');
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(document.getElementById('rag-sources-list').innerHTML).toBe('');
+    expect(document.getElementById('rag-sources').style.display).toBe('none');
   });
 });

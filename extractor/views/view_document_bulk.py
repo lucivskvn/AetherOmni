@@ -95,10 +95,10 @@ class DocumentPurgeAllView(LoginRequiredMixin, UserPassesTestMixin, View):
             messages.error(request, "Type RESET in the confirmation field to permanently wipe all data.")
             return redirect("dashboard")
 
-        raw_docs = surreal_db.list_documents()
         ip = get_client_ip(request)
 
         try:
+            raw_docs = surreal_db.list_documents()
             self._abort_inflight_docs(raw_docs)
             self._delete_physical_files(raw_docs)
             surreal_db.purge_all()
@@ -514,7 +514,9 @@ class BulkDocumentActionView(LoginRequiredMixin, View):
             ):
                 messages.error(request, view_common.ERR_RATE_LIMIT)
                 return redirect("dashboard")
-            _handle_bulk_restart(request, document_ids)
+            view_common.run_bulk_op_or_outage_copy(
+                request, "Bulk Restart", lambda: _handle_bulk_restart(request, document_ids)
+            )
         elif action == "delete":
             rl_key = f"bulk_delete:{actor_id}"
             if not view_common.consume_distributed_rate_limit_slot(
@@ -522,7 +524,9 @@ class BulkDocumentActionView(LoginRequiredMixin, View):
             ):
                 messages.error(request, view_common.ERR_RATE_LIMIT)
                 return redirect("dashboard")
-            _handle_bulk_delete(request, document_ids)
+            view_common.run_bulk_op_or_outage_copy(
+                request, "Bulk Delete", lambda: _handle_bulk_delete(request, document_ids)
+            )
         else:
             messages.error(request, "Invalid bulk action requested.")
         return redirect("dashboard")

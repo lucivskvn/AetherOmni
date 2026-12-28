@@ -172,7 +172,9 @@ class DocumentSaveView(LoginRequiredMixin, View):
             messages.error(request, view_common.DOCUMENT_NOT_FOUND_MSG)
             return redirect("dashboard")
 
-        authorized = view_common.get_authorized_wrapped_doc(request, doc_uuid)
+        authorized, outage = view_common.fetch_authorized_or_outage(request, doc_uuid, "Save")
+        if outage is not None:
+            return outage
         if not authorized.raw_doc:
             messages.error(request, view_common.DOCUMENT_NOT_FOUND_MSG)
             return redirect("dashboard")
@@ -229,21 +231,29 @@ class DocumentSaveView(LoginRequiredMixin, View):
         # writer's edits in silence. Pipeline re-dispatches rotate the same
         # identity, so content churned mid-edit is rejected by the same gate.
         base_task_name = request.POST.get("base_task_name", "")
-        doc_ref = surreal_db.update_document_cas(
-            doc_uuid,
-            payload,
-            allowed_statuses=[DocumentStatus.COMPLETED, DocumentStatus.FAILED],
-            allowed_cloud_task_names=[base_task_name],
-            # A stop marker is terminal-editorial intent: the save must not
-            # silently clobber cancel_requested back to False and resurrect a
-            # document the user explicitly stopped (DOCLIFE-F2). The rejection
-            # surfaces as the "stopped and cannot be edited" message below.
-            require_not_cancelled=True,
-        )
+        try:
+            doc_ref = surreal_db.update_document_cas(
+                doc_uuid,
+                payload,
+                allowed_statuses=[DocumentStatus.COMPLETED, DocumentStatus.FAILED],
+                allowed_cloud_task_names=[base_task_name],
+                # A stop marker is terminal-editorial intent: the save must not
+                # silently clobber cancel_requested back to False and resurrect a
+                # document the user explicitly stopped (DOCLIFE-F2). The rejection
+                # surfaces as the "stopped and cannot be edited" message below.
+                require_not_cancelled=True,
+            )
+            if doc_ref is None:
+                # raw_doc is a pre-write snapshot; a stop/restart landing between
+                # the read and the rejected CAS would leave its cancel flag stale.
+                current_doc = surreal_db.get_document(doc_uuid) or {}
+        except RuntimeError:
+            # Round-17 review-thread completion: authorization was outage-wrapped
+            # but the CAS write and follow-up read escaped bare-500 when the
+            # store dropped mid-mutation — same honest outage contract.
+            logger.warning("[Save] Knowledge store unreachable during save write for doc %s; returning 503.", doc_uuid)
+            return view_common.store_outage_response(request, is_ajax=view_common.is_ajax_request(request))
         if doc_ref is None:
-            # raw_doc is a pre-write snapshot; a stop/restart landing between
-            # the read and the rejected CAS would leave its cancel flag stale.
-            current_doc = surreal_db.get_document(doc_uuid) or {}
             if current_doc.get(CANCEL_REQUESTED):
                 messages.error(
                     request,
@@ -308,7 +318,9 @@ class DocumentDeleteView(LoginRequiredMixin, View):
 
     def post(self, request: HttpRequest, doc_uuid: str) -> HttpResponse:
         is_ajax = view_common.is_ajax_request(request)
-        authorized = view_common.get_authorized_wrapped_doc(request, doc_uuid)
+        authorized, outage = view_common.fetch_authorized_or_outage(request, doc_uuid, "Delete", is_ajax=is_ajax)
+        if outage is not None:
+            return outage
         if not authorized.raw_doc or authorized.doc is None:
             return view_common.document_not_found_response(request, is_ajax=is_ajax)
 
@@ -323,9 +335,18 @@ class DocumentDeleteView(LoginRequiredMixin, View):
         file_hash = doc.file_hash or ""
         orig_name = doc.original_filename or ""
         file_path = str(raw_doc.get("file") or "").strip()
-        shared_references = (
-            document_teardown.count_path_references(file_path, exclude_doc_uuid=doc_uuid) if file_path else 0
-        )
+        try:
+            shared_references = (
+                document_teardown.count_path_references(file_path, exclude_doc_uuid=doc_uuid) if file_path else 0
+            )
+        except RuntimeError:
+            # Round-17 review-thread completion: the reference-count query sat
+            # outside every guard — a store drop here escaped bare-500 despite
+            # the endpoint's outage contract.
+            logger.warning(
+                "[Delete] Knowledge store unreachable during reference count for doc %s; returning 503.", doc_uuid
+            )
+            return view_common.store_outage_response(request, is_ajax=is_ajax)
 
         try:
             self._abort_active_processing(doc, doc_uuid)

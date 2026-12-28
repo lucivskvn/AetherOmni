@@ -175,7 +175,7 @@ function notifySessionExpired() {
         'error',
         { persistent: true }
     );
-    if (card && card.classList) card.classList.add('session-expired-alert');
+    if (card?.classList) card.classList.add('session-expired-alert');
 }
 
 async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 30000) {
@@ -1655,6 +1655,26 @@ function initializeRAGSearch() {
 
     function buildRagUrl(query, streaming = false) {
         const docIds = getSelectedDocIds();
+        // The server truncates document_ids at 50 (view_rag scope bound) —
+        // without disclosure a 60-document selection silently grounds the
+        // answer in only the first 50 while the user believes the whole
+        // corpus was consulted. Bulk actions already reject over-limit
+        // selections explicitly; RAG discloses rather than rejects because
+        // the truncated scope is still a useful, safe answer.
+        if (docIds.length > 50) {
+            // Replace semantics, one notice per search: the streaming attempt
+            // and the fallback both build URLs, and an unguarded alert per
+            // build stacked duplicates — while a later within-cap search
+            // inherited stale notices describing the wrong answer (CodeRabbit
+            // review thread on PR #623).
+            document.querySelectorAll('.rag-scope-cap-alert').forEach(el => el.remove());
+            const notice = showClientSideAlert(`RAG scoping is limited to 50 documents — only the first 50 of your ${docIds.length}-document selection will ground this answer.`);
+            if (notice?.classList) notice.classList.add('rag-scope-cap-alert');
+        } else {
+            // A within-cap search invalidates any prior cap notice — the
+            // answer it described is no longer the one on screen.
+            document.querySelectorAll('.rag-scope-cap-alert').forEach(el => el.remove());
+        }
         let url = `${streaming ? '/api/v1/stream-query/' : '/rag-search/'}?q=${encodeURIComponent(query)}`;
         if (docIds.length > 0) {
             url += `&document_ids=${docIds.map(encodeURIComponent).join(',')}`;
@@ -1938,6 +1958,17 @@ function initializeRAGSearch() {
 
     let ragSearchInFlight = false;
 
+    // Round-18 RAG-F3: the previous answer's citations survived the answer
+    // clear — a failed or in-flight new query left stale sources reading as
+    // if they grounded whatever state the pane showed. Both generation paths
+    // re-render sources only on completion, so the list must empty at
+    // submission time.
+    function _clearRagCitations() {
+        ragSourcesList.innerHTML = '';
+        const ragSourcesWrap = document.getElementById('rag-sources');
+        if (ragSourcesWrap) ragSourcesWrap.style.display = 'none';
+    }
+
     async function runSemanticRAG() {
         if (!ragQuery || !ragBtn || !ragLoader || !ragResults || !ragAnswer || !ragSourcesList) return;
         // Re-entrant submissions (Enter inside the query input re-fires the
@@ -1955,6 +1986,7 @@ function initializeRAGSearch() {
 
         ragSearchInFlight = true;
         _setRagSearchBusy(true);
+        _clearRagCitations();
 
         try {
             const strictToggle = document.getElementById('strict-librarian-toggle');
@@ -2054,6 +2086,20 @@ function formatCompact(num) {
  * Asynchronous Background Status Poller (Fallback).
  * Periodically queries `/api/documents/status/` and updates indicators dynamically.
  */
+function _statusPollQuery() {
+    // Detail pages poll this same endpoint, and their document can sit
+    // arbitrarily deep in the corpus ordering — outside the windowed
+    // snapshot the server now returns. Pass it explicitly so the server
+    // unions it in through the authorized read (round-17 review thread on
+    // #629). Extracted: runPoller sits at the complexity ceiling.
+    const detailMatch = /\/document\/([^/]+)\//.exec(globalThis.location.pathname);
+    let statusQuery = globalThis.location.search;
+    if (detailMatch && !statusQuery.includes('detail_doc=')) {
+        statusQuery += (statusQuery ? '&' : '?') + `detail_doc=${encodeURIComponent(detailMatch[1])}`;
+    }
+    return statusQuery;
+}
+
 function initializeStatusPoller() {
     let activePoll = false;
     let pending = false;
@@ -2132,7 +2178,7 @@ function initializeStatusPoller() {
         const timeout = setTimeout(() => controller.abort(), 15000);
         let succeeded = false;
         try {
-            const res = await fetch(`/api/documents/status/${globalThis.location.search}`, { signal: controller.signal });
+            const res = await fetch(`/api/documents/status/${_statusPollQuery()}`, { signal: controller.signal });
             const data = await _adjudicatePollResponse(res);
             // Session-expired, skipped, and malformed outcomes all degrade to
             // the same early return — the helper owns their distinctions.
@@ -2351,14 +2397,46 @@ function _syncBillingBanner(stats) {
 }
 
 
-function _findTableRowForDoc(tbody, doc) {
+// Round-17 DASHPOLL-F4 vocabulary: the processing-boundary crossing that
+// forces a row reload. Terminal entry was always covered; a terminal→in-flight
+// transition (retry/restart issued from another tab or device) must reload too
+// or the row shows the new badge with the terminal action set — no cancel
+// affordance on a processing document.
+const POLL_IN_FLIGHT_STATUSES = new Set(['PENDING', 'EXTRACTING', 'REFINING', 'EMBEDDING']);
+
+function _crossesActionBoundary(previousStatus, nextStatus) {
+    if (!previousStatus || previousStatus === nextStatus) return false;
+    if (nextStatus === 'COMPLETED' || nextStatus === 'FAILED') return true;
+    return POLL_IN_FLIGHT_STATUSES.has(nextStatus) && !POLL_IN_FLIGHT_STATUSES.has(previousStatus);
+}
+
+function _indexRowsByDocId(tbody) {
+    // Round-17 DASHPOLL-F1: the per-doc scan cost the pass rows×docs
+    // comparisons — a 2,000-document corpus against 501 rendered rows burned
+    // over a million dataset reads every five seconds, plus a second full
+    // anchor pass per unmatched doc. The identity map is built once per
+    // poll; the fallback legs below stay per-doc because they only execute
+    // for rows the primary index cannot resolve.
+    const index = new Map();
+    for (const row of tbody.querySelectorAll('tr[data-doc-id]')) {
+        if (row.dataset.docId) index.set(row.dataset.docId, row);
+    }
+    return index;
+}
+
+function _findTableRowForDoc(tbody, doc, rowIndex) {
     // Iterate rows instead of building attribute selectors: doc.id is
     // server/poll-supplied and CSS.escape() targets identifiers, not string
     // literals — a malformed id could throw and abort the whole update pass
     // (AUD-273).
     const docIdStr = String(doc.id);
-    for (const row of tbody.querySelectorAll('tr[data-doc-id]')) {
-        if (row.dataset.docId === docIdStr) return row;
+    if (rowIndex) {
+        const hit = rowIndex.get(docIdStr);
+        if (hit) return hit;
+    } else {
+        for (const row of tbody.querySelectorAll('tr[data-doc-id]')) {
+            if (row.dataset.docId === docIdStr) return row;
+        }
     }
 
     const chk = document.getElementById(`chk-doc-${docIdStr}`);
@@ -2377,11 +2455,22 @@ function updateDocumentsTable(documents, complete = false, visibleIds = []) {
     if (!tbody) return;
 
     let newVisibleDocument = false;
+    const rowIndex = _indexRowsByDocId(tbody);
     documents.forEach(doc => {
-        const row = _findTableRowForDoc(tbody, doc);
+        const row = _findTableRowForDoc(tbody, doc, rowIndex);
         if (!row) {
             // Render new documents through the server template, including actions.
-            if (complete && visibleIds.includes(String(doc.id))) newVisibleDocument = true;
+            // Round-17 DASHPOLL-F7 correction: the `complete` conjunction was
+            // inert while the poll read unbounded (completeness was structural)
+            // and became actively wrong once the poll bounded to the probe
+            // window — window membership, not completeness, is the correct
+            // new-document test: visible_ids is the exact set of ids the
+            // render window would contain NOW, so an id inside it belongs in
+            // the visible table regardless of whether rows exist beyond the
+            // window. Ordering is created_at DESC: anything genuinely new
+            // prepends and is always in-window. `complete` remains the correct
+            // gate ONLY for pruning, where absence is ambiguous under capping.
+            if (visibleIds.includes(String(doc.id))) newVisibleDocument = true;
             return;
         }
 
@@ -2389,13 +2478,19 @@ function updateDocumentsTable(documents, complete = false, visibleIds = []) {
         row.dataset.docId = doc.id;
         row.dataset.status = doc.status;
 
-        if (previousStatus && previousStatus !== doc.status && (doc.status === 'COMPLETED' || doc.status === 'FAILED')) {
+        if (_crossesActionBoundary(previousStatus, doc.status)) {
             // A background transition hard-reloads the page to refresh the
             // row's available actions — preserve filter text and checkbox
             // selections first or the user's export/RAG scoping work is
-            // silently destroyed (recurring on busy pipelines).
-            _preservelibraryStateAcrossReload();
-            globalThis.location.reload();
+            // silently destroyed (recurring on busy pipelines). Round-17
+            // DASHPOLL-F3: this path bypassed the once-per-page latch every
+            // sibling reload honors — a batch completing in one poll window
+            // fired redundant reloads in a single tick.
+            if (!globalThis._reloadTriggered) {
+                globalThis._reloadTriggered = true;
+                _preservelibraryStateAcrossReload();
+                globalThis.location.reload();
+            }
             return;
         }
 

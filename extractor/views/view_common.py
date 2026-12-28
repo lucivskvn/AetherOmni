@@ -125,17 +125,66 @@ def document_not_found_response(request: HttpRequest, *, is_ajax: bool) -> HttpR
     return error_redirect_response(request, DOCUMENT_NOT_FOUND_MSG, status=404, is_ajax=is_ajax)
 
 
+def store_outage_response(request: HttpRequest, *, is_ajax: bool) -> HttpResponse:
+    """Uniform knowledge-store outage answer for mutation endpoints.
+
+    Round-16 APICON-F2: the read paths translate a SurrealDB transport
+    failure into the 503 contract, but the mutation siblings let the
+    RuntimeError escape into a bare 500 HTML page — for AJAX callers that
+    breaks the endpoint's own {error} JSON contract (the client's .json()
+    throws and the user reads a generic failure instead of the transient-
+    outage truth)."""
+    return error_redirect_response(request, ERR_SERVICE_UNAVAILABLE, status=503, is_ajax=is_ajax)
+
+
+def fetch_authorized_or_outage(request: HttpRequest, doc_uuid, log_tag: str, *, is_ajax: bool | None = None):
+    """Resolve the authorized document or answer with the outage contract.
+
+    Single owner of the mutation-endpoint degradation shape: every sibling
+    (save/delete/retry/cancel) previously copy-pasted the same try/except
+    RuntimeError block, and the copies are exactly the kind of drift surface
+    the duplication gate exists for. Returns ``(authorized, None)`` when the
+    document resolved, or ``(None, response)`` when the store is
+    unreachable — the caller returns the response immediately.
+    """
+    if is_ajax is None:
+        is_ajax = is_ajax_request(request)
+    try:
+        return get_authorized_wrapped_doc(request, doc_uuid), None
+    except RuntimeError:
+        logger.warning("[%s] Knowledge store unreachable for doc %s; returning 503.", log_tag, doc_uuid)
+        return None, store_outage_response(request, is_ajax=is_ajax)
+
+
+def run_bulk_op_or_outage_copy(request: HttpRequest, log_tag: str, op) -> None:
+    """Run a bulk mutation, converting store outages into user-facing copy.
+
+    Bulk lanes mutate through RuntimeError-raising store calls; an escaping
+    error became a bare 500 where the user should read that the action did
+    not apply and is safe to retry.
+    """
+    try:
+        op()
+    except RuntimeError:
+        logger.warning("[%s] Knowledge store unreachable; returning outage copy.", log_tag)
+        messages.error(request, ERR_SERVICE_UNAVAILABLE)
+
+
 def document_row_display_fields(
     document: SourceDocument | DocumentView, currency_details: CurrencyDetails
 ) -> dict[str, str]:
     """Shared display fields for document list/status rows.
 
-    Keeps ``formatted_cost`` and ``created_at_local`` computation in one
+    Keeps ``formatted_cost`` and ``created_at_utc`` computation in one
     place so template and JSON row shaping cannot diverge.
     """
     return {
         "formatted_cost": format_localized_cost(document.cost_usd, currency_details),
-        "created_at_local": document.created_at.strftime("%Y-%m-%d %H:%M"),
+        # Round-17 DASHPOLL-F5: the field was named *_local but emitted
+        # wall-clock UTC — a mislabeled contract for any future consumer.
+        # ISO 8601 with the Z designator is unambiguous and localizes
+        # correctly through initializeLocalTimezones if a consumer appears.
+        "created_at_utc": document.created_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
 
 
