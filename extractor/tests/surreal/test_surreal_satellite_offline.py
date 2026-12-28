@@ -1026,3 +1026,56 @@ class OfflineSatelliteStoreTests(SimpleTestCase):
 
         unscoped = surreal_db.search_anchors_hybrid("epigraphy", owner_id="u1", limit=12)
         self.assertEqual(len(unscoped), 12)
+
+
+@override_settings(SURREALDB_OFFLINE=True)
+class OfflineOrderingParityTests(SimpleTestCase):
+    """Round-16 HARNES-H5: recency/due-ordering parity with the live ORDER BY
+    clauses — pre-fix the list legs returned insertion order, so over-limit
+    slices served the wrong subset offline."""
+
+    def setUp(self):
+        surreal_offline_store.clear_all()
+
+    def test_exam_items_order_due_first_with_never_scheduled_ahead(self):
+        from datetime import UTC, datetime, timedelta
+
+        now = datetime.now(UTC)
+        surreal_offline_store.offline_korda_exam_items["exam_item:late"] = {
+            "owner_id": "owner-o",
+            "difficulty": "easy",
+            "marker": "late",
+            "fsrs_due_at": now + timedelta(days=5),
+        }
+        surreal_offline_store.offline_korda_exam_items["exam_item:never"] = {
+            "owner_id": "owner-o",
+            "difficulty": "easy",
+            "marker": "never",
+            "fsrs_due_at": None,
+        }
+        surreal_offline_store.offline_korda_exam_items["exam_item:soon"] = {
+            "owner_id": "owner-o",
+            "difficulty": "easy",
+            "marker": "soon",
+            "fsrs_due_at": now - timedelta(days=1),
+        }
+        rows = surreal_exam.list_exam_items("owner-o", due_only=False, limit=10)
+        # Never-scheduled first (most due in both legs), then overdue, then future-due.
+        self.assertEqual([r.get("marker") for r in rows], ["never", "soon", "late"])
+
+    def test_crystals_order_updated_at_desc(self):
+        from datetime import UTC, datetime, timedelta
+
+        from extractor.surreal import surreal_provenance_crystals
+
+        now = datetime.now(UTC)
+        for cid, age in (("crystal:old", timedelta(days=3)), ("crystal:new", timedelta(hours=1))):
+            surreal_offline_store.offline_korda_crystals[cid] = {
+                "crystal_id": cid,
+                "owner_id": "owner-o",
+                "status": "draft",
+                "anchor_ids": [],
+                "updated_at": now - age,
+            }
+        rows = surreal_provenance_crystals.list_crystals_for_user("owner-o", status="draft", limit=10)
+        self.assertEqual([r.get("crystal_id") for r in rows], ["crystal:new", "crystal:old"])

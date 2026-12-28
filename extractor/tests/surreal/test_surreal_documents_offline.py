@@ -160,3 +160,101 @@ class SweepBoundOfflineTests(TestCase):
         self.assertIn("ORDER BY expires_at ASC LIMIT $limit", source)
         stale_source = inspect.getsource(surreal_documents.list_stale_documents)
         self.assertIn("ORDER BY updated_at ASC LIMIT $limit", stale_source)
+
+
+@override_settings(SURREALDB_OFFLINE=True)
+class OfflineProvenanceCascadeTests(TestCase):
+    """Round-16 HARNES-H2: offline delete must mirror the live provenance
+    cascade — active anchors supersede, citing verified crystals downgrade,
+    and source rows tombstone. Pre-fix the offline delete dropped only chunks
+    and the ORM row, so deleted content kept serving verbatim quotes in tests
+    while production tombstoned it."""
+
+    def _seed_lineage(self, *, sha="deadbeef-hash", owner=""):
+        from extractor.surreal import surreal_offline_store
+
+        surreal_offline_store.offline_korda_sources.clear()
+        surreal_offline_store.offline_korda_anchors.clear()
+        surreal_offline_store.offline_korda_crystals.clear()
+        surreal_offline_store.offline_korda_sources["source:1"] = {
+            "source_id": "source:1",
+            "sha256": sha,
+            "owner_id": owner,
+            "status": "active",
+            "version": 1,
+        }
+        surreal_offline_store.offline_korda_anchors["anchor:1"] = {
+            "anchor_id": "anchor:1",
+            "source_id": "source:1",
+            "owner_id": owner,
+            "status": "active",
+            "version": 1,
+        }
+        surreal_offline_store.offline_korda_crystals["crystal:1"] = {
+            "crystal_id": "crystal:1",
+            "owner_id": owner,
+            "status": "verified",
+            "anchor_ids": ["anchor:1"],
+        }
+
+    def test_delete_supersedes_anchors_sources_and_downgrades_crystals(self):
+        self._seed_lineage(sha="cascade-hash")
+        doc = SourceDocument.objects.create(
+            original_filename="cascade.pdf",
+            file_hash="cascade-hash",
+            status="COMPLETED",
+        )
+        surreal_db.delete_document(str(doc.uuid))
+        from extractor.surreal import surreal_offline_store
+
+        self.assertEqual(surreal_offline_store.offline_korda_anchors["anchor:1"]["status"], "superseded")
+        self.assertEqual(surreal_offline_store.offline_korda_sources["source:1"]["status"], "superseded")
+        self.assertEqual(surreal_offline_store.offline_korda_crystals["crystal:1"]["status"], "draft")
+
+    def test_delete_leaves_foreign_lineage_untouched(self):
+        # Owner keying mirrors the live transaction exactly: a same-hash
+        # lineage under a different owner is a separate corpus and must not
+        # tombstone.
+        self._seed_lineage(sha="cascade-hash", owner="owner-x")
+        doc = SourceDocument.objects.create(
+            original_filename="cascade.pdf",
+            file_hash="cascade-hash",
+            status="COMPLETED",
+        )
+        surreal_db.delete_document(str(doc.uuid))
+        from extractor.surreal import surreal_offline_store
+
+        self.assertEqual(surreal_offline_store.offline_korda_anchors["anchor:1"]["status"], "active")
+        self.assertEqual(surreal_offline_store.offline_korda_crystals["crystal:1"]["status"], "verified")
+
+
+@override_settings(SURREALDB_OFFLINE=True)
+class ModelToDictProjectionParityTests(TestCase):
+    """Round-16 HARNES-H3/H6: the offline projections must carry the keys
+    every online row carries — absent keys are the DOCLIFE-F1 crash class
+    for direct readers and silently degrade citation metadata."""
+
+    def test_document_projection_carries_bibliographic_and_token_fields(self):
+        doc = SourceDocument.objects.create(
+            original_filename="biblio.pdf",
+            file_hash="biblio-hash",
+            status="COMPLETED",
+            publisher="ACM",
+            publication_year="2024",
+            license_type="CC-BY",
+            doi="10.0000/test",
+        )
+        projected = surreal_db.model_to_dict(doc)
+        for key in ("publisher", "publication_year", "license_type", "doi", "input_tokens", "output_tokens"):
+            self.assertIn(key, projected)
+        self.assertEqual(projected["publisher"], "ACM")
+        self.assertEqual(projected["publication_year"], "2024")
+        self.assertEqual(projected["license_type"], "CC-BY")
+        self.assertEqual(projected["doi"], "10.0000/test")
+
+    def test_settings_projection_carries_csrf_trusted_origins(self):
+        from extractor.models import SystemSettings
+
+        settings_obj = SystemSettings.objects.create(monthly_budget_usd=5)
+        projected = surreal_db.settings_to_dict(settings_obj)
+        self.assertIn("csrf_trusted_origins", projected)

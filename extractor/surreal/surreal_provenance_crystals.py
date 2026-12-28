@@ -28,6 +28,7 @@ preserve mock.patch semantics.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, cast
 
 from extractor.document_record import CrystalRecord
@@ -94,6 +95,10 @@ def _create_crystal_offline(
         "status": effective_status,
         "tags": list(crystal.tags or []),
         "anchor_ids": owned_aids,
+        # The live UPSERT writes updated_at on every mutation; the offline
+        # record must carry it or the recency-ordered list leg below has
+        # nothing to sort on (round-16 HARNES-H5b).
+        "updated_at": datetime.now(UTC),
     }
     surreal_offline_store.offline_korda_crystals[crystal_id] = rec
     return rec
@@ -230,6 +235,9 @@ def list_crystals_for_user(
             and (not doc_slug or c.get("doc_slug") == doc_slug)
             and (id_set is None or str(c.get("crystal_id") or "") in id_set)
         ]
+        # Recency parity with the live ORDER BY updated_at DESC — rows whose
+        # legacy records predate the stamp sort last rather than crashing.
+        rows.sort(key=lambda c: c.get("updated_at") or datetime.min.replace(tzinfo=UTC), reverse=True)
         return rows[:k_limit]
     params: dict[str, Any] = {
         "owner_id": str(owner_id),
