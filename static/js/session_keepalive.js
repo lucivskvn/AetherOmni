@@ -83,8 +83,16 @@ function startSessionKeepalive() {
         }
         if (response.status === 401 || response.status === 403) {
             // The server flushed or rejected this session — further beats
-            // are noise, and the next navigation redirects to login.
+            // are noise, and the next navigation redirects to login. But
+            // "the next navigation" may be minutes away on a long-lived
+            // page, and every interaction in between silently dies — the
+            // user must learn the session is dead NOW (round-17 F-AUT-6).
             stopped = true;
+            if (typeof globalThis.notifySessionExpired === 'function') {
+                globalThis.notifySessionExpired();
+            } else if (typeof globalThis.showClientSideAlert === 'function') {
+                globalThis.showClientSideAlert('Session expired — this page may be stale. Sign in again to continue.', 'error', { persistent: true });
+            }
         }
     }
 

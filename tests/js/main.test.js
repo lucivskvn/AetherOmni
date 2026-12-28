@@ -51,6 +51,9 @@ import {
   ragStreamSupported,
   executeRagStream,
   RagStreamUnavailableError,
+  isSessionExpiryResponse,
+  notifySessionExpired,
+  SESSION_EXPIRY_COPY,
 } from '../../static/js/main.js';
 
 // Shared harness: submit one RAG query whose SSE body emits the given
@@ -3100,5 +3103,56 @@ describe('round-15 REALTIME-F3 absent-document messaging', () => {
     const notice = document.getElementById('document-removed-notice');
     expect(notice.textContent).toMatch(/no longer visible/);
     expect(notice.textContent).not.toMatch(/was deleted — it no longer exists/);
+  });
+});
+
+describe('round-17 session-expiry adjudication', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('isSessionExpiryResponse detects the redirect-to-login chain', () => {
+    const resp = { redirected: true, url: 'https://korda.fainko.my.id/login/?next=/document/x/save/', ok: true };
+    expect(isSessionExpiryResponse(resp, null)).toBe(true);
+  });
+
+  it('isSessionExpiryResponse detects null-data success on JSON endpoints', () => {
+    // The weaker signal: a 2xx whose body parsed to nothing is the login
+    // HTML — legitimate success on these lanes is always JSON.
+    const resp = { redirected: false, ok: true, url: 'https://korda.fainko.my.id/api/x' };
+    expect(isSessionExpiryResponse(resp, null)).toBe(true);
+  });
+
+  it('isSessionExpiryResponse never convicts genuine JSON success', () => {
+    const resp = { redirected: false, ok: true, url: 'https://korda.fainko.my.id/api/x' };
+    expect(isSessionExpiryResponse(resp, { crystal: { status: 'active' } })).toBe(false);
+    expect(isSessionExpiryResponse(resp, { evidence: [] })).toBe(false);
+  });
+
+  it('isSessionExpiryResponse never convicts honest errors', () => {
+    const resp = { redirected: false, ok: false, url: 'https://korda.fainko.my.id/api/x' };
+    expect(isSessionExpiryResponse(resp, null)).toBe(false);
+  });
+
+  it('notifySessionExpired surfaces the persistent dead-session alert', () => {
+    // The dead-session UX contract: one persistent alert, error-tier, so a
+    // frozen page is never mistaken for a live one.
+    notifySessionExpired();
+    const container = document.querySelector('.alert-container');
+    expect(container).not.toBeNull();
+    expect(container.textContent).toContain('Session expired');
+  });
+
+  it('SESSION_EXPIRY_COPY is honest about persistence', () => {
+    // The copy promises nothing was saved — the whole point of the lane is
+    // that a dead session can never have persisted anything.
+    expect(SESSION_EXPIRY_COPY).toContain('Nothing was saved');
+  });
+
+  it('isSessionExpiryResponse tolerates trailing-slash endpoint redirects', () => {
+    // A legitimate same-endpoint redirect (slash normalization) must not
+    // convict — only landing on the login path is evidence.
+    const resp = { redirected: true, url: 'https://korda.fainko.my.id/api/documents/status/', ok: true };
+    expect(isSessionExpiryResponse(resp, { documents: [] })).toBe(false);
   });
 });

@@ -147,3 +147,59 @@ class RevalidationStalenessTestCase(TestCase):
         # redirecting an API caller through the login navigation flow.
         response = self.client.get("/api/rag/query/")
         self.assertEqual(response.status_code, 401)
+
+
+@override_settings(SURREALDB_OFFLINE=False)
+class FlushResponseContractTests(TestCase):
+    """Round-17 F-AUT-5: the flush lane must answer XHR-flagged fetches with
+    machine-readable 401 regardless of path prefix, and navigation GETs must
+    preserve the return destination in next exactly as LoginRequiredMixin
+    would."""
+
+    def _prime_flushable_session(self, username: str) -> None:
+        import time as time_mod
+
+        user = User.objects.create_user(username=username, email=f"{username}@example.com")
+        self.client.force_login(user)
+        session = self.client.session
+        session["supabase_user_id"] = "subject-xyz"
+        # An expired revalidation stamp is the deterministic flush trigger:
+        # inside the TTL the session is legitimately fresh.
+        session["supabase_validated_at"] = time_mod.time() - 10 * 60 * 60
+        session.save()
+
+    def test_xhr_flagged_mutation_path_receives_json_401(self):
+        self._prime_flushable_session("flush-xhr2")
+
+        response = self.client.post(
+            "/document/12345678-1234-1234-1234-123456789012/retry/",
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            HTTP_ACCEPT="application/json",
+        )
+
+        self.assertEqual(response.status_code, 401)
+        self.assertIn("application/json", response["Content-Type"])
+        self.assertIn("session expired", response.json().get("error", "").lower())
+
+    def test_accept_json_alone_flags_xhr_contract(self):
+        # The document-action lanes send both markers, but either is
+        # independently conclusive — a client that asked for JSON must never
+        # receive a redirect into HTML.
+        self._prime_flushable_session("flush-accept")
+
+        response = self.client.get(
+            "/document/12345678-1234-1234-1234-123456789012/",
+            HTTP_ACCEPT="application/json",
+        )
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_navigation_flush_preserves_next_destination(self):
+        self._prime_flushable_session("flush-nav")
+
+        response = self.client.get("/dashboard/")
+
+        self.assertEqual(response.status_code, 302)
+        location = response["Location"]
+        self.assertIn("next=", location)
+        self.assertIn("dashboard", location)

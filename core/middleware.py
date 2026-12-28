@@ -637,13 +637,24 @@ class SupabaseSubjectSessionMiddleware:
         path = request.path
         if self._repair_or_public_path(path):
             return self.get_response(request)
-        if path.startswith("/api/"):
+        xhr_flagged = request.headers.get("X-Requested-With") == "XMLHttpRequest" or "application/json" in (
+            request.headers.get("Accept") or ""
+        )
+        if path.startswith("/api/") or xhr_flagged:
+            # Round-17 F-AUT-5: fetch lanes outside /api/ (the document
+            # mutation family) carry the same XHR markers the ForcePassword
+            # sibling already honors — a redirect into login HTML is
+            # indistinguishable from success for those consumers, while a
+            # JSON 401 is machine-readable truth.
             from django.http import JsonResponse
 
             return JsonResponse({"error": "Authentication session expired. Please sign in again."}, status=401)
-        from django.shortcuts import redirect
+        from django.contrib.auth.views import redirect_to_login
 
-        return redirect("login")
+        # Preserve the return destination exactly as LoginRequiredMixin
+        # would — a bare redirect("login") silently dropped it, so a GET
+        # page-load flush lost where the user was heading.
+        return redirect_to_login(request.get_full_path())
 
 
 def _revalidate_default_password_flag(request) -> None:

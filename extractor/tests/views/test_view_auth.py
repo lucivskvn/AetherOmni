@@ -992,3 +992,35 @@ class SupabaseSessionRefreshTestCase(TestCase):
                 response = self._post({})
         self.assertEqual(response.status_code, 401)
         self.assertEqual(self.client.session.get("supabase_validated_at"), stale)
+
+
+class PostLoginRedirectSanitizationTests(TestCase):
+    """Round-17 F-AUT-4: a POST-only mutation endpoint must never be the
+    post-login landing — the browser GETs it and Django answers 405 with the
+    user's work lost behind a meaningless error."""
+
+    def test_document_mutation_next_remaps_to_detail_page(self):
+        from extractor.views.view_auth import sanitize_post_login_redirect
+
+        for suffix in ("save", "delete", "retry", "cancel"):
+            uuid = "12345678-1234-1234-1234-123456789012"
+            result = sanitize_post_login_redirect(f"/document/{uuid}/{suffix}/")
+            self.assertEqual(result, f"/document/{uuid}/", f"{suffix} should remap to detail")
+
+    def test_endpoint_only_mutation_next_drops_to_default(self):
+        from extractor.views.view_auth import sanitize_post_login_redirect
+
+        for path in ("/save-settings/", "/bulk-action/", "/deployment-controller/"):
+            self.assertEqual(sanitize_post_login_redirect(path), "", f"{path} should drop")
+
+    def test_legitimate_get_next_passes_through(self):
+        from extractor.views.view_auth import sanitize_post_login_redirect
+
+        self.assertEqual(sanitize_post_login_redirect("/dashboard/"), "/dashboard/")
+        uuid = "12345678-1234-1234-1234-123456789012"
+        self.assertEqual(sanitize_post_login_redirect(f"/document/{uuid}/"), f"/document/{uuid}/")
+
+    def test_empty_next_untouched(self):
+        from extractor.views.view_auth import sanitize_post_login_redirect
+
+        self.assertEqual(sanitize_post_login_redirect(""), "")
