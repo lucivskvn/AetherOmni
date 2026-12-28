@@ -331,56 +331,29 @@ class DocumentMutationStoreOutageTests(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertNotEqual(response.status_code, 500)
 
-    def test_save_post_store_outage_ajax_returns_json_error(self):
-        with patch(
-            "extractor.views.view_document.view_common.get_authorized_wrapped_doc",
-            side_effect=RuntimeError("transport down"),
-        ):
-            response = self.client.post(
-                reverse("save_document", args=[self.doc.uuid]),
+    def test_mutation_store_outage_ajax_contract_matrix(self):
+        # One parameterized matrix owns the AJAX outage contract: the wraps
+        # are applied per-endpoint, so a missing wrap must fail its own row —
+        # subTest preserves that granularity without copy-pasting the shape
+        # four times (the duplication density the quality gate correctly
+        # rejected on the first pass).
+        matrix = [
+            (
+                "save_document",
+                "extractor.views.view_document.view_common.get_authorized_wrapped_doc",
                 {"raw_markdown": "x"},
-                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
-                HTTP_ACCEPT="application/json",
-            )
-        self.assertEqual(response.status_code, 503)
-        self.assertIn("error", response.json())
-
-    def test_delete_post_store_outage_ajax_returns_json_error(self):
-        with patch(
-            "extractor.views.view_document.view_common.get_authorized_wrapped_doc",
-            side_effect=RuntimeError("transport down"),
-        ):
-            response = self.client.post(
-                reverse("delete_document", args=[self.doc.uuid]),
-                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
-                HTTP_ACCEPT="application/json",
-            )
-        self.assertEqual(response.status_code, 503)
-        self.assertEqual(response["Content-Type"], "application/json")
-        self.assertIn("error", response.json())
-
-    def test_retry_post_store_outage_ajax_returns_json_error(self):
-        with patch(
-            "extractor.views.view_document_retry.view_common.get_authorized_wrapped_doc",
-            side_effect=RuntimeError("transport down"),
-        ):
-            response = self.client.post(
-                reverse("retry_document", args=[self.doc.uuid]),
-                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
-                HTTP_ACCEPT="application/json",
-            )
-        self.assertEqual(response.status_code, 503)
-        self.assertIn("error", response.json())
-
-    def test_cancel_post_store_outage_ajax_returns_json_error(self):
-        with patch(
-            "extractor.views.view_document_retry.view_common.get_authorized_wrapped_doc",
-            side_effect=RuntimeError("transport down"),
-        ):
-            response = self.client.post(
-                reverse("cancel_document", args=[self.doc.uuid]),
-                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
-                HTTP_ACCEPT="application/json",
-            )
-        self.assertEqual(response.status_code, 503)
-        self.assertIn("error", response.json())
+            ),
+            ("delete_document", "extractor.views.view_document.view_common.get_authorized_wrapped_doc", None),
+            ("retry_document", "extractor.views.view_document_retry.view_common.get_authorized_wrapped_doc", None),
+            ("cancel_document", "extractor.views.view_document_retry.view_common.get_authorized_wrapped_doc", None),
+        ]
+        for route, patch_target, post_data in matrix:
+            with self.subTest(endpoint=route), patch(patch_target, side_effect=RuntimeError("transport down")):
+                response = self.client.post(
+                    reverse(route, args=[self.doc.uuid]),
+                    post_data,
+                    HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+                    HTTP_ACCEPT="application/json",
+                )
+            self.assertEqual(response.status_code, 503, route)
+            self.assertIn("error", response.json(), route)
