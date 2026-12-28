@@ -1,5 +1,6 @@
 """Direct tests for extractor.views.view_rag RAG search/stream endpoints."""
 
+import contextlib
 import uuid
 from unittest.mock import patch
 
@@ -271,3 +272,45 @@ class RAGViewRegressionTests(TestCase):
         self.assertEqual(keys[0], keys[1])
         self.assertNotIn("rag:", keys[0])
         self.assertNotIn("stream:", keys[0])
+
+
+class RagDeterministicRejectionTests(TestCase):
+    def test_abnormal_finish_is_not_misreported_transient(self):
+        # RAG-F2: AbnormalFinishError subclasses GeminiProcessingError — the
+        # pre-fix ladder caught it in the transient 503 branch whose copy
+        # invited retries that deterministically rebill and fail again. The
+        # deterministic rejection must surface as a terminal 4xx with
+        # no-retry copy.
+        from extractor.llm.llm_gateway import AbnormalFinishError
+
+        user = User.objects.create_user(username="rag_reject_user", password="Password123!")
+        self.client.force_login(user)
+        rejection = AbnormalFinishError("MAX_TOKENS", input_tokens=10, output_tokens=5, billed_model="gemini-x")
+        # Merge-order agnostic seam shape: the billing lane rewires the paid
+        # lanes onto the atomic verdict, but whichever lane lands first, this
+        # pin must hold — patch the verdict only when the seam exists.
+        import extractor.views.view_common as _vc
+
+        seams = [patch("extractor.views.view_common.is_budget_exceeded", return_value=False)]
+        if hasattr(_vc, "budget_gate_verdict"):
+            from extractor.views.view_guards import BudgetGateVerdict
+
+            seams.append(
+                patch(
+                    "extractor.views.view_common.budget_gate_verdict",
+                    new=lambda user: BudgetGateVerdict(exceeded=False, unreadable=False),
+                )
+            )
+        seams.extend(
+            [
+                patch("extractor.views.view_common.consume_distributed_rate_limit_slot", return_value=True),
+                patch("extractor.views.view_rag.query_semantic_knowledge_rag", side_effect=rejection),
+            ]
+        )
+        with contextlib.ExitStack() as stack:
+            for seam in seams:
+                stack.enter_context(seam)
+            response = self.client.get(reverse("rag_search") + "?q=rejected", HTTP_X_REQUESTED_WITH="fetch")
+        self.assertEqual(response.status_code, 422)
+        self.assertNotIn("try again shortly", response.json().get("error", ""))
+        self.assertIn("could not be generated", response.json().get("error", ""))

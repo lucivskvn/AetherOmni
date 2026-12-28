@@ -1032,6 +1032,13 @@ def _offline_document_statuses(user_id: str | None, limit: int | None) -> list[D
         qs = SourceDocument.objects.filter(document_visibility_q(user_id))
     else:
         qs = SourceDocument.objects.all()
+    # Round-17 DASHPOLL-F6: the production read orders created_at DESC, id
+    # DESC — a total order. The offline path relied on the model default
+    # (-created_at alone), so tied timestamps could straddle the probe
+    # window's boundary row in either order between the limited probe and
+    # the unbounded poll read, breaking the prefix-invariant the render
+    # contract depends on. The explicit tiebreaker restores totality.
+    qs = qs.order_by("-created_at", "-id")
     if limit is not None:
         qs = qs[: max(1, int(limit))]
     return [

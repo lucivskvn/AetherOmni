@@ -35,7 +35,7 @@ from django.views.decorators.cache import never_cache
 
 import extractor.views.view_common as view_common
 from extractor.documents.file_markup import render_markdown_to_html
-from extractor.llm.llm_gateway import GeminiProcessingError
+from extractor.llm.llm_gateway import AbnormalFinishError, GeminiProcessingError
 from extractor.rag.core import query_semantic_knowledge_rag
 
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
@@ -156,6 +156,20 @@ class DocumentRAGSearchView(LoginRequiredMixin, View):
             # transient dependency failure, not a server bug — surface 503.
             logger.warning("[RAG Search] Retrieval backend unavailable: %s", e)
             return JsonResponse({"error": "Search is temporarily unavailable. Please try again shortly."}, status=503)
+        except AbnormalFinishError as e:
+            # Round-18 RAG-F2: a deterministic rejection (truncation, safety,
+            # malformed output) is input-shaped — the identical retry rebills
+            # and fails again. It subclasses GeminiProcessingError, so without
+            # this preceding branch it wore the transient 503 "try again
+            # shortly" copy that invited exactly those re-billing retries.
+            logger.warning("[RAG Search] Generation rejected deterministically: %s", e)
+            return JsonResponse(
+                {
+                    "error": "The answer could not be generated for this query — the model stopped early or declined. "
+                    "Rephrasing or narrowing the question may help."
+                },
+                status=422,
+            )
         except GeminiProcessingError as e:
             # Embedding/provider outage is the same transient-dependency shape
             # as the retrieval outage and the SSE path already degrades it to a
