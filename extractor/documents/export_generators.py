@@ -676,7 +676,13 @@ def _collect_pairs_for_document(
     )
     doc_pairs: list[SftTrainingPair] = []
     chunks = _get_doc_chunks(doc, doc_uuid, limit, read_cap=read_cap)
-    for chunk_item in chunks[:limit]:
+    # Iterate every fetched chunk, not just the first `limit`: the preview
+    # reads a 4x headroom exactly so front-matter chunks too thin to pair
+    # (title pages, tables of contents) do not falsely produce the
+    # no-training-pairs failure when substantive chunks sit just beyond the
+    # first `limit` rows. The fetch itself is bounded by read_cap, so this
+    # scan cannot grow unboundedly; the pair count still caps at limit.
+    for chunk_item in chunks:
         pair = _build_sft_pair(doc_info, chunk_item)
         if pair:
             doc_pairs.append(pair)

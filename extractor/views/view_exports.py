@@ -22,6 +22,7 @@ from __future__ import annotations
 import logging
 import secrets
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -213,30 +214,56 @@ def _release_export_lock(request, token: str | None) -> None:
 SFT_PREVIEW_RATE_LIMIT_MSG = "Preview rate limit reached. Please wait a moment before trying again."
 
 
-def _consume_export_rate_limit(request) -> bool:
+@dataclass(frozen=True)
+class _ExportReservation:
+    """Record of a successful rate-limit acquisition: which backend accepted
+    it and when. The refund must target the same backend — a DEBUG+online
+    cache outage reserves in SurrealDB while the naive refund deleted cache
+    keys — and must not fire after the window expires, when deletion kills a
+    replacement request's fresh window (the export inflight-lock ownership
+    class applied to quota)."""
+
+    backend: str  # "surreal" | "cache"
+    user_key: str
+    ip_key: str
+    consumed_at: float
+
+
+_EXPORT_WINDOW_SECONDS = 60
+
+
+def _acquire_export_reservation_surreal(user_key: str, ip_key: str) -> _ExportReservation | None:
+    """Reserve both windows in one SurrealDB transaction.
+
+    Single transaction reserves both keys or neither, so an exhausted
+    IP/actor key cannot burn the other key's quota. Backend errors deny —
+    the fail-closed posture the reliability gate contract requires.
+    """
+    try:
+        from extractor import surreal_db
+
+        if surreal_db.consume_rate_limit_slot_pair_atomic(
+            key1=f"export:{user_key}",
+            max_requests1=1,
+            key2=f"export:{ip_key}",
+            max_requests2=1,
+            window_seconds=_EXPORT_WINDOW_SECONDS,
+        ):
+            return _ExportReservation("surreal", user_key, ip_key, time.monotonic())
+        return None
+    except Exception as exc:
+        logger.warning("[ExportRateLimit] SurrealDB rate limit error: %s", exc)
+        return None
+
+
+def _consume_export_rate_limit(request) -> _ExportReservation | None:
     """Atomically consumes a 60-second export rate-limit slot for both actor and IP keys.
-    Returns True if the slot was acquired, or False if rate limit is active."""
+    Returns the reservation token when acquired, or None when rate limited."""
     user_key = f"export_ratelimit_{view_common.get_request_actor_id(request)}"
     ip_key = f"export_ratelimit_{get_client_ip(request)}"
 
     if not getattr(settings, "DEBUG", False) and not is_offline():
-        try:
-            from extractor import surreal_db
-
-            # Single transaction reserves both keys or neither, so an
-            # exhausted IP/actor key cannot burn the other key's quota.
-            return bool(
-                surreal_db.consume_rate_limit_slot_pair_atomic(
-                    key1=f"export:{user_key}",
-                    max_requests1=1,
-                    key2=f"export:{ip_key}",
-                    max_requests2=1,
-                    window_seconds=60,
-                )
-            )
-        except Exception as exc:
-            logger.warning("[ExportRateLimit] SurrealDB multi-key rate limit error: %s", exc)
-            return False
+        return _acquire_export_reservation_surreal(user_key, ip_key)
 
     from django.core.cache import cache
 
@@ -252,28 +279,16 @@ def _consume_export_rate_limit(request) -> bool:
                 cache.delete(user_key)
             if ip_acquired:
                 cache.delete(ip_key)
-            return False
-        return True
+            return None
+        return _ExportReservation("cache", user_key, ip_key, time.monotonic())
     except Exception as exc:
         logger.debug("[ExportRateLimit] Cache backend error, falling back to SurrealDB: %s", exc)
-        try:
-            from extractor import surreal_db
-
-            # Enforce both actor and IP keys like the cache-backed path above;
-            # checking only the actor key would leave per-IP export flooding
-            # unthrottled during a cache outage. One transaction keeps the
-            # reservation all-or-nothing instead of burning the actor slot
-            # when the IP key is already exhausted.
-            return surreal_db.consume_rate_limit_slot_pair_atomic(
-                key1=f"export:{user_key}",
-                max_requests1=1,
-                key2=f"export:{ip_key}",
-                max_requests2=1,
-                window_seconds=60,
-            )
-        except Exception as surreal_err:
-            logger.warning("[ExportRateLimit] SurrealDB rate limit fallback error: %s", surreal_err)
-            return False
+        # Enforce both actor and IP keys like the cache-backed path above;
+        # checking only the actor key would leave per-IP export flooding
+        # unthrottled during a cache outage. The fallback backend is exactly
+        # what the refund must target — deleting cache keys here would leave
+        # both SurrealDB windows burning until expiry.
+        return _acquire_export_reservation_surreal(user_key, ip_key)
 
 
 @dataclass(frozen=True)
@@ -289,7 +304,7 @@ class _ExportSpec:
     log_tag: str
 
 
-def _refund_export_rate_limit(request) -> None:
+def _refund_export_rate_limit(request, reservation: _ExportReservation | None = None) -> None:
     """Release the export rate-limit windows after a generation-stage failure.
 
     EXPORT-F4 (round-18): the 60s quota exists to bound generation spend, but
@@ -299,14 +314,27 @@ def _refund_export_rate_limit(request) -> None:
     generation-stage failure path refunds both windows; successful downloads
     correctly keep the consumption. Best-effort like every window release —
     the 60s expiry is the backstop.
-    """
-    user_key = f"export_ratelimit_{view_common.get_request_actor_id(request)}"
-    ip_key = f"export_ratelimit_{get_client_ip(request)}"
-    if not getattr(settings, "DEBUG", False) and not is_offline():
-        from extractor.surreal.surreal_rate_limit import release_rate_limit_window
 
-        release_rate_limit_window(f"export:{user_key}")
-        release_rate_limit_window(f"export:{ip_key}")
+    CodeRabbit threads on #635: the refund targets the backend the
+    reservation actually landed in (a cache-outage fallback reserves in
+    SurrealDB, where deleting cache keys refunds nothing), and it lapses
+    once the window has elapsed — past expiry the keys may hold a
+    replacement request's fresh window, and deleting them would refund the
+    wrong export (quota-bypass race). Beyond the window the consumption has
+    already self-refunded by expiry, so skipping is exactly correct.
+    """
+    if reservation is None or time.monotonic() - reservation.consumed_at >= _EXPORT_WINDOW_SECONDS:
+        return
+    user_key = reservation.user_key
+    ip_key = reservation.ip_key
+    if reservation.backend == "surreal":
+        try:
+            from extractor.surreal.surreal_rate_limit import release_rate_limit_window
+
+            release_rate_limit_window(f"export:{user_key}")
+            release_rate_limit_window(f"export:{ip_key}")
+        except Exception as exc:
+            logger.debug("[ExportRateLimit] Surreal refund failed (expiry backstop governs): %s", exc)
         return
     try:
         from django.core.cache import cache
@@ -369,7 +397,8 @@ def _run_document_export_post(request: HttpRequest, spec: _ExportSpec) -> HttpRe
         return rejection
 
     try:
-        if not _consume_export_rate_limit(request):
+        reservation = _consume_export_rate_limit(request)
+        if reservation is None:
             messages.error(request, EXPORT_RATE_LIMIT_MSG)
             return redirect("dashboard")
         actor_id = view_common.get_request_actor_id(request)
@@ -413,7 +442,7 @@ def _run_document_export_post(request: HttpRequest, spec: _ExportSpec) -> HttpRe
         # quota bounds produced artifacts, and no failure here produces one —
         # curated validation rejections included, since the user cannot know
         # in advance which selections will fail validation.
-        _refund_export_rate_limit(request)
+        _refund_export_rate_limit(request, reservation)
         # Only curated, user-facing constants may be rendered. A ValueError
         # raised deeper in the generation path carries internal detail
         # (schema fields, sizes, row identifiers) that must not reach the
@@ -431,7 +460,7 @@ def _run_document_export_post(request: HttpRequest, spec: _ExportSpec) -> HttpRe
     except Exception:
         logger.exception("[Export] %s generation failed", spec.log_tag)
         messages.error(request, EXPORT_FAILURE_MSG)
-        _refund_export_rate_limit(request)
+        _refund_export_rate_limit(request, reservation)
         return redirect("dashboard")
     finally:
         # Reaching this block means both acquisitions succeeded — the helper
