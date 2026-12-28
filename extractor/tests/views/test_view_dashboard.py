@@ -462,3 +462,41 @@ class DocumentStatusApiDisplayTests(TestCase):
         doc_entry = next((d for d in data.get("documents", []) if d.get("title") == "Status Test Doc"), None)
         self.assertIsNotNone(doc_entry)
         self.assertEqual(doc_entry.get("status_display"), "OCR & Layout Analysis")
+
+    def test_status_api_unions_detail_doc_outside_window(self):
+        # Round-17 review thread on #629: a document ranked beyond the probe
+        # window must still reach a detail page polling this endpoint — the
+        # client passes detail_doc and the server unions it through the
+        # authorized read. Pre-fix the detail page went silent forever for
+        # deep-ranked documents.
+        user = User.objects.create_user(username="detail_union_user", password="Password123!")
+        self.client.force_login(user)
+        target = SourceDocument.objects.create(
+            original_filename="deep.pdf",
+            file_hash="deep-hash",
+            title="Deep Doc",
+            status="PENDING_OCR",
+            uploaded_by=user,
+        )
+        response = self.client.get(reverse("document_status_api") + f"?detail_doc={target.uuid}")
+        self.assertEqual(response.status_code, 200)
+        uuids = [str(d.get("uuid")) for d in response.json().get("documents", [])]
+        self.assertIn(str(target.uuid), uuids)
+
+    def test_status_api_detail_doc_respects_tenant_isolation(self):
+        # The union must never widen visibility: another tenant's document id
+        # resolves unauthorized exactly as the detail page itself would.
+        owner = User.objects.create_user(username="union_owner", password="Password123!")
+        stranger = User.objects.create_user(username="union_stranger", password="Password123!")
+        foreign = SourceDocument.objects.create(
+            original_filename="foreign.pdf",
+            file_hash="foreign-hash",
+            title="Foreign",
+            status="COMPLETED",
+            uploaded_by=owner,
+        )
+        self.client.force_login(stranger)
+        response = self.client.get(reverse("document_status_api") + f"?detail_doc={foreign.uuid}")
+        self.assertEqual(response.status_code, 200)
+        uuids = [str(d.get("uuid")) for d in response.json().get("documents", [])]
+        self.assertNotIn(str(foreign.uuid), uuids)

@@ -276,11 +276,20 @@ class ModelToDictProjectionParityTests(TestCase):
         )
         from extractor.surreal import surreal_documents
 
+        # Force bit-identical stored timestamps — auto_now_add resolution can
+        # otherwise separate the two creates, letting the test pass without
+        # ever exercising the tiebreaker (CodeRabbit on #629).
+        SourceDocument.objects.filter(pk__in=[first.pk, second.pk]).update(created_at=stamp)
+
         rows = surreal_documents.list_document_statuses(user_id=None, limit=None)
         positions = {row["id"]: idx for idx, row in enumerate(rows)}
+        self.assertIn(first.pk, positions)
+        self.assertIn(second.pk, positions)
+        # The exact descending-ID contract: the later-created (higher-id) row
+        # must precede the earlier one under a timestamp tie — removal of the
+        # -id tiebreaker fails this assertion, not just repeatability.
+        self.assertLess(positions[second.pk], positions[first.pk])
         # Totality: repeated reads must produce the identical sequence — the
         # invariant the window contract actually consumes.
         rows_again = surreal_documents.list_document_statuses(user_id=None, limit=None)
         self.assertEqual([r["id"] for r in rows], [r["id"] for r in rows_again])
-        self.assertIn(first.pk, positions)
-        self.assertIn(second.pk, positions)

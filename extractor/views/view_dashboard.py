@@ -332,6 +332,23 @@ class DocumentStatusAPIView(LoginRequiredMixin, View):
             )
         docs = stats["docs"]
 
+        # Round-17 review thread: the windowed read must not exclude the
+        # document open on a DETAIL page — that page polls this same endpoint
+        # and its document can sit arbitrarily deep in the corpus ordering.
+        # The client passes it as detail_doc; union it in through the same
+        # authorization primitive the detail view itself uses, so cross-
+        # tenant probing resolves exactly as unauthorized as the page would.
+        detail_doc_id = (request.GET.get("detail_doc") or "").strip()[:128]
+        if detail_doc_id and not any(str(d.uuid) == detail_doc_id or str(d.id) == detail_doc_id for d in docs):
+            try:
+                authorized = view_common.get_authorized_wrapped_doc(request, detail_doc_id, allow_public=True)
+                if authorized.is_authorized and authorized.doc is not None:
+                    docs = [*docs, authorized.doc]
+            except RuntimeError:
+                # The union is best-effort on top of a snapshot that already
+                # answered — a flaky point read must not 503 the whole poll.
+                logger.warning("[StatusAPI] Detail-doc union read failed for %s; continuing without it.", detail_doc_id)
+
         # This is a complete, user-scoped snapshot. Clients use absence as deletion.
         docs_list = []
         for d in docs:

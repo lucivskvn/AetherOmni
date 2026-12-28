@@ -2057,6 +2057,20 @@ function formatCompact(num) {
  * Asynchronous Background Status Poller (Fallback).
  * Periodically queries `/api/documents/status/` and updates indicators dynamically.
  */
+function _statusPollQuery() {
+    // Detail pages poll this same endpoint, and their document can sit
+    // arbitrarily deep in the corpus ordering — outside the windowed
+    // snapshot the server now returns. Pass it explicitly so the server
+    // unions it in through the authorized read (round-17 review thread on
+    // #629). Extracted: runPoller sits at the complexity ceiling.
+    const detailMatch = /\/document\/([^/]+)\//.exec(globalThis.location.pathname);
+    let statusQuery = globalThis.location.search;
+    if (detailMatch && !statusQuery.includes('detail_doc=')) {
+        statusQuery += (statusQuery ? '&' : '?') + `detail_doc=${encodeURIComponent(detailMatch[1])}`;
+    }
+    return statusQuery;
+}
+
 function initializeStatusPoller() {
     let activePoll = false;
     let pending = false;
@@ -2135,7 +2149,7 @@ function initializeStatusPoller() {
         const timeout = setTimeout(() => controller.abort(), 15000);
         let succeeded = false;
         try {
-            const res = await fetch(`/api/documents/status/${globalThis.location.search}`, { signal: controller.signal });
+            const res = await fetch(`/api/documents/status/${_statusPollQuery()}`, { signal: controller.signal });
             const data = await _adjudicatePollResponse(res);
             // Session-expired, skipped, and malformed outcomes all degrade to
             // the same early return — the helper owns their distinctions.
