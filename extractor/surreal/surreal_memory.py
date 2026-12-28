@@ -58,6 +58,17 @@ def add_user_memory(user_id: str, memory_text: str, embedding: list[float], *, d
     # as dedupe_seed — otherwise a redelivery that re-distills to different
     # wording keys a second row for the same preference (round-11 T4).
     from extractor import surreal_db
+    from extractor.provenance_state import EMBEDDING_DIMENSION
+
+    # Round-21 VEC-F2: the HNSW DIMENSION-typed table rejects wrong-dimensional
+    # writes engine-side, which the mirror-sync path then swallows as a per-row
+    # warning — a malformed mirror row silently never syncs. Reject at the
+    # boundary like the chunk reuse path does.
+    if not isinstance(embedding, list) or len(embedding) != EMBEDDING_DIMENSION:
+        raise ValueError(
+            f"user memory embedding must be a {EMBEDDING_DIMENSION}-dimensional vector; "
+            f"got {'non-list' if not isinstance(embedding, list) else len(embedding)}"
+        )
 
     mem_key = hashlib.sha256(f"{user_id}\x00{dedupe_seed or memory_text}".encode()).hexdigest()
     sql = (

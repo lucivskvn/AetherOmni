@@ -111,7 +111,9 @@ class UserMemoryWriteTests(SimpleTestCase):
 
     @patch("extractor.surreal_db.run")
     def test_deterministic_idempotent_key(self, mock_run):
-        surreal_memory.add_user_memory("user-1", "likes tea", [0.1, 0.2])
+        # Round-21 VEC-F2: the write boundary validates dimension now — the
+        # key-derivation pin must exercise it with a genuinely-shaped vector.
+        surreal_memory.add_user_memory("user-1", "likes tea", [0.1, 0.2] + [0.0] * 766)
         sql, params = mock_run.call_args[0]
         expected_key = hashlib.sha256(b"user-1\x00likes tea").hexdigest()
         self.assertEqual(params["mem_key"], expected_key)

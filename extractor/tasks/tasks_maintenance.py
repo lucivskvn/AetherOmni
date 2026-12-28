@@ -417,7 +417,9 @@ def _tombstone_source_if_missing(src: SourceRecord, default_storage) -> bool:
     )
 
 
-def _reap_has_live_queued_delivery(doc: DocumentRecord, current_status: str, owes_reembed: bool) -> bool:
+def _reap_has_live_queued_delivery(
+    doc: DocumentRecord, current_status: str, owes_reembed: bool, queue_snapshot: frozenset[str] | None = None
+) -> bool:
     """True when the row's recorded Cloud Task still exists in the queue.
 
     A PENDING document whose recorded task still exists is genuinely queued
@@ -435,8 +437,18 @@ def _reap_has_live_queued_delivery(doc: DocumentRecord, current_status: str, owe
         current_status in (DocumentStatus.COMPLETED, DocumentStatus.FAILED) and owes_reembed
     ):
         recorded_task = doc.get(CLOUD_TASK_NAME)
-        if recorded_task and cloud_tasks.document_task_still_queued(recorded_task):
-            return True
+        if recorded_task:
+            # Round-21 OPS-F2: the per-pass snapshot answers the common case
+            # with zero marginal API calls. Tasks missing from the snapshot
+            # still probe directly — a just-enqueued delivery (created after
+            # the listing) must not be misread as lost, and the conservative
+            # direction of error is always treat-as-queued. None means the
+            # listing itself failed: every row probes directly, exactly the
+            # pre-snapshot behavior.
+            if queue_snapshot is not None and recorded_task in queue_snapshot:
+                return True
+            if cloud_tasks.document_task_still_queued(recorded_task):
+                return True
     return False
 
 
@@ -471,7 +483,7 @@ def _reap_reembed_budget_deferred(
     return False
 
 
-def _reap_single_stale_doc(doc: DocumentRecord) -> bool:
+def _reap_single_stale_doc(doc: DocumentRecord, *, queue_snapshot: frozenset[str] | None = None) -> bool:
     """Check one stale document; auto-retry if under retry limit or mark FAILED. Returns True if reaped."""
     doc_uuid = str(doc.get("doc_uuid") or "")
     if not doc_uuid:
@@ -494,7 +506,7 @@ def _reap_single_stale_doc(doc: DocumentRecord) -> bool:
     # extraction retry semantics below neither gate nor count their re-drive.
     failed_owes_reembed = current_status == DocumentStatus.FAILED and owes_reembed
 
-    if _reap_has_live_queued_delivery(doc, current_status, owes_reembed):
+    if _reap_has_live_queued_delivery(doc, current_status, owes_reembed, queue_snapshot):
         return False
 
     if _reap_reembed_budget_deferred(doc, doc_uuid, task_name, retry_count, failed_owes_reembed):
@@ -736,11 +748,20 @@ def reap_stale_tasks(_payload: TaskPayload | None = None) -> int:
     stale_threshold = timezone.now() - timedelta(minutes=8)
 
     stale_docs = surreal_db.list_stale_documents(states=IN_FLIGHT_STATUSES, threshold=stale_threshold)
+    # Round-21 OPS-F2: snapshot the queue once per pass instead of probing
+    # serially per row. A healthy deep backlog otherwise burns the Scheduler
+    # deadline in getTask latency before any recovery work, and because
+    # still-queued rows are never consumed from the scan the same head
+    # re-appears every pass, starving the tail indefinitely. None means the
+    # listing failed — the probe helper falls back to per-row gets.
+    import extractor.tasks.cloud_tasks as cloud_tasks
+
+    queue_snapshot = cloud_tasks.list_queued_task_names()
     reaped_count = 0
 
     for doc in stale_docs or []:
         try:
-            if _reap_single_stale_doc(doc):
+            if _reap_single_stale_doc(doc, queue_snapshot=queue_snapshot):
                 reaped_count += 1
         except Exception as reap_err:
             # A single malformed/stuck document must not abort the scan for
