@@ -429,19 +429,37 @@ class ProvenanceSlugBudgetTests(TestCase):
         self.assertTrue(_sniff_magic_bytes("txt", b"\x00\x01\x02 binary-ish"))
         self.assertTrue(_sniff_magic_bytes("md", b""))
 
+    def test_magic_sniff_accepts_legacy_quicktime_atoms(self):
+        # CodeRabbit #633 thread 2: legacy QuickTime predates the ftyp brand
+        # requirement — valid .mov files can open with the media atom itself.
+        from extractor.views.view_upload import _sniff_magic_bytes
+
+        for atom in (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"):
+            self.assertTrue(_sniff_magic_bytes("mov", b"\x00\x00\x00\x14" + atom + b"\x00" * 8), atom)
+        self.assertFalse(_sniff_magic_bytes("mov", b"\x00\x00\x00\x14zzzz" + b"\x00" * 8))
+        # mp4 keeps the strict ftyp-only rule — the legacy allowance is mov-only.
+        self.assertFalse(_sniff_magic_bytes("mp4", b"\x00\x00\x00\x14moov" + b"\x00" * 8))
+
     def test_upload_rejected_when_actor_identity_unresolved(self):
         # UPLOAD-F1: a production session that lost supabase_user_id resolves
         # actor "" — writes would land ownerless and cross-tenant visible.
-        # The upload must fail closed with honest copy.
-        import io
-
+        # The upload must fail closed with honest copy. (Pin shape per
+        # CodeRabbit #633 thread 1: the pre-fix version neither authenticated
+        # nor used the correct `file` key, so the 302 assertion passed on the
+        # login redirect without ever reaching the guard.)
+        user = User.objects.create_user(username="guard_reach_user", password="Password123!")
+        self.client.force_login(user)
+        upload = SimpleUploadedFile("real-doc.pdf", b"%PDF-1.7 genuine-bytes", content_type="application/pdf")
         with patch("extractor.views.view_common.get_request_actor_id", return_value=""):
-            response = self.client.post(
-                reverse("upload_document"),
-                {"files": io.BytesIO(b"%PDF-1.7 x")},
-                format="multipart",
-            )
+            response = self.client.post(reverse("upload_document"), {"file": upload})
         self.assertEqual(response.status_code, 302)
+        # The guard's specific copy must surface — distinguishing it from the
+        # login redirect and the missing-file branch.
+        msgs = [str(m) for m in list(response.wsgi_request._messages)] if hasattr(response, "wsgi_request") else []
+        self.assertTrue(
+            any("sign out and sign in again" in m for m in msgs),
+            f"guard copy missing from messages: {msgs}",
+        )
         # The document store must carry nothing ownerless from this request.
         from extractor.surreal import surreal_documents
 

@@ -91,9 +91,12 @@ _BINARY_MAGIC: dict[str, tuple[bytes, ...] | str] = {
     "webm": (b"\x1a\x45\xdf\xa3",),
     # RIFF-prefixed containers need the format tag at offset 8.
     "webp": "riff:WEBP",
-    # ISO-BMFF video carries the brand box at offset 4.
+    # ISO-BMFF video carries the brand box at offset 4. Legacy QuickTime
+    # (.mov) predates the brand requirement and may open with the media atom
+    # directly (CodeRabbit #633 thread 2 — valid regression-vs-extension-
+    # gating catch): accept the classic top-level atom names alongside ftyp.
     "mp4": "ftyp",
-    "mov": "ftyp",
+    "mov": "ftyp-or-qt-atom",
     "m4v": "ftyp",
     "heic": "ftyp",
     "heif": "ftyp",
@@ -108,6 +111,8 @@ def _sniff_magic_bytes(ext: str, header: bytes) -> bool:
     if isinstance(rule, str):
         if rule == "ftyp":
             return header[4:8] == b"ftyp"
+        if rule == "ftyp-or-qt-atom":
+            return header[4:8] in (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip")
         # riff:WEBP — RIFF-prefixed container carries the format tag at offset 8.
         return header[:4] == b"RIFF" and header[8:12] == b"WEBP"
     return any(header.startswith(sig) for sig in rule)
@@ -214,8 +219,33 @@ def _repoint_failed_doc_bytes(existing_doc, orig_name: str, uploaded_file) -> di
     # earlier save reads it to EOF).
     uploaded_file.seek(0)
     ext = os.path.splitext(orig_name)[1].lower()
-    repoint_name = f"uploads/{_uuid.uuid4()}{ext}"
-    saved_repoint = default_storage.save(repoint_name, uploaded_file)
+    # Content-addressed repoint key (CodeRabbit #633 thread 3): concurrent
+    # same-bytes retries can both probe the object missing and race the
+    # repoint — random-uuid keys would let the loser's unconditional write
+    # displace the winner's reference and orphan the winner's object. The
+    # bytes are hash-identical across racers by construction (the dedupe path
+    # matched them), so keying on the row's content hash makes the race
+    # benign by construction: both racers write the same object to the same
+    # key, and either write order converges on the identical reference. The
+    # object is content-defined, so cross-document convergence on one object
+    # is correct dedupe at the storage layer, not aliasing.
+    content_hash = view_common.doc_field(existing_doc, "file_hash") or _uuid.uuid4().hex
+    repoint_name = f"uploads/repoint-{content_hash}{ext}"
+    # django-storages unique-ifies colliding keys, which would re-open the
+    # divergence the content key exists to close: reference the canonical
+    # key unconditionally and delete any suffixed duplicate a simultaneous
+    # create produced. Content is hash-identical across racers, so whoever
+    # physically wrote the canonical object is irrelevant.
+    if default_storage.exists(repoint_name):
+        saved_repoint = repoint_name
+    else:
+        saved_repoint = default_storage.save(repoint_name, uploaded_file)
+        if saved_repoint != repoint_name:
+            try:
+                default_storage.delete(saved_repoint)
+            except Exception:
+                logger.warning("[Upload] Repoint duplicate cleanup failed for %s", saved_repoint)
+            saved_repoint = repoint_name
     # Transport failure raises here, landing in the caller's honest "could
     # not be processed" error — strictly better than pointing the pipeline
     # at the expired object. The requeue CAS then carries the normal retry
