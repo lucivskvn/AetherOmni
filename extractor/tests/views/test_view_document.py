@@ -331,6 +331,21 @@ class DocumentMutationStoreOutageTests(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertNotEqual(response.status_code, 500)
 
+    def test_save_write_outage_never_bare_500(self):
+        # Review-thread completion (PR #623): authorization was outage-wrapped
+        # but the CAS write itself escaped — the honest contract must cover
+        # the mutation phase, not just the read phase.
+        doc = SourceDocument.objects.create(
+            original_filename="writeoutage.txt", file_hash="write-outage-hash", status="COMPLETED"
+        )
+        with patch(
+            "extractor.views.view_document.surreal_db.update_document_cas",
+            side_effect=RuntimeError("transport down"),
+        ):
+            response = self.client.post(reverse("save_document", args=[doc.uuid]), {"raw_markdown": "x"})
+        self.assertNotEqual(response.status_code, 500)
+        self.assertIn(response.status_code, (302, 503))
+
     def test_mutation_store_outage_ajax_contract_matrix(self):
         # One parameterized matrix owns the AJAX outage contract: the wraps
         # are applied per-endpoint, so a missing wrap must fail its own row —

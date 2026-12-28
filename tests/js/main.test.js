@@ -1441,6 +1441,18 @@ describe('initializeRAGSearch Flow', () => {
     expect(alerts.some((text) => text.includes('limited to 50 documents'))).toBe(true);
   });
 
+  it('replaces rather than stacks scope-cap notices across searches', () => {
+    // Streaming build plus fallback build both fire the disclosure — the
+    // pre-fix shape appended one card per build, and a later within-cap
+    // search inherited stale notices describing the wrong answer (review
+    // thread correction on PR #623).
+    const first = submitRagWithCheckedSelectors(55);
+    expect(first.some((text) => text.includes('limited to 50 documents'))).toBe(true);
+    submitRagWithCheckedSelectors(55);
+    const capCards = document.querySelectorAll('.rag-scope-cap-alert');
+    expect(capCards.length).toBeLessThanOrEqual(1);
+  });
+
   it('stays silent on the scope cap at exactly 50 selected documents', () => {
     const alerts = submitRagWithCheckedSelectors(51);
     expect(alerts.some((text) => text.includes('limited to 50 documents'))).toBe(false);

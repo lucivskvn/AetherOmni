@@ -852,6 +852,7 @@ function showClientSideAlert(message, type = 'error', options = {}) {
     }
 
     wireAlertDismissal(card, { persistent: Boolean(options.persistent) });
+    return card;
 }
 globalThis.showClientSideAlert = showClientSideAlert;
 
@@ -1607,7 +1608,18 @@ function initializeRAGSearch() {
         // selections explicitly; RAG discloses rather than rejects because
         // the truncated scope is still a useful, safe answer.
         if (docIds.length > 50) {
-            showClientSideAlert(`RAG scoping is limited to 50 documents — only the first 50 of your ${docIds.length}-document selection will ground this answer.`);
+            // Replace semantics, one notice per search: the streaming attempt
+            // and the fallback both build URLs, and an unguarded alert per
+            // build stacked duplicates — while a later within-cap search
+            // inherited stale notices describing the wrong answer (CodeRabbit
+            // review thread on PR #623).
+            document.querySelectorAll('.rag-scope-cap-alert').forEach(el => el.remove());
+            const notice = showClientSideAlert(`RAG scoping is limited to 50 documents — only the first 50 of your ${docIds.length}-document selection will ground this answer.`);
+            if (notice && notice.classList) notice.classList.add('rag-scope-cap-alert');
+        } else {
+            // A within-cap search invalidates any prior cap notice — the
+            // answer it described is no longer the one on screen.
+            document.querySelectorAll('.rag-scope-cap-alert').forEach(el => el.remove());
         }
         let url = `${streaming ? '/api/v1/stream-query/' : '/rag-search/'}?q=${encodeURIComponent(query)}`;
         if (docIds.length > 0) {
