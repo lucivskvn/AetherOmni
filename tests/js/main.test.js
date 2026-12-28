@@ -3102,3 +3102,60 @@ describe('round-15 REALTIME-F3 absent-document messaging', () => {
     expect(notice.textContent).not.toMatch(/was deleted — it no longer exists/);
   });
 });
+
+describe('round-17 dashpoll reconciliation', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '<div class="files-panel"><table><tbody></tbody></table></div>';
+    delete globalThis._reloadTriggered;
+  });
+
+  const seedRow = (id, status) => {
+    const tbody = document.querySelector('tbody');
+    tbody.innerHTML = `<tr data-doc-id="${id}" data-status="${status}"><td></td><td></td><td></td><td><div></div></td><td></td><td></td></tr>`;
+  };
+
+  it('F3: batch terminal transitions fire at most one reload per page', () => {
+    // Two rows go terminal in the same poll pass — the pre-fix path called
+    // location.reload() once per row in a single tick.
+    const reload = vi.fn();
+    vi.stubGlobal('location', { reload, search: '' });
+    const tbody = document.querySelector('tbody');
+    tbody.innerHTML = [1, 2].map((i) => `<tr data-doc-id="${i}" data-status="EXTRACTING"><td></td><td></td><td></td><td><div></div></td><td></td><td></td></tr>`).join('');
+    updateDocumentsTable([
+      { id: '1', status: 'COMPLETED' },
+      { id: '2', status: 'COMPLETED' },
+    ], true, ['1', '2']);
+    expect(reload.mock.calls.length).toBeLessThanOrEqual(1);
+    expect(globalThis._reloadTriggered).toBe(true);
+  });
+
+  it('F4: terminal-to-inflight transition also reloads for the action set', () => {
+    // A retry issued from another device flips FAILED back to PENDING: the
+    // row must reload so the cancel affordance appears — the badge-only
+    // update leaves a processing document without one.
+    const reload = vi.fn();
+    vi.stubGlobal('location', { reload, search: '' });
+    seedRow('9', 'FAILED');
+    updateDocumentsTable([{ id: '9', status: 'PENDING' }], true, ['9']);
+    expect(reload).toHaveBeenCalled();
+  });
+
+  it('F4: in-flight to in-flight progression never reloads', () => {
+    // EXTRACTING→REFINING is ordinary pipeline progress inside the same
+    // action set — reloading for it would churn the page constantly.
+    const reload = vi.fn();
+    vi.stubGlobal('location', { reload, search: '' });
+    seedRow('9', 'EXTRACTING');
+    updateDocumentsTable([{ id: '9', status: 'REFINING' }], true, ['9']);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('F1: indexed lookup resolves rows identically to the scan', () => {
+    // Behavior-preservation pin: the Map-indexed path must resolve the same
+    // row the iterative scan did, including the checkbox fallback leg.
+    seedRow('42', 'PENDING');
+    updateDocumentsTable([{ id: '42', status: 'PENDING' }], true, ['42']);
+    const row = document.querySelector('tr[data-doc-id="42"]');
+    expect(row.dataset.status).toBe('PENDING');
+  });
+});

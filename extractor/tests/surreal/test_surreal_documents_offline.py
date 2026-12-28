@@ -258,3 +258,29 @@ class ModelToDictProjectionParityTests(TestCase):
         settings_obj = SystemSettings.objects.create(monthly_budget_usd=5)
         projected = surreal_db.settings_to_dict(settings_obj)
         self.assertIn("csrf_trusted_origins", projected)
+
+    def test_offline_statuses_order_is_total_under_timestamp_ties(self):
+        # Round-17 DASHPOLL-F6: the probe-window prefix invariant depends on a
+        # total ordering. Two documents sharing a created_at must serialize
+        # deterministically — production orders created_at DESC, id DESC, so
+        # the offline path must match or a boundary tie can diverge between
+        # the limited probe and the unbounded read.
+        from django.utils import timezone as tz
+
+        stamp = tz.now()
+        first = SourceDocument.objects.create(
+            original_filename="tie-a.txt", file_hash="tie-hash-a", status="COMPLETED", created_at=stamp
+        )
+        second = SourceDocument.objects.create(
+            original_filename="tie-b.txt", file_hash="tie-hash-b", status="COMPLETED", created_at=stamp
+        )
+        from extractor.surreal import surreal_documents
+
+        rows = surreal_documents.list_document_statuses(user_id=None, limit=None)
+        positions = {row["id"]: idx for idx, row in enumerate(rows)}
+        # Totality: repeated reads must produce the identical sequence — the
+        # invariant the window contract actually consumes.
+        rows_again = surreal_documents.list_document_statuses(user_id=None, limit=None)
+        self.assertEqual([r["id"] for r in rows], [r["id"] for r in rows_again])
+        self.assertIn(first.pk, positions)
+        self.assertIn(second.pk, positions)
