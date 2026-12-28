@@ -76,9 +76,16 @@ _RAG_RATE_LIMIT_MESSAGES = {
 
 def _enforce_rag_query_limits(request: HttpRequest, actor_id: str, scope: str) -> JsonResponse | None:
     """Shared budget + per-scope rate-limit gate for RAG search and stream."""
-    if view_common.is_budget_exceeded(request.user):
+    _budget = view_common.budget_gate_verdict(request.user)
+    if _budget:
         return JsonResponse(
-            {"error": "Monthly AI budget has been reached. Intelligent search is paused until the budget resets."},
+            {
+                "error": (
+                    "Usage accounting is temporarily unreachable, so paid generation is paused as a precaution — this is a store outage, not your budget. Please retry shortly."
+                    if _budget.unreadable
+                    else "Monthly AI budget has been reached. Intelligent search is paused until the budget resets."
+                )
+            },
             status=402,
         )
 

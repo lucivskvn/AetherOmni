@@ -114,9 +114,13 @@ class DocumentRetryView(LoginRequiredMixin, View):
     def _requeue_spend_gate(request, is_ajax):
         """Budget + rate-limit gate for re-enqueueing the full pipeline."""
         actor_id = view_common.get_request_actor_id(request)
-        if view_common.is_budget_exceeded(request.user):
+        _budget = view_common.budget_gate_verdict(request.user)
+        if _budget:
             return view_common.error_redirect_response(
-                request, view_common.ERR_BUDGET_EXCEEDED, status=402, is_ajax=is_ajax
+                request,
+                view_common.ERR_BUDGET_UNREADABLE if _budget.unreadable else view_common.ERR_BUDGET_EXCEEDED,
+                status=402,
+                is_ajax=is_ajax,
             )
         rl_key = f"doc_retry:{actor_id}"
         if not view_common.consume_distributed_rate_limit_slot(
