@@ -101,7 +101,7 @@
         <div class="glass-card padding-lg">
             <form id="upload-form" action="{% url 'upload_document' %}" method="post" enctype="multipart/form-data">
                 {% csrf_token %}
-                <input type="file" id="file-input" name="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.tiff,.heic,.heif,.csv,.txt,.md,.markdown,.json,.xlsx,.mp4,.mov,.m4v,.webm" class="visually-hidden" multiple tabindex="-1" aria-hidden="true">
+                <input type="file" id="file-input" name="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.tiff,.heic,.heif,.csv,.txt,.md,.markdown,.json,.xlsx,.mp4,.mov,.m4v,.webm" class="visually-hidden" multiple tabindex="-1" aria-hidden="true">{# //NOSONAR Web:InputWithoutLabelCheck -- input deliberately hidden from AT as pure picker mechanism; accessible labeled control is the proxied drop-zone button #}
                 <button type="button" id="drop-zone" class="upload-zone">
                     <i data-lucide="cloud-lightning"></i>
                     <div class="upload-title">Ingest Documents & Files</div>
