@@ -300,3 +300,75 @@ class DocumentViewTestCase(TestCase):
         self.assertEqual(data.get("status"), "success")
         self.assertIn("deleted successfully", data.get("message", ""))
         self.assertFalse(SourceDocument.objects.filter(uuid=doc.uuid).exists())
+
+
+class DocumentMutationStoreOutageTests(TestCase):
+    """Round-16 APICON-F2: mutation endpoints must translate a knowledge-store
+    outage into their own error contract — never a bare 500 HTML page. The
+    read paths already rendered 503; the mutation siblings let RuntimeError
+    escape, breaking the {error} JSON contract AJAX callers parse."""
+
+    def setUp(self):
+        self.user = User.objects.create_superuser(
+            username="outageadmin", email="outageadmin@example.com", password="password123"
+        )
+        self.client.force_login(self.user)
+        self.doc = SourceDocument.objects.create(
+            original_filename="outage.txt",
+            file_hash="outage-hash",
+            status="COMPLETED",
+        )
+
+    def test_save_post_store_outage_never_bare_500(self):
+        # The browser form contract is message+redirect (consistent with the
+        # endpoint's other failure surfaces); the critical property is that
+        # the outage never escapes as a bare 500.
+        with patch(
+            "extractor.views.view_document.view_common.get_authorized_wrapped_doc",
+            side_effect=RuntimeError("transport down"),
+        ):
+            response = self.client.post(reverse("save_document", args=[self.doc.uuid]), {"raw_markdown": "x"})
+        self.assertEqual(response.status_code, 302)
+        self.assertNotEqual(response.status_code, 500)
+
+    def test_save_write_outage_never_bare_500(self):
+        # Review-thread completion (PR #623): authorization was outage-wrapped
+        # but the CAS write itself escaped — the honest contract must cover
+        # the mutation phase, not just the read phase.
+        doc = SourceDocument.objects.create(
+            original_filename="writeoutage.txt", file_hash="write-outage-hash", status="COMPLETED"
+        )
+        with patch(
+            "extractor.views.view_document.surreal_db.update_document_cas",
+            side_effect=RuntimeError("transport down"),
+        ):
+            response = self.client.post(reverse("save_document", args=[doc.uuid]), {"raw_markdown": "x"})
+        self.assertNotEqual(response.status_code, 500)
+        self.assertIn(response.status_code, (302, 503))
+
+    def test_mutation_store_outage_ajax_contract_matrix(self):
+        # One parameterized matrix owns the AJAX outage contract: the wraps
+        # are applied per-endpoint, so a missing wrap must fail its own row —
+        # subTest preserves that granularity without copy-pasting the shape
+        # four times (the duplication density the quality gate correctly
+        # rejected on the first pass).
+        matrix = [
+            (
+                "save_document",
+                "extractor.views.view_document.view_common.get_authorized_wrapped_doc",
+                {"raw_markdown": "x"},
+            ),
+            ("delete_document", "extractor.views.view_document.view_common.get_authorized_wrapped_doc", None),
+            ("retry_document", "extractor.views.view_document_retry.view_common.get_authorized_wrapped_doc", None),
+            ("cancel_document", "extractor.views.view_document_retry.view_common.get_authorized_wrapped_doc", None),
+        ]
+        for route, patch_target, post_data in matrix:
+            with self.subTest(endpoint=route), patch(patch_target, side_effect=RuntimeError("transport down")):
+                response = self.client.post(
+                    reverse(route, args=[self.doc.uuid]),
+                    post_data,
+                    HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+                    HTTP_ACCEPT="application/json",
+                )
+            self.assertEqual(response.status_code, 503, route)
+            self.assertIn("error", response.json(), route)

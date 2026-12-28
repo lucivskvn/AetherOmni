@@ -128,7 +128,9 @@ class DocumentRetryView(LoginRequiredMixin, View):
     def post(self, request: HttpRequest, doc_uuid: str) -> HttpResponse:
         is_ajax = view_common.is_ajax_request(request)
 
-        authorized = view_common.get_authorized_wrapped_doc(request, doc_uuid)
+        authorized, outage = view_common.fetch_authorized_or_outage(request, doc_uuid, "Retry", is_ajax=is_ajax)
+        if outage is not None:
+            return outage
         if not authorized.raw_doc:
             return view_common.document_not_found_response(request, is_ajax=is_ajax)
 
@@ -163,17 +165,26 @@ class DocumentRetryView(LoginRequiredMixin, View):
         import extractor.tasks.cloud_tasks as cloud_tasks
 
         task_identity = cloud_tasks.mint_document_task_identity()
-        outcome = (
-            requeue_document_for_reprocessing(
-                doc_uuid,
-                raw_doc,
-                retry_count=retry_cnt,
-                is_restart=bool(is_restart),
-                new_cloud_task_name=task_identity,
+        try:
+            outcome = (
+                requeue_document_for_reprocessing(
+                    doc_uuid,
+                    raw_doc,
+                    retry_count=retry_cnt,
+                    is_restart=bool(is_restart),
+                    new_cloud_task_name=task_identity,
+                )
+                if raw_doc is not None
+                else None
             )
-            if raw_doc is not None
-            else None
-        )
+        except RuntimeError:
+            # Round-17 review-thread completion: authorization was outage-wrapped
+            # but the state write itself escaped as a bare 500 when the store
+            # dropped mid-mutation — the contract is the same honest 503.
+            logger.warning(
+                "[Retry] Knowledge store unreachable during requeue write for doc %s; returning 503.", doc_uuid
+            )
+            return view_common.store_outage_response(request, is_ajax=is_ajax)
         if outcome is None:
             return view_common.error_redirect_response(
                 request, "Document changed state while retrying. Refresh and try again.", status=409, is_ajax=is_ajax
@@ -221,7 +232,9 @@ class DocumentCancelView(LoginRequiredMixin, View):
 
     def post(self, request: HttpRequest, doc_uuid: str) -> HttpResponse:
         is_ajax = view_common.is_ajax_request(request)
-        authorized = view_common.get_authorized_wrapped_doc(request, doc_uuid)
+        authorized, outage = view_common.fetch_authorized_or_outage(request, doc_uuid, "Cancel", is_ajax=is_ajax)
+        if outage is not None:
+            return outage
         guard = _cancel_guard_response(
             request, authorized.raw_doc, authorized.doc, is_ajax, is_authorized=authorized.is_authorized
         )

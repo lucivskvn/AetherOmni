@@ -1638,6 +1638,26 @@ function initializeRAGSearch() {
 
     function buildRagUrl(query, streaming = false) {
         const docIds = getSelectedDocIds();
+        // The server truncates document_ids at 50 (view_rag scope bound) —
+        // without disclosure a 60-document selection silently grounds the
+        // answer in only the first 50 while the user believes the whole
+        // corpus was consulted. Bulk actions already reject over-limit
+        // selections explicitly; RAG discloses rather than rejects because
+        // the truncated scope is still a useful, safe answer.
+        if (docIds.length > 50) {
+            // Replace semantics, one notice per search: the streaming attempt
+            // and the fallback both build URLs, and an unguarded alert per
+            // build stacked duplicates — while a later within-cap search
+            // inherited stale notices describing the wrong answer (CodeRabbit
+            // review thread on PR #623).
+            document.querySelectorAll('.rag-scope-cap-alert').forEach(el => el.remove());
+            const notice = showClientSideAlert(`RAG scoping is limited to 50 documents — only the first 50 of your ${docIds.length}-document selection will ground this answer.`);
+            if (notice && notice.classList) notice.classList.add('rag-scope-cap-alert');
+        } else {
+            // A within-cap search invalidates any prior cap notice — the
+            // answer it described is no longer the one on screen.
+            document.querySelectorAll('.rag-scope-cap-alert').forEach(el => el.remove());
+        }
         let url = `${streaming ? '/api/v1/stream-query/' : '/rag-search/'}?q=${encodeURIComponent(query)}`;
         if (docIds.length > 0) {
             url += `&document_ids=${docIds.map(encodeURIComponent).join(',')}`;
