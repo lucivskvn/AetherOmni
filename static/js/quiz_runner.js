@@ -552,7 +552,7 @@
                 // weight restoration never reads.
                 merged = {};
                 Object.keys(mine).forEach((itemId) => {
-                    if (draftDirtyKeys.has(itemId) || !Object.prototype.hasOwnProperty.call(prior.answers, itemId)) {
+                    if (draftDirtyKeys.has(itemId) || !Object.hasOwn(prior.answers, itemId)) {
                         merged[itemId] = mine[itemId];
                     } else {
                         merged[itemId] = prior.answers[itemId];
@@ -650,7 +650,7 @@
             const keys = [];
             for (let i = 0; i < localStorage.length; i += 1) {
                 const k = localStorage.key(i);
-                if (k && k.startsWith('quiz_draft:')) keys.push(k);
+                if (k?.startsWith('quiz_draft:')) keys.push(k);
             }
             keys.forEach((k) => {
                 let entry = null;
@@ -714,8 +714,8 @@
         saveDraft(examForm);
         const persistDraft = () => { if (!isCompleted) saveDraft(examForm); };
         const trackEdit = (e) => {
-            const card = e.target && e.target.closest ? e.target.closest('.quiz-question-card') : null;
-            if (card && card.dataset.itemId) draftDirtyKeys.add(card.dataset.itemId);
+            const card = e.target?.closest ? e.target.closest('.quiz-question-card') : null;
+            if (card?.dataset.itemId) draftDirtyKeys.add(card.dataset.itemId);
         };
         examForm.addEventListener('input', trackEdit);
         examForm.addEventListener('change', trackEdit);
