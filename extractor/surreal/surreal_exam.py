@@ -175,6 +175,41 @@ def save_exam_items(owner_id: str, items: list[ExamItemRecord], *, crystal_ids: 
     return len(normalized)
 
 
+def _list_exam_items_offline(owner_id: str, difficulty: str | None, due_only: bool, k_limit: int) -> list[Any]:
+    """Offline mirror of the live exam-item query, including the ordering.
+
+    Round-16 HARNES-H5a: the live query orders fsrs_due_at ASC — the offline
+    leg returned insertion order, so over-limit slices served the wrong
+    subset and due-first prioritization was untestable offline. NONE-due
+    rows sort first in both legs (never-scheduled items are the most due).
+    """
+    now_dt = datetime.now(UTC)
+    all_rows = [
+        it
+        for it in surreal_offline_store.offline_korda_exam_items.values()
+        if it.get("owner_id") == str(owner_id)
+        and (not difficulty or difficulty not in SUPPORTED_DIFFICULTIES or it.get("difficulty") == difficulty)
+    ]
+
+    def _due_key(item: Any) -> tuple[int, Any]:
+        due_at = item.get("fsrs_due_at")
+        if isinstance(due_at, datetime):
+            return (1, due_at)
+        return (0, datetime.min.replace(tzinfo=UTC))
+
+    all_rows.sort(key=_due_key)
+    if not due_only:
+        return all_rows[:k_limit]
+    due_rows = [
+        it
+        for it in all_rows
+        if (due_at := it.get("fsrs_due_at")) is None or (isinstance(due_at, datetime) and due_at <= now_dt)
+    ]
+    if due_rows:
+        return due_rows[:k_limit]
+    return all_rows[:k_limit]
+
+
 def list_exam_items(
     owner_id: str,
     *,
@@ -187,22 +222,7 @@ def list_exam_items(
 
     k_limit = max(1, min(int(limit), 200))
     if is_offline():
-        now_dt = datetime.now(UTC)
-        all_rows = [
-            it
-            for it in surreal_offline_store.offline_korda_exam_items.values()
-            if it.get("owner_id") == str(owner_id)
-            and (not difficulty or difficulty not in SUPPORTED_DIFFICULTIES or it.get("difficulty") == difficulty)
-        ]
-        if due_only:
-            due_rows = [
-                it
-                for it in all_rows
-                if (due_at := it.get("fsrs_due_at")) is None or (isinstance(due_at, datetime) and due_at <= now_dt)
-            ]
-            if due_rows:
-                return due_rows[:k_limit]
-        return all_rows[:k_limit]
+        return _list_exam_items_offline(owner_id, difficulty, due_only, k_limit)
     params: dict[str, Any] = {"owner_id": str(owner_id), "limit": k_limit}
     diff_clause = ""
     if difficulty and difficulty in SUPPORTED_DIFFICULTIES:

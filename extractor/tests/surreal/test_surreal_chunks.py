@@ -205,3 +205,40 @@ class OfflineChunkStoreTests(SimpleTestCase):
         # query path (empty term list takes the whole-query CONTAINS branch).
         surreal_offline_store.offline_chunks["d1"] = [{"doc_uuid": "d1", "content": None}]
         self.assertEqual(surreal_chunks.search_chunks_bm25("!!!", limit=5, allowed_doc_uuids=None), [])
+
+
+@override_settings(SURREALDB_OFFLINE=True)
+class OfflineChunkShapeParityTests(SimpleTestCase):
+    """Round-16 HARNES-H1: the offline chunk rows must carry the same keys the
+    online rows do. Pre-fix they were stored verbatim — no doc_uuid, no record
+    id, no embedding_model — so reciprocal-rank fusion collapsed every chunk
+    onto the cross-document keys "_0"/"_1" and citation rendering produced
+    uuid-less deep links with Unknown metadata."""
+
+    def tearDown(self):
+        surreal_offline_store.offline_chunks.clear()
+
+    def test_offline_rows_carry_doc_uuid_id_and_embedding_model(self):
+        payloads = [
+            {"chunk_index": 0, "content": "alpha", "embedding": [0.1] * 8},
+            {"chunk_index": 1, "content": "beta", "embedding": [0.2] * 8},
+        ]
+        surreal_chunks.recreate_chunks("doc-uuid-x", payloads)
+        rows = surreal_offline_store.offline_chunks["doc-uuid-x"]
+        for row in rows:
+            self.assertEqual(row["doc_uuid"], "doc-uuid-x")
+            self.assertIn("id", row)
+            self.assertTrue(str(row["id"]).startswith("chunks:"))
+            self.assertIn("embedding_model", row)
+
+    def test_fusion_keys_are_unique_across_documents(self):
+        # The RRF fallback key is doc_uuid + "_" + chunk_index — pre-fix both
+        # sides were absent and every document's chunks collided onto the
+        # same few keys, silently overwriting each other in the fusion map.
+        surreal_chunks.recreate_chunks("doc-a", [{"chunk_index": 0, "content": "a", "embedding": [0.1] * 8}])
+        surreal_chunks.recreate_chunks("doc-b", [{"chunk_index": 0, "content": "b", "embedding": [0.2] * 8}])
+        keys = set()
+        for doc_uuid in ("doc-a", "doc-b"):
+            for row in surreal_offline_store.offline_chunks[doc_uuid]:
+                keys.add(str(row.get("id") or (str(row.get("doc_uuid", "")) + "_" + str(row.get("chunk_index", 0)))))
+        self.assertEqual(len(keys), 2)

@@ -27,7 +27,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 import re
-from typing import Any
+from typing import Any, Final
 
 from django.conf import settings
 from django.http import HttpRequest
@@ -35,7 +35,9 @@ from django.http import HttpRequest
 APPLICATION_JSON = "application/json"
 
 # System-settings dict key for the admin-configured CSRF trusted-origins list.
-KEY_CSRF_TRUSTED_ORIGINS = "csrf_trusted_origins"
+# The Final annotation is load-bearing: mypy only accepts the constant as a
+# TypedDict key when its literal type is sealed.
+KEY_CSRF_TRUSTED_ORIGINS: Final = "csrf_trusted_origins"
 logger = logging.getLogger(__name__)
 _PROXY_TOKEN_SPLIT = re.compile(r"[,|\s]+")
 
