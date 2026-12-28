@@ -47,6 +47,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
 SNAPSHOT_CAPPED: Final = "snapshot_capped"
+# Render and status-poll probe window (displayed rows + 1 detection row). Both
+# consumers must read the identical window: the poll-side visible-id set and
+# the completeness semantics are exact only while the windows cannot drift.
+SNAPSHOT_PROBE_WINDOW: Final = 502
 SPEND_READ_INCOMPLETE: Final = "spend_read_incomplete"
 
 
@@ -252,7 +256,7 @@ class DashboardView(LoginRequiredMixin, View):
     def get(self, request: HttpRequest) -> HttpResponse:
         # Probe with limit+1 rows so "exactly at the cap" is not misreported
         # as truncated (AUD-343).
-        snapshot_limit = 502
+        snapshot_limit = SNAPSHOT_PROBE_WINDOW
         try:
             stats = _get_dashboard_stats(request, document_limit=snapshot_limit)
         except RuntimeError:
@@ -307,14 +311,43 @@ class DocumentStatusAPIView(LoginRequiredMixin, View):
     def get(self, request: HttpRequest) -> JsonResponse:
         from extractor.models import DocumentStatus
 
+        # Round-17 DASHPOLL-F1/F7: the poll read carries the same 502-row
+        # probe window as the page render. The pre-fix read was UNBOUNDED —
+        # every open tab re-serialized the entire scoped corpus every five
+        # seconds while the client can only ever render the probe window.
+        # Windowed semantics stay exact by construction: the render and the
+        # poll share one total ordering (created_at, id), so the window is a
+        # prefix — every rendered row is always inside the polled window.
+        # documents_complete degrades honestly when capped: absence can then
+        # mean slid-out-of-window (a newer upload prepends) rather than
+        # deletion, so pruning is correctly suppressed exactly when it is
+        # ambiguous — and the probe-window comment below documents why the
+        # visible-id slice stays exact regardless.
         try:
-            stats = _get_dashboard_stats(request)
+            stats = _get_dashboard_stats(request, document_limit=SNAPSHOT_PROBE_WINDOW)
         except RuntimeError:
             logger.warning("[StatusAPI] Knowledge store unreachable; returning 503.")
             return JsonResponse(
                 {"error": "The knowledge base is temporarily unavailable. Please try again shortly."}, status=503
             )
         docs = stats["docs"]
+
+        # Round-17 review thread: the windowed read must not exclude the
+        # document open on a DETAIL page — that page polls this same endpoint
+        # and its document can sit arbitrarily deep in the corpus ordering.
+        # The client passes it as detail_doc; union it in through the same
+        # authorization primitive the detail view itself uses, so cross-
+        # tenant probing resolves exactly as unauthorized as the page would.
+        detail_doc_id = (request.GET.get("detail_doc") or "").strip()[:128]
+        if detail_doc_id and not any(str(d.uuid) == detail_doc_id or str(d.id) == detail_doc_id for d in docs):
+            try:
+                authorized = view_common.get_authorized_wrapped_doc(request, detail_doc_id, allow_public=True)
+                if authorized.is_authorized and authorized.doc is not None:
+                    docs = [*docs, authorized.doc]
+            except RuntimeError:
+                # The union is best-effort on top of a snapshot that already
+                # answered — a flaky point read must not 503 the whole poll.
+                logger.warning("[StatusAPI] Detail-doc union read failed for %s; continuing without it.", detail_doc_id)
 
         # This is a complete, user-scoped snapshot. Clients use absence as deletion.
         docs_list = []
