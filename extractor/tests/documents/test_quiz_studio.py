@@ -525,12 +525,18 @@ class QuizStudioTests(SimpleTestCase):
             content_type="application/json",
         )
         req.user = SimpleNamespace(is_authenticated=True, id=1, username="u1")
-        with patch.object(view_common, "is_budget_exceeded", return_value=True):
+        # The paid lanes gate on the atomic verdict primitive post-round-18 —
+        # patching only the legacy bool wrapper leaves the verdict open.
+        from extractor.views.view_guards import BudgetGateVerdict
+
+        denied = lambda user: BudgetGateVerdict(exceeded=True, unreadable=False)  # noqa: E731
+        open_gate = lambda user: BudgetGateVerdict(exceeded=False, unreadable=False)  # noqa: E731
+        with patch.object(view_common, "budget_gate_verdict", new=denied):
             resp = views.QuizGenerateAPIView.as_view()(req)
         self.assertEqual(resp.status_code, 402)
 
         with (
-            patch.object(view_common, "is_budget_exceeded", return_value=False),
+            patch.object(view_common, "budget_gate_verdict", new=open_gate),
             patch.object(view_common, "consume_distributed_rate_limit_slot", return_value=False),
         ):
             resp2 = views.QuizGenerateAPIView.as_view()(req)

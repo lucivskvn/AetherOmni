@@ -116,9 +116,16 @@ class StrictLibrarianAPIView(LoginRequiredMixin, View):
             return JsonResponse({"error": "Invalid limit."}, status=400)
         doc_slug = str(body.get("doc_slug") or "").strip()[:120] or None
 
-        if view_common.is_budget_exceeded(request.user):
+        _budget = view_common.budget_gate_verdict(request.user)
+        if _budget:
             return JsonResponse(
-                {"error": "Monthly AI budget has been reached. Intelligent search is paused until the budget resets."},
+                {
+                    "error": (
+                        "Usage accounting is temporarily unreachable, so paid generation is paused as a precaution — this is a store outage, not your budget. Please retry shortly."
+                        if _budget.unreadable
+                        else "Monthly AI budget has been reached. Intelligent search is paused until the budget resets."
+                    )
+                },
                 status=402,
             )
 
@@ -178,6 +185,18 @@ class QuizStudioView(LoginRequiredMixin, _TemplateView):
         return ctx
 
 
+def _quiz_budget_denial(request) -> JsonResponse | None:
+    """402 with honest outage-vs-cap copy when the budget gate denies —
+    extracted because the generation post() sits at the complexity ceiling."""
+    _budget = view_common.budget_gate_verdict(request.user)
+    if not _budget:
+        return None
+    return JsonResponse(
+        {"error": (view_common.ERR_BUDGET_UNREADABLE if _budget.unreadable else view_common.ERR_BUDGET_EXCEEDED)},
+        status=402,
+    )
+
+
 class QuizGenerateAPIView(LoginRequiredMixin, View):
     """Generate and persist Quiz Studio items grounded in verified crystals."""
 
@@ -193,8 +212,9 @@ class QuizGenerateAPIView(LoginRequiredMixin, View):
             return JsonResponse({"error": view_common.ERR_INVALID_JSON_PAYLOAD}, status=400)
 
         actor_id = view_common.get_request_actor_id(request)
-        if view_common.is_budget_exceeded(request.user):
-            return JsonResponse({"error": view_common.ERR_BUDGET_EXCEEDED}, status=402)
+        budget_denial = _quiz_budget_denial(request)
+        if budget_denial is not None:
+            return budget_denial
         rl_key = _rate_limit_key("quiz_gen", request)
         if not view_common.consume_distributed_rate_limit_slot(
             surreal_key=rl_key, cache_key=rl_key, max_requests=10, window_seconds=60

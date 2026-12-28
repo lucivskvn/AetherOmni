@@ -86,7 +86,13 @@ class DocumentRetryView(LoginRequiredMixin, View):
         # extraction pipeline consumed. The claim path accepts FAILED rows.
         owes_reembed = bool(raw_doc) and (raw_doc.get(PENDING_OPERATION) or "") == PENDING_OP_REEMBED
         if not is_restart and retry_cnt >= 3 and not owes_reembed:
-            return "Maximum retry limit of 3 exceeded for this document.", 400, is_restart, retry_cnt
+            return (
+                "This document has failed processing 3 times — the file is very likely malformed or unsupported "
+                "in practice. Delete it and re-upload only if the file itself has changed.",
+                400,
+                is_restart,
+                retry_cnt,
+            )
 
         return None, None, is_restart, retry_cnt
 
@@ -114,9 +120,13 @@ class DocumentRetryView(LoginRequiredMixin, View):
     def _requeue_spend_gate(request, is_ajax):
         """Budget + rate-limit gate for re-enqueueing the full pipeline."""
         actor_id = view_common.get_request_actor_id(request)
-        if view_common.is_budget_exceeded(request.user):
+        _budget = view_common.budget_gate_verdict(request.user)
+        if _budget:
             return view_common.error_redirect_response(
-                request, view_common.ERR_BUDGET_EXCEEDED, status=402, is_ajax=is_ajax
+                request,
+                view_common.ERR_BUDGET_UNREADABLE if _budget.unreadable else view_common.ERR_BUDGET_EXCEEDED,
+                status=402,
+                is_ajax=is_ajax,
             )
         rl_key = f"doc_retry:{actor_id}"
         if not view_common.consume_distributed_rate_limit_slot(
