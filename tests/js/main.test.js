@@ -10,6 +10,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { stubStalledFetch, stubJsonResponseFetch, stubMidBodyStallFetch, stubNonJsonBodyFetch, stubMidBodyNetworkErrorFetch } from './fetch_stall_helpers.js';
 
 import {
+  filterUploadFiles,
   formatCompact,
   getStatusBadgeHTML,
   showClientSideAlert,
@@ -3165,5 +3166,41 @@ describe('round-17 session-expiry adjudication', () => {
     // convict — only landing on the login path is evidence.
     const resp = { redirected: true, url: 'https://korda.fainko.my.id/api/documents/status/', ok: true };
     expect(isSessionExpiryResponse(resp, { documents: [] })).toBe(false);
+  });
+});
+
+describe('round-18 upload filter parity', () => {
+  function fileNamed(name, size = 100) {
+    return { name, size };
+  }
+
+  it('UPLOAD-F6: punctuation-only stems are rejected client-side, mirroring the server rule', () => {
+    // The pre-fix gap let ---.pdf pass the client gate and fail only after
+    // the bytes crossed the wire. Underscores/hyphens become spaces server-
+    // side, so a stem of pure separators is meaningless.
+    const result = filterUploadFiles([fileNamed('---.pdf'), fileNamed('real-doc.pdf')]);
+    expect(result.map((f) => f.name)).toEqual(['real-doc.pdf']);
+  });
+
+  it('UPLOAD-F6: punctuation that is NOT separator-normalized survives, matching the server', () => {
+    // !!!.pdf does NOT empty under the underscore/hyphen transform — the
+    // server accepts it, so the client must too (parity, not strictness).
+    const result = filterUploadFiles([fileNamed('!!!.pdf')]);
+    expect(result).toHaveLength(1);
+  });
+
+  it('UPLOAD-F7: the count cap is announced before byte accounting runs', () => {
+    // Adjudication note: the acceptance SET is invariant under either
+    // ordering (bytes accumulate in submission order either way) — the real
+    // defect was alert noise: byte-budget rejection alerts fired for files
+    // the count cap was going to drop anyway, misdirecting the user's
+    // remediation. Count-cap precedence means the cap alert fires once and
+    // byte alerts only concern files that will actually submit.
+    document.body.innerHTML = '';
+    const files = [];
+    for (let i = 0; i < 21; i++) files.push(fileNamed(`doc-${i}.pdf`, 2 * 1024 * 1024));
+    const result = filterUploadFiles(files);
+    expect(result.length).toBe(15);
+    expect(document.body.textContent).toContain('maximum 20 files per batch');
   });
 });

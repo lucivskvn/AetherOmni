@@ -75,6 +75,44 @@ def _upload_title_from_filename(orig_name: str) -> str:
     return os.path.splitext(os.path.basename(orig_name))[0].replace("_", " ").replace("-", " ").strip()
 
 
+# Round-18 UPLOAD-F3: extension was the only content gate on both sides — a
+# renamed executable or polyglot wrote hostile bytes into the bucket AND
+# dual-wrote them into the raw/ provenance path, spending extraction on
+# guaranteed garbage. Binary formats carry reliable signatures; text formats
+# stay extension-gated because any bytes are valid text.
+_BINARY_MAGIC: dict[str, tuple[bytes, ...] | str] = {
+    "pdf": (b"%PDF-",),
+    "png": (b"\x89PNG\r\n\x1a\n",),
+    "jpg": (b"\xff\xd8\xff",),
+    "jpeg": (b"\xff\xd8\xff",),
+    "gif": (b"GIF87a", b"GIF89a"),
+    "tiff": (b"II*\x00", b"MM\x00*"),
+    "xlsx": (b"PK\x03\x04",),
+    "webm": (b"\x1a\x45\xdf\xa3",),
+    # RIFF-prefixed containers need the format tag at offset 8.
+    "webp": "riff:WEBP",
+    # ISO-BMFF video carries the brand box at offset 4.
+    "mp4": "ftyp",
+    "mov": "ftyp",
+    "m4v": "ftyp",
+    "heic": "ftyp",
+    "heif": "ftyp",
+}
+
+
+def _sniff_magic_bytes(ext: str, header: bytes) -> bool:
+    """True when the file's leading bytes match the extension's binary format."""
+    rule = _BINARY_MAGIC.get(ext)
+    if rule is None or not header:
+        return True  # text formats and empty reads stay extension-gated
+    if isinstance(rule, str):
+        if rule == "ftyp":
+            return header[4:8] == b"ftyp"
+        # riff:WEBP — RIFF-prefixed container carries the format tag at offset 8.
+        return header[:4] == b"RIFF" and header[8:12] == b"WEBP"
+    return any(header.startswith(sig) for sig in rule)
+
+
 def _validate_upload_file(orig_name: str, size: int) -> dict[str, str] | None:
 
     ext = os.path.splitext(orig_name)[1].lower().replace(".", "")
@@ -140,7 +178,75 @@ def _probe_raw_object_exists(file_reference: str) -> bool | None:
         return None
 
 
-def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
+def _repoint_failed_doc_bytes(existing_doc, orig_name: str, uploaded_file) -> dict:
+    """Save the re-uploaded bytes and repoint the expired-object row at them.
+
+    Round-18 UPLOAD-F2: the pre-fix error instructed the user to "upload it
+    again" — but the dedupe route sends every same-bytes re-upload straight
+    back into the probe failure, a permanent dead-end. The user is holding
+    the bytes right now: save them and repoint the existing row (hash-
+    identical by construction, so content identity is preserved exactly) —
+    edits, quiz state, and provenance survive. Returns {"doc", "error"} —
+    exactly one is populated.
+    """
+    import logging
+    import os
+    import uuid as _uuid
+
+    from django.core.files.storage import default_storage
+
+    from extractor import surreal_db
+    from extractor.views import view_common
+
+    logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
+
+    if uploaded_file is None:
+        return {
+            "doc": None,
+            "error": (
+                f"The original file for '{orig_name}' is no longer in storage "
+                "(retention expired); delete the document and upload it again."
+            ),
+        }
+    # The dedupe-race path reaches here after the file was already consumed
+    # once by a storage save — rewind defensively or the repoint writes a
+    # zero-byte object (calculate_file_sha256 leaves the pointer at 0, but an
+    # earlier save reads it to EOF).
+    uploaded_file.seek(0)
+    ext = os.path.splitext(orig_name)[1].lower()
+    repoint_name = f"uploads/{_uuid.uuid4()}{ext}"
+    saved_repoint = default_storage.save(repoint_name, uploaded_file)
+    # Transport failure raises here, landing in the caller's honest "could
+    # not be processed" error — strictly better than pointing the pipeline
+    # at the expired object. The requeue CAS then carries the normal retry
+    # semantics unchanged.
+    # update_document dual-paths offline (ORM) vs production (Surreal): raw
+    # surreal_db.run is a no-op envelope offline, which would strand the
+    # repoint exactly where the dead-end was — the row still pointing at the
+    # expired object while the freshly saved bytes orphan.
+    repointed = surreal_db.update_document(
+        view_common.extract_clean_doc_uuid(existing_doc),
+        {"file": saved_repoint},
+    )
+    if repointed is None:
+        # The row write failed or was fenced — continuing would requeue
+        # extraction against the EXPIRED object (the very dead-end being
+        # fixed) while the freshly saved bytes orphan in the bucket. Clean
+        # up and answer transiently honest.
+        try:
+            default_storage.delete(saved_repoint)
+        except Exception:
+            logger.warning("[Upload] Repoint orphan cleanup failed for %s", saved_repoint)
+        return {
+            "doc": None,
+            "error": "The store is temporarily unavailable — the upload was not saved. Please try again shortly.",
+        }
+    updated = dict(existing_doc)
+    updated["file"] = saved_repoint
+    return {"doc": updated, "error": None}
+
+
+def _retry_failed_doc(request, existing_doc, orig_name: str, uploaded_file=None) -> dict[str, str]:
     import extractor.tasks.cloud_tasks as cloud_tasks
     from extractor.task_state import REEMBED_DOCUMENT_TASK
 
@@ -149,10 +255,17 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
     # schema field; the default only covers a missing key/attribute.
     retry_cnt = view_common.doc_field(existing_doc, "retry_count") or 0
     if retry_cnt >= 3:
+        # UPLOAD-F2 tail: the pre-fix copy was a no-remediation dead-end. The
+        # honest guidance: identical bytes re-uploaded after deletion start a
+        # FRESH document (the dedupe row is gone), while a same-bytes retry
+        # against this row would fail deterministically a fourth time.
         return {
             "status": "error",
             "name": orig_name,
-            "error": f"Maximum retry limit of 3 exceeded for file '{orig_name}'.",
+            "error": (
+                f"'{orig_name}' has failed processing 3 times — the file is very likely malformed or unsupported "
+                "in practice. Delete the document and re-upload only if the file itself has changed."
+            ),
         }
 
     doc_uuid = view_common.extract_clean_doc_uuid(existing_doc)
@@ -167,14 +280,10 @@ def _retry_failed_doc(request, existing_doc, orig_name: str) -> dict[str, str]:
     if not pending_reembed_pre:
         object_exists = _probe_raw_object_exists(view_common.doc_field(existing_doc, "file") or "")
         if object_exists is False:
-            return {
-                "status": "error",
-                "name": orig_name,
-                "error": (
-                    f"The original file for '{orig_name}' is no longer in storage "
-                    "(retention expired); upload it again instead of retrying."
-                ),
-            }
+            repoint = _repoint_failed_doc_bytes(existing_doc, orig_name, uploaded_file)
+            if repoint["error"] is not None:
+                return {"status": "error", "name": orig_name, "error": repoint["error"]}
+            existing_doc = repoint["doc"]
     # A doc marked pending_operation="reembed" carries user edits in
     # refined_markdown; routing it through full re-extraction would destroy
     # them (AUD-355). Keep the marker and re-enqueue only the re-embed,
@@ -280,7 +389,7 @@ def _write_provenance_raw_object(saved_path: str, orig_name: str, title: str, fi
 
 
 def _resolve_dedupe_race_loss(
-    request, saved_path: str, orig_name: str, file_hash: str, actor_id: str, own_uuid: str = ""
+    request, saved_path: str, orig_name: str, file_hash: str, actor_id: str, own_uuid: str = "", uploaded_file=None
 ) -> dict[str, str]:
     """Resolve a lost same-bytes upload race (P2-6) through dedupe semantics.
 
@@ -311,7 +420,9 @@ def _resolve_dedupe_race_loss(
     except Exception as cleanup_exc:
         logger.warning("[Upload] Failed to clean up race-loser file %s: %s", saved_path, cleanup_exc)
     if winner is not None:
-        resolution = _resolve_existing_doc_match(request, winner, orig_name, file_hash, actor_id)
+        resolution = _resolve_existing_doc_match(
+            request, winner, orig_name, file_hash, actor_id, uploaded_file=uploaded_file
+        )
         if resolution is not None:
             return resolution
     # Winner vanished or changed shape inside the microsecond window (e.g.
@@ -378,7 +489,13 @@ def _create_fresh_uploaded_doc(request, uploaded_file, file_hash: str) -> dict[s
     except Exception as exc:
         if not doc_created and "idx_documents_dedupe" in str(exc):
             return _resolve_dedupe_race_loss(
-                request, saved_path, orig_name, file_hash, str(data["uploaded_by_id"]), own_uuid=new_uuid
+                request,
+                saved_path,
+                orig_name,
+                file_hash,
+                str(data["uploaded_by_id"]),
+                own_uuid=new_uuid,
+                uploaded_file=uploaded_file,
             )
         if doc_created:
             # Remove the Surreal record too — otherwise the reaper picks up a
@@ -397,7 +514,7 @@ def _create_fresh_uploaded_doc(request, uploaded_file, file_hash: str) -> dict[s
 
 
 def _resolve_existing_doc_match(
-    request, existing_doc, orig_name: str, file_hash: str, actor_id: str
+    request, existing_doc, orig_name: str, file_hash: str, actor_id: str, uploaded_file=None
 ) -> dict[str, str] | None:
     status = view_common.doc_field(existing_doc, "status")
     uploaded_by_id = view_common.doc_owner_id(existing_doc)
@@ -418,7 +535,7 @@ def _resolve_existing_doc_match(
             "error": f"File '{orig_name}' is already being processed by the background worker.",
         }
     elif status == DocumentStatus.FAILED:
-        return _retry_failed_doc(request, existing_doc, orig_name)
+        return _retry_failed_doc(request, existing_doc, orig_name, uploaded_file=uploaded_file)
     return None
 
 
@@ -427,6 +544,17 @@ def _process_single_upload_file(request, uploaded_file, processed_hashes: set[st
     validation_error = _validate_upload_file(orig_name, uploaded_file.size)
     if validation_error:
         return validation_error
+
+    uploaded_file.seek(0)
+    header = uploaded_file.read(32)
+    uploaded_file.seek(0)
+    ext_sniff = os.path.splitext(orig_name)[1].lower().replace(".", "")
+    if not _sniff_magic_bytes(ext_sniff, header):
+        return {
+            "status": "error",
+            "name": orig_name,
+            "error": f"File '{orig_name}' does not match its declared format — the file may be corrupted or misnamed.",
+        }
 
     file_hash = calculate_file_sha256(uploaded_file)
     if file_hash in processed_hashes:
@@ -442,7 +570,9 @@ def _process_single_upload_file(request, uploaded_file, processed_hashes: set[st
 
     try:
         if existing_doc:
-            res = _resolve_existing_doc_match(request, existing_doc, orig_name, file_hash, actor_id)
+            res = _resolve_existing_doc_match(
+                request, existing_doc, orig_name, file_hash, actor_id, uploaded_file=uploaded_file
+            )
             if res is not None:
                 return res
 
@@ -492,9 +622,21 @@ class UploadView(LoginRequiredMixin, View):
             )
             return redirect("dashboard")
 
-        # Per-user throttle: batches can contain up to DATA_UPLOAD_MAX_NUMBER_FILES
-        # files, so unbounded upload POSTs could flood storage and the task queue.
+        # Round-18 UPLOAD-F1: an authenticated production session missing
+        # supabase_user_id resolves actor "" — writes then land ownerless
+        # (dedupe_key falls back to doc_uuid, so the unique index can never
+        # collide: re-uploads silently duplicate spend), the broken session
+        # reads every ownerless row regardless of origin tenant, and the
+        # upload rate-limit key is shared across all such sessions. Fail
+        # closed with honest copy rather than writing unowned rows.
         actor_id = view_common.get_request_actor_id(request)
+        if not actor_id:
+            logger.warning("[Upload] Rejecting upload: unresolved actor identity for user pk=%s.", request.user.pk)
+            messages.error(
+                request,
+                "Your session is missing its account identity. Please sign out and sign in again before uploading.",
+            )
+            return redirect("dashboard")
         rl_key = f"upload:{actor_id}"
         if not view_common.consume_distributed_rate_limit_slot(
             surreal_key=rl_key, cache_key=rl_key, max_requests=10, window_seconds=60

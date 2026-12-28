@@ -86,7 +86,13 @@ class DocumentRetryView(LoginRequiredMixin, View):
         # extraction pipeline consumed. The claim path accepts FAILED rows.
         owes_reembed = bool(raw_doc) and (raw_doc.get(PENDING_OPERATION) or "") == PENDING_OP_REEMBED
         if not is_restart and retry_cnt >= 3 and not owes_reembed:
-            return "Maximum retry limit of 3 exceeded for this document.", 400, is_restart, retry_cnt
+            return (
+                "This document has failed processing 3 times — the file is very likely malformed or unsupported "
+                "in practice. Delete it and re-upload only if the file itself has changed.",
+                400,
+                is_restart,
+                retry_cnt,
+            )
 
         return None, None, is_restart, retry_cnt
 
