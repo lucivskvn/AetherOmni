@@ -291,7 +291,7 @@ class DashboardViewSmokeTests(TestCase):
             self.client.get(reverse("document_status_api"))
         self.assertTrue(mock_list.called)
         _, kwargs = mock_list.call_args
-        self.assertEqual(kwargs.get("limit"), 502)
+        self.assertEqual(kwargs.get("limit"), 502)  # SNAPSHOT_PROBE_WINDOW
 
     def test_document_status_api_view_get(self):
         response = self.client.get(reverse("document_status_api"))

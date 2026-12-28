@@ -47,6 +47,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(view_common.VIEWS_LOGGER_NAME)
 
 SNAPSHOT_CAPPED: Final = "snapshot_capped"
+# Render and status-poll probe window (displayed rows + 1 detection row). Both
+# consumers must read the identical window: the poll-side visible-id set and
+# the completeness semantics are exact only while the windows cannot drift.
+SNAPSHOT_PROBE_WINDOW: Final = 502
 SPEND_READ_INCOMPLETE: Final = "spend_read_incomplete"
 
 
@@ -252,7 +256,7 @@ class DashboardView(LoginRequiredMixin, View):
     def get(self, request: HttpRequest) -> HttpResponse:
         # Probe with limit+1 rows so "exactly at the cap" is not misreported
         # as truncated (AUD-343).
-        snapshot_limit = 502
+        snapshot_limit = SNAPSHOT_PROBE_WINDOW
         try:
             stats = _get_dashboard_stats(request, document_limit=snapshot_limit)
         except RuntimeError:
@@ -320,7 +324,7 @@ class DocumentStatusAPIView(LoginRequiredMixin, View):
         # ambiguous — and the probe-window comment below documents why the
         # visible-id slice stays exact regardless.
         try:
-            stats = _get_dashboard_stats(request, document_limit=502)
+            stats = _get_dashboard_stats(request, document_limit=SNAPSHOT_PROBE_WINDOW)
         except RuntimeError:
             logger.warning("[StatusAPI] Knowledge store unreachable; returning 503.")
             return JsonResponse(
