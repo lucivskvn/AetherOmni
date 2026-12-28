@@ -96,7 +96,7 @@
                 </a>
                 {% endif %}
 
-                {% if user.is_superuser or user.is_staff %}
+                {% if user.is_superuser %}
                 <button type="button" id="settings-trigger-btn" class="nav-link" aria-haspopup="dialog" aria-controls="settings-modal" aria-label="Open Settings" title="Open Settings">
                     <i data-lucide="settings" aria-hidden="true"></i> Settings
                 </button>
@@ -134,8 +134,10 @@
         <p>&copy; {% now "Y" %} Elang Swa Buana Putra. Empowering Knowledge using AI.</p>
     </footer>
 
-    <!-- Settings Dialog Modal -->
-    {% if user.is_superuser or user.is_staff %}
+    <!-- Settings Dialog Modal — superuser-only because SaveSettingsView
+         rejects every non-superuser save: rendering the form to staff was a
+         dead-end editor, not a read-only preview. -->
+    {% if user.is_superuser %}
     <dialog id="settings-modal" class="settings-dialog" aria-labelledby="settings-modal-title" aria-describedby="settings-modal-desc">
         <div class="dialog-header">
             <div class="dialog-header-row">

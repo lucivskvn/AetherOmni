@@ -83,8 +83,30 @@ function startSessionKeepalive() {
         }
         if (response.status === 401 || response.status === 403) {
             // The server flushed or rejected this session — further beats
-            // are noise, and the next navigation redirects to login.
+            // are noise, and the next navigation redirects to login. But
+            // "the next navigation" may be minutes away on a long-lived
+            // page, and every interaction in between silently dies — the
+            // user must learn the session is dead NOW (round-17 F-AUT-6).
             stopped = true;
+            // Both scripts are deferred and the keepalive loads first, so the
+            // first beat's response can arrive before main.js has executed —
+            // an unguarded lookup then skipped the notice entirely while
+            // `stopped` latched, meaning the dead session was NEVER surfaced
+            // (CodeRabbit review thread on PR #627). Deferral through
+            // DOMContentLoaded covers the ordering race: deferred scripts all
+            // execute before it fires. If the document is already complete and
+            // the helpers are still missing, main.js genuinely is not on this
+            // page and there is nothing more to do.
+            var alertOnceReady = function () {
+                if (typeof globalThis.notifySessionExpired === 'function') {
+                    globalThis.notifySessionExpired();
+                } else if (typeof globalThis.showClientSideAlert === 'function') {
+                    globalThis.showClientSideAlert('Session expired — this page may be stale. Sign in again to continue.', 'error', { persistent: true });
+                } else if (document.readyState === 'loading') {
+                    document.addEventListener('DOMContentLoaded', alertOnceReady, { once: true });
+                }
+            };
+            alertOnceReady();
         }
     }
 

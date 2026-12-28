@@ -51,6 +51,9 @@ import {
   ragStreamSupported,
   executeRagStream,
   RagStreamUnavailableError,
+  isSessionExpiryResponse,
+  notifySessionExpired,
+  SESSION_EXPIRY_COPY,
 } from '../../static/js/main.js';
 
 // Shared harness: submit one RAG query whose SSE body emits the given
@@ -1411,6 +1414,51 @@ describe('initializeRAGSearch Flow', () => {
     form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
 
     expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  const submitRagWithCheckedSelectors = (lastIndex) => {
+    // Shared arrangement for the scope-cap pins: the harness starts with
+    // doc-1 checked; the caller picks the last additional index so the total
+    // selection size is exact. One owner — the duplication gate correctly
+    // rejected the copy-pasted arrangement on the first pass.
+    initializeRAGSearch();
+    for (let i = 3; i <= lastIndex; i += 1) {
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.className = 'doc-selector';
+      cb.value = `doc-${i}`;
+      cb.checked = true;
+      document.body.appendChild(cb);
+    }
+    document.getElementById('rag-query').value = 'epigraphy';
+    globalThis.fetch.mockResolvedValue({ ok: true, json: async () => ({ answer_html: '<p>x</p>', sources: [] }) });
+    document.getElementById('rag-search-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    return Array.from(document.querySelectorAll('.alert-card')).map((el) => el.textContent);
+  };
+
+  it('discloses the 50-document scope cap when the selection exceeds it', () => {
+    // Round-16 APICON-F4: the server truncates document_ids at 50 — pre-fix a
+    // larger selection silently grounded the answer in only the first 50
+    // while the user believed the whole corpus was consulted.
+    const alerts = submitRagWithCheckedSelectors(55);
+    expect(alerts.some((text) => text.includes('limited to 50 documents'))).toBe(true);
+  });
+
+  it('replaces rather than stacks scope-cap notices across searches', () => {
+    // Streaming build plus fallback build both fire the disclosure — the
+    // pre-fix shape appended one card per build, and a later within-cap
+    // search inherited stale notices describing the wrong answer (review
+    // thread correction on PR #623).
+    const first = submitRagWithCheckedSelectors(55);
+    expect(first.some((text) => text.includes('limited to 50 documents'))).toBe(true);
+    submitRagWithCheckedSelectors(55);
+    const capCards = document.querySelectorAll('.rag-scope-cap-alert');
+    expect(capCards.length).toBeLessThanOrEqual(1);
+  });
+
+  it('stays silent on the scope cap at exactly 50 selected documents', () => {
+    const alerts = submitRagWithCheckedSelectors(51);
+    expect(alerts.some((text) => text.includes('limited to 50 documents'))).toBe(false);
   });
 
   it('renders grounded answer and sources upon successful search', async () => {
@@ -3167,5 +3215,67 @@ describe('round-17 dashpoll reconciliation', () => {
     updateDocumentsTable([{ id: '42', status: 'PENDING' }], true, ['42']);
     const row = document.querySelector('tr[data-doc-id="42"]');
     expect(row.dataset.status).toBe('PENDING');
+  });
+});
+
+describe('round-17 session-expiry adjudication', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('isSessionExpiryResponse detects the redirect-to-login chain', () => {
+    const resp = { redirected: true, url: 'https://korda.fainko.my.id/login/?next=/document/x/save/', ok: true };
+    expect(isSessionExpiryResponse(resp, null)).toBe(true);
+  });
+
+  it('isSessionExpiryResponse detects null-data success on JSON endpoints', () => {
+    // The weaker signal: a 2xx whose body parsed to nothing is the login
+    // HTML — legitimate success on these lanes is always JSON.
+    const resp = { redirected: false, ok: true, url: 'https://korda.fainko.my.id/api/x' };
+    expect(isSessionExpiryResponse(resp, null)).toBe(true);
+  });
+
+  it('isSessionExpiryResponse never convicts genuine JSON success', () => {
+    const resp = { redirected: false, ok: true, url: 'https://korda.fainko.my.id/api/x' };
+    expect(isSessionExpiryResponse(resp, { crystal: { status: 'active' } })).toBe(false);
+    expect(isSessionExpiryResponse(resp, { evidence: [] })).toBe(false);
+  });
+
+  it('isSessionExpiryResponse never convicts honest errors', () => {
+    const resp = { redirected: false, ok: false, url: 'https://korda.fainko.my.id/api/x' };
+    expect(isSessionExpiryResponse(resp, null)).toBe(false);
+  });
+
+  it('notifySessionExpired surfaces the persistent dead-session alert', () => {
+    // The dead-session UX contract: one persistent alert, error-tier, so a
+    // frozen page is never mistaken for a live one.
+    notifySessionExpired();
+    const container = document.querySelector('.alert-container');
+    expect(container).not.toBeNull();
+    expect(container.textContent).toContain('Session expired');
+  });
+
+  it('notifySessionExpired dedupes repeated terminal notifications', () => {
+    // Poller terminal-401 and heartbeat terminal-401 can both fire before
+    // their stop-latches engage — each unguarded call appended another
+    // permanent card (review thread correction on PR #627).
+    notifySessionExpired();
+    notifySessionExpired();
+    notifySessionExpired();
+    const cards = document.querySelectorAll('.session-expired-alert');
+    expect(cards.length).toBe(1);
+  });
+
+  it('SESSION_EXPIRY_COPY is honest about persistence', () => {
+    // The copy promises nothing was saved — the whole point of the lane is
+    // that a dead session can never have persisted anything.
+    expect(SESSION_EXPIRY_COPY).toContain('Nothing was saved');
+  });
+
+  it('isSessionExpiryResponse tolerates trailing-slash endpoint redirects', () => {
+    // A legitimate same-endpoint redirect (slash normalization) must not
+    // convict — only landing on the login path is evidence.
+    const resp = { redirected: true, url: 'https://korda.fainko.my.id/api/documents/status/', ok: true };
+    expect(isSessionExpiryResponse(resp, { documents: [] })).toBe(false);
   });
 });

@@ -296,3 +296,44 @@ class SettingsViewRegressionTests(TestCase):
         self.client.force_login(user)
         response = self.client.post(reverse("save_settings"), {"monthly_budget_usd": "99.00"})
         self.assertEqual(response.status_code, 403)
+
+
+class SettingsSurfaceGateTests(TestCase):
+    """Round-16 APICON-F1: SaveSettingsView rejects every non-superuser save,
+    so rendering the settings trigger/modal to staff was a dead-end editor —
+    open, edit, submit, bare 403. The surface now gates on the same predicate
+    the server enforces."""
+
+    def test_staff_user_sees_no_settings_trigger(self):
+        user = User.objects.create_user(username="staff-viewer", password="Password123!", is_staff=True)
+        self.client.force_login(user)
+        response = self.client.get(reverse("dashboard"))
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, 'id="settings-trigger-btn"')
+        self.assertNotContains(response, 'id="settings-modal"')
+
+    def test_superuser_sees_settings_trigger(self):
+        user = User.objects.create_superuser(username="su-viewer", password="Password123!")
+        self.client.force_login(user)
+        response = self.client.get(reverse("dashboard"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'id="settings-trigger-btn"')
+
+    def test_staff_budget_banner_reads_administrator_copy_not_settings_link(self):
+        # The billing-cap banner two-tiers its copy: the settings-link tier
+        # must match exactly the population that can actually save settings —
+        # a staff user reading 'adjust in Console Settings' was pointed at a
+        # dead-end editor (and post-F1, a trigger whose modal no longer
+        # exists). They now read the honest administrator-resolution copy.
+        user = User.objects.create_user(username="staff-banner", password="Password123!", is_staff=True)
+        self.client.force_login(user)
+        with patch("extractor.views.view_dashboard.surreal_db.monthly_spend_snapshot") as snap:
+            snap.return_value = type(
+                "Snap",
+                (),
+                {"total_spent": 99.0, "complete": True, "cap": 10.0, "budget_exceeded": True},
+            )()
+            response = self.client.get(reverse("dashboard"))
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, "error-settings-trigger")
+        self.assertContains(response, "administrator adjusts the platform budget")

@@ -504,8 +504,15 @@ async def _use_ns_db_if_needed(db: _SurrealConnection, ns: str, db_name: str) ->
     _RPC_DB_NAME = db_name
 
 
-class _SurrealStatementError(RuntimeError):
-    """Deterministic SurrealDB statement/protocol error; retrying cannot succeed."""
+class SurrealStatementError(RuntimeError):
+    """Deterministic SurrealDB statement/protocol error; retrying cannot succeed.
+
+    Public because the redelivery boundary makes the same judgment the
+    transport does: an RPC-level failure derives from the statement and its
+    data shape, not the connection, so no re-issue of the identical work can
+    succeed. Write contention never surfaces here — the anchor-batch design
+    adjudicates contention by post-write state inspection, not exceptions.
+    """
 
 
 def _extract_statement_results(response: Any) -> list[dict[str, Any]]:
@@ -513,7 +520,7 @@ def _extract_statement_results(response: Any) -> list[dict[str, Any]]:
         return []
     rpc_error = response.get("error")
     if rpc_error is not None:
-        raise _SurrealStatementError(f"SurrealDB RPC error: {rpc_error}")
+        raise SurrealStatementError(f"SurrealDB RPC error: {rpc_error}")
     stmts = response.get("result")
     if not isinstance(stmts, list):
         return []
@@ -544,7 +551,7 @@ async def _async_run(sql: str, params: dict[str, Any] | None = None) -> list[dic
             # statements (RETURN values, COMMIT, RELATE rows) — which
             # broke transaction callers that parse statement results.
             return _extract_statement_results(await db.query_raw(sql, params))
-        except _SurrealStatementError:
+        except SurrealStatementError:
             # Semantic/protocol errors are deterministic — retrying the same
             # statement cannot succeed and may double-apply ambiguous commits.
             raise
