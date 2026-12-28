@@ -410,3 +410,70 @@ class ProvenanceSlugBudgetTests(TestCase):
         self.assertRegex(slug, re.compile(r"^t+-[0-9a-f]{16}$"))
         # 74-char core + dash + 16-hex = 91; 36-owner + colon + 91 = 128 exactly.
         self.assertEqual(len(source_id), 128)
+
+    def test_magic_sniff_rejects_misnamed_binary(self):
+        # UPLOAD-F3: a renamed executable must never reach storage or the
+        # provenance dual-write — extension was the only pre-fix gate.
+        from extractor.views.view_upload import _sniff_magic_bytes
+
+        self.assertFalse(_sniff_magic_bytes("pdf", b"MZ\x90\x00 PE-binary-in-disguise\x00\x00"))
+        self.assertFalse(_sniff_magic_bytes("xlsx", b"%PDF-1.7 not-a-zip-at-all\x00\x00\x00"))
+
+    def test_magic_sniff_accepts_genuine_signatures(self):
+        from extractor.views.view_upload import _sniff_magic_bytes
+
+        self.assertTrue(_sniff_magic_bytes("pdf", b"%PDF-1.7 genuine"))
+        self.assertTrue(_sniff_magic_bytes("png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 20))
+        self.assertTrue(_sniff_magic_bytes("webp", b"RIFF\x00\x00\x00\x00WEBP" + b"\x00" * 8))
+        # Text formats stay extension-gated by design — any bytes are valid text.
+        self.assertTrue(_sniff_magic_bytes("txt", b"\x00\x01\x02 binary-ish"))
+        self.assertTrue(_sniff_magic_bytes("md", b""))
+
+    def test_magic_sniff_accepts_legacy_quicktime_atoms(self):
+        # CodeRabbit #633 thread 2: legacy QuickTime predates the ftyp brand
+        # requirement — valid .mov files can open with the media atom itself.
+        from extractor.views.view_upload import _sniff_magic_bytes
+
+        for atom in (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"):
+            self.assertTrue(_sniff_magic_bytes("mov", b"\x00\x00\x00\x14" + atom + b"\x00" * 8), atom)
+        self.assertFalse(_sniff_magic_bytes("mov", b"\x00\x00\x00\x14zzzz" + b"\x00" * 8))
+        # mp4 keeps the strict ftyp-only rule — the legacy allowance is mov-only.
+        self.assertFalse(_sniff_magic_bytes("mp4", b"\x00\x00\x00\x14moov" + b"\x00" * 8))
+
+    def test_upload_rejected_when_actor_identity_unresolved(self):
+        # UPLOAD-F1: a production session that lost supabase_user_id resolves
+        # actor "" — writes would land ownerless and cross-tenant visible.
+        # The upload must fail closed with honest copy. (Pin shape per
+        # CodeRabbit #633 thread 1: the pre-fix version neither authenticated
+        # nor used the correct `file` key, so the 302 assertion passed on the
+        # login redirect without ever reaching the guard.)
+        user = User.objects.create_user(username="guard_reach_user", password="Password123!")
+        self.client.force_login(user)
+        upload = SimpleUploadedFile("real-doc.pdf", b"%PDF-1.7 genuine-bytes", content_type="application/pdf")
+        with patch("extractor.views.view_common.get_request_actor_id", return_value=""):
+            response = self.client.post(reverse("upload_document"), {"file": upload})
+        self.assertEqual(response.status_code, 302)
+        # The guard's specific copy must surface — distinguishing it from the
+        # login redirect and the missing-file branch.
+        msgs = [str(m) for m in list(response.wsgi_request._messages)] if hasattr(response, "wsgi_request") else []
+        self.assertTrue(
+            any("sign out and sign in again" in m for m in msgs),
+            f"guard copy missing from messages: {msgs}",
+        )
+        # The document store must carry nothing ownerless from this request.
+        from extractor.surreal import surreal_documents
+
+        rows = surreal_documents.list_document_statuses(user_id=None, limit=10)
+        self.assertFalse(any(r.get("uploaded_by_id") == "" for r in rows))
+
+    def test_empty_actor_visibility_scope_matches_public_only(self):
+        # UPLOAD-F1 read leg: the offline visibility Q for an empty actor must
+        # never match ownerless rows — the pre-fix "" = "" binding leaked
+        # every ownerless document to any broken session.
+        from extractor.surreal.surreal_tenant_scope import document_visibility_q
+
+        ownerless = SourceDocument.objects.create(
+            original_filename="ownerless.txt", file_hash="ownerless-hash-pin", status="COMPLETED", uploaded_by=None
+        )
+        q = document_visibility_q("")
+        self.assertFalse(SourceDocument.objects.filter(q).filter(pk=ownerless.pk).exists())
