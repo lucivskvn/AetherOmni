@@ -42,6 +42,7 @@ from extractor.documents.export_generators import (
     EXPORT_TOO_LARGE_MSG,
     EXPORT_TORN_MSG,
     NO_COMPLETED_DOCS_MSG,
+    NO_TRAINING_PAIRS_MSG,
     generate_curated_csv_bundle,
     generate_curated_sqlite_bundle,
     generate_curated_zip_bundle,
@@ -87,7 +88,14 @@ def export_skip_report_msg(exported: int, requested: int) -> str:
 
 
 _CURATED_EXPORT_ERROR_MESSAGES = frozenset(
-    {NO_COMPLETED_DOCS_MSG, EXPORT_MAX_LIMIT_MSG, EXPORT_TOO_LARGE_MSG, EXPORT_SHARED_ONLY_MSG, EXPORT_TORN_MSG}
+    {
+        NO_COMPLETED_DOCS_MSG,
+        NO_TRAINING_PAIRS_MSG,
+        EXPORT_MAX_LIMIT_MSG,
+        EXPORT_TOO_LARGE_MSG,
+        EXPORT_SHARED_ONLY_MSG,
+        EXPORT_TORN_MSG,
+    }
 )
 
 
@@ -281,6 +289,34 @@ class _ExportSpec:
     log_tag: str
 
 
+def _refund_export_rate_limit(request) -> None:
+    """Release the export rate-limit windows after a generation-stage failure.
+
+    EXPORT-F4 (round-18): the 60s quota exists to bound generation spend, but
+    it was consumed before generation — so an export that failed in the
+    generator (store outage, torn corpus, oversize rejection) burned the
+    user's 1/min quota on work that never produced an artifact. Every
+    generation-stage failure path refunds both windows; successful downloads
+    correctly keep the consumption. Best-effort like every window release —
+    the 60s expiry is the backstop.
+    """
+    user_key = f"export_ratelimit_{view_common.get_request_actor_id(request)}"
+    ip_key = f"export_ratelimit_{get_client_ip(request)}"
+    if not getattr(settings, "DEBUG", False) and not is_offline():
+        from extractor.surreal.surreal_rate_limit import release_rate_limit_window
+
+        release_rate_limit_window(f"export:{user_key}")
+        release_rate_limit_window(f"export:{ip_key}")
+        return
+    try:
+        from django.core.cache import cache
+
+        cache.delete(user_key)
+        cache.delete(ip_key)
+    except Exception as exc:
+        logger.debug("[ExportRateLimit] Refund delete failed (expiry backstop governs): %s", exc)
+
+
 def _acquire_export_locks_or_reject(
     request: HttpRequest,
 ) -> tuple[str | None, str | None, str | None, HttpResponse | None]:
@@ -373,6 +409,11 @@ def _run_document_export_post(request: HttpRequest, spec: _ExportSpec) -> HttpRe
         response["Cache-Control"] = HEADER_CACHE_PRIVATE_NO_TRANSFORM
         return response
     except ValueError as exc:
+        # Every generation-stage failure refunds the rate-limit windows: the
+        # quota bounds produced artifacts, and no failure here produces one —
+        # curated validation rejections included, since the user cannot know
+        # in advance which selections will fail validation.
+        _refund_export_rate_limit(request)
         # Only curated, user-facing constants may be rendered. A ValueError
         # raised deeper in the generation path carries internal detail
         # (schema fields, sizes, row identifiers) that must not reach the
@@ -390,6 +431,7 @@ def _run_document_export_post(request: HttpRequest, spec: _ExportSpec) -> HttpRe
     except Exception:
         logger.exception("[Export] %s generation failed", spec.log_tag)
         messages.error(request, EXPORT_FAILURE_MSG)
+        _refund_export_rate_limit(request)
         return redirect("dashboard")
     finally:
         # Reaching this block means both acquisitions succeeded — the helper
@@ -485,6 +527,10 @@ class SFTDatasetPreviewView(LoginRequiredMixin, View):
                 user=request.user,
                 actor_id=actor_id,
                 limit=25,
+                # EXPORT-F5 (round-18): the preview is a sample by contract —
+                # cap the chunk read so its cost does not scale with document
+                # size. 4x headroom covers chunks that build no pair.
+                chunk_read_cap=100,
             )
             return JsonResponse(
                 {

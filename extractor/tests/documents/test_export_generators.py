@@ -867,3 +867,93 @@ class ExportCoherenceTestCase(TestCase):
             export_generators._normalized_export_stamp(wire),
         )
         self.assertEqual(export_generators._normalized_export_stamp(None), "")
+
+
+class Round18ExportGuardTests(TestCase):
+    def test_empty_pairs_raise_instead_of_empty_artifact(self):
+        # EXPORT-F1: a COMPLETED document whose chunks are absent or
+        # unpairable yielded zero pairs, and the JSONL bundle materialized as
+        # a one-byte newline artifact behind a successful-looking download.
+        from types import SimpleNamespace
+
+        from extractor.documents.export_generators import NO_TRAINING_PAIRS_MSG, generate_sft_dataset_pairs
+
+        empty_doc = SimpleNamespace(
+            doc_uuid="doc-empty",
+            title="T",
+            author="A",
+            language="en",
+            publisher="",
+            publication_year="",
+            doi="",
+            license_type="",
+        )
+        with (
+            patch(
+                "extractor.documents.export_generators._collect_pairs_for_document",
+                return_value=[],
+            ),
+            self.assertRaises(ValueError) as ctx,
+        ):
+            generate_sft_dataset_pairs(
+                ["doc-empty"],
+                prefetched_docs=[empty_doc],
+            )
+        self.assertEqual(str(ctx.exception), NO_TRAINING_PAIRS_MSG)
+
+    def test_preview_read_cap_bounds_chunk_read(self):
+        # EXPORT-F5: the preview must not read a full document's chunks to
+        # render a handful of sample pairs.
+        from types import SimpleNamespace
+
+        from extractor.documents.export_generators import generate_sft_dataset_pairs
+
+        doc = SimpleNamespace(
+            doc_uuid="doc-big",
+            title="T",
+            author="A",
+            language="en",
+            publisher="",
+            publication_year="",
+            doi="",
+            license_type="",
+        )
+        chunk = {"content": "word " * 200, "chunk_index": 0, "page_number": 1, "chapter_title": "", "anchor_id": ""}
+        with (
+            patch("extractor.documents.export_generators.is_offline", return_value=False),
+            patch("extractor.surreal_db.get_document_chunks", return_value=[chunk]) as bounded,
+        ):
+            pairs = generate_sft_dataset_pairs(
+                ["doc-big"],
+                prefetched_docs=[doc],
+                limit=5,
+                chunk_read_cap=100,
+            )
+        self.assertTrue(bounded.called)
+        self.assertEqual(bounded.call_args.kwargs.get("limit") or bounded.call_args.args[1], 100)
+        self.assertGreaterEqual(len(pairs), 1)
+
+    def test_export_path_reads_unbounded_by_default(self):
+        # The export correctness invariant must survive the cap addition:
+        # without an explicit cap the full atomic read is used.
+        from types import SimpleNamespace
+
+        from extractor.documents.export_generators import generate_sft_dataset_pairs
+
+        doc = SimpleNamespace(
+            doc_uuid="doc-full",
+            title="T",
+            author="A",
+            language="en",
+            publisher="",
+            publication_year="",
+            doi="",
+            license_type="",
+        )
+        chunk = {"content": "word " * 200, "chunk_index": 0, "page_number": 1, "chapter_title": "", "anchor_id": ""}
+        with (
+            patch("extractor.documents.export_generators.is_offline", return_value=False),
+            patch("extractor.surreal_db.get_document_all_chunks", return_value=[chunk]) as full,
+        ):
+            generate_sft_dataset_pairs(["doc-full"], prefetched_docs=[doc], limit=5)
+        self.assertTrue(full.called)
