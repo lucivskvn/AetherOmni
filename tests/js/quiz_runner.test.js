@@ -836,4 +836,161 @@ describe('round-11 accessibility pins', () => {
     ratingButtons.forEach((btn) => expect(btn.disabled).toBe(false));
     vi.unstubAllGlobals();
   });
+
+  it('never grades a 2xx HTML auth-redirect as success — answers and retry survive', async () => {
+    // Round-16 QUIZUX-F1: an expired session answers the submit POST with the
+    // login page (200 HTML) because fetch follows the redirect — resp.ok with
+    // a non-JSON body. The parse fallback degrades that to {} and the pre-fix
+    // code latched completion, disabled inputs, destroyed the answer draft,
+    // and announced 'Exam graded.' over Score 0/0: silent answer loss wearing
+    // a success face.
+    const form = await mountRenderedSession();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      redirected: true,
+      url: 'https://example.test/login/',
+      json: async () => { throw new SyntaxError("Unexpected token '<'"); },
+    }));
+    const radio = form.querySelector('input[type="radio"]');
+    radio.checked = true;
+    radio.dispatchEvent(new Event('change', { bubbles: true }));
+    const draftKeys = () => {
+      const keys = [];
+      for (let i = 0; i < localStorage.length; i += 1) keys.push(localStorage.key(i));
+      return keys.filter((k) => k && k.startsWith('quiz_draft'));
+    };
+    await vi.waitFor(() => expect(draftKeys().length).toBeGreaterThan(0));
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => expect(document.getElementById('exam-submit-status').textContent).toContain('not confirmed'));
+    expect(document.getElementById('exam-submit-status').textContent).not.toContain('Exam graded');
+    expect(document.getElementById('exam-submit-status').textContent).toContain('session expired');
+    // Inputs stay editable and the draft survives — the retry path is intact.
+    form.querySelectorAll('input[name^="q_"]').forEach((el) => expect(el.disabled).toBe(false));
+    expect(document.getElementById('exam-score-heading').textContent).not.toContain('Score');
+    expect(draftKeys().length).toBeGreaterThan(0);
+    vi.unstubAllGlobals();
+  });
+
+  it('treats a 2xx without a results array as unconfirmed even when the body parses', async () => {
+    // Same class with a JSON-shaped foreign body (mangled proxy envelope):
+    // only the results array proves grading actually happened.
+    const form = await mountRenderedSession();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ status: 'ok' }),
+    }));
+    form.querySelector('input[type="radio"]').checked = true;
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => expect(document.getElementById('exam-submit-status').textContent).toContain('not confirmed'));
+    expect(document.getElementById('exam-submit-status').textContent).not.toContain('Exam graded');
+    vi.unstubAllGlobals();
+  });
+
+  it('does not announce Scheduled when the rating POST answers with a 2xx auth redirect', async () => {
+    // F1 rating sibling: the bar never parsed the success body, so an expired
+    // session displayed 'Scheduled (3 Good)' over silent FSRS loss.
+    const form = await mountRenderedSession();
+    const fetchSpy = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          score: 1, total: 1,
+          results: [{ is_correct: true, stem: 'Q', submitted: 'alpha', correct_answer: 'alpha', item_id: 'q1', evidence: [] }],
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        redirected: true,
+        url: 'https://example.test/login/',
+        json: async () => { throw new SyntaxError("Unexpected token '<'"); },
+      });
+    vi.stubGlobal('fetch', fetchSpy);
+    form.querySelector('input[type="radio"]').checked = true;
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => expect(document.getElementById('exam-score-heading').textContent).toContain('Score: 1 / 1'));
+    const ratingButton = document.querySelector('#exam-results-list button');
+    ratingButton.click();
+    await vi.waitFor(() => {
+      const ratingStatus = document.querySelector('#exam-results-list [aria-live]');
+      expect(ratingStatus.textContent).toContain('not confirmed');
+    });
+    const ratingStatus = document.querySelector('#exam-results-list [aria-live]');
+    expect(ratingStatus.textContent).not.toContain('Scheduled');
+    vi.unstubAllGlobals();
+  });
+
+  it('replaces the generation blind-reload with session-expiry copy when the 2xx lacks a session', async () => {
+    // F1 generation sibling: every legitimate success carries a session — a
+    // 200 without one is the auth redirect. The blind reload hid that behind
+    // a silent page refresh.
+    vi.resetModules();
+    mountGenerationHarness();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      redirected: true,
+      url: 'https://example.test/login/',
+      json: async () => { throw new SyntaxError("Unexpected token '<'"); },
+    }));
+    await import('../../static/js/quiz_runner.js');
+    document.getElementById('quiz-generate-form').dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => expect(document.getElementById('gen-status').textContent).toContain('not confirmed'));
+    expect(document.getElementById('gen-status').textContent).toContain('session expired');
+    vi.unstubAllGlobals();
+  });
+
+  it('drops a stale in-flight submit completion instead of killing the replacement exam timer', async () => {
+    // Round-16 QUIZUX-F2: regenerating mid-submit replaces the form — the
+    // stale closure's shared-state mutations (stopTimer, activeEndTime=null,
+    // results splice) killed the live exam's countdown and rendered a
+    // discarded exam's results beneath live questions.
+    vi.resetModules();
+    vi.useFakeTimers();
+    document.body.innerHTML = `
+      <div id="exam-container" data-submit-url="/submit/" data-rate-url="/rate/"></div>
+      <span id="exam-timer"></span><span id="exam-timer-status"></span>
+      <div id="exam-results-section" style="display:none"></div>
+      <h2 id="exam-score-heading" tabindex="-1"></h2>
+      <div id="exam-results-list"></div>`;
+    globalThis.HTMLElement.prototype.scrollIntoView = vi.fn();
+    let resolveFirst;
+    const firstResponse = new Promise((resolve) => { resolveFirst = resolve; });
+    const fetchSpy = vi.fn()
+      .mockImplementationOnce(() => firstResponse)
+      .mockResolvedValue({ ok: true, json: async () => ({}) });
+    vi.stubGlobal('fetch', fetchSpy);
+    const mod = await import('../../static/js/quiz_runner.js');
+    mod.renderSessionQuestions({
+      session_id: 'sess-stale',
+      duration_seconds: 600,
+      questions: [{ item_id: 'q1', index: 1, item_format: 'MCQ', stem: 'Q', choices: ['alpha'] }],
+    });
+    const firstForm = document.getElementById('mock-exam-form');
+    firstForm.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+    // Regenerate mid-flight: exam B binds with its own live countdown.
+    mod.renderSessionQuestions({
+      session_id: 'sess-live',
+      duration_seconds: 600,
+      questions: [{ item_id: 'q2', index: 1, item_format: 'MCQ', stem: 'Q2', choices: ['beta'] }],
+    });
+    const timerBefore = document.getElementById('exam-timer').textContent;
+    // Resolve exam A's submit with a valid grading envelope — the stale path.
+    resolveFirst({
+      ok: true,
+      json: async () => ({
+        score: 1, total: 1,
+        results: [{ is_correct: true, stem: 'Q', submitted: 'alpha', correct_answer: 'alpha', item_id: 'q1', evidence: [] }],
+      }),
+    });
+    await vi.advanceTimersByTimeAsync(3000);
+    // Exam B's timer must still be ticking (countdown decrements), and exam
+    // A's results must not have spliced beneath exam B's live questions.
+    const timerAfter = document.getElementById('exam-timer').textContent;
+    expect(timerBefore).not.toEqual('');
+    expect(timerAfter).not.toEqual(timerBefore);
+    expect(document.getElementById('exam-score-heading').textContent).not.toContain('Score: 1 / 1');
+    expect(document.getElementById('exam-results-section').style.display).not.toBe('block');
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
 });

@@ -441,6 +441,19 @@
                         const reason = await readRatingErrorReason(resp);
                         throw new Error(reason || 'Rating failed');
                     }
+                    // Same unconfirmed-success class as exam submission: an
+                    // expired session answers this POST with the login page
+                    // (200 HTML) — resp.ok with no rating persisted — and the
+                    // bar would announce 'Scheduled' over silent FSRS loss.
+                    // The success envelope carries status 'ok' unconditionally,
+                    // so require it before believing anything.
+                    const rateData = await resp.json().catch((bodyErr) => {
+                        if (bodyErr?.name === 'AbortError') throw bodyErr;
+                        return {};
+                    });
+                    if (rateData.status !== 'ok') {
+                        throw new Error('Rating was not confirmed by the server — if your session expired, sign in again before retrying.');
+                    }
                     ratingBtns.forEach((b) => b.setAttribute('aria-pressed', b === btn ? 'true' : 'false'));
                     status.textContent = 'Scheduled (' + rt.text + ')';
                 } catch (err) {
@@ -670,6 +683,12 @@
 
     function bindExamForm(examForm, durationSeconds) {
         if (!examForm) return;
+        // Dirty-key ownership is per-composition: the bank reuses persistent
+        // items across regenerations, so keys dirtied in a discarded exam
+        // would otherwise keep claiming merge ownership in the new one and
+        // overwrite a sibling tab's answers with this exam's never-edited
+        // blanks.
+        draftDirtyKeys.clear();
         let isSubmitting = false;
         let isCompleted = false;
 
@@ -728,6 +747,51 @@
 
 
 
+        // Envelope adjudication for the submit response — writes the honest
+        // failure copy and returns the failure class, or null when grading is
+        // genuinely confirmed. A 2xx is not proof of grading: an expired
+        // session answers every POST with the login page (200 HTML) because
+        // fetch follows the auth redirect, and a mangled proxy envelope
+        // degrades identically — both surface here as `{}` from the parse
+        // fallback. Declaring completion on that shape would latch isCompleted
+        // against retry, disable the inputs, destroy the only surviving copy
+        // of the answers, and announce 'Exam graded.' over a 0/0 score —
+        // silent answer loss wearing a success face. Grading success carries
+        // a results array unconditionally, so its absence is conclusive.
+        function submitEnvelopeFailure(resp, data, submitStatus) {
+            if (!resp.ok) {
+                if (submitStatus) submitStatus.textContent = data.error || 'Exam submission failed. Please retry.';
+                return 'rejected';
+            }
+            if (!Array.isArray(data.results)) {
+                if (submitStatus) {
+                    submitStatus.textContent = 'Exam submission was not confirmed by the server — your answers are preserved. If your session expired, sign in again before retrying.';
+                }
+                return 'unconfirmed';
+            }
+            return null;
+        }
+
+        // Completion mutations for a confirmed grading, extracted so the
+        // submit handler stays legible — every step here is exactly ordered:
+        // inputs lock before the timer dies, and the draft clears only once
+        // the results render is guaranteed.
+        function applyGradingCompletion(examForm, data, sessionId, rateUrl, submitStatus) {
+            // Grading is recorded permanently at first submission: inputs
+            // left editable would invite corrections that can never apply.
+            examForm.querySelectorAll('input:not([type="hidden"]), textarea').forEach((el) => {
+                el.disabled = true;
+            });
+            stopTimer();
+            // A completed exam must never re-arm: clearing the deadline
+            // keeps a bfcache restore from restarting the countdown and
+            // announcing a spurious expiry over the graded results.
+            activeEndTime = null;
+            clearDraft(examForm);
+            if (submitStatus) submitStatus.textContent = 'Exam graded.';
+            renderExamResults(data, sessionId, rateUrl);
+        }
+
         examForm.addEventListener('submit', async (e) => {
             e.preventDefault();
             if (isSubmitting || isCompleted) return;
@@ -772,25 +836,21 @@
                     if (bodyErr?.name === 'AbortError') throw bodyErr;
                     return {};
                 });
-                if (!resp.ok) {
-                    if (submitStatus) submitStatus.textContent = data.error || 'Exam submission failed. Please retry.';
+                if (submitEnvelopeFailure(resp, data, submitStatus)) {
+                    return;
+                }
+                // A regenerated exam replaces this form mid-flight: mutating
+                // shared timer state from the stale closure would kill the
+                // live exam's countdown (stopTimer clears whatever interval is
+                // current) and splice a discarded exam's results beneath the
+                // new questions. The attempts are already recorded server-side,
+                // so the honest resolution of a detached form is to drop the
+                // render entirely.
+                if (!examForm.isConnected) {
                     return;
                 }
                 isCompleted = true;
-                // Grading is recorded permanently at first submission: inputs
-                // left editable would invite corrections that can never apply.
-                examForm.querySelectorAll('input:not([type="hidden"]), textarea').forEach((el) => {
-                    el.disabled = true;
-                });
-                stopTimer();
-                // A completed exam must never re-arm: clearing the deadline
-                // keeps a bfcache restore from restarting the countdown and
-                // announcing a spurious expiry over the graded results.
-                activeEndTime = null;
-                clearDraft(examForm);
-                if (submitStatus) submitStatus.textContent = 'Exam graded.';
-
-                renderExamResults(data, sessionId, rateUrl);
+                applyGradingCompletion(examForm, data, sessionId, rateUrl, submitStatus);
             } catch (err) {
                 console.error('Failed to submit exam:', err);
                 if (submitStatus) {
@@ -856,7 +916,14 @@
             if (genDetails) genDetails.open = false;
             if (statusEl) statusEl.textContent = 'Generated ' + data.session.questions.length + ' items.';
         } else {
-            globalThis.location.reload();
+            // Every legitimate 2xx success carries a session unconditionally —
+            // a 200 without one is the login page seen through the auth
+            // redirect (or a mangled envelope). A blind reload hides that
+            // behind a silent page refresh; the user deserves to know their
+            // session is the problem and that nothing was generated.
+            if (statusEl) {
+                statusEl.textContent = 'Generation was not confirmed by the server — if your session expired, sign in again before retrying.';
+            }
         }
     }
 
