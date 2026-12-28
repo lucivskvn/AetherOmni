@@ -279,6 +279,20 @@ class DashboardViewSmokeTests(TestCase):
         self.assertIn(self.doc, docs)
         self.assertIn(pending_doc, docs)
 
+    def test_status_api_read_is_bounded_to_probe_window(self):
+        # Round-17 DASHPOLL-F1: the status poll must not re-serialize the
+        # unbounded corpus per tab per five seconds. The read carries the
+        # same probe-window limit as the render — verified through the store
+        # boundary rather than row counts so the regression is structural.
+        from unittest.mock import patch as _patch
+
+        with _patch("extractor.views.view_dashboard.surreal_db.list_document_statuses") as mock_list:
+            mock_list.return_value = []
+            self.client.get(reverse("document_status_api"))
+        self.assertTrue(mock_list.called)
+        _, kwargs = mock_list.call_args
+        self.assertEqual(kwargs.get("limit"), 502)
+
     def test_document_status_api_view_get(self):
         response = self.client.get(reverse("document_status_api"))
         self.assertEqual(response.status_code, 200)

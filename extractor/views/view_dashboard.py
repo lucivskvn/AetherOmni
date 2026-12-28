@@ -307,8 +307,20 @@ class DocumentStatusAPIView(LoginRequiredMixin, View):
     def get(self, request: HttpRequest) -> JsonResponse:
         from extractor.models import DocumentStatus
 
+        # Round-17 DASHPOLL-F1/F7: the poll read carries the same 502-row
+        # probe window as the page render. The pre-fix read was UNBOUNDED —
+        # every open tab re-serialized the entire scoped corpus every five
+        # seconds while the client can only ever render the probe window.
+        # Windowed semantics stay exact by construction: the render and the
+        # poll share one total ordering (created_at, id), so the window is a
+        # prefix — every rendered row is always inside the polled window.
+        # documents_complete degrades honestly when capped: absence can then
+        # mean slid-out-of-window (a newer upload prepends) rather than
+        # deletion, so pruning is correctly suppressed exactly when it is
+        # ambiguous — and the probe-window comment below documents why the
+        # visible-id slice stays exact regardless.
         try:
-            stats = _get_dashboard_stats(request)
+            stats = _get_dashboard_stats(request, document_limit=502)
         except RuntimeError:
             logger.warning("[StatusAPI] Knowledge store unreachable; returning 503.")
             return JsonResponse(
