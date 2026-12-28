@@ -47,7 +47,8 @@ class CloudTasksTestCase(TestCase):
 
     @patch("extractor.tasks.cloud_tasks.get_gcp_project_details")
     @patch("extractor.tasks.cloud_tasks.tasks_v2.CloudTasksClient")
-    def test_enqueue_gcp_cloud_tasks_api(self, mock_client_class, mock_details):
+    @patch("extractor.tasks.cloud_tasks.is_offline", return_value=False)
+    def test_enqueue_gcp_cloud_tasks_api(self, mock_offline, mock_client_class, mock_details):
         from extractor.models import SourceDocument
 
         document = SourceDocument.objects.create(original_filename="queued.txt")
@@ -90,7 +91,10 @@ class CloudTasksTestCase(TestCase):
 
     @patch("extractor.tasks.cloud_tasks.get_gcp_project_details")
     @patch("extractor.tasks.cloud_tasks.tasks_v2.CloudTasksClient")
-    def test_maintenance_tasks_do_not_receive_document_task_identity(self, mock_client_class, mock_details):
+    @patch("extractor.tasks.cloud_tasks.is_offline", return_value=False)
+    def test_maintenance_tasks_do_not_receive_document_task_identity(
+        self, mock_offline, mock_client_class, mock_details
+    ):
         cloud_tasks._tasks_client = None
         self.addCleanup(setattr, cloud_tasks, "_tasks_client", None)
         mock_details.return_value = {"project_id": "my-gcp-project", "region": "asia-southeast1"}
@@ -108,7 +112,8 @@ class CloudTasksTestCase(TestCase):
         self.assertNotIn("cloud_task_name", payload)
 
     @patch("extractor.tasks.cloud_tasks.get_gcp_project_details")
-    def test_enqueue_production_rejects_missing_worker_configuration(self, mock_details):
+    @patch("extractor.tasks.cloud_tasks.is_offline", return_value=False)
+    def test_enqueue_production_rejects_missing_worker_configuration(self, mock_offline, mock_details):
         mock_details.return_value = {"project_id": "my-gcp-project", "region": "asia-southeast1"}
 
         with (
@@ -120,7 +125,10 @@ class CloudTasksTestCase(TestCase):
     @patch("extractor.tasks.cloud_tasks._persist_document_task")
     @patch("extractor.tasks.cloud_tasks.get_tasks_client")
     @patch("extractor.tasks.cloud_tasks.get_gcp_project_details")
-    def test_missing_task_identity_fails_before_persistence_or_api_calls(self, mock_details, mock_client, mock_persist):
+    @patch("extractor.tasks.cloud_tasks.is_offline", return_value=False)
+    def test_missing_task_identity_fails_before_persistence_or_api_calls(
+        self, mock_offline, mock_details, mock_client, mock_persist
+    ):
         mock_details.return_value = {"project_id": "my-gcp-project", "region": "asia-southeast1"}
         with (
             self.settings(DEBUG=False, WORKER_URL="https://worker.example.test", CLOUD_TASKS_SERVICE_ACCOUNT=""),

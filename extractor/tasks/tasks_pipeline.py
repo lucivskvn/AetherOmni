@@ -719,6 +719,12 @@ def run_refinement_stage(raw_markdown: str, doc_uuid: str) -> DocumentRecord:
         settings_obj = surreal_db.get_or_create_system_settings_record()
         selected_model = settings_obj.get("selected_model", "auto")
     except Exception as settings_err:
+        # Round-20 MIDW-F2: fail closed in production — the refinement model
+        # pin is the same governance enforcement input as the gateway's.
+        from extractor.surreal.surreal_offline_store import is_offline
+
+        if not is_offline():
+            raise
         logger.warning("[Stage2] Could not fetch system settings: %s", settings_err)
         selected_model = "auto"
 

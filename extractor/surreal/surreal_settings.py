@@ -133,9 +133,16 @@ def save_system_settings(data: Mapping[str, Any]) -> SystemSettingsRecord:
         from extractor.models import SystemSettings
 
         s = SystemSettings.get_or_create_settings()
+        # Round-20 DIVERGE-F4: mirror the production leg's None-filter and
+        # float coercion — an explicit null is a silent no-op online but an
+        # IntegrityError against the NOT NULL columns offline, and the type
+        # drift diverges in the direction tests never catch.
         for k, v in data.items():
-            if hasattr(s, k) and k in ALLOWED_SETTINGS_KEYS:
-                setattr(s, k, v)
+            if v is None or not hasattr(s, k) or k not in ALLOWED_SETTINGS_KEYS:
+                continue
+            if k == "monthly_budget_usd":
+                v = float(v)
+            setattr(s, k, v)
         s.save()
         return surreal_db.settings_to_dict(s)
 

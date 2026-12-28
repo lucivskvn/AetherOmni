@@ -52,7 +52,6 @@ from extractor.currency import CurrencyDetails, format_localized_cost
 from extractor.utils import (
     HEADER_X_REQUESTED_WITH,
     ISO_8601_FORMAT as ISO_8601_FORMAT,
-    VALUE_XML_HTTP_REQUEST,
     format_datetime as format_datetime,
     parse_datetime as parse_datetime,
 )
@@ -106,10 +105,19 @@ def invalidate_doc_rag_caches(doc_uuid: str) -> None:
 
 
 def is_ajax_request(request: HttpRequest) -> bool:
-    """True when the client expects a JSON response (XHR header or JSON Accept)."""
+    """True when the client expects a JSON response (XHR header or JSON Accept).
+
+    Presence-based on the XHR header rather than value-equality: spend-gated
+    lanes deliberately mark with the lane-specific value 'fetch' (the RAG
+    endpoints require exactly that value for the spend gate), so equality
+    against XMLHttpRequest misclassified the very scripted lanes the marker
+    exists for into browser-navigation handling — redirects that fetch()
+    follows into login HTML misread as success. Browsers never set the header
+    on navigation, so any value is a scripted-request truth.
+    """
     x_requested_with: str | None = request.headers.get(HEADER_X_REQUESTED_WITH)
     accept: str | None = request.headers.get("accept")
-    return x_requested_with == VALUE_XML_HTTP_REQUEST or accept == APPLICATION_JSON
+    return bool(x_requested_with) or accept == APPLICATION_JSON
 
 
 def error_redirect_response(request: HttpRequest, message: str, *, status: int, is_ajax: bool) -> HttpResponse:

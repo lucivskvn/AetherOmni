@@ -121,6 +121,11 @@ class SecureTransportGuardTests(SimpleTestCase):
             "SURREAL_USER": "pin",
             "SURREAL_PASS": "pin",
             "SURREAL_URL": "wss://db.example/rpc",
+            # Round-20 MIDW-F3: the production fail-closed baseline now includes
+            # the Supabase auth pair — the simulated Cloud Run boot must carry
+            # them exactly as a real deploy does.
+            "SUPABASE_URL": "https://pin.supabase.co",
+            "SUPABASE_PUBLIC_KEY": "pin-anon-key",
             "K_SERVICE": "korda-web",
             **extra_env,
         }

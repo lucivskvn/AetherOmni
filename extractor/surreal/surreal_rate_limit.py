@@ -54,6 +54,14 @@ def _execute_rate_limit_txn(sql: str, params: dict[str, Any], heuristic_max: int
             res = surreal_db.run(sql, params)
             decision = _parse_rate_limit_transaction_result(res, heuristic_max)
             break
+        except surreal_db.SurrealStatementError:
+            # Round-20 MIDW-F5: deterministic statement errors cannot succeed
+            # on identical re-issue — the transport itself refuses to retry
+            # them for exactly that reason. Retrying here doubled RPC latency
+            # and quota per denied request for zero possible benefit; the
+            # retry exists for transport failures and the first-write unique
+            # collision the docstring scopes it to.
+            raise
         except Exception as exc:
             last_exc = exc
             logger.debug("[RateLimit] Transaction attempt %d failed: %s", _attempt + 1, exc)

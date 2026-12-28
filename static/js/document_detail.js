@@ -81,7 +81,13 @@ async function loadPairsIntoModal(previewBtn, modalBody) {
     const timeoutId = setTimeout(() => controller.abort(), 30000);
     try {
         const url = previewBtn.dataset.previewUrl;
-        const resp = await fetch(url, { signal: controller.signal });
+        const resp = await fetch(url, {
+            signal: controller.signal,
+            // Scripted-request marker: session-flush and password-gate
+            // middleware answer JSON instead of a redirect that fetch()
+            // would silently follow into login HTML misread as success.
+            headers: { 'X-Requested-With': 'fetch' },
+        });
         let data;
         try {
             data = await resp.json();
