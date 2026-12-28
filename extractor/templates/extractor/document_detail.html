@@ -101,7 +101,7 @@
     <div class="glass-card meta-box">
         <div class="meta-box-icon"><i data-lucide="globe"></i></div>
         <div>
-            <label class="meta-box-label" for="doc-language-input">Language</label>
+            <label class="meta-box-label"{% if can_modify %} for="doc-language-input"{% endif %}>Language</label>
             <div class="meta-box-value" id="detail-lang">
                 {% if document.status == 'FAILED' %}
                     <span class="text-danger">Failed</span>
@@ -124,7 +124,7 @@
     <div class="glass-card meta-box">
         <div class="meta-box-icon"><i data-lucide="user"></i></div>
         <div>
-            <label class="meta-box-label" for="doc-author-input">Author / Publisher</label>
+            <label class="meta-box-label"{% if can_modify %} for="doc-author-input"{% endif %}>Author / Publisher</label>
             <div class="meta-box-value" id="detail-author">
                 {% if document.status == 'FAILED' %}
                     <span class="text-danger">Failed</span>

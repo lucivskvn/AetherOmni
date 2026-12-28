@@ -101,7 +101,7 @@
         <div class="glass-card padding-lg">
             <form id="upload-form" action="{% url 'upload_document' %}" method="post" enctype="multipart/form-data">
                 {% csrf_token %}
-                <input type="file" id="file-input" name="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.tiff,.heic,.heif,.csv,.txt,.md,.markdown,.json,.xlsx,.mp4,.mov,.m4v,.webm" class="visually-hidden" multiple tabindex="-1" aria-hidden="true" aria-label="Select files to upload">
+                <input type="file" id="file-input" name="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.tiff,.heic,.heif,.csv,.txt,.md,.markdown,.json,.xlsx,.mp4,.mov,.m4v,.webm" class="visually-hidden" multiple tabindex="-1" aria-hidden="true">
                 <button type="button" id="drop-zone" class="upload-zone">
                     <i data-lucide="cloud-lightning"></i>
                     <div class="upload-title">Ingest Documents & Files</div>
@@ -231,7 +231,9 @@
                                                 <i data-lucide="check-circle-2"></i> {{ d.obj.get_status_display }}
                                             </span>
                                         {% elif d.obj.status == 'FAILED' %}
-                                            <span class="badge badge-failed" title="{{ d.obj.error_message }}">
+                                            {# TMPL-F1: pipeline error detail is owner-relevant debugging —
+                                            shared-corpus viewers get the badge without the internals. #}
+                                            <span class="badge badge-failed"{% if d.exportable %} title="{{ d.obj.error_message }}"{% endif %}>
                                                 <i data-lucide="x-circle"></i> Failed
                                             </span>
                                         {% elif d.obj.status == 'PENDING' %}

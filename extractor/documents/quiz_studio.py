@@ -692,7 +692,14 @@ def _grade_single_item(
             rating=item_rating,
         )
     )
-    if not recorded and item_id:
+    if not recorded:
+        # QUIZ-F3 (round-19): the pre-fix guard `not recorded and item_id`
+        # bypassed adjudication for a falsy item id — a resubmission against
+        # a corrupt empty-id row then reported attempt_recorded=True,
+        # attempt_deduped=False with the RECOMPUTED grade: exactly the
+        # UI-vs-store divergence adjudication exists to prevent. Empty ids
+        # fall through adjudication to (False, ...) because no surviving
+        # item/attempt row matches them.
         attempt_recorded, is_correct, attempt_deduped = _adjudicate_unrecorded_attempt(
             owner_id, session_id, item_id, item, is_correct
         )

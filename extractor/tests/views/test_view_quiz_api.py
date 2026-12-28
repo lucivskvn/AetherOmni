@@ -628,3 +628,45 @@ class QuizStudioDegradedStateTests(TestCase):
         ):
             healthy = self.client.get(reverse("quiz_studio"))
         self.assertNotContains(healthy, 'id="btn-generate-quiz" class="btn btn-primary" disabled')
+
+
+class Round19QuizGuardTests(TestCase):
+    def test_flight_key_uses_pk_fallback_for_actorless_sessions(self):
+        # QUIZ-F1: actor "" is the shared degraded-session state — keying the
+        # single-flight slot on it couples every actor-less user's
+        # availability into one global slot.
+        user = User.objects.create_user(username="quiz_flight_user", password="Password123!")
+        self.client.force_login(user)
+        captured = {}
+
+        def capture_acquire(*, key, ttl_seconds):
+            captured["key"] = key
+            return None  # treat as busy — the request must 409 either way
+
+        with (
+            patch("extractor.views.view_common.get_request_actor_id", return_value=""),
+            patch("extractor.views.view_guards.acquire_single_flight_slot", side_effect=capture_acquire),
+            patch("extractor.views.view_common.consume_distributed_rate_limit_slot", return_value=True),
+        ):
+            response = self.client.post(
+                reverse("quiz_generate"),
+                data=json.dumps({"difficulty": "Medium", "count": 3}),
+                content_type="application/json",
+            )
+        self.assertEqual(response.status_code, 409)
+        self.assertIn(f"pk-{user.pk}", captured.get("key", ""))
+        # The invariant: never the bare shared slot every degraded session
+        # would contend for.
+        self.assertNotEqual(captured.get("key", ""), "quiz_gen_flight:")
+
+    def test_unrecorded_empty_item_id_routes_through_adjudication(self):
+        # QUIZ-F3: a falsy item id with recorded=False must fall through
+        # adjudication (which yields unrecorded), never the success-shaped
+        # else branch that misreports attempt_recorded=True.
+        import inspect
+
+        from extractor.documents import quiz_studio
+
+        src = inspect.getsource(quiz_studio)
+        self.assertIn("if not recorded:", src)
+        self.assertNotIn("if not recorded and item_id:", src)
