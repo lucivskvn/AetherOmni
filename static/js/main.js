@@ -158,7 +158,7 @@ function notifySessionExpired() {
         'error',
         { persistent: true }
     );
-    if (card && card.classList) card.classList.add('session-expired-alert');
+    if (card?.classList) card.classList.add('session-expired-alert');
 }
 
 async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 30000) {
@@ -1652,7 +1652,7 @@ function initializeRAGSearch() {
             // review thread on PR #623).
             document.querySelectorAll('.rag-scope-cap-alert').forEach(el => el.remove());
             const notice = showClientSideAlert(`RAG scoping is limited to 50 documents — only the first 50 of your ${docIds.length}-document selection will ground this answer.`);
-            if (notice && notice.classList) notice.classList.add('rag-scope-cap-alert');
+            if (notice?.classList) notice.classList.add('rag-scope-cap-alert');
         } else {
             // A within-cap search invalidates any prior cap notice — the
             // answer it described is no longer the one on screen.
@@ -2373,12 +2373,12 @@ function _syncBillingBanner(stats) {
 // transition (retry/restart issued from another tab or device) must reload too
 // or the row shows the new badge with the terminal action set — no cancel
 // affordance on a processing document.
-const POLL_IN_FLIGHT_STATUSES = ['PENDING', 'EXTRACTING', 'REFINING', 'EMBEDDING'];
+const POLL_IN_FLIGHT_STATUSES = new Set(['PENDING', 'EXTRACTING', 'REFINING', 'EMBEDDING']);
 
 function _crossesActionBoundary(previousStatus, nextStatus) {
     if (!previousStatus || previousStatus === nextStatus) return false;
     if (nextStatus === 'COMPLETED' || nextStatus === 'FAILED') return true;
-    return POLL_IN_FLIGHT_STATUSES.includes(nextStatus) && !POLL_IN_FLIGHT_STATUSES.includes(previousStatus);
+    return POLL_IN_FLIGHT_STATUSES.has(nextStatus) && !POLL_IN_FLIGHT_STATUSES.has(previousStatus);
 }
 
 function _indexRowsByDocId(tbody) {
