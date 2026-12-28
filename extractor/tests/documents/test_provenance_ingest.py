@@ -1340,6 +1340,69 @@ class ProvenanceIngestTests(TestCase):
         mock_extract.assert_not_called()
         self.assertTrue(any("hop ceiling" in line for line in captured.output), captured.output)
 
+    def test_corrupt_defer_hop_drops_terminally(self):
+        # EVENTARC-F4: an unparseable _defer_hop crashed the parse outside
+        # every classification ladder, burning the queue's full attempt
+        # budget on an immutable poison payload. The drop is terminal —
+        # the payload can never become valid.
+        from extractor.gcp import eventarc_gcs
+
+        task_payload = {
+            "bucket": "korda-media",
+            "name": "raw/ephemeral/u1/spec/doc.pdf",
+            "event": {
+                "bucket": "korda-media",
+                "name": "raw/ephemeral/u1/spec/doc.pdf",
+                "_defer_hop": {"corrupt": "shape"},
+            },
+        }
+        with (
+            patch.object(eventarc_gcs, "_deferred_object_still_exists") as mock_probe,
+            patch.object(eventarc_gcs, "_digitalize_gcs_object") as mock_extract,
+            self.assertLogs("extractor.gcp.eventarc_gcs", level="ERROR") as captured,
+        ):
+            eventarc_gcs.digitalize_gcs_object_task(task_payload)
+        mock_probe.assert_not_called()
+        mock_extract.assert_not_called()
+        self.assertTrue(any("unparseable _defer_hop" in line for line in captured.output), captured.output)
+
+    def test_non_finite_store_version_raises_terminal_value_error(self):
+        # EVENTARC-F1: non-finite or corrupt numeric store state must enter
+        # the terminal ValueError vocabulary — the immutable event can never
+        # change the corrupt row, so redelivery would re-bill extraction
+        # forever against it. Production already observed +inf aggregation
+        # output once; the shape is not theoretical.
+        from extractor.surreal.surreal_provenance_sources import _source_version_state
+
+        corrupt = {"source_id": "source:x", "version": float("inf"), "gcs_generation": 5}
+        with self.assertRaises(ValueError):
+            _source_version_state(corrupt)
+
+        type_corrupt = {"source_id": "source:x", "version": {"nested": "dict"}}
+        with self.assertRaises(ValueError):
+            _source_version_state(type_corrupt)
+
+    def test_adjudication_read_failure_degrades_transient(self):
+        # EVENTARC-F3: a failed adjudication read must never produce a
+        # stronger terminality than the rejection itself warrants — the
+        # retryable path converges idempotently while acking would lose
+        # provenance despite committed spend.
+        from extractor.gcp import eventarc_gcs
+
+        meta = {
+            "source_id": "source:x",
+            "owner_id": "u1",
+            "doc_slug": "doc",
+            "gcs_uri": "gs://b/o",
+        }
+        with (
+            patch("extractor.surreal_db.get_source", side_effect=RuntimeError("read blew up")),
+            patch("extractor.surreal_db.get_source_version_counter", return_value=1),
+            self.assertRaises(RuntimeError) as ctx,
+        ):
+            eventarc_gcs._adjudicate_anchor_rejection(meta, persisted_version=1, extracted_count=3)
+        self.assertIn("contention", str(ctx.exception))
+
     @override_settings(DEBUG=True)
     def test_debug_defer_drop_warns_instead_of_silence(self):
         """R11-T6: the offline DEBUG drop is correct (no Cloud Tasks transport)
