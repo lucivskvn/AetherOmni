@@ -273,10 +273,12 @@ class RagDeterministicRejectionTests(TestCase):
         if hasattr(_vc, "budget_gate_verdict"):
             from extractor.views.view_guards import BudgetGateVerdict
 
+            # An immutable verdict instance is safe to share across calls —
+            # return_value replaces the lambda per python:S9081.
             seams.append(
                 patch(
                     "extractor.views.view_common.budget_gate_verdict",
-                    new=lambda user: BudgetGateVerdict(exceeded=False, unreadable=False),
+                    return_value=BudgetGateVerdict(exceeded=False, unreadable=False),
                 )
             )
         seams.extend(
