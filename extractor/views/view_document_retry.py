@@ -128,7 +128,11 @@ class DocumentRetryView(LoginRequiredMixin, View):
     def post(self, request: HttpRequest, doc_uuid: str) -> HttpResponse:
         is_ajax = view_common.is_ajax_request(request)
 
-        authorized = view_common.get_authorized_wrapped_doc(request, doc_uuid)
+        try:
+            authorized = view_common.get_authorized_wrapped_doc(request, doc_uuid)
+        except RuntimeError:
+            logger.warning("[Retry] Knowledge store unreachable for doc %s; returning 503.", doc_uuid)
+            return view_common.store_outage_response(request, is_ajax=is_ajax)
         if not authorized.raw_doc:
             return view_common.document_not_found_response(request, is_ajax=is_ajax)
 
@@ -221,7 +225,11 @@ class DocumentCancelView(LoginRequiredMixin, View):
 
     def post(self, request: HttpRequest, doc_uuid: str) -> HttpResponse:
         is_ajax = view_common.is_ajax_request(request)
-        authorized = view_common.get_authorized_wrapped_doc(request, doc_uuid)
+        try:
+            authorized = view_common.get_authorized_wrapped_doc(request, doc_uuid)
+        except RuntimeError:
+            logger.warning("[Cancel] Knowledge store unreachable for doc %s; returning 503.", doc_uuid)
+            return view_common.store_outage_response(request, is_ajax=is_ajax)
         guard = _cancel_guard_response(
             request, authorized.raw_doc, authorized.doc, is_ajax, is_authorized=authorized.is_authorized
         )

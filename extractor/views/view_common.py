@@ -125,6 +125,18 @@ def document_not_found_response(request: HttpRequest, *, is_ajax: bool) -> HttpR
     return error_redirect_response(request, DOCUMENT_NOT_FOUND_MSG, status=404, is_ajax=is_ajax)
 
 
+def store_outage_response(request: HttpRequest, *, is_ajax: bool) -> HttpResponse:
+    """Uniform knowledge-store outage answer for mutation endpoints.
+
+    Round-16 APICON-F2: the read paths translate a SurrealDB transport
+    failure into the 503 contract, but the mutation siblings let the
+    RuntimeError escape into a bare 500 HTML page — for AJAX callers that
+    breaks the endpoint's own {error} JSON contract (the client's .json()
+    throws and the user reads a generic failure instead of the transient-
+    outage truth)."""
+    return error_redirect_response(request, ERR_SERVICE_UNAVAILABLE, status=503, is_ajax=is_ajax)
+
+
 def document_row_display_fields(
     document: SourceDocument | DocumentView, currency_details: CurrencyDetails
 ) -> dict[str, str]:

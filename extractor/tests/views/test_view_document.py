@@ -300,3 +300,87 @@ class DocumentViewTestCase(TestCase):
         self.assertEqual(data.get("status"), "success")
         self.assertIn("deleted successfully", data.get("message", ""))
         self.assertFalse(SourceDocument.objects.filter(uuid=doc.uuid).exists())
+
+
+class DocumentMutationStoreOutageTests(TestCase):
+    """Round-16 APICON-F2: mutation endpoints must translate a knowledge-store
+    outage into their own error contract — never a bare 500 HTML page. The
+    read paths already rendered 503; the mutation siblings let RuntimeError
+    escape, breaking the {error} JSON contract AJAX callers parse."""
+
+    def setUp(self):
+        self.user = User.objects.create_superuser(
+            username="outageadmin", email="outageadmin@example.com", password="password123"
+        )
+        self.client.force_login(self.user)
+        self.doc = SourceDocument.objects.create(
+            original_filename="outage.txt",
+            file_hash="outage-hash",
+            status="COMPLETED",
+        )
+
+    def test_save_post_store_outage_never_bare_500(self):
+        # The browser form contract is message+redirect (consistent with the
+        # endpoint's other failure surfaces); the critical property is that
+        # the outage never escapes as a bare 500.
+        with patch(
+            "extractor.views.view_document.view_common.get_authorized_wrapped_doc",
+            side_effect=RuntimeError("transport down"),
+        ):
+            response = self.client.post(reverse("save_document", args=[self.doc.uuid]), {"raw_markdown": "x"})
+        self.assertEqual(response.status_code, 302)
+        self.assertNotEqual(response.status_code, 500)
+
+    def test_save_post_store_outage_ajax_returns_json_error(self):
+        with patch(
+            "extractor.views.view_document.view_common.get_authorized_wrapped_doc",
+            side_effect=RuntimeError("transport down"),
+        ):
+            response = self.client.post(
+                reverse("save_document", args=[self.doc.uuid]),
+                {"raw_markdown": "x"},
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+                HTTP_ACCEPT="application/json",
+            )
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("error", response.json())
+
+    def test_delete_post_store_outage_ajax_returns_json_error(self):
+        with patch(
+            "extractor.views.view_document.view_common.get_authorized_wrapped_doc",
+            side_effect=RuntimeError("transport down"),
+        ):
+            response = self.client.post(
+                reverse("delete_document", args=[self.doc.uuid]),
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+                HTTP_ACCEPT="application/json",
+            )
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response["Content-Type"], "application/json")
+        self.assertIn("error", response.json())
+
+    def test_retry_post_store_outage_ajax_returns_json_error(self):
+        with patch(
+            "extractor.views.view_document_retry.view_common.get_authorized_wrapped_doc",
+            side_effect=RuntimeError("transport down"),
+        ):
+            response = self.client.post(
+                reverse("retry_document", args=[self.doc.uuid]),
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+                HTTP_ACCEPT="application/json",
+            )
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("error", response.json())
+
+    def test_cancel_post_store_outage_ajax_returns_json_error(self):
+        with patch(
+            "extractor.views.view_document_retry.view_common.get_authorized_wrapped_doc",
+            side_effect=RuntimeError("transport down"),
+        ):
+            response = self.client.post(
+                reverse("cancel_document", args=[self.doc.uuid]),
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+                HTTP_ACCEPT="application/json",
+            )
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("error", response.json())

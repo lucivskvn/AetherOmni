@@ -1600,6 +1600,15 @@ function initializeRAGSearch() {
 
     function buildRagUrl(query, streaming = false) {
         const docIds = getSelectedDocIds();
+        // The server truncates document_ids at 50 (view_rag scope bound) —
+        // without disclosure a 60-document selection silently grounds the
+        // answer in only the first 50 while the user believes the whole
+        // corpus was consulted. Bulk actions already reject over-limit
+        // selections explicitly; RAG discloses rather than rejects because
+        // the truncated scope is still a useful, safe answer.
+        if (docIds.length > 50) {
+            showClientSideAlert(`RAG scoping is limited to 50 documents — only the first 50 of your ${docIds.length}-document selection will ground this answer.`);
+        }
         let url = `${streaming ? '/api/v1/stream-query/' : '/rag-search/'}?q=${encodeURIComponent(query)}`;
         if (docIds.length > 0) {
             url += `&document_ids=${docIds.map(encodeURIComponent).join(',')}`;
