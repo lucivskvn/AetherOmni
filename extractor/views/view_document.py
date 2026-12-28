@@ -172,11 +172,9 @@ class DocumentSaveView(LoginRequiredMixin, View):
             messages.error(request, view_common.DOCUMENT_NOT_FOUND_MSG)
             return redirect("dashboard")
 
-        try:
-            authorized = view_common.get_authorized_wrapped_doc(request, doc_uuid)
-        except RuntimeError:
-            logger.warning("[Save] Knowledge store unreachable for doc %s; returning 503.", doc_uuid)
-            return view_common.store_outage_response(request, is_ajax=view_common.is_ajax_request(request))
+        authorized, outage = view_common.fetch_authorized_or_outage(request, doc_uuid, "Save")
+        if outage is not None:
+            return outage
         if not authorized.raw_doc:
             messages.error(request, view_common.DOCUMENT_NOT_FOUND_MSG)
             return redirect("dashboard")
@@ -312,11 +310,9 @@ class DocumentDeleteView(LoginRequiredMixin, View):
 
     def post(self, request: HttpRequest, doc_uuid: str) -> HttpResponse:
         is_ajax = view_common.is_ajax_request(request)
-        try:
-            authorized = view_common.get_authorized_wrapped_doc(request, doc_uuid)
-        except RuntimeError:
-            logger.warning("[Delete] Knowledge store unreachable for doc %s; returning 503.", doc_uuid)
-            return view_common.store_outage_response(request, is_ajax=is_ajax)
+        authorized, outage = view_common.fetch_authorized_or_outage(request, doc_uuid, "Delete", is_ajax=is_ajax)
+        if outage is not None:
+            return outage
         if not authorized.raw_doc or authorized.doc is None:
             return view_common.document_not_found_response(request, is_ajax=is_ajax)
 

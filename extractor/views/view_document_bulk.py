@@ -514,11 +514,9 @@ class BulkDocumentActionView(LoginRequiredMixin, View):
             ):
                 messages.error(request, view_common.ERR_RATE_LIMIT)
                 return redirect("dashboard")
-            try:
-                _handle_bulk_restart(request, document_ids)
-            except RuntimeError:
-                logger.warning("[Bulk Restart] Knowledge store unreachable; returning outage copy.")
-                messages.error(request, view_common.ERR_SERVICE_UNAVAILABLE)
+            view_common.run_bulk_op_or_outage_copy(
+                request, "Bulk Restart", lambda: _handle_bulk_restart(request, document_ids)
+            )
         elif action == "delete":
             rl_key = f"bulk_delete:{actor_id}"
             if not view_common.consume_distributed_rate_limit_slot(
@@ -526,11 +524,9 @@ class BulkDocumentActionView(LoginRequiredMixin, View):
             ):
                 messages.error(request, view_common.ERR_RATE_LIMIT)
                 return redirect("dashboard")
-            try:
-                _handle_bulk_delete(request, document_ids)
-            except RuntimeError:
-                logger.warning("[Bulk Delete] Knowledge store unreachable; returning outage copy.")
-                messages.error(request, view_common.ERR_SERVICE_UNAVAILABLE)
+            view_common.run_bulk_op_or_outage_copy(
+                request, "Bulk Delete", lambda: _handle_bulk_delete(request, document_ids)
+            )
         else:
             messages.error(request, "Invalid bulk action requested.")
         return redirect("dashboard")
