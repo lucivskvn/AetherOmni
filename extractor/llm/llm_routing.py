@@ -132,6 +132,16 @@ def resolve_model_name(model_name: str | None) -> str:
             settings_obj = SystemSettings.get_or_create_settings()
             model_name = settings_obj.selected_model
         except Exception:
+            # Round-20 MIDW-F2: the model pin is a governance enforcement
+            # input — 'auto' can route document-derived content to the
+            # OpenRouter free tier, a provider boundary the operator never
+            # consented to. During a settings outage (or malformed payload,
+            # which fails per-row while the budget backend stays healthy)
+            # silently re-routing generation is worse than honest unavailability.
+            from extractor.surreal.surreal_offline_store import is_offline
+
+            if not is_offline():
+                raise
             logger.warning("[Gateway] Failed to resolve configured model; falling back to 'auto'", exc_info=True)
             model_name = "auto"
     else:

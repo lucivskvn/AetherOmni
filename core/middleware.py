@@ -31,7 +31,6 @@ from typing import Any, cast
 from django.conf import settings
 from django.contrib.auth import SESSION_KEY
 from django.core.exceptions import DisallowedHost
-from django.db import DatabaseError
 from django.http import HttpRequest, HttpResponse
 from django.http.request import split_domain_port, validate_host
 from django.middleware.csrf import CsrfViewMiddleware
@@ -315,7 +314,12 @@ def _load_db_origins_tuple() -> tuple[str, ...]:
 
         settings_obj = SystemSettings.get_or_create_settings()
         return _parse_db_origins(settings_obj.csrf_trusted_origins)
-    except (AttributeError, DatabaseError, RuntimeError, ValueError) as db_err:
+    except Exception as db_err:
+        # Round-20 MIDW-F4: best-effort hydration must fail closed to () for
+        # ANY failure class — the fixed tuple missed CancelledError (transport
+        # future cancelled mid-loop) and ImproperlyConfigured, which turned a
+        # degraded-extras situation into a 500 on every request. The template
+        # context processor already demonstrates this shape.
         logger.debug("[Middleware] Could not load CSRF trusted origins from DB: %s", db_err)
         return ()
 
@@ -637,7 +641,11 @@ class SupabaseSubjectSessionMiddleware:
         path = request.path
         if self._repair_or_public_path(path):
             return self.get_response(request)
-        xhr_flagged = request.headers.get("X-Requested-With") == "XMLHttpRequest" or "application/json" in (
+        # Presence-based, not value-equality: spend-gated lanes mark with the
+        # lane-specific value 'fetch' (view_rag requires exactly that), so an
+        # equality check against XMLHttpRequest misroutes the very lanes the
+        # marker exists for — browsers never set this header on navigation.
+        xhr_flagged = bool(request.headers.get("X-Requested-With")) or "application/json" in (
             request.headers.get("Accept") or ""
         )
         if path.startswith("/api/") or xhr_flagged:
@@ -727,10 +735,13 @@ class ForcePasswordChangeMiddleware:
             _revalidate_default_password_flag(request)
 
             if request.session.get("is_default_password"):
-                from extractor.utils import HEADER_X_REQUESTED_WITH, VALUE_XML_HTTP_REQUEST
+                from extractor.utils import HEADER_X_REQUESTED_WITH
 
                 if (
-                    request.headers.get(HEADER_X_REQUESTED_WITH) == VALUE_XML_HTTP_REQUEST
+                    # Presence-based: see the session-flush sibling — lane
+                    # markers carry lane-specific values, so equality against
+                    # one value misroutes scripted requests into redirects.
+                    request.headers.get(HEADER_X_REQUESTED_WITH)
                     or request.headers.get("accept", "").startswith("application/json")
                     or path.startswith("/api/")
                 ):

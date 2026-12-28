@@ -362,7 +362,11 @@ def _update_document_worker_offline(
         if not values:
             doc = query.first()
             return surreal_db.model_to_dict(doc) if doc else None
-        if query.update(**values, updated_at=timezone.now()) != 1:
+        # Round-20 DIVERGE-F2: caller-supplied updated_at (restore/replay
+        # stamping) must survive like the Surreal leg — passing it both in
+        # values and as a kwarg is a TypeError offline-only.
+        values.setdefault("updated_at", timezone.now())
+        if query.update(**values) != 1:
             return None
         # Mirror _cas_update_document_offline / claim_document_for_processing:
         # a concurrent delete landing between the atomic update and this read
@@ -679,7 +683,10 @@ def _cas_update_document_offline(
         except SourceDocument.DoesNotExist:
             return None
         return surreal_db.model_to_dict(doc)
-    values["updated_at"] = timezone.now()
+    # Round-20 DIVERGE-F2: preserve a caller-supplied updated_at — production's
+    # _surreal_set_parts honors it, so clobbering here diverges replay/restore
+    # semantics offline.
+    values.setdefault("updated_at", timezone.now())
 
     qs = SourceDocument.objects.filter(**lookup, status__in=list(allowed_statuses))
     if require_not_cancelled:
@@ -967,6 +974,10 @@ def list_documents(*, user_id: str | None = None, limit: int | None = None) -> l
             qs = SourceDocument.objects.filter(document_visibility_q(user_id))
         else:
             qs = SourceDocument.objects.all()
+        # Round-20 DIVERGE-F8: same total-order tiebreak as the statuses lane —
+        # tied created_at timestamps (bulk inserts, restores) must not slice
+        # nondeterministically between the two legs.
+        qs = qs.order_by("-created_at", "-id")
         if limit is not None:
             qs = qs[: max(1, int(limit))]
         return [surreal_db.model_to_dict(doc) for doc in qs]
@@ -976,7 +987,7 @@ def list_documents(*, user_id: str | None = None, limit: int | None = None) -> l
     if user_id is not None:
         scope = f"WHERE {surreal_document_visibility_clause()} "  # nosec B608
         params["user_id"] = str(user_id)
-    sql = f"SELECT * FROM documents {scope}ORDER BY created_at DESC"  # nosec B608 # noqa: S608 -- static scope clause; values bound
+    sql = f"SELECT * FROM documents {scope}ORDER BY created_at DESC, id DESC"  # nosec B608 # noqa: S608 -- static scope clause; values bound
     if limit is not None:
         sql += " LIMIT $limit;"
         params["limit"] = max(1, int(limit))

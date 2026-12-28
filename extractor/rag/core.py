@@ -403,6 +403,12 @@ def get_selected_rag_model() -> str:
         settings_obj = SystemSettings.get_or_create_settings()
         return cast(str, settings_obj.selected_model)
     except Exception:
+        # Round-20 MIDW-F2: fail closed in production — see llm_routing for
+        # the governance-boundary reasoning.
+        from extractor.surreal.surreal_offline_store import is_offline
+
+        if not is_offline():
+            raise
         logger.exception("[RAG Query] Unable to load selected RAG model; using automatic selection.")
         return "auto"
 

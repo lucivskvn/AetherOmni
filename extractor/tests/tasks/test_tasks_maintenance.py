@@ -1605,6 +1605,7 @@ class BackfillDispatchIdentityTests(SimpleTestCase):
             patch.object(cloud_tasks, "get_tasks_client") as mock_client,
             patch.object(cloud_tasks, "_persist_document_task"),
             patch.object(cloud_tasks.settings, "DEBUG", False),
+            patch.object(cloud_tasks, "is_offline", return_value=False),
         ):
             mock_client.return_value.create_task.side_effect = AlreadyExists("exists")
             with self.assertRaises(RuntimeError):

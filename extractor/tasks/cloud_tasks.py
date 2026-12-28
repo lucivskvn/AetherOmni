@@ -46,6 +46,19 @@ from extractor.document_record import DocumentRecord
 from extractor.documents.document_projection import doc_field
 from extractor.gcp.deployment import get_gcp_project_details
 from extractor.surreal.surreal_offline_store import is_offline
+
+
+def _use_local_dispatch() -> bool:
+    """Round-20 MIDW-F6: transport selection must key on offline OR debug —
+    offline-with-DEBUG=False is a legitimate production-parity mode (only
+    Cloud Run forbids it), and keying on DEBUG alone minted cloud-shaped
+    identities and dispatched into a cloud client that cannot resolve a
+    project offline. Every coupled site (enqueue, identity minting, cancel
+    deletion) must use this one predicate — a mismatch re-opens the rotation
+    window the enqueue comment warns about."""
+    return bool(settings.DEBUG) or is_offline()
+
+
 from extractor.task_state import (
     CANCEL_REQUESTED,
     CLOUD_TASK_NAME,
@@ -110,7 +123,7 @@ def enqueue(
             )
 
     safe_countdown = max(0, min(int(countdown or 0), 86400 * 30))
-    if settings.DEBUG:
+    if _use_local_dispatch():
         _enqueue_local(task_name, payload, preassigned_task_name=preassigned_task_name)
     else:
         _enqueue_cloud(task_name, payload, safe_countdown, preassigned_task_name=preassigned_task_name)
@@ -139,7 +152,7 @@ def mint_document_task_identity() -> str:
     claimable window between them (P2-3). The branch predicate mirrors
     ``enqueue`` exactly — a mismatch would mint an identity the dispatcher
     never uses, silently re-opening the rotation window."""
-    if settings.DEBUG:
+    if _use_local_dispatch():
         return f"local-{uuid.uuid4().hex}"
     return f"{_resolve_queue_path()}/tasks/{uuid.uuid4().hex}"
 
@@ -319,7 +332,7 @@ def document_task_still_queued(task_name: str | None) -> bool:
     conservatively treated as queued so a transient API error cannot trigger
     a duplicate replacement enqueue.
     """
-    if not task_name or settings.DEBUG or is_offline():
+    if not task_name or _use_local_dispatch():
         return False
     try:
         from google.api_core.exceptions import NotFound
@@ -382,7 +395,7 @@ def cancel_document_task(doc_uuid: str, document: DocumentRecord | None = None) 
             raise RuntimeError("Cancellation could not be saved. Please retry.")
         updated = fetched if fetched is not None else cast(DocumentRecord, dict(document))
     task_name = updated.get(CLOUD_TASK_NAME) or document.get(CLOUD_TASK_NAME)
-    if not task_name or settings.DEBUG:
+    if not task_name or _use_local_dispatch():
         return cast(DocumentRecord, updated)
     try:
         get_tasks_client().delete_task(name=task_name)

@@ -463,6 +463,22 @@ def _validated_supabase_url(raw_url: str, *, debug: bool) -> str:
 SUPABASE_URL = _validated_supabase_url(os.getenv("SUPABASE_URL", ""), debug=DEBUG)
 SUPABASE_PUBLIC_KEY = os.getenv("SUPABASE_PUBLIC_KEY", "")
 
+# Round-20 MIDW-F3: without these the deploy starts healthy (livez bypasses
+# settings work) but can never authenticate — the backend correctly refuses
+# the local-password fallback, so every login dead-ends and the client SDK
+# renders an empty public key into every page. Fail at startup like the
+# SURREAL creds sibling rather than discovering the misdeployment via users.
+if (
+    not DEBUG
+    and not SURREALDB_OFFLINE
+    and (not SUPABASE_URL or not SUPABASE_PUBLIC_KEY)
+    and "collectstatic" not in sys.argv
+):
+    raise ImproperlyConfigured(
+        "[Security] SUPABASE_URL and SUPABASE_PUBLIC_KEY must be explicitly configured in production. "
+        "A deployment without them starts healthy but can never authenticate."
+    )
+
 # Email-confirmation enforcement at the session-exchange boundary. Defaults
 # fail-closed: the documented project posture is that Supabase email
 # confirmation is configured, and in both Supabase console modes this is safe
