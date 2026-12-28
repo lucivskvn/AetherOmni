@@ -89,7 +89,6 @@ const ALLOWED_UPLOAD_EXTENSIONS = new Set([
 
 function filterUploadFiles(files) {
     const valid = [];
-    let batchBytes = 0;
     for (const file of files) {
         const hasExtension = file.name.includes('.') && !file.name.startsWith('.');
         const extension = hasExtension ? `.${file.name.split('.').pop().toLowerCase()}` : '';
@@ -97,15 +96,20 @@ function filterUploadFiles(files) {
             showClientSideAlert(`Skipped "${file.name}": Unsupported format. Supported: PDF, Images (PNG, JPG, WEBP, GIF, TIFF, HEIC), Markdown, Text, CSV, JSON, Excel (XLSX), Video (MP4, MOV, M4V, WEBM).`);
             continue;
         }
+        // Round-18 UPLOAD-F6: mirror the server-side meaningful-stem rule
+        // (view_upload._validate_upload_file) so a punctuation-only name is
+        // rejected before its bytes cross the wire, not after.
+        // Exact mirror of the server rule: underscores/hyphens become spaces,
+        // whitespace trims, and a stem that empties is rejected.
+        const stem = file.name.slice(0, file.name.length - extension.length).replace(/[-_]/g, ' ').trim();
+        if (!stem) {
+            showClientSideAlert(`Skipped "${file.name}": Filename must include a meaningful title before its extension.`);
+            continue;
+        }
         if (file.size > MAX_UPLOAD_FILE_SIZE) {
             showClientSideAlert(`Skipped "${file.name}": Exceeds maximum size limit of 30MB.`);
             continue;
         }
-        if (batchBytes + file.size > MAX_UPLOAD_BATCH_BYTES) {
-            showClientSideAlert(`Skipped "${file.name}": Total upload size would exceed the 30MB batch limit. Upload in smaller batches.`);
-            continue;
-        }
-        batchBytes += file.size;
         valid.push(file);
     }
     if (valid.length > MAX_UPLOAD_BATCH_COUNT) {
@@ -113,7 +117,20 @@ function filterUploadFiles(files) {
         valid.length = MAX_UPLOAD_BATCH_COUNT;
         showClientSideAlert(`Skipped ${skipped} file${skipped === 1 ? '' : 's'}: maximum ${MAX_UPLOAD_BATCH_COUNT} files per batch.`);
     }
-    return valid;
+    // Round-18 UPLOAD-F7: the batch-byte budget must account only the files
+    // that will actually submit — counting rows the count-cap later drops
+    // produced spurious aggregate-limit rejections.
+    let batchBytes = 0;
+    const budgeted = [];
+    for (const file of valid) {
+        if (batchBytes + file.size > MAX_UPLOAD_BATCH_BYTES) {
+            showClientSideAlert(`Skipped "${file.name}": Total upload size would exceed the 30MB batch limit. Upload in smaller batches.`);
+            continue;
+        }
+        batchBytes += file.size;
+        budgeted.push(file);
+    }
+    return budgeted;
 }
 
 /**
@@ -3110,6 +3127,7 @@ function trapFocus(dialog, event) {
 
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
+        filterUploadFiles,
         formatCompact,
         getStatusBadgeHTML,
         getRagAnswerHtml,
