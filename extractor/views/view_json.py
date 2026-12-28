@@ -43,6 +43,13 @@ ERR_INVALID_JSON_PAYLOAD = "Invalid JSON payload."
 ERR_SERVICE_UNAVAILABLE = "Service temporarily unavailable."
 ERR_RATE_LIMIT = "Rate limit exceeded."
 ERR_BUDGET_EXCEEDED = "Monthly spend budget exceeded."
+# Round-18 BILLING-F3: a fail-closed denial during a store outage must not
+# wear budget-copy — the user reads a transient infrastructure failure as a
+# billing event and stops retrying work their budget would actually fund.
+ERR_BUDGET_UNREADABLE = (
+    "Usage accounting is temporarily unreachable, so paid generation is paused as a precaution "
+    "— this is a store outage, not your budget. Please retry shortly."
+)
 
 
 def parse_json_dict_body(request: HttpRequest) -> tuple[dict[str, Any] | None, JsonResponse | None]:

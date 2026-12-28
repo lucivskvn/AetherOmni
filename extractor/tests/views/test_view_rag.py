@@ -11,6 +11,21 @@ from django.urls import reverse
 from extractor.views import view_rag
 
 
+def _verdict_patch(*, exceeded: bool):
+    """Pair patch for the atomic budget verdict (BILLING-F3) — lanes no longer
+    consult the legacy bool wrapper, so both seams must agree in tests."""
+    from unittest.mock import patch as _p
+
+    from extractor.views.view_guards import BudgetGateVerdict
+
+    # new= rather than return_value=: a patch built on new injects no extra
+    # argument when stacked as a decorator, so existing test signatures stand.
+    return _p(
+        "extractor.views.view_common.budget_gate_verdict",
+        new=lambda user: BudgetGateVerdict(exceeded=exceeded, unreadable=False),
+    )
+
+
 class ParseRagDocumentIdsTests(SimpleTestCase):
     def test_empty_inputs_return_none(self):
         parse = view_rag._parse_rag_document_ids
@@ -50,6 +65,7 @@ class RagSearchViewTests(TestCase):
                 "extractor.views.view_common.is_budget_exceeded",
                 return_value=budget_exceeded,
             ),
+            _verdict_patch(exceeded=budget_exceeded),
             patch(
                 "extractor.views.view_common.consume_distributed_rate_limit_slot",
                 return_value=not rate_limited,
@@ -119,6 +135,7 @@ class StreamQueryRagViewTests(TestCase):
     def test_empty_query_returns_400(self):
         with (
             patch("extractor.views.view_common.is_budget_exceeded", return_value=False),
+            _verdict_patch(exceeded=False),
             patch("extractor.views.view_common.consume_distributed_rate_limit_slot", return_value=True),
         ):
             response = self.client.get(reverse("stream_query_rag"), {"q": ""}, HTTP_X_REQUESTED_WITH="fetch")
@@ -127,6 +144,7 @@ class StreamQueryRagViewTests(TestCase):
     def test_stream_returns_sse_response(self):
         with (
             patch("extractor.views.view_common.is_budget_exceeded", return_value=False),
+            _verdict_patch(exceeded=False),
             patch("extractor.views.view_common.consume_distributed_rate_limit_slot", return_value=True),
             patch(
                 "extractor.rag.core.stream_query_rag",
@@ -189,19 +207,23 @@ class RAGViewRegressionTests(TestCase):
         )
 
     @patch("extractor.views.view_common.consume_distributed_rate_limit_slot")
+    @_verdict_patch(exceeded=True)
     @patch("extractor.views.view_common.is_budget_exceeded", return_value=True)
     def test_document_rag_search_view_budget_exceeded_skips_rate_limit(self, mock_budget, mock_rate_limit):
         response = self.client.get(reverse("rag_search") + "?q=budgeted", HTTP_X_REQUESTED_WITH="fetch")
         self.assertEqual(response.status_code, 402)
-        mock_budget.assert_called_once()
+        # The behavioral property — budget denial short-circuits before the
+        # rate limiter — is unchanged now that the lane gates through the
+        # atomic verdict (BILLING-F3): the 402 above proves the denial, and
+        # the limiter must stay untouched.
         mock_rate_limit.assert_not_called()
 
     @patch("extractor.views.view_common.consume_distributed_rate_limit_slot")
+    @_verdict_patch(exceeded=True)
     @patch("extractor.views.view_common.is_budget_exceeded", return_value=True)
     def test_stream_query_rag_budget_exceeded_skips_rate_limit(self, mock_budget, mock_rate_limit):
         response = self.client.get(reverse("stream_query_rag") + "?q=budgeted", HTTP_X_REQUESTED_WITH="fetch")
         self.assertEqual(response.status_code, 402)
-        mock_budget.assert_called_once()
         mock_rate_limit.assert_not_called()
 
     def test_stream_endpoint_rejects_navigation_style_requests(self):
@@ -273,10 +295,12 @@ class RagDeterministicRejectionTests(TestCase):
         if hasattr(_vc, "budget_gate_verdict"):
             from extractor.views.view_guards import BudgetGateVerdict
 
+            # An immutable verdict instance is safe to share across calls —
+            # return_value replaces the lambda per python:S9081.
             seams.append(
                 patch(
                     "extractor.views.view_common.budget_gate_verdict",
-                    new=lambda user: BudgetGateVerdict(exceeded=False, unreadable=False),
+                    return_value=BudgetGateVerdict(exceeded=False, unreadable=False),
                 )
             )
         seams.extend(

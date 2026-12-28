@@ -157,7 +157,10 @@ def _get_dashboard_stats(request: HttpRequest, document_limit: int | None = None
 
     total_pages = agg["total_pages"]
 
-    percent_spent = int((monthly_spent / budget_cap) * 100) if budget_cap > 0 else 0
+    # Round-18 BILLING-F4: cap <= 0 is the halt-all-spend state in every
+    # enforcement leg, but the division guard rendered the bar at 0% — the
+    # exact visual inverse of a triggered cap. Render the halted state it is.
+    percent_spent = int((monthly_spent / budget_cap) * 100) if budget_cap > 0 else 100
     if percent_spent > 100:
         percent_spent = 100
     stats_dict["percent_spent"] = percent_spent

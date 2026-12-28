@@ -67,12 +67,14 @@ from extractor.views.view_authz import (  # noqa: F401
     request_is_doc_owner_or_staff,
 )
 from extractor.views.view_guards import (  # noqa: F401
+    budget_gate_verdict,
     consume_distributed_rate_limit_slot,
     is_budget_exceeded,
     safe_metadata_source_link,
 )
 from extractor.views.view_json import (  # noqa: F401
     ERR_BUDGET_EXCEEDED,
+    ERR_BUDGET_UNREADABLE,
     ERR_INVALID_JSON_PAYLOAD,
     ERR_RATE_LIMIT,
     ERR_SERVICE_UNAVAILABLE,

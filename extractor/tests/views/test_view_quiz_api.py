@@ -35,7 +35,17 @@ def _json_post(client, url_name, payload, *, rate_limited=False, budget_exceeded
                 return_value=not rate_limited,
             )
         )
+        # The paid lanes gate on the atomic verdict (BILLING-F3); patching the
+        # legacy bool wrapper alone no longer reaches them.
         stack.enter_context(patch("extractor.views.view_common.is_budget_exceeded", return_value=budget_exceeded))
+        from extractor.views.view_guards import BudgetGateVerdict
+
+        stack.enter_context(
+            patch(
+                "extractor.views.view_common.budget_gate_verdict",
+                return_value=BudgetGateVerdict(exceeded=budget_exceeded, unreadable=False),
+            )
+        )
         for extra in patches:
             stack.enter_context(extra)
         return client.post(reverse(url_name), data=json.dumps(payload), content_type="application/json")

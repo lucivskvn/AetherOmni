@@ -619,6 +619,23 @@ def _process_single_upload_file(request, uploaded_file, processed_hashes: set[st
         }
 
 
+def _upload_budget_denial_redirect(request):
+    """Redirect to dashboard when the budget gate denies the upload — honest
+    outage vs cap copy through the atomic verdict (BILLING-F3). Extracted:
+    the post() handler sits at the complexity ceiling."""
+    _budget = view_common.budget_gate_verdict(request.user)
+    if not _budget:
+        return None
+    messages.error(
+        request,
+        view_common.ERR_BUDGET_UNREADABLE
+        if _budget.unreadable
+        else "Monthly AI budget has been reached. New document processing is paused until the budget resets "
+        "or an administrator increases the budget cap.",
+    )
+    return redirect("dashboard")
+
+
 class UploadView(LoginRequiredMixin, View):
     """
     Handles secure drag-and-drop document uploads with automatic SHA-256
@@ -644,13 +661,9 @@ class UploadView(LoginRequiredMixin, View):
             return redirect("dashboard")
 
         # Budget pre-check: block new LLM processing when monthly budget is exhausted
-        if view_common.is_budget_exceeded(request.user):
-            messages.error(
-                request,
-                "Monthly AI budget has been reached. New document processing is paused until the budget resets "
-                "or an administrator increases the budget cap.",
-            )
-            return redirect("dashboard")
+        budget_redirect = _upload_budget_denial_redirect(request)
+        if budget_redirect is not None:
+            return budget_redirect
 
         # Round-18 UPLOAD-F1: an authenticated production session missing
         # supabase_user_id resolves actor "" — writes then land ownerless

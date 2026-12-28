@@ -41,16 +41,28 @@ from extractor.views.view_logging import VIEWS_LOGGER_NAME
 logger = logging.getLogger(VIEWS_LOGGER_NAME)
 
 
-def is_budget_exceeded(user: Any) -> bool:
+class BudgetGateVerdict:
+    """Atomic budget-gate outcome: the denial AND its cause decided in one read.
+
+    Round-18 BILLING-F3: the bare-bool gate made callers render "monthly
+    budget reached" copy for fail-closed store outages — a transient outage
+    presented as a billing event. Splitting the verdict into two sequential
+    gate calls would race (a flaky read can fail the first and succeed the
+    second), so the cause must be decided inside the same evaluation.
     """
-    Pre-flight budget gate mirroring the worker-side check in llm_gateway:
-    live document spend + monthly spend ledger + deleted-document
-    reconciliations vs the configured cap (cap <= 0 halts all spend).
-    Staff / superusers are never budget-gated. Fails closed in production.
-    Returns True when the budget is exhausted.
-    """
+
+    def __init__(self, exceeded: bool, unreadable: bool):
+        self.exceeded = exceeded
+        self.unreadable = unreadable
+
+    def __bool__(self) -> bool:
+        return self.exceeded
+
+
+def budget_gate_verdict(user: Any) -> BudgetGateVerdict:
+    """Evaluate the budget gate once, returning the verdict with its cause."""
     if is_staff_or_admin(user):
-        return False
+        return BudgetGateVerdict(exceeded=False, unreadable=False)
     try:
         from django.utils import timezone
 
@@ -65,17 +77,28 @@ def is_budget_exceeded(user: Any) -> bool:
         # production rather than under-report the monthly total (AUD-402).
         # Offline dev mode proceeds on partial legs, relying on the ledger.
         if not is_offline() and not snapshot.complete:
-            return True
+            return BudgetGateVerdict(exceeded=True, unreadable=True)
 
         # The snapshot owns the cap<=0 halt and total>=cap verdict shared with
         # the worker gate (AUD-402).
-        return snapshot.budget_exceeded
+        return BudgetGateVerdict(exceeded=snapshot.budget_exceeded, unreadable=False)
     except Exception as exc:
         if is_offline():
             logger.warning("[Budget Check] Offline budget evaluation failed; allowing local-only request: %s", exc)
-            return False
+            return BudgetGateVerdict(exceeded=False, unreadable=False)
         logger.exception("[Budget Check] Budget evaluation failed; denying production request")
-        return True
+        return BudgetGateVerdict(exceeded=True, unreadable=True)
+
+
+def is_budget_exceeded(user: Any) -> bool:
+    """
+    Pre-flight budget gate mirroring the worker-side check in llm_gateway:
+    live document spend + monthly spend ledger + deleted-document
+    reconciliations vs the configured cap (cap <= 0 halts all spend).
+    Staff / superusers are never budget-gated. Fails closed in production.
+    Returns True when the budget is exhausted.
+    """
+    return budget_gate_verdict(user).exceeded
 
 
 def consume_distributed_rate_limit_slot(
