@@ -82,11 +82,36 @@ class SourceVersionState:
         return self.gcs_generation > generation
 
 
+def _finite_coerced_int(value: Any, field: str, source: SourceRecord) -> int:
+    """Coerce a store numeric field, raising ValueError on corrupt shapes.
+
+    Round-18 EVENTARC-F1: a store row carrying a non-finite float, dict, or
+    list in version/gcs_generation raised OverflowError/TypeError — outside
+    every terminal vocabulary at the ingestion boundary, so Pub/Sub
+    redelivery re-billed the full extraction against the identical corrupt
+    row forever. Non-finite values are not theoretical: the production
+    incident documented below at get_next_source_version observed +inf
+    aggregation output. Corrupt row state is permanent with respect to
+    redelivery — the immutable event cannot change it — so the correct
+    disposition is the terminal ValueError vocabulary, exactly like the
+    event-shape validation contract.
+    """
+    import math as _math
+
+    candidate = value if value is not None else 0
+    try:
+        if isinstance(candidate, float) and not _math.isfinite(candidate):
+            raise ValueError(f"non-finite {field} in store row")
+        return int(candidate)
+    except (TypeError, OverflowError) as exc:
+        raise ValueError(f"corrupt {field} in store row: {candidate!r} on {source.get('source_id')!r}") from exc
+
+
 def _source_version_state(source: SourceRecord) -> SourceVersionState:
     return SourceVersionState(
         source_id=str(source.get("source_id") or ""),
-        version=int(source.get("version") or 1),
-        gcs_generation=int(source.get("gcs_generation") or 0),
+        version=_finite_coerced_int(source.get("version") or 1, "version", source),
+        gcs_generation=_finite_coerced_int(source.get("gcs_generation") or 0, "gcs_generation", source),
         gcs_uri=str(source.get("gcs_uri") or ""),
         gcs_status=str(source.get("gcs_status") or ""),
     )
