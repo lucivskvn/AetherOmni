@@ -857,7 +857,7 @@ describe('round-11 accessibility pins', () => {
     const draftKeys = () => {
       const keys = [];
       for (let i = 0; i < localStorage.length; i += 1) keys.push(localStorage.key(i));
-      return keys.filter((k) => k && k.startsWith('quiz_draft'));
+      return keys.filter((k) => k?.startsWith('quiz_draft'));
     };
     await vi.waitFor(() => expect(draftKeys().length).toBeGreaterThan(0));
     form.dispatchEvent(new Event('submit', { cancelable: true }));

@@ -182,19 +182,25 @@ def recreate_chunks(doc_uuid: str, chunk_payloads: list[ChunkRecord]) -> None:
     doc_uuid = str(doc_uuid)
     payloads: list[dict[str, Any]] = [dict(c) for c in chunk_payloads]
 
-    if is_offline():
-        surreal_offline_store.offline_chunks[doc_uuid] = cast(list[ChunkRecord], payloads)
-        # Execute mock run if patched in tests
-        surreal_db.run("INSERT INTO chunks $payloads;", {"payloads": payloads})
-        return
-
+    # Both legs stamp the same shape: a row missing doc_uuid renders offline
+    # citations uuid-less and collapses reciprocal-rank fusion keys across
+    # documents (every chunk falls back to "_<index>"), while a missing record
+    # id is a crash waiting for the first consumer that reads it — the
+    # offline/online projection divergence class (round-16 HARNES-H1).
     for chunk in payloads:
         chunk["doc_uuid"] = doc_uuid
+        chunk.setdefault("id", f"chunks:{doc_uuid}_{chunk.get('chunk_index', 0)}")
         if chunk.get("embedding"):
             # Stamp the producing model unless the payload carries an explicit
             # one (e.g. a clone of a row written under an earlier selector).
             # Strict vector retrieval never serves vectors across model generations.
             chunk.setdefault(EMBEDDING_MODEL_FIELD, current_embedding_model())
+
+    if is_offline():
+        surreal_offline_store.offline_chunks[doc_uuid] = cast(list[ChunkRecord], payloads)
+        # Execute mock run if patched in tests
+        surreal_db.run("INSERT INTO chunks $payloads;", {"payloads": payloads})
+        return
 
     # First, atomically delete all existing chunks for this document
     fenced_out = not _write_chunks_guarded(doc_uuid)
