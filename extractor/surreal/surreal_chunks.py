@@ -558,38 +558,82 @@ def _valid_embedding_dim(embedding: Any) -> bool:
     return isinstance(embedding, list) and len(embedding) == 768
 
 
-def find_chunk_embedding(text: str) -> list[float] | None:
-    """Finds an existing embedding for the exact text block from any previously ingested document."""
+# Round-15 TENANT-T1: reuse is scoped to the embedding pass's own tenant plus
+# the deliberately shared public corpus. The pre-fix global content match was
+# a cross-tenant content-presence oracle (a zero-cost embedding pass on
+# attacker-written probe text proves the exact chunk exists in some victim's
+# private corpus — cost metrics are tenant-visible), a partial embedding-copy
+# channel, and a spend offload onto the victim's already-paid vectors.
+# `private deduplication is tenant-only` is the contract; this is where the
+# content layer now honors it. Scope resolution evaluates once per lookup —
+# per-row correlated subqueries would multiply the documents scan by every
+# candidate chunk row.
+_FIND_CHUNK_EMBEDDING_SCOPED_SQL = """
+LET $scope_docs = (SELECT VALUE doc_uuid FROM documents WHERE uploaded_by_id = $scope_owner OR is_public = true);
+SELECT embedding FROM chunks WHERE content = $text AND embedding != NONE AND embedding_model = $model AND doc_uuid INSIDE $scope_docs LIMIT 1;
+"""
+
+_FIND_CHUNK_EMBEDDINGS_BATCH_SCOPED_SQL = """
+LET $scope_docs = (SELECT VALUE doc_uuid FROM documents WHERE uploaded_by_id = $scope_owner OR is_public = true);
+SELECT content, embedding FROM chunks WHERE content IN $texts AND embedding != NONE AND embedding_model = $model AND doc_uuid INSIDE $scope_docs;
+"""
+
+
+def _reuse_scope_params(scope_owner_id: str) -> dict:
+    return {"scope_owner": scope_owner_id}
+
+
+def find_chunk_embedding(text: str, *, scope_owner_id: str | None = None) -> list[float] | None:
+    """Finds an existing embedding for the exact text block, tenant-scoped.
+
+    Reuse draws only from documents owned by the same tenant or the explicit
+    public corpus — never the whole table. ``scope_owner_id=None`` disables
+    reuse entirely: an unscoped caller is a bug in the making, and recompute
+    is the conservative direction. Offline mode skips reuse by design —
+    deterministic dev embeddings cost nothing, so the optimization is
+    valueless there and the scope SQL stays production-only surface.
+    """
     from extractor import surreal_db
+
+    if is_offline() or scope_owner_id is None:
+        return None
 
     # embedding != NONE: a chunk row without an embedding must not shadow a
     # reusable one for identical content (AUD-372). The model predicate is
     # strict: vectors from another model generation — even at equal dimension —
     # inhabit an incompatible space and must never be reused (rows predating
     # the field carry "" and simply never match).
-    sql = (
-        "SELECT embedding FROM chunks WHERE content = $text AND embedding != NONE AND embedding_model = $model LIMIT 1;"
-    )
+    sql = _FIND_CHUNK_EMBEDDING_SCOPED_SQL
     model = current_embedding_model()
     if not model:
         # An empty selector is misconfiguration, not a cache key: rows stamped
         # "" are unknown-provenance vectors and must never satisfy reuse —
         # otherwise a settings outage would silently entrench them.
         return None
-    results = surreal_db.first_result(surreal_db.run(sql, {"text": text, "model": model}))
+    params = {"text": text, "model": model, **_reuse_scope_params(scope_owner_id)}
+    # Multi-statement shape (LET + SELECT): the LET yields a null statement
+    # payload, so extraction must take the final non-null result — first_result
+    # would read the LET's null and reuse would silently never hit.
+    results = surreal_db.last_non_null_result(surreal_db.run(sql, params)) or []
     if results and isinstance(results[0], dict) and "embedding" in results[0]:
         emb = results[0]["embedding"]
         return emb if _valid_embedding_dim(emb) else None
     return None
 
 
-def find_chunk_embeddings_batch(texts: list[str]) -> dict[str, list[float]]:
+def find_chunk_embeddings_batch(texts: list[str], *, scope_owner_id: str | None = None) -> dict[str, list[float]]:
     """
     Finds existing embeddings for a batch of text blocks in a single SurrealDB query.
     Returns a mapping of {content: embedding}.
+
+    Tenant-scoped exactly like the single lookup (round-15 TENANT-T1): the
+    batch is the hot path, so an unscoped batch would be the whole oracle by
+    itself. ``scope_owner_id=None`` disables reuse; offline skips it.
     """
     from extractor import surreal_db
 
+    if is_offline() or scope_owner_id is None:
+        return {}
     if not texts:
         return {}
     unique_texts = [t for t in set(texts) if t][:500]
@@ -600,8 +644,10 @@ def find_chunk_embeddings_batch(texts: list[str]) -> dict[str, list[float]]:
         # Empty-selector parity with the single lookup: unknown-provenance
         # rows must never satisfy reuse.
         return {}
-    sql = "SELECT content, embedding FROM chunks WHERE content IN $texts AND embedding != NONE AND embedding_model = $model;"
-    results = surreal_db.first_result(surreal_db.run(sql, {"texts": unique_texts, "model": model}))
+    sql = _FIND_CHUNK_EMBEDDINGS_BATCH_SCOPED_SQL
+    params = {"texts": unique_texts, "model": model, **_reuse_scope_params(scope_owner_id)}
+    # Same multi-statement extraction contract as the single lookup.
+    results = surreal_db.last_non_null_result(surreal_db.run(sql, params)) or []
     mapping: dict[str, list[float]] = {}
     if results and isinstance(results, list):
         for row in results:

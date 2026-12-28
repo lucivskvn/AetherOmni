@@ -49,7 +49,7 @@ from extractor import surreal_db
 from extractor.document_record import ChunkRecord, DocumentRecord, DocumentWritePayload
 from extractor.documents.document_chunking import build_chunk_payload, chunk_document_semantically
 from extractor.llm.llm_gateway import AbnormalFinishError, BudgetExceededException, enforce_monthly_budget
-from extractor.llm.llm_pricing import calculate_gemini_cost
+from extractor.llm.llm_pricing import calculate_billed_cost
 from extractor.llm.llm_results import RefinementResult
 from extractor.llm.llm_stages import run_stage2_editorial_refinement
 from extractor.models import DocumentStatus
@@ -376,7 +376,7 @@ def _refine_one_chunk(
     try:
         chunk_results, flex_first_out = _refine_chunk_adaptive(chunk, selected_model, flex_first, idx, total_chunks)
     except AbnormalFinishError as rejection:
-        rejection_cost = calculate_gemini_cost(
+        rejection_cost = calculate_billed_cost(
             rejection.billed_model or selected_model,
             rejection.input_tokens,
             rejection.output_tokens,
@@ -917,6 +917,9 @@ def run_chunking_stage(text_for_chunks: str, doc_uuid: str) -> DocumentRecord | 
                 chunks,
                 model_name=settings.GEMINI_EMBEDDING_MODEL,
                 halt_check=lambda: not check_pipeline_active(doc_uuid),
+                # Round-15 TENANT-T1: reuse draws only from this tenant's own
+                # documents plus the public corpus — never cross-tenant.
+                reuse_scope_owner_id=str(pre_doc.get("uploaded_by_id") or ""),
             )
         except EmbeddingPassHalted:
             logger.warning(

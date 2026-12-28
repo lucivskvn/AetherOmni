@@ -107,7 +107,9 @@ def _fetch_missing_embeddings(
     return result
 
 
-def _resolve_cached_vector(text: str, cached_map: dict[str, list[float]], batch_performed: bool):
+def _resolve_cached_vector(
+    text: str, cached_map: dict[str, list[float]], batch_performed: bool, *, scope_owner_id: str | None
+):
     """Resolve one text's cached vector, falling back to the single-row lookup
     only when the batch lookup never ran (avoids N+1 when it did). Keys are
     raw text — the reuse identity is raw-content equality (see the batch
@@ -117,14 +119,14 @@ def _resolve_cached_vector(text: str, cached_map: dict[str, list[float]], batch_
     cached_vector = cached_map.get(text)
     if not cached_vector and text.strip() and not batch_performed:
         try:
-            cached_vector = surreal_db.find_chunk_embedding(text)
+            cached_vector = surreal_db.find_chunk_embedding(text, scope_owner_id=scope_owner_id)
         except Exception as e:
             logger.debug("[Embeddings Cache] Failed fallback lookup of chunk embedding: %s", e)
     return cached_vector
 
 
 def _lookup_cached_embeddings(
-    chunks_list: list[str], surreal_db: Any
+    chunks_list: list[str], surreal_db: Any, *, scope_owner_id: str | None = None
 ) -> tuple[list[list[float] | None], list[int], list[str]]:
     if not chunks_list:
         return [], [], []
@@ -146,14 +148,14 @@ def _lookup_cached_embeddings(
     cached_map: dict[str, list[float]] = {}
     batch_performed = False
     try:
-        cached_map = surreal_db.find_chunk_embeddings_batch(chunks_list)
+        cached_map = surreal_db.find_chunk_embeddings_batch(chunks_list, scope_owner_id=scope_owner_id)
         batch_performed = True
     except Exception as e:
         logger.debug("[Embeddings Cache] Failed batch lookup of chunk embeddings: %s", e)
 
     for idx, text in enumerate(chunks_list):
         cleaned_text = cleaned_texts[idx]
-        cached_vector = _resolve_cached_vector(text, cached_map, batch_performed)
+        cached_vector = _resolve_cached_vector(text, cached_map, batch_performed, scope_owner_id=scope_owner_id)
         # Cached rows are not inherently width-safe: the schema constrains
         # element type, not dimension, so a pre-guard write or restore can
         # hold a wrong-width vector stamped with the current model — and
@@ -317,7 +319,11 @@ def _fill_missing_fallbacks(final_embeddings, chunks_list, model_name, halt_chec
 
 
 def generate_surreal_embeddings(
-    chunks_list: list[str], model_name: str | None = None, halt_check: Any = None
+    chunks_list: list[str],
+    model_name: str | None = None,
+    halt_check: Any = None,
+    *,
+    reuse_scope_owner_id: str | None = None,
 ) -> list[list[float] | None]:
     """
     Fetch 768-dimension text embeddings from Google Vertex AI / AI Studio for a list of text chunks.
@@ -336,7 +342,9 @@ def generate_surreal_embeddings(
 
     logger.info("[Embeddings] Fetching embeddings for %s chunks...", len(chunks_list))
 
-    final_embeddings, missing_indices, missing_texts = _lookup_cached_embeddings(chunks_list, surreal_db)
+    final_embeddings, missing_indices, missing_texts = _lookup_cached_embeddings(
+        chunks_list, surreal_db, scope_owner_id=reuse_scope_owner_id
+    )
 
     if missing_texts:
         fetched = _fetch_missing_embeddings(missing_indices, missing_texts, model_name, halt_check)

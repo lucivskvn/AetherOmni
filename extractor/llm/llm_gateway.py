@@ -131,6 +131,41 @@ def generate_llm_content_unified(
 
         try:
             return _transport.call_openrouter(prompt, system_instruction=system_instruction, model_name=final_model)
+        except _transport.AbnormalFinishError as rejection:
+            if rejection.finish_reason == "error":
+                # An upstream-error finish is NOT input-deterministic — it is a
+                # transient provider failure wearing the abnormal-finish type
+                # (the validation must still reject the partial response, but
+                # nothing about the input caused it). Cross-provider fallback
+                # is exactly the resilience the generic branch exists for, so
+                # stripping it here was a regression (CodeRabbit round-2 on
+                # round-15 SPEND). The error leg's billed tokens are recorded
+                # in-gateway before falling back: once the fallback succeeds
+                # the caller never sees this leg, and swallowing it would
+                # recreate the original SPEND-F1 invisibility for exactly the
+                # finishes that hit production most.
+                record_llm_spend(
+                    rejection.billed_model or final_model,
+                    rejection.input_tokens,
+                    rejection.output_tokens,
+                    log_tag="[Gateway Spend/OR-Error]",
+                    served_flex=rejection.served_flex,
+                )
+                logger.warning(
+                    f"[Gateway] OpenRouter {final_model} upstream error finish. "
+                    f"Falling back to direct Gemini model {_transport.MODEL_GEMINI_FLASH} for resilience."
+                )
+                return generate_llm_content_unified(
+                    prompt, system_instruction=system_instruction, model_name=_transport.MODEL_GEMINI_FLASH, files=files
+                )
+            # Input-deterministic rejections (length, content_filter) never
+            # cascade (round-15 SPEND-F1): the type's own contract forbids
+            # re-billing the identical input across tiers, and the swallow
+            # simultaneously destroyed the billed-token carriage before the
+            # caller's rejection-spend accounting could record it — spend
+            # invisibility AND a second deterministic paid failure. Propagate
+            # with carriage intact.
+            raise
         except Exception as or_err:
             logger.warning(
                 f"[Gateway] OpenRouter request failed for model {final_model}: {or_err}. "

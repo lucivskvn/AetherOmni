@@ -40,6 +40,7 @@ from extractor.documents.export_generators import (
     EXPORT_MAX_LIMIT_MSG,
     EXPORT_SHARED_ONLY_MSG,
     EXPORT_TOO_LARGE_MSG,
+    EXPORT_TORN_MSG,
     NO_COMPLETED_DOCS_MSG,
     generate_curated_csv_bundle,
     generate_curated_sqlite_bundle,
@@ -86,7 +87,7 @@ def export_skip_report_msg(exported: int, requested: int) -> str:
 
 
 _CURATED_EXPORT_ERROR_MESSAGES = frozenset(
-    {NO_COMPLETED_DOCS_MSG, EXPORT_MAX_LIMIT_MSG, EXPORT_TOO_LARGE_MSG, EXPORT_SHARED_ONLY_MSG}
+    {NO_COMPLETED_DOCS_MSG, EXPORT_MAX_LIMIT_MSG, EXPORT_TOO_LARGE_MSG, EXPORT_SHARED_ONLY_MSG, EXPORT_TORN_MSG}
 )
 
 
@@ -343,10 +344,16 @@ def _run_document_export_post(request: HttpRequest, spec: _ExportSpec) -> HttpRe
         # generator — a second fetch here would double the backend volume,
         # diverge from the exported content under concurrent mutation, and
         # could even convert a completed export into a failure redirect.
-        from extractor.documents.export_generators import _get_export_docs
+        from extractor.documents.export_generators import _get_export_docs, _verify_export_coherence
 
         export_docs = _get_export_docs(document_ids, request.user, actor_id=actor_id)
         export_data = spec.generate(document_ids, user=request.user, actor_id=actor_id, prefetched_docs=export_docs)
+        # Round-15 EXPORT-F1: the artifact is fully materialized at this
+        # point, so this bulk re-read closes the row-fetch↔chunk-fetch tear
+        # window with no residue — any mutation or deletion anywhere in the
+        # generation interval is caught here and fails the export loudly
+        # rather than shipping mixed-revision content as a clean archive.
+        _verify_export_coherence(export_docs)
         exported_count = len(export_docs)
         if exported_count < len(document_ids):
             # The artifact is already final at this point — the user must

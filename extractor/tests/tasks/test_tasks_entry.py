@@ -617,7 +617,7 @@ class Stage1ProductionFlushTests(TestCase):
             patch("extractor.tasks.tasks_entry._get_existing_or_cached_markdown", return_value=None),
             patch("extractor.tasks.tasks_entry.run_stage1_multimodal_ocr", side_effect=rejection),
             patch("extractor.tasks.tasks_entry._flush_incremental_cost", return_value=True) as mock_flush,
-            patch("extractor.tasks.tasks_entry.calculate_gemini_cost", return_value=Decimal("0.012")) as mock_cost,
+            patch("extractor.tasks.tasks_entry.calculate_billed_cost", return_value=Decimal("0.012")) as mock_cost,
             patch("extractor.tasks.tasks_entry.surreal_db.kv_cache_set_if_document_exists") as mock_cache,
             self.assertRaises(AbnormalFinishError),
         ):
@@ -642,7 +642,7 @@ class Stage1ProductionFlushTests(TestCase):
             patch("extractor.tasks.tasks_entry._get_existing_or_cached_markdown", return_value=None),
             patch("extractor.tasks.tasks_entry.run_stage1_multimodal_ocr", side_effect=rejection),
             patch("extractor.tasks.tasks_entry._flush_incremental_cost", return_value=False),
-            patch("extractor.tasks.tasks_entry.calculate_gemini_cost", return_value=Decimal("0.012")),
+            patch("extractor.tasks.tasks_entry.calculate_billed_cost", return_value=Decimal("0.012")),
             self.assertRaises(AbnormalFinishError) as caught,
         ):
             self._run_acquire()

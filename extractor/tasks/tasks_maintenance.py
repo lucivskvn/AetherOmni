@@ -898,7 +898,14 @@ def store_user_memory_task(payload: TaskPayload) -> None:
         return
 
     try:
-        embeddings = generate_surreal_embeddings([distilled], model_name=settings.GEMINI_EMBEDDING_MODEL)
+        embeddings = generate_surreal_embeddings(
+            [distilled],
+            model_name=settings.GEMINI_EMBEDDING_MODEL,
+            # Round-15 TENANT-T1: memory is owner-scoped state; its reuse
+            # scope is the same owner (matters little in practice — distilled
+            # text is near-unique — but the contract is uniform).
+            reuse_scope_owner_id=str(user_id or ""),
+        )
     except Exception as exc:
         logger.exception("[Memory Task] Failed to generate embedding for distilled preference: %s", exc)
         raise

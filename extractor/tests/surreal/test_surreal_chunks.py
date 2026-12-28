@@ -85,11 +85,17 @@ class EmbeddingModelCachePredicateTests(SimpleTestCase):
 
     @patch("extractor.surreal_db.run")
     def test_batch_lookup_binds_current_model(self, mock_run):
-        mock_run.return_value = [{"content": "hello", "embedding": [0.1] * 768}]
+        mock_run.return_value = [
+            {"result": None, "status": "OK"},
+            {"result": [{"content": "hello", "embedding": [0.1] * 768}], "status": "OK"},
+        ]
         from extractor.surreal.surreal_chunks import find_chunk_embeddings_batch
 
+        # Round-15 TENANT-T1: reuse is tenant-scoped, so the model-binding
+        # contract is exercised through the scoped path — unscoped callers
+        # get no reuse at all.
         with self.settings(GEMINI_EMBEDDING_MODEL="text-embedding-004"):
-            mapping = find_chunk_embeddings_batch(["hello"])
+            mapping = find_chunk_embeddings_batch(["hello"], scope_owner_id="tenant-a")
         sql, params = mock_run.call_args.args[0], mock_run.call_args.args[1]
         self.assertIn("embedding_model = $model", sql)
         self.assertEqual(params["model"], "text-embedding-004")
@@ -102,18 +108,23 @@ class EmbeddingModelCachePredicateTests(SimpleTestCase):
         reuse — the lookups must short-circuit before querying at all."""
         from extractor.surreal.surreal_chunks import find_chunk_embedding, find_chunk_embeddings_batch
 
+        # Scoped lookups — unscoped ones never query regardless (TENANT-T1),
+        # so an unscoped variant of this pin would be vacuous.
         with self.settings(GEMINI_EMBEDDING_MODEL=""):
-            self.assertIsNone(find_chunk_embedding("hello"))
-            self.assertEqual(find_chunk_embeddings_batch(["hello"]), {})
+            self.assertIsNone(find_chunk_embedding("hello", scope_owner_id="tenant-a"))
+            self.assertEqual(find_chunk_embeddings_batch(["hello"], scope_owner_id="tenant-a"), {})
         mock_run.assert_not_called()
 
     @patch("extractor.surreal_db.run")
     def test_single_lookup_binds_current_model(self, mock_run):
-        mock_run.return_value = []
+        mock_run.return_value = [
+            {"result": None, "status": "OK"},
+            {"result": [], "status": "OK"},
+        ]
         from extractor.surreal.surreal_chunks import find_chunk_embedding
 
         with self.settings(GEMINI_EMBEDDING_MODEL="future-model-v2"):
-            result = find_chunk_embedding("hello")
+            result = find_chunk_embedding("hello", scope_owner_id="tenant-a")
         params = mock_run.call_args.args[1]
         self.assertEqual(params["model"], "future-model-v2")
         self.assertIsNone(result)

@@ -195,9 +195,14 @@ def extract_usage_tokens(response: Any) -> tuple[int, int]:
         usage = getattr(response, "usage_metadata", None)
         if usage is None:
             return 0, 0
+        # Output includes thoughts exactly like usage_token_counts (round-15
+        # SPEND-F2) — the rejection-carriage path must account the same
+        # billed shape as the success path or rejection spend under-counts.
+        candidates = int(getattr(usage, "candidates_token_count", 0) or 0)
+        thoughts = int(getattr(usage, "thoughts_token_count", 0) or 0)
         return (
             int(getattr(usage, "prompt_token_count", 0) or 0),
-            int(getattr(usage, "candidates_token_count", 0) or 0),
+            candidates + thoughts,
         )
     except Exception:
         return 0, 0
@@ -231,6 +236,18 @@ def raise_if_truncated(response: Any, lane: str, *, billed_model: str = "") -> N
             served_flex=served_flex,
             billed_model=billed_model,
         )
+
+
+def _coerce_token_count(value: Any) -> int:
+    """Best-effort non-negative int for untrusted provider token counts.
+
+    Absence and malformed shapes read as zero — usage metadata must never
+    crash the lane that carries it (mirrors extract_usage_tokens' explicit
+    never-crash contract)."""
+    try:
+        return max(0, int(value or 0))
+    except TypeError, ValueError:
+        return 0
 
 
 def get_openrouter_api_key() -> str:
@@ -293,8 +310,13 @@ def call_openrouter(prompt: str, *, system_instruction: str | None, model_name: 
             text_content = str(text_content)
 
         usage = result.get("usage", {})
-        input_tokens = usage.get("prompt_tokens", 0)
-        output_tokens = usage.get("completion_tokens", 0)
+        # Untrusted payload coercion: a non-numeric count must degrade to
+        # zero (under-recorded rejection spend) rather than crash every
+        # downstream int() — the fallback path's in-gateway accounting runs
+        # outside record_llm_spend's protected block, so a raw malformed
+        # value would defeat the Gemini fallback itself (CR round-3 #614).
+        input_tokens = _coerce_token_count(usage.get("prompt_tokens", 0))
+        output_tokens = _coerce_token_count(usage.get("completion_tokens", 0))
 
         # Truncation/moderation/upstream-error terminations carry silently
         # incomplete text. Consuming lanes cache responses as complete — a
@@ -677,6 +699,12 @@ def _try_direct_gemini_models(
         try:
             logger.info("[Gateway] Attempting direct Gemini call using model: %s", attempt_model)
             return _call_direct_gemini(prompt, system_instruction, attempt_model, files), None
+        except AbnormalFinishError:
+            # Input-deterministic terminations reproduce identically on every
+            # model in this list — cascading them was the exact multi-billed-
+            # rejection pattern the type exists to forbid (round-15 SPEND-F1).
+            # Explicit rather than relying on message-term luck.
+            raise
         except Exception as e:
             last_error = e
             if is_cascadable_error(e):
@@ -720,6 +748,12 @@ def call_gemini_with_fallback(
         try:
             # OpenRouter Free Router dynamically selects the best available free model
             return call_openrouter(prompt, system_instruction=system_instruction, model_name=MODEL_OPENROUTER_FREE)
+        except AbnormalFinishError:
+            # A rejection here is the same input-deterministic class: raising
+            # it preserves the billed-token carriage for the caller's
+            # rejection accounting rather than evaporating it behind the
+            # original Gemini error (round-15 SPEND-F1).
+            raise
         except Exception:
             logger.exception("[Gateway CRITICAL] OpenRouter fallback also failed.")
 

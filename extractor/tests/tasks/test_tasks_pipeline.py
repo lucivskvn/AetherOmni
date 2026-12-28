@@ -524,7 +524,7 @@ class Stage2SpendLivenessTests(SimpleTestCase):
             patch.object(tp, "run_stage2_editorial_refinement", side_effect=fake_refine),
             patch.object(tp, "_read_committed_cost", return_value=Decimal("0.0")),
             patch.object(tp, "_flush_incremental_cost", side_effect=fake_flush),
-            patch.object(tp, "calculate_gemini_cost", return_value=Decimal("0.02")),
+            patch.object(tp, "calculate_billed_cost", return_value=Decimal("0.02")),
             patch.object(tp.surreal_db, "kv_cache_set_if_document_exists"),
         ):
             result = tp._execute_stage2_chunks_refinement("# md", "auto", "refine:owner:hash", "doc-rj")
@@ -561,7 +561,7 @@ class Stage2SpendLivenessTests(SimpleTestCase):
             patch.object(tp, "run_stage2_editorial_refinement", side_effect=fake_refine),
             patch.object(tp, "_read_committed_cost", return_value=None),
             patch.object(tp, "_flush_incremental_cost", side_effect=fake_flush),
-            patch.object(tp, "calculate_gemini_cost", return_value=Decimal("0.02")),
+            patch.object(tp, "calculate_billed_cost", return_value=Decimal("0.02")),
             patch.object(tp.surreal_db, "kv_cache_set_if_document_exists"),
         ):
             result = tp._execute_stage2_chunks_refinement("# md", "auto", "refine:owner:hash", "doc-dis")
@@ -638,7 +638,7 @@ class Stage2SpendLivenessTests(SimpleTestCase):
             patch.object(tp, "run_stage2_editorial_refinement", side_effect=fake_refine),
             patch.object(tp, "_read_committed_cost", return_value=Decimal("0.0")),
             patch.object(tp, "_flush_incremental_cost", return_value=True),
-            patch.object(tp, "calculate_gemini_cost", side_effect=fake_cost),
+            patch.object(tp, "calculate_billed_cost", side_effect=fake_cost),
             patch.object(tp.surreal_db, "kv_cache_set_if_document_exists"),
         ):
             tp._execute_stage2_chunks_refinement("# md", "auto", "refine:owner:hash", "doc-bm")

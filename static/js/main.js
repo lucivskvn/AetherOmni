@@ -1980,6 +1980,7 @@ function initializeStatusPoller() {
     let activePoll = false;
     let pending = false;
     let stopped = false;
+    let suspended = false;
     let controller;
     let consecutiveFailures = 0;
     let intervalTimer;
@@ -1990,8 +1991,12 @@ function initializeStatusPoller() {
     // unaffected — they are user-signal-driven, not cadence-driven.
     const POLL_BASE_MS = 5000;
     const POLL_MAX_MS = 60000;
+    // The poller is inert when permanently stopped or bfcache-suspended —
+    // one predicate keeps every gate site at a single branch (complexity
+    // budget) and reads as the lifecycle semantic it is.
+    const inert = () => stopped || suspended;
     const scheduleNext = () => {
-        if (stopped) return;
+        if (inert()) return;
         // Re-arm exactly one timer: manual refresh() calls re-anchor the
         // cadence, and without clearing, each would spawn a parallel chain.
         clearTimeout(intervalTimer);
@@ -2012,12 +2017,33 @@ function initializeStatusPoller() {
         clearTimeout(intervalTimer);
         controller?.abort();
         document.removeEventListener('visibilitychange', onVisibilityChange);
-        globalThis.removeEventListener('pagehide', stop);
+        globalThis.removeEventListener('pagehide', suspend);
+        globalThis.removeEventListener('pageshow', resumeIfPersisted);
     };
-    globalThis.addEventListener('pagehide', stop);
+    // bfcache contract (round-15 REALTIME-F1): pagehide freezes the page into
+    // the browser's page cache on Safari/modern Chrome — it is not a death.
+    // Latching the permanent stopped flag there made every Back-navigation
+    // restore a frozen pre-navigation dashboard forever: no cadence, no
+    // hints, no error. Suspend releases the timer and the in-flight fetch
+    // (the resources a frozen page must not hold) while staying resumable;
+    // the visibility listener survives because it is exactly what a resumed
+    // page needs and a frozen page never fires it.
+    const suspend = () => {
+        if (stopped) return;
+        suspended = true;
+        clearTimeout(intervalTimer);
+        controller?.abort();
+    };
+    const resumeIfPersisted = (event) => {
+        if (!event.persisted || stopped || !suspended) return;
+        suspended = false;
+        void runPoller();
+    };
+    globalThis.addEventListener('pagehide', suspend);
+    globalThis.addEventListener('pageshow', resumeIfPersisted);
 
     async function runPoller() {
-        if (stopped) return;
+        if (inert()) return;
         if (activePoll) {
             pending = true;
             return;
@@ -2048,7 +2074,7 @@ function initializeStatusPoller() {
             activePoll = false;
             consecutiveFailures = succeeded ? 0 : consecutiveFailures + 1;
             scheduleNext();
-            if (pending && !stopped) void runPoller();
+            if (pending && !inert()) void runPoller();
         }
     }
     void runPoller();
@@ -2084,25 +2110,31 @@ function initializeSupabaseRealtime() {
     const ownerTopicToken = document.body.dataset.realtimeOwnerTopic || '';
     const topics = ['document-updates:shared'];
     if (ownerTopicToken && ownerTopicToken !== 'shared') topics.unshift(`document-updates:${ownerTopicToken}`);
-    const channels = topics.map((topic) =>
-        client
-            .channel(topic)
-            .on(
-                'broadcast',
-                { event: 'status-changed' },
-                () => {
-                    console.debug('[Realtime] Received document update broadcast event');
-                    // Payloads are intentionally content-free hints. Tenancy is
-                    // represented by the subscribed topic, so every received hint
-                    // is already scoped to this viewer or the shared public corpus.
-                    void poller.refresh();
-                }
-            )
-            .subscribe((status) => {
-                console.debug('[Realtime] Subscription status:', status);
-                if (status === 'SUBSCRIBED') void poller.refresh();
-            })
-    );
+    let channels = [];
+    let channelsLive = false;
+    const subscribeChannels = () => {
+        channels = topics.map((topic) =>
+            client
+                .channel(topic)
+                .on(
+                    'broadcast',
+                    { event: 'status-changed' },
+                    () => {
+                        console.debug('[Realtime] Received document update broadcast event');
+                        // Payloads are intentionally content-free hints. Tenancy is
+                        // represented by the subscribed topic, so every received hint
+                        // is already scoped to this viewer or the shared public corpus.
+                        void poller.refresh();
+                    }
+                )
+                .subscribe((status) => {
+                    console.debug('[Realtime] Subscription status:', status);
+                    if (status === 'SUBSCRIBED') void poller.refresh();
+                })
+        );
+        channelsLive = true;
+    };
+    subscribeChannels();
     globalThis.addEventListener('pagehide', () => {
         for (const ch of channels) {
             try {
@@ -2111,10 +2143,17 @@ function initializeSupabaseRealtime() {
                 console.debug('[Realtime] Teardown error on pagehide:', teardownErr);
             }
         }
+        channelsLive = false;
     });
         globalThis.addEventListener('pageshow', (event) => {
-            if (event.persisted) {
-                void poller.refresh();
+            // bfcache restore (round-15 REALTIME-F1): the poller resumes its
+            // own cadence — the refresh this handler used to fire was dead
+            // code against the permanently-stopped poller and is now redundant
+            // — but the realtime channels torn down on pagehide do NOT come
+            // back by themselves, and half a freshness contract (cadence
+            // without hints) is exactly the degradation the freeze hid.
+            if (event.persisted && !channelsLive) {
+                subscribeChannels();
             }
         });
     } catch (err) {
@@ -2362,7 +2401,17 @@ function _showDocumentRemovedNotice() {
         <i data-lucide="alert-triangle"></i>
         <span class="alert-msg-span"></span>
     `;
-    card.querySelector('.alert-msg-span').textContent = 'This document was deleted — it no longer exists in the workspace. Save, restart, and delete actions are disabled; copy any unsaved edits somewhere safe before leaving this page.';
+    // Round-15 REALTIME-F3: absence from the complete visibility snapshot is
+    // scope truth, not deletion truth. For the owner the cases coincide —
+    // owners always see their own rows, so absence really is deletion. For a
+    // shared viewer absence also covers the owner unpublishing the document,
+    // and calling that "deleted" was a factually wrong, irreversible-looking
+    // alarm. Mutation controls render only for owners, so their presence is
+    // the ownership evidence the honest message keys on.
+    const isOwner = Boolean(document.querySelector('.btn-retry-doc, .btn-delete-doc, #editor-form'));
+    card.querySelector('.alert-msg-span').textContent = isOwner
+        ? 'This document was deleted — it no longer exists in the workspace. Save, restart, and delete actions are disabled; copy any unsaved edits somewhere safe before leaving this page.'
+        : 'This document is no longer visible to you — it was deleted or its owner stopped sharing it. Copy any notes you need before leaving this page.';
     container.appendChild(card);
     if (typeof lucide !== 'undefined' && lucide.createIcons) {
         lucide.createIcons();
@@ -2404,6 +2453,43 @@ function _handleAbsentDetailDocument(data) {
         _showDocumentRemovedNotice();
         _disableDetailMutationControls();
     }
+}
+
+function _syncPolledFailureBanner(currentStatus, hasEditorForm) {
+    // Round-15 REALTIME-F2: the terminal-state reload is deliberately
+    // suppressed whenever the editor form is present — reloading would
+    // discard unsaved refined_markdown. Pre-fix that suppression was the
+    // entire failure surface: the timeline reverted to all-pending, the
+    // failure board never rendered, and nothing told the user a retry was
+    // needed. This banner is the non-destructive surface: persistent (error
+    // alerts never auto-dismiss per the alert contract), idempotent across
+    // polls, and cleared the moment the status recovers.
+    const existing = document.getElementById('polled-failure-banner');
+    if (currentStatus !== 'FAILED' || !hasEditorForm) {
+        existing?.remove();
+        return;
+    }
+    if (existing) return;
+    const banner = document.createElement('div');
+    banner.id = 'polled-failure-banner';
+    banner.className = 'glass-card failed-pipeline-card polled-failure-banner';
+    banner.setAttribute('role', 'alert');
+    const message = document.createElement('p');
+    message.textContent = 'Processing failed for this document. Your edits are safe — save any unsaved work, then reload to review the error details and retry options.';
+    const reloadBtn = document.createElement('button');
+    reloadBtn.type = 'button';
+    reloadBtn.className = 'btn-secondary';
+    reloadBtn.textContent = 'Reload for details';
+    reloadBtn.addEventListener('click', () => {
+        if (!globalThis._reloadTriggered && typeof globalThis.location?.reload === 'function') {
+            globalThis._reloadTriggered = true;
+            globalThis.location.reload();
+        }
+    });
+    banner.appendChild(message);
+    banner.appendChild(reloadBtn);
+    const anchorEl = document.getElementById('editor-form');
+    anchorEl.parentNode.insertBefore(banner, anchorEl);
 }
 
 function updateDocumentDetailScreen(data) {
@@ -2463,6 +2549,8 @@ function updateDocumentDetailScreen(data) {
         && !hasEditorForm
         && ((currentStatus === 'COMPLETED')
             || (currentStatus === 'FAILED' && !hasFailureBoard));
+
+    _syncPolledFailureBanner(currentStatus, hasEditorForm);
 
     if (shouldReloadForTerminalState) {
         if (globalThis._reloadTriggered) return;

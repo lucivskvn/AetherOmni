@@ -40,6 +40,7 @@ from html import escape
 from io import BytesIO
 from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict, cast
 
+from django.utils.dateparse import parse_datetime
 from django.utils.text import slugify
 
 from extractor.document_record import ChunkRecord
@@ -329,6 +330,64 @@ def _get_export_docs(document_ids, user, actor_id: str | None = None):
     if is_offline():
         return _get_offline_docs(document_ids, user)
     return _get_surreal_docs(document_ids, user, actor_id=actor_id)
+
+
+EXPORT_TORN_MSG = "A document changed while the export was being built. Please retry the export."
+
+
+def _normalized_export_stamp(value) -> str:
+    """Canonicalize a mutation-stamp value for equality comparison.
+
+    Both sides of the coherence probe derive from the same stored instant
+    over the same wire path, but one arrives as the DocumentView's parsed
+    datetime and the other as the raw probe value (ISO string or client
+    datetime depending on deserialization). Normalizing through one
+    deterministic path makes equality a pure same-instant test.
+    """
+    if value in (None, ""):
+        return ""
+    if isinstance(value, datetime):
+        return value.isoformat()
+    parsed = parse_datetime(str(value))
+    return parsed.isoformat() if parsed is not None else str(value)
+
+
+def _verify_export_coherence(export_docs: list) -> None:
+    """Fail loudly if any exported document mutated or vanished mid-export.
+
+    Round-15 EXPORT-F1: the row fetch and the per-document chunk fetch are
+    separate reads with no version pinning — a re-embed (recreate_chunks
+    delete+insert), refined-markdown edit, or deletion landing between them
+    paired revision-N metadata with revision-N+1 chunks, or emitted a
+    deleted document as a zero-chunk archive row, all silently. Generation
+    materializes the artifact fully before this probe runs, so a bulk
+    re-read of the mutation stamp compared against the prefetched rows
+    detects every tear with no residual window: any mutation anywhere in
+    the generation interval lands before the probe. Loud failure beats a
+    torn artifact — the race is rare, the retry is cheap, and shipping
+    mixed-revision training data is forever.
+    """
+    if is_offline() or not export_docs:
+        return
+    from extractor import surreal_db
+
+    probe_rows = surreal_db.get_documents([_doc_export_uuid(d) for d in export_docs])
+    probe_stamps = {}
+    for row in probe_rows:
+        if not row:
+            continue
+        row_uuid = str(row.get("doc_uuid") or row.get("id") or "")
+        if row_uuid:
+            probe_stamps[row_uuid] = _normalized_export_stamp(row.get("updated_at"))
+    for doc in export_docs:
+        doc_uuid = _doc_export_uuid(doc)
+        prefetched_stamp = _normalized_export_stamp(getattr(doc, "updated_at", None))
+        # Mismatch direction is always conservative: same stored instant
+        # parses identically through one normalization path on both sides,
+        # so any inequality is a real mutation (or a deletion, caught by
+        # absence) — never a false tear from format drift.
+        if doc_uuid not in probe_stamps or probe_stamps[doc_uuid] != prefetched_stamp:
+            raise ValueError(EXPORT_TORN_MSG)
 
 
 def _doc_export_markdown(doc: SourceDocument | DocumentView) -> str:
