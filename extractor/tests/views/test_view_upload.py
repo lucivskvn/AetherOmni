@@ -8,6 +8,7 @@ from django.test import RequestFactory, TestCase
 from django.urls import reverse
 
 from extractor.models import SourceDocument
+from extractor.views.view_guards import BudgetGateVerdict
 
 
 class UploadViewTestCase(TestCase):
@@ -322,12 +323,16 @@ class UploadViewTestCase(TestCase):
             )
 
     @patch("extractor.views.view_common.consume_distributed_rate_limit_slot")
-    @patch("extractor.views.view_common.is_budget_exceeded", return_value=True)
-    def test_upload_view_budget_exceeded_skips_rate_limit(self, mock_budget, mock_rate_limit):
+    @patch(
+        "extractor.views.view_common.budget_gate_verdict",
+        new=lambda user: BudgetGateVerdict(exceeded=True, unreadable=False),
+    )
+    def test_upload_view_budget_exceeded_skips_rate_limit(self, mock_rate_limit):
+        # Rebound to the atomic verdict seam (BILLING-F3) — the behavioral
+        # property is the 302 redirect with the rate limiter untouched.
         uploaded_file = SimpleUploadedFile("budgeted.txt", b"plain text content")
         response = self.client.post(reverse("upload_document"), {"file": uploaded_file})
         self.assertEqual(response.status_code, 302)
-        mock_budget.assert_called_once()
         mock_rate_limit.assert_not_called()
 
     @patch("extractor.views.view_upload.calculate_file_sha256")
