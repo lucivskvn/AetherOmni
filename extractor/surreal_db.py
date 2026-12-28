@@ -56,6 +56,7 @@ from surrealdb.connections.async_ws import AsyncWsSurrealConnection
 _SurrealConnection = AsyncEmbeddedSurrealConnection | AsyncWsSurrealConnection | AsyncHttpSurrealConnection
 
 from extractor.document_record import DocumentRecord, SystemSettingsRecord
+from extractor.request_utils import KEY_CSRF_TRUSTED_ORIGINS
 from extractor.surreal.surreal_offline_store import is_offline
 from extractor.task_state import (
     CANCEL_REQUESTED,
@@ -143,6 +144,16 @@ def model_to_dict(doc: SourceDocument | None) -> DocumentRecord:
             "semantic_signature": doc.semantic_signature,
             "retry_count": doc.retry_count,
             "pending_operation": doc.pending_operation,
+            # Round-16 HARNES-H3: these six ride every online row but were
+            # absent offline — citation metadata consumers degraded to
+            # "Unknown" regardless of stored values, and any direct-key read
+            # crashed offline-only.
+            "publisher": doc.publisher,
+            "publication_year": doc.publication_year,
+            "license_type": doc.license_type,
+            "doi": doc.doi,
+            "input_tokens": doc.input_tokens,
+            "output_tokens": doc.output_tokens,
             # Pass datetime objects directly — SurrealDB 2.x requires Python datetime for
             # datetime-typed schema fields; ISO-8601 strings fail coercion on INSERT.
             "created_at": doc.created_at if doc.created_at else None,
@@ -160,6 +171,9 @@ def settings_to_dict(settings_obj: SystemSettings | SurrealSettings | None) -> S
         "monthly_budget_usd": float(settings_obj.monthly_budget_usd),
         "selected_model": settings_obj.selected_model,
         "currency": settings_obj.currency,
+        # Round-16 HARNES-H6: production SELECT * carries the origins and the
+        # record type declares them — the offline projection dropped the key.
+        KEY_CSRF_TRUSTED_ORIGINS: getattr(settings_obj, KEY_CSRF_TRUSTED_ORIGINS, "") or "",
     }
 
 

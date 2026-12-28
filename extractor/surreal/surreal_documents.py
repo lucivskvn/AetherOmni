@@ -1443,6 +1443,78 @@ def count_documents_by_file_path(file_paths: list[str]) -> dict[str, int]:
     return {str(r["file"]): r.get("n", 0) for r in (res or []) if isinstance(r, dict) and "file" in r}
 
 
+def _supersede_offline_provenance_lineage(file_hash: str, owner_id: str) -> None:
+    """Mirror the live delete cascade against the offline provenance stores.
+
+    Round-16 HARNES-H2: the offline delete dropped only chunks and the ORM
+    row, leaving the provenance lineage live — anchors kept serving verbatim
+    quotes from the deleted document, verified crystals never downgraded,
+    and redelivered anchor batches kept landing on a still-active source
+    where production's tombstone gate rejects them. Keying mirrors the live
+    transaction exactly: lineage resolves by (sha256, owner), active anchors
+    supersede through source membership, verified crystals downgrade when
+    their citations intersect the superseded set, and the source rows
+    tombstone last.
+    """
+    if not file_hash:
+        return
+    lineage_source_ids = _offline_lineage_source_ids(file_hash, owner_id)
+    if not lineage_source_ids:
+        return
+    superseded_anchor_ids = _offline_supersede_lineage_anchors(owner_id, lineage_source_ids)
+    _offline_downgrade_lineage_crystals(owner_id, superseded_anchor_ids)
+    _offline_tombstone_lineage_sources(lineage_source_ids)
+
+
+def _offline_lineage_source_ids(file_hash: str, owner_id: str) -> set[str]:
+    """Source rows belonging to the document's (sha256, owner) lineage — the
+    same keying the live delete transaction's LET leg resolves."""
+    return {
+        sid
+        for sid, rec in surreal_offline_store.offline_korda_sources.items()
+        if str(rec.get("sha256") or "") == str(file_hash) and str(rec.get("owner_id") or "") == str(owner_id)
+    }
+
+
+def _offline_supersede_lineage_anchors(owner_id: str, lineage_source_ids: set[str]) -> set[str]:
+    """Supersede active anchors through source membership; returns the ids."""
+    from extractor.provenance_state import ANCHOR_STATUS_ACTIVE, ANCHOR_STATUS_SUPERSEDED
+
+    superseded: set[str] = set()
+    for anc in surreal_offline_store.offline_korda_anchors.values():
+        if (
+            str(anc.get("owner_id") or "") == str(owner_id)
+            and anc.get("source_id") in lineage_source_ids
+            and anc.get("status") == ANCHOR_STATUS_ACTIVE
+        ):
+            anc["status"] = ANCHOR_STATUS_SUPERSEDED
+            superseded.add(str(anc.get("anchor_id") or ""))
+    return superseded
+
+
+def _offline_downgrade_lineage_crystals(owner_id: str, superseded_anchor_ids: set[str]) -> None:
+    """Verified crystals citing any superseded anchor drop to draft — the
+    offline mirror of the grounded_in traversal in the live transaction."""
+    from extractor.provenance_state import CRYSTAL_STATUS_DRAFT, CRYSTAL_STATUS_VERIFIED
+
+    if not superseded_anchor_ids:
+        return
+    for crystal in surreal_offline_store.offline_korda_crystals.values():
+        if crystal.get("owner_id") != str(owner_id) or crystal.get("status") != CRYSTAL_STATUS_VERIFIED:
+            continue
+        if any(str(aid) in superseded_anchor_ids for aid in (crystal.get("anchor_ids") or [])):
+            crystal["status"] = CRYSTAL_STATUS_DRAFT
+
+
+def _offline_tombstone_lineage_sources(lineage_source_ids: set[str]) -> None:
+    from extractor.provenance_state import SOURCE_STATUS_ACTIVE, SOURCE_STATUS_SUPERSEDED
+
+    for sid in lineage_source_ids:
+        source_rec = surreal_offline_store.offline_korda_sources.get(sid)
+        if source_rec is not None and source_rec.get("status") == SOURCE_STATUS_ACTIVE:
+            source_rec["status"] = SOURCE_STATUS_SUPERSEDED
+
+
 def _delete_offline_document(doc_uuid: str) -> None:
     from extractor.models import SourceDocument
 
@@ -1453,6 +1525,14 @@ def _delete_offline_document(doc_uuid: str) -> None:
             surreal_offline_store.offline_chunks.pop(str(doc.uuid), None)
         if doc and hasattr(doc, "id"):
             surreal_offline_store.offline_chunks.pop(str(doc.id), None)
+        # The lineage key inputs must be read before the ORM row disappears —
+        # the same ordering the live path relies on for its cache-erasure
+        # keys. owner_id mirrors the provenance rows' owner vocabulary: the
+        # uploader FK in string form, empty for ownerless rows.
+        _supersede_offline_provenance_lineage(
+            str(getattr(doc, "file_hash", "") or ""),
+            str(getattr(doc, "uploaded_by_id", "") or ""),
+        )
         doc.delete()
     except SourceDocument.DoesNotExist, ValueError:
         pass
