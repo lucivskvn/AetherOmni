@@ -246,7 +246,14 @@ class QuizGenerateAPIView(LoginRequiredMixin, View):
         # backoff cascade stays far inside this; if the backstop ever did
         # misfire the token compare-delete contains the damage to a bounded
         # overlap instead of the self-perpetuating duplication machine.
-        flight_key = f"quiz_gen_flight:{actor_id}"
+        # QUIZ-F1 (round-19): the flight key must carry the same pk-fallback
+        # identity as the rate limiter — actor "" is the SHARED degraded-
+        # session state, so every actor-less user otherwise contends for the
+        # single global slot "quiz_gen_flight:" and one user's in-flight
+        # generation 409s every other degraded session for up to 900s. Data
+        # namespacing legitimately resolves "" (AUD-377); concurrency identity
+        # must not.
+        flight_key = _rate_limit_key("quiz_gen_flight", request)
         flight_token = view_guards.acquire_single_flight_slot(key=flight_key, ttl_seconds=900)
         if flight_token is None:
             return JsonResponse(
@@ -330,7 +337,7 @@ class QuizSubmitAPIView(LoginRequiredMixin, View):
         target_ids = (
             [str(i) for i in raw_item_ids if i][:50]
             if isinstance(raw_item_ids, list)
-            else [str(k) for k in answers][:50]
+            else [str(k) for k in answers if k][:50]
         )
         if not target_ids:
             return JsonResponse({"error": "No quiz items submitted."}, status=400)
