@@ -13,7 +13,7 @@ from extractor.surreal.surreal_tenant_scope import (
 class SurrealVisibilityClauseTests(SimpleTestCase):
     def test_default_param(self):
         clause = surreal_document_visibility_clause()
-        self.assertEqual(clause, "(uploaded_by_id = $user_id OR is_public = true)")
+        self.assertEqual(clause, "((uploaded_by_id = $user_id AND $user_id != '') OR is_public = true)")
 
     def test_custom_param(self):
         clause = surreal_document_visibility_clause("actor")
