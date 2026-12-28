@@ -437,7 +437,26 @@ def _adjudicate_anchor_rejection(meta: GcsEventMeta, persisted_version: int, ext
     """
     from extractor import surreal_db
 
-    post_source = surreal_db.get_source(meta["source_id"])
+    # Round-18 EVENTARC-F3: the adjudication inputs themselves were unguarded.
+    # A statement failure or corrupt shape on the post-write read propagated
+    # into the boundary's terminal classification — converting a possibly
+    # transient contention rejection into permanent provenance loss. The
+    # correct degradation mirrors the counter-read semantics already below:
+    # indeterminate adjudication is transient, because redelivery converges
+    # idempotently in expectation (a concurrent writer completing, or the
+    # store recovering). Logged at error level so a permanently corrupt row
+    # stays visible through the retry-cost signal rather than silently looping.
+    adjudication_read_failed = False
+    try:
+        post_source = surreal_db.get_source(meta["source_id"])
+    except Exception as exc:
+        logger.error(
+            "[EventarcGCSRaw] Adjudication read failed for %s (%s); treating rejection as transient — redelivery converges idempotently.",
+            meta["source_id"],
+            type(exc).__name__,
+        )
+        post_source = None
+        adjudication_read_failed = True
     # The writer rejects whenever the owner/slug version counter has moved past
     # persisted_version — so the transient predicate must mirror that condition
     # exactly, reading the SAME source_version counter row the writer compares
@@ -458,13 +477,36 @@ def _adjudicate_anchor_rejection(meta: GcsEventMeta, persisted_version: int, ext
     # With the anchor gate's gcs_status predicate, treating it as transient
     # converts a permanent drop into an unbounded retryable loop that re-burns
     # paid extraction every hop for the full subscription retention window.
-    rejection_is_transient = bool(
-        post_source is not None
-        and int(post_source.get("version") or 0) == persisted_version
-        and post_source.get("status") == "active"
-        and post_source.get("gcs_status") != GCS_STATUS_PURGED
-        and not counter_moved
-    )
+    # A genuinely ABSENT row keeps the original permanent-drop adjudication
+    # (the deletion is a durable fact redelivery cannot undo); only a failed
+    # read or corrupt shape is indeterminate.
+    adjudication_indeterminate = adjudication_read_failed
+    post_version = None
+    if post_source is not None:
+        try:
+            post_version = int(post_source.get("version") or 0)
+        except (TypeError, ValueError) as exc:
+            logger.error(
+                "[EventarcGCSRaw] Corrupt version shape adjudicating %s (%s); treating rejection as transient.",
+                meta["source_id"],
+                type(exc).__name__,
+            )
+            adjudication_indeterminate = True
+    if adjudication_indeterminate:
+        # Indeterminate input must never produce a STRONGER terminality than
+        # the rejection itself warrants (round-18 EVENTARC-F3): redelivery
+        # converges idempotently in expectation — the concurrent writer
+        # completes, or the store recovers — while acking a possibly-transient
+        # rejection loses provenance forever despite committed spend.
+        rejection_is_transient = True
+    else:
+        rejection_is_transient = bool(
+            post_source is not None
+            and post_version == persisted_version
+            and post_source.get("status") == "active"
+            and post_source.get("gcs_status") != GCS_STATUS_PURGED
+            and not counter_moved
+        )
     if rejection_is_transient:
         logger.warning(
             "[EventarcGCSRaw] Anchor batch rejected transiently for %s v%d (contention); "
@@ -824,7 +866,21 @@ def digitalize_gcs_object_task(task_payload: TaskPayload) -> None:
         logger.warning("[EventarcGCSRaw] Deferred digitalization task has an invalid payload; dropping.")
         return
     raw_hop: Any = event.get("_defer_hop") or 0
-    hop = raw_hop if isinstance(raw_hop, int) else int(str(raw_hop))
+    try:
+        hop = raw_hop if isinstance(raw_hop, int) else int(str(raw_hop))
+    except TypeError, ValueError:
+        # Round-18 EVENTARC-F4: a corrupt _defer_hop crashed the parse OUTSIDE
+        # every classification ladder — the immutable poison task burned the
+        # queue's entire attempt budget before deletion. Same terminal-drop
+        # shape as the invalid-payload branch above: the payload can never
+        # become valid.
+        logger.error(
+            "[EventarcGCSRaw] Defer task carried unparseable _defer_hop %r for gs://%s/%s; dropping terminally.",
+            raw_hop,
+            bucket_name,
+            object_name,
+        )
+        return
     if hop > MAX_DEFER_HOPS:
         # Terminal by design: a chain that outlived every legitimate window
         # is definitionally failing deterministically (the object it pins
