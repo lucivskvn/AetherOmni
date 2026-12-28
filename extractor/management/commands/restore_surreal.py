@@ -41,6 +41,26 @@ from urllib.parse import urlparse
 import httpx
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
+
+
+def _stat_backup_blob(blob, blob_name: str, backup_bucket: str) -> None:
+    """Stat the backup object, surfacing lookup failures as operator guidance.
+
+    Round-21 OPS-F5: a typo'd backup name or missing storage.objects.get must
+    not escape as a raw NotFound/Forbidden traceback when the rest of the
+    command is careful to produce CommandError-shaped direction.
+    """
+    try:
+        blob.reload()
+    except CommandError:
+        raise
+    except Exception as exc:
+        raise CommandError(
+            f"Backup {blob_name} could not be stat'ed in bucket {backup_bucket} ({exc!r}). "
+            "Check the backup name and that the service account can read the object."
+        ) from exc
+
+
 from google.cloud import storage
 from httpx import HTTPError as _HTTPError
 
@@ -147,7 +167,7 @@ class Command(BaseCommand):
 
         client = storage.Client()
         blob = client.bucket(backup_bucket).blob(blob_name)
-        blob.reload()
+        _stat_backup_blob(blob, blob_name, backup_bucket)
         metadata = blob.metadata or {}
         expected_sha256 = str(metadata.get("uncompressed_sha256") or "").strip()
         if not expected_sha256:

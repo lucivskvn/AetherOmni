@@ -309,6 +309,37 @@ def _enqueue_cloud(
         raise RuntimeError(f"Cloud Tasks could not enqueue '{task_name}'.") from exc
 
 
+def list_queued_task_names() -> frozenset[str] | None:
+    """Snapshot the queue's live task names in a handful of paged list calls.
+
+    Round-21 OPS-F2: the stale-task reaper probed Cloud Tasks with one serial
+    getTask per candidate row — a few hundred healthy-backlog rows burned the
+    whole Scheduler deadline in probes before any recovery work, and because
+    still-queued rows are never consumed from the scan the same head re-appeared
+    every pass, starving the tail indefinitely. One paged listing replaces
+    hundreds of serial gets. Returns None when the listing itself fails so the
+    caller can fall back to per-row probes; an empty frozenset is a truthful
+    empty queue, never a failure signal.
+    """
+    if _use_local_dispatch_listing_guard():
+        return frozenset()
+    try:
+        client = get_tasks_client()
+        names: set[str] = set()
+        for task in client.list_tasks(parent=_resolve_queue_path()):
+            if task.name:
+                names.add(task.name)
+        return frozenset(names)
+    except Exception as exc:
+        logger.warning("[CloudTasks] Queue snapshot listing failed; callers must probe per-row: %s", exc)
+        return None
+
+
+def _use_local_dispatch_listing_guard() -> bool:
+    """Local/offline guard mirroring document_task_still_queued's predicate."""
+    return bool(settings.DEBUG) or is_offline()
+
+
 def document_task_still_queued(task_name: str | None) -> bool:
     """Best-effort check that a persisted Cloud Tasks name still exists.
 
