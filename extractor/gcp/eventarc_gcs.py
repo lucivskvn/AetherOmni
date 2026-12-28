@@ -894,11 +894,10 @@ def _run_deferred_digitalization(event: dict, bucket_name: str, object_name: str
         # chain to its hop ceiling, re-billing the extraction at every hop
         # (round-17 WEBHOOK-F3). The stranded spend is logged at error level
         # in both legs so the loss stays operator-visible.
-        logger.error(
-            "[EventarcGCSRaw] Deferred digitalization hit deterministic store failure for gs://%s/%s; ending chain: %s",
+        logger.exception(
+            "[EventarcGCSRaw] Deferred digitalization hit deterministic store failure for gs://%s/%s; ending chain.",
             bucket_name,
             object_name,
-            exc,
         )
     except Exception:
         # Non-terminal (transient or unexpected) failure: the queue's bounded
@@ -980,12 +979,11 @@ def _digitalize_or_error_response(payload, bucket_name, object_name):
         # exceptions. Error-level logging because the extraction spend is
         # genuinely stranded — the object will not ingest — and that loss
         # must stay operator-visible rather than warning-quiet.
-        logger.error(
+        logger.exception(
             "[EventarcGCSRaw] Terminal deterministic store failure for gs://%s/%s; extraction spend stranded, "
-            "dropping delivery: %s",
+            "dropping delivery.",
             bucket_name,
             object_name,
-            exc,
         )
         return None, JsonResponse({"status": "dropped", "reason": "deterministic-store-failure"})
     except Exception as exc:
