@@ -175,12 +175,16 @@ def document_row_display_fields(
 ) -> dict[str, str]:
     """Shared display fields for document list/status rows.
 
-    Keeps ``formatted_cost`` and ``created_at_local`` computation in one
+    Keeps ``formatted_cost`` and ``created_at_utc`` computation in one
     place so template and JSON row shaping cannot diverge.
     """
     return {
         "formatted_cost": format_localized_cost(document.cost_usd, currency_details),
-        "created_at_local": document.created_at.strftime("%Y-%m-%d %H:%M"),
+        # Round-17 DASHPOLL-F5: the field was named *_local but emitted
+        # wall-clock UTC — a mislabeled contract for any future consumer.
+        # ISO 8601 with the Z designator is unambiguous and localizes
+        # correctly through initializeLocalTimezones if a consumer appears.
+        "created_at_utc": document.created_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
 
 
