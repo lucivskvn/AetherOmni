@@ -449,11 +449,10 @@ def _adjudicate_anchor_rejection(meta: GcsEventMeta, persisted_version: int, ext
     adjudication_read_failed = False
     try:
         post_source = surreal_db.get_source(meta["source_id"])
-    except Exception as exc:
-        logger.error(
-            "[EventarcGCSRaw] Adjudication read failed for %s (%s); treating rejection as transient — redelivery converges idempotently.",
+    except Exception:
+        logger.exception(
+            "[EventarcGCSRaw] Adjudication read failed for %s; treating rejection as transient — redelivery converges idempotently.",
             meta["source_id"],
-            type(exc).__name__,
         )
         post_source = None
         adjudication_read_failed = True
@@ -485,11 +484,10 @@ def _adjudicate_anchor_rejection(meta: GcsEventMeta, persisted_version: int, ext
     if post_source is not None:
         try:
             post_version = int(post_source.get("version") or 0)
-        except (TypeError, ValueError) as exc:
-            logger.error(
-                "[EventarcGCSRaw] Corrupt version shape adjudicating %s (%s); treating rejection as transient.",
+        except TypeError, ValueError:
+            logger.exception(
+                "[EventarcGCSRaw] Corrupt version shape adjudicating %s; treating rejection as transient.",
                 meta["source_id"],
-                type(exc).__name__,
             )
             adjudication_indeterminate = True
     if adjudication_indeterminate:
