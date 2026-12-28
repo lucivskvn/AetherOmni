@@ -451,14 +451,19 @@ def _fetch_supabase_user_info(
 
 
 _DOC_MUTATION_NEXT_RE = re.compile(r"^/document/(?P<doc_uuid>[0-9a-fA-F-]{36})/(?:save|delete|retry|cancel)/?$")
+# /deployment-controller/ is deliberately absent: DeploymentControllerView
+# carries a legitimate GET (the console render), so it is a valid post-login
+# destination — stripping it would discard where the staff user was headed.
+# /purge-all/ conversely IS post-only (DocumentPurgeAllView exposes no GET),
+# so it belongs to the stripped set (CodeRabbit review threads on PR #627).
 _POST_ONLY_NEXT_PATHS = frozenset(
     {
         "/save-settings/",
         "/save-settings",
         "/bulk-action/",
         "/bulk-action",
-        "/deployment-controller/",
-        "/deployment-controller",
+        "/purge-all/",
+        "/purge-all",
     }
 )
 

@@ -146,7 +146,19 @@ function isSessionExpiryResponse(resp, data) {
 const SESSION_EXPIRY_COPY = 'Your session expired — sign in again before retrying. Nothing was saved.';
 
 function notifySessionExpired() {
-    showClientSideAlert('Session expired — this page may be stale. Sign in again to continue.', 'error', { persistent: true });
+    // Dedupe by a stable marker class: the dashboard poller and the session
+    // heartbeat can both hit terminal-401 paths repeatedly before their
+    // stop-latches engage, and each unguarded call appended another permanent
+    // error card (CodeRabbit review thread on PR #627). While one card is
+    // present the notice is already maximally visible — stacking more is pure
+    // noise. If the user dismisses it, a subsequent expiry may re-notify.
+    if (document.querySelector('.session-expired-alert')) return;
+    const card = showClientSideAlert(
+        'Session expired — this page may be stale. Sign in again to continue.',
+        'error',
+        { persistent: true }
+    );
+    if (card && card.classList) card.classList.add('session-expired-alert');
 }
 
 async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 30000) {
@@ -877,6 +889,7 @@ function showClientSideAlert(message, type = 'error', options = {}) {
     }
 
     wireAlertDismissal(card, { persistent: Boolean(options.persistent) });
+    return card;
 }
 globalThis.showClientSideAlert = showClientSideAlert;
 

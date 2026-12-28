@@ -1010,8 +1010,16 @@ class PostLoginRedirectSanitizationTests(TestCase):
     def test_endpoint_only_mutation_next_drops_to_default(self):
         from extractor.views.view_auth import sanitize_post_login_redirect
 
-        for path in ("/save-settings/", "/bulk-action/", "/deployment-controller/"):
+        for path in ("/save-settings/", "/bulk-action/", "/purge-all/"):
             self.assertEqual(sanitize_post_login_redirect(path), "", f"{path} should drop")
+
+    def test_deployment_console_is_a_legitimate_get_destination(self):
+        # DeploymentControllerView renders its console on GET — stripping the
+        # destination would lose where the staff user was headed (review
+        # thread correction on PR #627).
+        from extractor.views.view_auth import sanitize_post_login_redirect
+
+        self.assertEqual(sanitize_post_login_redirect("/deployment-controller/"), "/deployment-controller/")
 
     def test_legitimate_get_next_passes_through(self):
         from extractor.views.view_auth import sanitize_post_login_redirect

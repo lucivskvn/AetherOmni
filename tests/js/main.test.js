@@ -3143,6 +3143,17 @@ describe('round-17 session-expiry adjudication', () => {
     expect(container.textContent).toContain('Session expired');
   });
 
+  it('notifySessionExpired dedupes repeated terminal notifications', () => {
+    // Poller terminal-401 and heartbeat terminal-401 can both fire before
+    // their stop-latches engage — each unguarded call appended another
+    // permanent card (review thread correction on PR #627).
+    notifySessionExpired();
+    notifySessionExpired();
+    notifySessionExpired();
+    const cards = document.querySelectorAll('.session-expired-alert');
+    expect(cards.length).toBe(1);
+  });
+
   it('SESSION_EXPIRY_COPY is honest about persistence', () => {
     // The copy promises nothing was saved — the whole point of the lane is
     // that a dead session can never have persisted anything.
