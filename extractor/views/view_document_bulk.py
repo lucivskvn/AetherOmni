@@ -505,8 +505,12 @@ class BulkDocumentActionView(LoginRequiredMixin, View):
             return redirect("dashboard")
         actor_id = view_common.get_request_actor_id(request)
         if action == "restart":
-            if view_common.is_budget_exceeded(request.user):
-                messages.error(request, view_common.ERR_BUDGET_EXCEEDED)
+            _budget = view_common.budget_gate_verdict(request.user)
+            if _budget:
+                messages.error(
+                    request,
+                    view_common.ERR_BUDGET_UNREADABLE if _budget.unreadable else view_common.ERR_BUDGET_EXCEEDED,
+                )
                 return redirect("dashboard")
             rl_key = f"bulk_restart:{actor_id}"
             if not view_common.consume_distributed_rate_limit_slot(

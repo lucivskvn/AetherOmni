@@ -244,3 +244,61 @@ class SingleFlightSlotTests(SimpleTestCase):
             first = view_guards.acquire_single_flight_slot(key="flight-y", ttl_seconds=900)
             self.assertIsNotNone(first)
             self.assertIsNone(view_guards.acquire_single_flight_slot(key="flight-y", ttl_seconds=900))
+
+    def test_verdict_distinguishes_unreadable_from_cap_hit(self):
+        # BILLING-F3: the fail-closed denial during a store outage decided the
+        # same bare bool as a genuine cap hit, and callers rendered budget
+        # copy for an infrastructure failure. The atomic verdict must carry
+        # the cause — and a two-call split would race, so the pin also proves
+        # the cause is decided inside one evaluation.
+        from unittest.mock import patch as _patch
+
+        from extractor.views import view_guards
+
+        class _IncompleteSnapshot:
+            complete = False
+            budget_exceeded = False
+
+        class _CapHitSnapshot:
+            complete = True
+            budget_exceeded = True
+
+        user = self._gate_user()
+        with (
+            _patch("extractor.views.view_guards.is_offline", return_value=False),
+            _patch("extractor.surreal_db.monthly_spend_snapshot", return_value=_IncompleteSnapshot()),
+        ):
+            verdict = view_guards.budget_gate_verdict(user)
+        self.assertTrue(verdict.exceeded)
+        self.assertTrue(verdict.unreadable)
+        self.assertTrue(bool(verdict))
+
+        with (
+            _patch("extractor.views.view_guards.is_offline", return_value=False),
+            _patch("extractor.surreal_db.monthly_spend_snapshot", return_value=_CapHitSnapshot()),
+        ):
+            verdict = view_guards.budget_gate_verdict(user)
+        self.assertTrue(verdict.exceeded)
+        self.assertFalse(verdict.unreadable)
+
+    def test_is_budget_exceeded_compat_delegates_to_verdict(self):
+        from unittest.mock import patch as _patch
+
+        from extractor.views import view_guards
+
+        class _OpenSnapshot:
+            complete = True
+            budget_exceeded = False
+
+        with (
+            _patch("extractor.views.view_guards.is_offline", return_value=False),
+            _patch("extractor.surreal_db.monthly_spend_snapshot", return_value=_OpenSnapshot()),
+        ):
+            self.assertFalse(view_guards.is_budget_exceeded(self._gate_user()))
+
+    def _gate_user(self):
+        # SimpleTestCase forbids ORM access; the gate only inspects the
+        # staff/admin flags, so a namespace user carries the shape.
+        import types
+
+        return types.SimpleNamespace(is_staff=False, is_superuser=False, is_authenticated=True)
