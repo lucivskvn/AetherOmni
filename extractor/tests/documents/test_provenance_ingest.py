@@ -1869,3 +1869,54 @@ class AbnormalFinishBoundaryTests(TestCase):
             # Must not raise — a re-raise retries the immutable poison delivery.
             eventarc_gcs.digitalize_gcs_object_task({"event": {"x": 1}, "bucket": "b", "name": "raw/x.pdf"})
         mock_retry.assert_not_called()
+
+
+class EventarcStatementErrorClassificationTests(TestCase):
+    """Round-17 WEBHOOK-F1/F3: a deterministic store-statement failure must be
+    terminal at both boundaries — the transport already refuses to retry it,
+    so redelivery can only re-bill the extraction to fail the identical write.
+    """
+
+    def test_webhook_ack_drops_statement_error_instead_of_503(self):
+        from extractor import surreal_db
+
+        payload = {"bucket": "b", "name": "raw/u/x.pdf", "generation": "7"}
+        with patch(
+            "extractor.gcp.eventarc_gcs._digitalize_gcs_object",
+            side_effect=surreal_db.SurrealStatementError("SurrealDB RPC error: schema violation"),
+        ):
+            result, response = eventarc_gcs._digitalize_or_error_response(payload, "b", "raw/u/x.pdf")
+        self.assertIsNone(result)
+        self.assertEqual(response.status_code, 200)
+        body = json.loads(response.content)
+        self.assertEqual(body["status"], "dropped")
+        self.assertEqual(body["reason"], "deterministic-store-failure")
+
+    def test_webhook_still_retries_transient_failures(self):
+        # Guard against over-correction: a generic failure must keep the
+        # retryable 503 contract — only the typed deterministic class drops.
+        payload = {"bucket": "b", "name": "raw/u/x.pdf", "generation": "7"}
+        with patch(
+            "extractor.gcp.eventarc_gcs._digitalize_gcs_object",
+            side_effect=ConnectionError("websocket reset"),
+        ):
+            result, response = eventarc_gcs._digitalize_or_error_response(payload, "b", "raw/u/x.pdf")
+        self.assertIsNone(result)
+        self.assertEqual(response.status_code, 503)
+
+    def test_deferred_task_ends_chain_on_statement_error_without_rearm(self):
+        from extractor import surreal_db
+
+        event = {"bucket": "b", "name": "raw/u/x.pdf", "generation": "7", "_defer_hop": 2}
+        task_payload = {"bucket": "b", "name": "raw/u/x.pdf", "event": event}
+        with (
+            patch("extractor.gcp.eventarc_gcs._deferred_object_still_exists", return_value=True),
+            patch(
+                "extractor.gcp.eventarc_gcs._digitalize_gcs_object",
+                side_effect=surreal_db.SurrealStatementError("SurrealDB RPC error: type coercion failed"),
+            ),
+            patch("extractor.gcp.eventarc_gcs._mint_insurance_rearm") as rearm,
+        ):
+            # Must not raise — the chain ends terminally instead of re-arming.
+            eventarc_gcs.digitalize_gcs_object_task(task_payload)
+        rearm.assert_not_called()
