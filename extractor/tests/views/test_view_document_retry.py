@@ -48,7 +48,7 @@ class RetryStatusLimitsTests(SimpleTestCase):
 
     def test_failed_at_retry_cap_rejected(self):
         err, code, _, _ = self._limits(DocumentStatus.FAILED, retry_count=3)
-        self.assertIn("Maximum retry limit", err)
+        self.assertIn("very likely malformed", err)
         self.assertEqual(code, 400)
 
     def test_failed_at_retry_cap_with_reembed_marker_allowed(self):
@@ -65,7 +65,7 @@ class RetryStatusLimitsTests(SimpleTestCase):
         dispatches full re-extraction, which the ceiling exists to bound."""
         raw_doc = {"status": "FAILED", "pending_operation": "", "retry_count": 3}
         err, code, _, _ = self._limits(DocumentStatus.FAILED, retry_count=3, raw_doc=raw_doc)
-        self.assertIn("Maximum retry limit", err)
+        self.assertIn("very likely malformed", err)
         self.assertEqual(code, 400)
 
     def test_in_flight_statuses_conflict(self):

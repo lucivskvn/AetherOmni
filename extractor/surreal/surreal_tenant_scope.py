@@ -52,6 +52,13 @@ def document_visibility_q(user_id: Any) -> Q:
     """Django ORM ``Q`` for own + public document visibility (offline leg)."""
     from django.db.models import Q
 
+    if not user_id:
+        # Round-18 UPLOAD-F1: an authenticated production session that lost
+        # supabase_user_id resolves actor "" — and "" = "" matched every
+        # ownerless row ever written by any broken session, a quiet
+        # cross-tenant leak. The ownership leg must never bind empty: public
+        # corpus is the only honest scope for an unresolved identity.
+        return Q(is_public=True)
     return Q(uploaded_by_id=user_id) | Q(is_public=True)
 
 
@@ -86,7 +93,10 @@ def surreal_document_visibility_clause(param: str = "user_id") -> str:
     Returns a parenthesized clause; the caller binds ``$<param>`` to the
     actor id and embeds the clause in its own WHERE/AND composition.
     """
-    return f"(uploaded_by_id = ${param} OR is_public = true)"
+    # Empty-actor guard mirroring document_visibility_q (UPLOAD-F1): the
+    # ownership leg binds only a non-empty actor, so a broken session's ""
+    # resolves to the public corpus alone instead of every ownerless row.
+    return f"((uploaded_by_id = ${param} AND ${param} != '') OR is_public = true)"
 
 
 def surreal_public_clause() -> str:
