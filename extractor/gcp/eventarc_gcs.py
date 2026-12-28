@@ -26,8 +26,12 @@ lives in the dependency-free ``extractor.gcp.oidc`` leaf so neither module
 imports the other.
 
 Error contract: permanent ``ValueError`` outcomes are acknowledged and
-dropped at the webhook boundary; budget exhaustion is durably re-enqueued
-through Cloud Tasks; transient failures propagate so Eventarc retries.
+dropped at the webhook boundary; deterministic store-statement failures
+(``SurrealStatementError``) are terminal on the same basis — the transport
+refuses to retry them internally, so redelivery could only re-bill the
+extraction to fail the identical write; budget exhaustion is durably
+re-enqueued through Cloud Tasks; transient failures propagate so Eventarc
+retries.
 """
 
 from __future__ import annotations
@@ -812,7 +816,6 @@ def _deferred_object_still_exists(bucket_name: str, object_name: str, event: dic
 
 def digitalize_gcs_object_task(task_payload: TaskPayload) -> None:
     """Cloud Tasks handler that retries a budget-deferred GCS digitalization."""
-    from extractor.llm import llm_gateway
 
     event = task_payload.get("event")
     bucket_name = str(task_payload.get("bucket") or "")
@@ -844,6 +847,17 @@ def digitalize_gcs_object_task(task_payload: TaskPayload) -> None:
             object_name,
         )
         return
+    _run_deferred_digitalization(event, bucket_name, object_name)
+
+
+def _run_deferred_digitalization(event: dict, bucket_name: str, object_name: str) -> None:
+    """Run the deferred digitalization, mapping every failure class onto the
+    chain contract: terminal outcomes end quietly here, transient failures
+    re-arm the insurance chain and propagate so the queue retry budget
+    covers short outages."""
+    from extractor import surreal_db
+    from extractor.llm import llm_gateway
+
     try:
         _digitalize_gcs_object(event, bucket_name, object_name)
     except llm_gateway.BudgetExceededException:
@@ -873,6 +887,17 @@ def digitalize_gcs_object_task(task_payload: TaskPayload) -> None:
             bucket_name,
             object_name,
             exc,
+        )
+    except surreal_db.SurrealStatementError as exc:
+        # Same terminality as the webhook leg: deterministic for the immutable
+        # object. Without this classification the insurance re-arm looped the
+        # chain to its hop ceiling, re-billing the extraction at every hop
+        # (round-17 WEBHOOK-F3). The stranded spend is logged at error level
+        # in both legs so the loss stays operator-visible.
+        logger.exception(
+            "[EventarcGCSRaw] Deferred digitalization hit deterministic store failure for gs://%s/%s; ending chain.",
+            bucket_name,
+            object_name,
         )
     except Exception:
         # Non-terminal (transient or unexpected) failure: the queue's bounded
@@ -908,6 +933,7 @@ def _mint_insurance_rearm(bucket_name: str, object_name: str, event: dict) -> No
 
 def _digitalize_or_error_response(payload, bucket_name, object_name):
     """Run Eventarc digitalization, mapping outcomes to the receiver contract."""
+    from extractor import surreal_db
     from extractor.llm import llm_gateway
 
     try:
@@ -941,6 +967,25 @@ def _digitalize_or_error_response(payload, bucket_name, object_name):
         # subscription retention window with no dead-letter parking.
         logger.warning("[EventarcGCSRaw] Permanent failure for gs://%s/%s: %s", bucket_name, object_name, exc)
         return None, JsonResponse({"status": "dropped", "reason": "permanent-validation-failure"})
+    except surreal_db.SurrealStatementError as exc:
+        # Round-17 WEBHOOK-F1/F3: an RPC-level statement failure is
+        # deterministic for the immutable event — the transport itself
+        # refuses to retry it internally — yet it used to fall into the
+        # retryable catch-all below, so Pub/Sub redelivery re-ran the full
+        # PAID extraction to fail the identical write again, compounding the
+        # sunk spend once per redelivery (and once per insurance hop in the
+        # deferred chain). Write contention never lands here: the anchor-batch
+        # design adjudicates contention by post-write state inspection, not
+        # exceptions. Error-level logging because the extraction spend is
+        # genuinely stranded — the object will not ingest — and that loss
+        # must stay operator-visible rather than warning-quiet.
+        logger.exception(
+            "[EventarcGCSRaw] Terminal deterministic store failure for gs://%s/%s; extraction spend stranded, "
+            "dropping delivery.",
+            bucket_name,
+            object_name,
+        )
+        return None, JsonResponse({"status": "dropped", "reason": "deterministic-store-failure"})
     except Exception as exc:
         logger.exception("[EventarcGCSRaw] Digitalization failed for gs://%s/%s: %s", bucket_name, object_name, exc)
         return None, JsonResponse({"error": "Eventarc digitalization failed; retryable."}, status=503)

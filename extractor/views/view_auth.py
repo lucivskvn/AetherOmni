@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 import urllib.parse
 from dataclasses import dataclass
@@ -449,6 +450,45 @@ def _fetch_supabase_user_info(
         return None, JsonResponse({"error": AUTHENTICATION_SERVICE_UNAVAILABLE_MESSAGE}, status=503)
 
 
+_DOC_MUTATION_NEXT_RE = re.compile(r"^/document/(?P<doc_uuid>[0-9a-fA-F-]{36})/(?:save|delete|retry|cancel)/?$")
+# /deployment-controller/ is deliberately absent: DeploymentControllerView
+# carries a legitimate GET (the console render), so it is a valid post-login
+# destination — stripping it would discard where the staff user was headed.
+# /purge-all/ conversely IS post-only (DocumentPurgeAllView exposes no GET),
+# so it belongs to the stripped set (CodeRabbit review threads on PR #627).
+_POST_ONLY_NEXT_PATHS = frozenset(
+    {
+        "/save-settings/",
+        "/save-settings",
+        "/bulk-action/",
+        "/bulk-action",
+        "/purge-all/",
+        "/purge-all",
+    }
+)
+
+
+def sanitize_post_login_redirect(next_url: str) -> str:
+    """Map or strip POST-only mutation targets in a post-login redirect.
+
+    Round-17 F-AUT-4: LoginRequiredMixin preserves the bounced URL in
+    ``next`` — including POST-only mutation endpoints. After re-login the
+    browser GETs the target, Django answers 405, and the user's intended
+    work vanishes behind a meaningless error page. Document mutations remap
+    to their detail page (the user's actual destination); endpoint-only
+    mutation paths drop to the default landing.
+    """
+    if not next_url:
+        return next_url
+    path = next_url.split("?", 1)[0]
+    match = _DOC_MUTATION_NEXT_RE.match(path)
+    if match:
+        return f"/document/{match.group('doc_uuid')}/"
+    if path in _POST_ONLY_NEXT_PATHS:
+        return ""
+    return next_url
+
+
 class KordaLoginView(LoginView):
     """Stock ``LoginView`` plus the per-IP throttle sibling anonymous auth endpoints use."""
 
@@ -457,6 +497,20 @@ class KordaLoginView(LoginView):
             messages.error(request, RATE_LIMIT_MESSAGE)
             return self.render_to_response(self.get_context_data())
         return super().post(request, *args, **kwargs)
+
+    def get_success_url(self) -> str:
+        url = sanitize_post_login_redirect(self.get_redirect_url())
+        return url or self.get_default_redirect_url()
+
+    def get_context_data(self, **kwargs):
+        # The Supabase/JS lane reads the rendered hidden ``next`` input, so
+        # the same sanitization must apply at render time — otherwise the
+        # OAuth lane would still land on the 405 dead end.
+        context = super().get_context_data(**kwargs)
+        redirect_value = context.get(self.redirect_field_name) or ""
+        if redirect_value:
+            context[self.redirect_field_name] = sanitize_post_login_redirect(redirect_value)
+        return context
 
 
 class SupabaseSessionExchangeView(View):

@@ -124,6 +124,43 @@ function filterUploadFiles(files) {
  * the window for the same reason. Abort rejections propagate to the caller's
  * normal error path, matching the executeRagFetch contract.
  */
+// Round-17 AUTHSESS: session-expiry adjudication primitives. Every mutation
+// endpoint extends bare LoginRequiredMixin, so a dead session answers fetch
+// POSTs with a 302 the browser follows into a 200 HTML login page —
+// success-shaped (`resp.ok` true) with unparseable data. Two independent
+// signals, strongest first: the redirect chain landing on the login path,
+// and the null-data-2xx envelope violation on endpoints whose success is
+// always JSON.
+function isSessionExpiryResponse(resp, data) {
+    if (!resp) return false;
+    if (resp.redirected) {
+        try {
+            if (new URL(resp.url).pathname.startsWith('/login')) return true;
+        } catch {
+            // Malformed final URL — fall through to the envelope signal.
+        }
+    }
+    return resp.ok && data === null;
+}
+
+const SESSION_EXPIRY_COPY = 'Your session expired — sign in again before retrying. Nothing was saved.';
+
+function notifySessionExpired() {
+    // Dedupe by a stable marker class: the dashboard poller and the session
+    // heartbeat can both hit terminal-401 paths repeatedly before their
+    // stop-latches engage, and each unguarded call appended another permanent
+    // error card (CodeRabbit review thread on PR #627). While one card is
+    // present the notice is already maximally visible — stacking more is pure
+    // noise. If the user dismisses it, a subsequent expiry may re-notify.
+    if (document.querySelector('.session-expired-alert')) return;
+    const card = showClientSideAlert(
+        'Session expired — this page may be stale. Sign in again to continue.',
+        'error',
+        { persistent: true }
+    );
+    if (card && card.classList) card.classList.add('session-expired-alert');
+}
+
 async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 30000) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
@@ -1660,6 +1697,13 @@ function initializeRAGSearch() {
             body: JSON.stringify({ query }),
         });
         if (!resp.ok) throw new Error(data?.error || 'Strict Librarian search failed.');
+        // Round-17 F-AUT-2: null-data success here is the login page, not an
+        // empty corpus — rendering it as "No verbatim anchor matches found"
+        // fabricates an authoritative negative over a dead session.
+        if (isSessionExpiryResponse(resp, data)) {
+            notifySessionExpired();
+            throw new Error(SESSION_EXPIRY_COPY);
+        }
         const evidence = Array.isArray(data?.evidence) ? data.evidence : [];
         const ragSourcesWrap = document.getElementById('rag-sources');
         ragAnswer.textContent = evidence.length
@@ -1697,6 +1741,12 @@ function initializeRAGSearch() {
             try {
                 const { response: resp, data } = await fetchJsonWithTimeout(baseUrl.pathname + baseUrl.search);
                 if (!resp.ok) throw new Error(data?.error || 'Failed to compile knowledge base.');
+                // Round-17 F-AUT-2: a dead session reads as zero bundles —
+                // "no verified crystals" would be a fabricated inventory.
+                if (isSessionExpiryResponse(resp, data)) {
+                    notifySessionExpired();
+                    throw new Error(SESSION_EXPIRY_COPY);
+                }
                 const count = Number(data?.bundle_count || 0);
                 if (count < 1) {
                     showClientSideAlert('No verified crystals available to compile yet. Synthesize a crystal first.', 'warning');
@@ -1771,7 +1821,17 @@ function initializeRAGSearch() {
             if (csrfToken) headers['X-CSRFToken'] = csrfToken;
             const { response: resp, data } = await fetchJsonWithTimeout(synthUrl, { method: 'POST', headers, body: JSON.stringify(payload) });
             if (!resp.ok) throw new Error(data?.error || 'Failed to save crystal.');
-            return data?.crystal?.status || 'ok';
+            // Round-17 F-AUT-1: a dead session answers this POST with the
+            // login page seen through the redirect — success-shaped, no JSON.
+            // The pre-fix lane returned 'ok' for that shape and announced
+            // "Saved crystal (ok)." over a write the server never performed.
+            // Legitimate success carries the crystal envelope unconditionally.
+            if (isSessionExpiryResponse(resp, data)) {
+                notifySessionExpired();
+                throw new Error(SESSION_EXPIRY_COPY);
+            }
+            if (!data?.crystal) throw new Error('Save was not confirmed by the server — the crystal was not persisted. Please retry.');
+            return data.crystal.status || 'ok';
         };
 
         const _submitCrystalSynthesis = async () => {
@@ -2076,11 +2136,10 @@ function initializeStatusPoller() {
         let succeeded = false;
         try {
             const res = await fetch(`/api/documents/status/${globalThis.location.search}`, { signal: controller.signal });
-            if (!res.ok) {
-                console.warn(`[Poller] Status endpoint returned HTTP ${res.status}. Skipping update.`);
-                return;
-            }
-            const data = await res.json();
+            const data = await _adjudicatePollResponse(res);
+            // Session-expired, skipped, and malformed outcomes all degrade to
+            // the same early return — the helper owns their distinctions.
+            if (!data) return;
             updateDashboardStats(data.stats);
             if (stopped) return;
             updateDocumentsTable(data.documents, data.documents_complete === true, data.dashboard_document_ids);
@@ -2100,6 +2159,34 @@ function initializeStatusPoller() {
     }
     void runPoller();
     return { refresh: runPoller, stop };
+}
+
+// Round-17 F-AUT-6 extraction: poll-response adjudication in one place.
+// Before this decomposition existed, a dead session froze the dashboard
+// forever — a 401 fell into the generic skip, and a redirect-followed login
+// page threw inside res.json() with the same silence. Rows looked live
+// while nothing updated. Returns the parsed payload, 'session-expired',
+// 'skip', or null for malformed-but-not-auth shapes.
+async function _adjudicatePollResponse(res) {
+    if (res.status === 401 || res.status === 403) {
+        notifySessionExpired();
+        return null;
+    }
+    if (!res.ok) {
+        console.warn(`[Poller] Status endpoint returned HTTP ${res.status}. Skipping update.`);
+        return null;
+    }
+    try {
+        return await res.json();
+    } catch (parseErr) {
+        // A redirect-followed login page is success-shaped HTML — the parse
+        // failure is the session-expiry signature.
+        if (res.redirected) {
+            notifySessionExpired();
+            return null;
+        }
+        throw parseErr;
+    }
 }
 
 /**
@@ -2756,6 +2843,17 @@ async function _processDocumentActionResponse(btn, response, data, endpointSuffi
     if (!response.ok) {
         throw new Error(data?.error || data?.message || defaultErrorMsg);
     }
+    // Round-17 F-AUT-3: a dead session funnels here as ok+null-data — the
+    // pre-fix fall-through showed the generic failure copy, misattributing an
+    // auth problem to the document action. The envelope guard already
+    // prevents false success; this makes the failure honest.
+    if (isSessionExpiryResponse(response, data)) {
+        // The persistent session notification is the surfacing — a second
+        // action-level alert over it would be noise.
+        notifySessionExpired();
+        _releaseDocumentActionButton(btn);
+        return;
+    }
     if (data?.status === 'success') {
         if (endpointSuffix === 'delete') {
             _removeDeletedRow(btn);
@@ -2772,10 +2870,18 @@ async function _processDocumentActionResponse(btn, response, data, endpointSuffi
         _preservelibraryStateAcrossReload();
         globalThis.location.reload();
     } else {
-        showClientSideAlert(data?.message || data?.error || defaultErrorMsg);
-        delete btn.dataset.loading;
-        _setButtonLoading(btn, false);
+        _resetDocumentActionControl(btn, data, defaultErrorMsg);
     }
+}
+
+function _releaseDocumentActionButton(btn) {
+    delete btn.dataset.loading;
+    _setButtonLoading(btn, false);
+}
+
+function _resetDocumentActionControl(btn, data, defaultErrorMsg) {
+    showClientSideAlert(data?.message || data?.error || defaultErrorMsg);
+    _releaseDocumentActionButton(btn);
 }
 
 /**
@@ -2971,6 +3077,9 @@ if (typeof module !== 'undefined' && module.exports) {
         executeRagFetch,
         ragStreamSupported,
         executeRagStream,
-        RagStreamUnavailableError
+        RagStreamUnavailableError,
+        isSessionExpiryResponse,
+        notifySessionExpired,
+        SESSION_EXPIRY_COPY
     };
 }
